@@ -121,7 +121,8 @@ bool BufferAccessRoutes::lower() {
         const uint32_t value = b.u64_from_lohi(value_lo, value_hi);
         // Range-check the original qword record index against this dispatch's concrete V#.
         // Each valid index addresses its natural eight-byte record; larger indices are OOB.
-        const uint32_t record_index = val(in.src[0]);
+        const bool indexed = ((in.literal >> 13u) & 1u) != 0;
+        const uint32_t record_index = indexed ? val(in.src[0]) : b.uconst(0);
         const uint32_t in_bounds =
             b.ucmp(Op_ULessThan, record_index, b.uconst(atomic_x2_record_count));
         const uint32_t access = rs.exec_narrowed ? b.land(rs.exec, in_bounds) : in_bounds;

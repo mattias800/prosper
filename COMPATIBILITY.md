@@ -43,7 +43,7 @@ Last updated: 2026-10-12
 | *Asterix &amp; Obelix: Slap Them All!* | `PPSA08576` | Unity / IL2CPP | ✅ First forest level | [#1877](https://github.com/mattias800/prosper/issues/1877) |
 | *Summer Sports Games* | `PPSA03416` | Unity / IL2CPP | ✅ Live 3D athletics | [#1878](https://github.com/mattias800/prosper/issues/1878) |
 | *Worms Armageddon: Anniversary Edition* | `PPSA20052` | Custom | ✅ Live match gameplay | [#1879](https://github.com/mattias800/prosper/issues/1879) |
-| *Earthion* | `PPSA28061` | Custom (Ancient) | 🚧 Title screen and menus | [#1880](https://github.com/mattias800/prosper/issues/1880) |
+| *Earthion* | `PPSA28061` | Custom (Ancient) | 🚧 Gameplay — the first stage | [#1880](https://github.com/mattias800/prosper/issues/1880) |
 | *Bendy and the Ink Machine* | `PPSA27616` | Unity / IL2CPP | 🚧 Chapter 1 gameplay | [#1881](https://github.com/mattias800/prosper/issues/1881) |
 | *The Plucky Squire* | `PPSA15319` | Unreal Engine 4 | 🚧 Title and save/play-style menus | [#1882](https://github.com/mattias800/prosper/issues/1882) |
 | *The Pathless* | `PPSA01826` | Unreal Engine 4 | 🚧 Gameplay — the first shore, slow | [#1883](https://github.com/mattias800/prosper/issues/1883) |
@@ -114,8 +114,8 @@ unmeasured title is never mistaken for a failing one; newly tracked titles start
 
 | Where the title stops | Titles |
 | --- | --- |
-| **Gameplay reached**, with the scene rendering (rung 3 or better) | 33 |
-| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 20 |
+| **Gameplay reached**, with the scene rendering (rung 3 or better) | 34 |
+| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 19 |
 | **Below a title screen** — logo or splash only (rung 1) | 7 |
 | **Boots, but no frame with content** (rung 0) | 15 |
 | **Not yet booted** — tracked, no run attempted yet | 0 |
@@ -458,9 +458,11 @@ The scripted route reaches a live match at native 1920×1080. See the [tracker](
 
 ## Earthion — `PPSA28061`
 
-<p align="center"><img src="assets/screenshots/earthion-title-menu.webp" alt="Earthion — title screen and main menu"></p>
+<p align="center"><img src="assets/screenshots/earthion-stage1-carrier.webp" alt="Earthion — launching from the carrier in stage 1"></p>
+<p align="center"><img src="assets/screenshots/earthion-stage1.webp" alt="Earthion — stage 1"></p>
+<p align="center"><img src="assets/screenshots/earthion-title.webp" alt="Earthion — title screen"></p>
 
-The route reaches the title screen, main menu, and HOW TO PLAY page in full colour at native 3840×2160. See the [tracker](https://github.com/mattias800/prosper/issues/1880).
+The scripted route [`reach-gameplay.pad`](prosper/scripts/earthion/reach-gameplay.pad) starts a game and plays into the first stage at native 3840×2160. See the [tracker](https://github.com/mattias800/prosper/issues/1880).
 
 ## Bendy and the Ink Machine — `PPSA27616`
 

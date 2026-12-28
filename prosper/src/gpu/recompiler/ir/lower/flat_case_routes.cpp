@@ -238,6 +238,7 @@ bool FlatCaseRoutes::lower() {
     if (auto routed = relocated()) return *routed;
     if (auto routed = packed()) return *routed;
     if (auto routed = window()) return *routed;
+    if (auto routed = guest_table()) return *routed;
     return scratch();
 }
 }   // namespace prosper::gpu::ir

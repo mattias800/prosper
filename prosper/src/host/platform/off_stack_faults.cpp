@@ -5,7 +5,6 @@
 
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/exit_census.hpp"
-#include "host/platform/hidden_pages.hpp"
 #include "host/platform/off_stack_fault_protocol.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -231,10 +230,8 @@ bool off_stack_faults_running() {
     const bool gone = WaitForSingleObject(g_helper, 0) != WAIT_TIMEOUT;
     if (!gone && !g_shared->undelivered.load(std::memory_order_relaxed)) return true;
     if (g_running.exchange(false))
-        signal_safe_message(gone ? "[fault-helper] ERROR: the helper process went away. Guest "
-                                   "pages are no longer tracked\n"
-                                 : "[fault-helper] ERROR: a fault could not be moved. Guest pages "
-                                   "are no longer tracked\n");   // a fault handler may ask
+        std::fprintf(stderr, "[fault-helper] ERROR: %s. Guest pages are no longer tracked\n",
+                     gone ? "the helper process went away" : "a fault could not be moved");
     return false;
 }
 
@@ -256,9 +253,7 @@ unsigned long suspend_outside_fault_handler(void* thread) {
         if (previous != 0) return previous;
         CONTEXT at{};
         at.ContextFlags = CONTEXT_CONTROL;
-        if (!GetThreadContext(thread, &at)) return 0;
-        if (!on_off_stack_fault_stack(at.Rsp) && !thread_uses_signal_safe_lock(GetThreadId(thread)))
-            return 0;
+        if (!GetThreadContext(thread, &at) || !on_off_stack_fault_stack(at.Rsp)) return 0;
         if (tries == 10000) return 1;
         ResumeThread(thread);
         Sleep(0);

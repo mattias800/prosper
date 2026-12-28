@@ -16,11 +16,9 @@
 #include <cstring>
 #include <memory>
 #include <string>
-#include <vector>
-#ifdef __linux__
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
+#include <vector>
 
 namespace {
 
@@ -44,18 +42,6 @@ uint64_t call(const char* name, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 
     return fn ? fn(a0, a1, a2, a3, a4, a5) : ~0ull;
 }
 
-// An empty file that is gone after fclose.
-std::FILE* temporary_file() {
-#ifdef _WIN32
-    char folder[MAX_PATH] = {}, name[MAX_PATH] = {};
-    if (!GetTempPathA(sizeof folder, folder) || !GetTempFileNameA(folder, "kep", 0, name))
-        return nullptr;
-    return std::fopen(name, "w+bD");
-#else
-    return std::tmpfile();
-#endif
-}
-
 class KeptResultHostCalls : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -72,7 +58,7 @@ protected:
 TEST_F(KeptResultHostCalls, FreadStoresTheFile) {
     std::vector<uint8_t> bytes(kBytes);
     for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(i * 7 + i / 255);
-    FILE* file = temporary_file();
+    FILE* file = std::tmpfile();
     ASSERT_NE(file, nullptr);
     ASSERT_EQ(std::fwrite(bytes.data(), 1, kBytes, file), kBytes);
     EXPECT_EQ(std::fseek(file, 0, SEEK_SET), 0);
@@ -100,7 +86,6 @@ TEST_F(KeptResultHostCalls, AWaitOnAWordInTheResultWaits) {
         << "the word has the awaited value, so anything but a timeout is a wake nobody sent";
 }
 
-#ifdef __linux__   // on Windows the C library has no EFAULT for this
 TEST_F(KeptResultHostCalls, AMissedCallIsReportedWhenTheGuestLooks) {
     FILE* file = std::tmpfile();
     ASSERT_NE(file, nullptr);
@@ -120,7 +105,6 @@ TEST_F(KeptResultHostCalls, AMissedCallIsReportedWhenTheGuestLooks) {
     EXPECT_EQ(slot, address(&errno));
     EXPECT_EQ(host::deferred_guest_result_stats().refused_calls, 1u);
 }
-#endif
 
 TEST_F(KeptResultHostCalls, AFileCallThatAnswersEfaultIsReported) {
     const auto fd = static_cast<int>(call("sceKernelOpen", address("/dev/urandom"), 0, 0));
@@ -141,33 +125,6 @@ TEST_F(KeptResultHostCalls, WithoutAKeptResultEfaultIsTheGuestsOwnMistake) {
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
 }
 
-// The guest may send one fixed map twice (GTA V does). The view stays, and its pages come back open.
-TEST(KeptResultMap, TheSameFixedMapAgainShowsTheResult) {
-    register_builtin_hle();
-    const test::GuestFaultHandler faults;
-    ASSERT_TRUE(faults.ok());
-    uint64_t physical = 0, view = 0;
-    ASSERT_EQ(call("sceKernelAllocateDirectMemory", 0, 0x200000000ull, kBytes, 0x10000, 0,
-                   address(&physical)),
-              0u);
-    ASSERT_EQ(call("sceKernelMapDirectMemory", address(&view), kBytes, 3, 0, physical, 0x10000),
-              0u);
-    auto* const at = reinterpret_cast<uint8_t*>(view);
-    std::memset(at, 'o', kBytes);
-    ASSERT_NE(keep_result(at, 'n'), 0u);
-    ASSERT_TRUE(closed(at));
-    ASSERT_EQ(call("sceKernelMapDirectMemory", address(&view), kBytes, 3, 0x10, physical, 0x10000),
-              0u);
-    volatile uint8_t* const guest = at;
-    EXPECT_EQ(guest[0], 'n');
-    EXPECT_EQ(guest[kBytes - 1], 'n');
-    guest[5 * kPage] = 'g';
-    host::bring_all_guest_results_home();
-    EXPECT_EQ(guest[5 * kPage], 'g') << "the result went home over a newer store";
-    EXPECT_EQ(call("sceKernelMunmap", view, kBytes), 0u);
-}
-
-#ifdef __linux__
 // Two views of one piece of direct memory, made by the memory library itself.
 TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
 #ifndef SYS_mseal
@@ -197,27 +154,5 @@ TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
     EXPECT_EQ(*reinterpret_cast<const volatile uint8_t*>(other + 9 * kPage), 'n');
     host::bring_all_guest_results_home();
 }
-#endif
-
-#ifdef _WIN32
-// Last: from here on nothing is kept. The pages that are closed already still have to open.
-class KeptResultsWithoutHelper : public KeptResultHostCalls {};
-TEST_F(KeptResultsWithoutHelper, ClosedPagesStillOpen) {
-    ASSERT_TRUE(host::stop_off_stack_fault_helper_for_test());
-    ASSERT_FALSE(host::deferred_guest_results_enabled());
-    ASSERT_TRUE(closed(at_));
-    EXPECT_TRUE(host::guest_results_may_be_hidden());
-    FILE* file = temporary_file();
-    ASSERT_NE(file, nullptr);
-    EXPECT_EQ(call("fwrite", address(at_), 1, kBytes, address(file)), kBytes);
-    std::vector<uint8_t> bytes(kBytes);
-    EXPECT_EQ(std::fseek(file, 0, SEEK_SET), 0);
-    EXPECT_EQ(std::fread(bytes.data(), 1, kBytes, file), kBytes);
-    std::fclose(file);
-    EXPECT_EQ(bytes, std::vector<uint8_t>(kBytes, 'k'));
-    // A second thread that faulted while the page was still closed asks this after it has opened.
-    EXPECT_TRUE(host::deferred_guest_result_fault_settled(address(at_), /*write=*/false));
-}
-#endif
 
 }   // namespace

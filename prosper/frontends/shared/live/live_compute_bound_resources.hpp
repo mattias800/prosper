@@ -13,6 +13,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include "gpu/memory/guest_memory_import_vk.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "shared/live/compute_buffer_cache_key.hpp"
 #include "shared/compute/compute_buffer_timing.hpp"
@@ -55,6 +56,13 @@ struct BoundBuffer {
     std::vector<uint8_t> linear_seed;    // detiled upload for an atomic-image buffer
     uint64_t before_hash = 0, after_hash = 0;
     uint64_t changed_bytes = 0;
+
+    void bind(const prosper::gpu::GuestMemoryWindow& window) {
+        buffer = window.buffer;
+        memory = window.memory;
+        buffer_offset = window.offset;
+        in_place = true;
+    }
 };
 
 // One image binding (#590): a sampled texture (usually RGBA8, with native UINT8x4 and R11G11B10F

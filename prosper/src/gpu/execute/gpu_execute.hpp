@@ -389,6 +389,9 @@ struct SrtUse {
                                      // 0xFFFFFFFF = key-less (direct entry V#, register-SOFFSET, or
                                      // negative-imm load; resolve by the exact instruction pc instead)
     std::array<uint32_t, 8> t8{};    // T# words (kind 0), owned observed x4/x8 words (kind 6)
+    // Set when t8 is eight consecutive user data words, unchanged, that name no image
+    // (image_descriptor_names_no_image): the index of the first one. UINT32_MAX otherwise.
+    uint32_t no_image_user_data_word = UINT32_MAX;
     // Exact mapped source of the eight live T# dwords, when every word still descends from the
     // same contiguous mapped range, possibly via adjacent scalar loads. Zero means the live
     // descriptor was seeded directly, assembled from unrelated loads, or modified by scalar ALU.

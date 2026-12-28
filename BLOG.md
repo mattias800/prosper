@@ -21,6 +21,16 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-28
 
+### Earthion plays
+
+The television is on: *Earthion* now shows its title screen, its story and the first stage, where
+there used to be a black tube ([tracker](https://github.com/mattias800/prosper/issues/1880)).
+
+![Earthion, launching from the carrier](assets/screenshots/earthion-stage1-carrier.webp)
+![Earthion, stage 1](assets/screenshots/earthion-stage1.webp)
+![Earthion, the cockpit before launch](assets/screenshots/earthion-cockpit.webp)
+![Earthion, title screen](assets/screenshots/earthion-title.webp)
+
 ### Sonic Racing: CrossWorlds shows its whole lobby
 
 *Sonic Racing: CrossWorlds* now draws its lobby, the driving tutorial and the start of the first Grand

@@ -1244,8 +1244,8 @@ int main() {
                           std::size(direct_null_seed), 0, &resinfo_uses);
     CHECK(resinfo_uses.empty(),
           "a resinfo query on a constant-zero-selector direct T# fails the null exception");
-    // ...but a base-zero T# that selects a memory channel must not broaden it.
-    direct_null_seed[3] = 0xfacu;
+    // ...but a base-zero image T# (TYPE 9) that selects a memory channel must not broaden it.
+    direct_null_seed[3] = 0x90000facu;
     std::vector<SrtUse> mutated_direct_null_uses;
     resolve_dynamic_fetch(k5d, std::size(k5d), direct_null_seed,
                           std::size(direct_null_seed), 0, &mutated_direct_null_uses);

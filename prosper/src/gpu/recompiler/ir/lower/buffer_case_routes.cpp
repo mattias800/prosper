@@ -166,9 +166,12 @@ std::optional<bool> BufferCaseRoutes::wide_atomic_shape() {
         resolved_buffer->atomic_x2_record_count <= 0x02000000u &&
         static_cast<uint64_t>(resolved_buffer->atomic_x2_record_count) * 8u ==
             resolved_buffer->size &&
-        (resolved_buffer->gpu_addr & 7u) == 0u && idxen && !offen && offset == 0u && zero_soffset &&
+        (resolved_buffer->gpu_addr & 7u) == 0u && !offen && zero_soffset &&
+        // Without an index the front end binds the one qword at the constant offset.
+        (idxen ? offset == 0u && in.src[0].kind == OperandKind::VGPR
+               : resolved_buffer->atomic_x2_record_count == 1u) &&
         !in.mubuf_dlc && !in.mubuf_lds && (in.words[0] & 0x00020000u) == 0u &&
-        (in.words[1] & 0x00e00000u) == 0u && in.src[0].kind == OperandKind::VGPR;
+        (in.words[1] & 0x00e00000u) == 0u;
     if (!exact_shape) {
         ok = false;
         return true;

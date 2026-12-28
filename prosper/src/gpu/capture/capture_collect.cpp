@@ -205,6 +205,7 @@ bool collect_intervals(const std::vector<DrawItem>& draws, const std::vector<Com
                 total += r.size;
                 continue;
             }
+            if (r.guest_table) continue;   // all of guest memory: see the copy below
             if (r.table_index_count) {
                 for (const ShaderBufferTableEntry& entry : r.table_entries) {
                     const uint64_t n = entry.size;
@@ -379,9 +380,11 @@ bool capture_table(const ShaderResourceTable* src, const std::vector<Interval>& 
             dst.resources.push_back(std::move(c));
             continue;
         }
-        const bool capture_backing = !used_bindings ||
-            used_bindings->contains(r.binding) ||
-            capture_authority_requires_backing(src, r);
+        // The guest memory table would put all of guest memory into the capture. It is left out, and a
+        // replay refuses the dispatch for its missing backing.
+        const bool capture_backing =
+            !r.guest_table && (!used_bindings || used_bindings->contains(r.binding) ||
+                               capture_authority_requires_backing(src, r));
         if (r.table_index_count) {
             c.table_entry_blobs.resize(r.table_entries.size());
             for (size_t index = 0; index < r.table_entries.size(); ++index) {

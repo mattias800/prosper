@@ -1618,10 +1618,6 @@ void guest_write_watch_set_fault_onstack(bool on_altstack) {
 #endif
 }
 
-bool guest_write_watch_available() {
-    return state().fault_onstack.load(std::memory_order_acquire);
-}
-
 void guest_write_watch_notify_direct_mapping_added(uint64_t addr, uint64_t size, uint64_t phys,
                                                     uint32_t protection) {
     if (!addr || !size || addr > UINT64_MAX - size || phys > UINT64_MAX - size) return;

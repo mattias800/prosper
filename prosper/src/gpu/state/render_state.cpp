@@ -442,17 +442,44 @@ uint64_t render_state_computations() {
     return g_render_state_computations.load(std::memory_order_relaxed);
 }
 
-// NOLINTNEXTLINE(readability-function-size): the extraction as it was, under its second name
-RenderState extract_render_state_uncached(const GpuState& st) {
-    g_render_state_computations.fetch_add(1, std::memory_order_relaxed);
-    RenderState rs;
-
+namespace {
+// Everything that comes from the shader and user-config files: a draw changes those far more often
+// than the context file (user data, an index offset), and nothing else here depends on them.
+void take_shader_registers(RenderState& rs, const GpuState& st) {
     // Shader program addresses (SH register file).
     rs.ps_addr = addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_PS), rd(st.sh, P::SPI_SHADER_PGM_HI_PS));
     rs.gs_addr = addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_GS), rd(st.sh, P::SPI_SHADER_PGM_HI_GS));
     rs.es_addr = addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_ES), rd(st.sh, P::SPI_SHADER_PGM_HI_ES));
     rs.hs_addr = addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_HS), rd(st.sh, P::SPI_SHADER_PGM_HI_HS));
     rs.vertex_float_mode = vertex_graphics_float_mode(st);
+    rs.ps_launch_rsrc1 = {};
+    rs.ps_float_mode = {};
+    rs.ps_float_flags = {};
+    if (const auto rsrc1 = st.sh.find(P::SPI_SHADER_PGM_RSRC1_PS); rsrc1 != st.sh.end()) {
+        rs.ps_launch_rsrc1 = {true, rsrc1->second};
+        rs.ps_float_mode = {true, static_cast<uint8_t>(PM4_FIELD(
+                                      rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, FLOAT_MODE))};
+        rs.ps_float_flags = {
+            true,
+            PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, IEEE_MODE) != 0,
+            PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, DX10_CLAMP) != 0,
+            {true, PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, FP16_OVFL) != 0}};
+    }
+
+    // Primitive topology. VGT_PRIMITIVE_TYPE (0x242) is a UCONFIG register in RDNA2 (the game sets it via
+    // a Uc-class SetRegsIndirect / CreatePrimState's uc[2]), NOT a context register — read it from st.uc.
+    // (Reading st.cx left it 0 -> the default PointList topology, so triangles rasterized as ~3 points.)
+    rs.prim_type = PM4_FIELD(rd(st.uc, P::VGT_PRIMITIVE_TYPE), VGT_PRIMITIVE_TYPE, PRIM_TYPE);
+    rs.ge_indx_offset = rd(st.uc, P::GE_INDX_OFFSET);
+}
+}   // namespace
+
+// NOLINTNEXTLINE(readability-function-size): the extraction as it was, under its second name
+RenderState extract_render_state_uncached(const GpuState& st) {
+    g_render_state_computations.fetch_add(1, std::memory_order_relaxed);
+    RenderState rs;
+    take_shader_registers(rs, st);
+
     for (uint32_t i = 0; i < rs.ps_input_cntl.size(); ++i) {
         const uint32_t reg = P::SPI_PS_INPUT_CNTL_0 + i;
         auto it = st.cx.find(reg);
@@ -496,16 +523,6 @@ RenderState extract_render_state_uncached(const GpuState& st) {
                    launch.db_shader_control);
     rs.ps_wave32 = PM4_FIELD(rd(st.cx, P::SPI_PS_IN_CONTROL),
                              SPI_PS_IN_CONTROL, PS_W32_EN) != 0;
-    if (const auto rsrc1 = st.sh.find(P::SPI_SHADER_PGM_RSRC1_PS); rsrc1 != st.sh.end()) {
-        rs.ps_launch_rsrc1 = {true, rsrc1->second};
-        rs.ps_float_mode = {true, static_cast<uint8_t>(
-            PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, FLOAT_MODE))};
-        rs.ps_float_flags = {
-            true,
-            PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, IEEE_MODE) != 0,
-            PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, DX10_CLAMP) != 0,
-            {true, PM4_FIELD(rsrc1->second, SPI_SHADER_PGM_RSRC1_PS, FP16_OVFL) != 0}};
-    }
 
     // Color MRT 0 (context register file).
     rs.color0_base            = addr_of(rd(st.cx, P::CB_COLOR0_BASE), rd(st.cx, P::CB_COLOR0_BASE_EXT));
@@ -706,12 +723,6 @@ RenderState extract_render_state_uncached(const GpuState& st) {
     rs.color1_has_extent = rs.color_targets[1].has_extent;
     rs.color1_width = rs.color_targets[1].width;
     rs.color1_height = rs.color_targets[1].height;
-
-    // Primitive topology. VGT_PRIMITIVE_TYPE (0x242) is a UCONFIG register in RDNA2 (the game sets it via
-    // a Uc-class SetRegsIndirect / CreatePrimState's uc[2]), NOT a context register — read it from st.uc.
-    // (Reading st.cx left it 0 -> the default PointList topology, so triangles rasterized as ~3 points.)
-    rs.prim_type = PM4_FIELD(rd(st.uc, P::VGT_PRIMITIVE_TYPE), VGT_PRIMITIVE_TYPE, PRIM_TYPE);
-    rs.ge_indx_offset = rd(st.uc, P::GE_INDX_OFFSET);
 
     // Depth/stencil test state (decoded fields of DB_DEPTH_CONTROL).
     const uint32_t dc = rd(st.cx, P::DB_DEPTH_CONTROL);
@@ -1044,8 +1055,9 @@ RenderState extract_render_state_uncached(const GpuState& st) {
 // MOUSE: P.I. For Hire (1,350 draws a frame) the extraction was the largest single symbol of the
 // whole process, 6.9% of its CPU samples, ahead of the allocator.
 //
-// So keep answers per thread, named by the register files' content ids (RegisterFile, CONTENT
-// IDENTITY): equal ids mean equal registers, hence an equal answer. As many as a submit has draws,
+// So keep answers per thread, named by the context file's content id (RegisterFile, CONTENT
+// IDENTITY): equal ids mean equal registers, hence an equal answer. What comes from the other two
+// files is a dozen registers, read again each time (take_shader_registers). As many as a submit has draws,
 // because the passes that ask each go over all of its draws: with four, every pass computed every
 // state again (Syberia's hotel lobby, 5% of the submit thread, 2026-12-25).
 //
@@ -1068,7 +1080,7 @@ RenderState extract_render_state(const GpuState& st) {
     // NOLINTEND(concurrency-mt-unsafe)
     if (every_call) return extract_render_state_uncached(st);
     struct Remembered {
-        uint64_t cx = UINT64_MAX, sh = UINT64_MAX, uc = UINT64_MAX;   // an id no file ever has
+        uint64_t cx = UINT64_MAX;   // an id no file ever has
         RenderState state;
     };
     struct Set {
@@ -1076,21 +1088,20 @@ RenderState extract_render_state(const GpuState& st) {
         uint32_t oldest = 0;
     };
     thread_local std::array<Set, 256> remembered;
-    const uint64_t cx = st.cx.content_id(), sh = st.sh.content_id(), uc = st.uc.content_id();
+    const uint64_t cx = st.cx.content_id();
     // Draws write a regular number of registers, so their ids step regularly: mix them.
-    const uint64_t mixed =
-        ((cx * 0x9e3779b97f4a7c15ull ^ sh) * 0xbf58476d1ce4e5b9ull ^ uc) * 0x94d049bb133111ebull;
-    Set& set = remembered[mixed >> 56];
-    for (const auto& entry : set.entries)
-        if (entry && entry->cx == cx && entry->sh == sh && entry->uc == uc) return entry->state;
+    Set& set = remembered[(cx * 0x9e3779b97f4a7c15ull) >> 56];
+    for (const auto& entry : set.entries) {
+        if (!entry || entry->cx != cx) continue;
+        take_shader_registers(entry->state, st);
+        return entry->state;
+    }
     std::unique_ptr<Remembered>& slot = set.entries[set.oldest++ % set.entries.size()];
     if (!slot) slot = std::make_unique<Remembered>();
     Remembered& entry = *slot;
-    entry.cx = entry.sh = entry.uc = UINT64_MAX;   // not a hit for anybody while it is being filled
+    entry.cx = UINT64_MAX;   // not a hit for anybody while it is being filled
     entry.state = extract_render_state_uncached(st);
     entry.cx = cx;
-    entry.sh = sh;
-    entry.uc = uc;
     return entry.state;
 }
 

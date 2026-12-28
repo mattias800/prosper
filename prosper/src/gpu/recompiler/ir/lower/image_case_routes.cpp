@@ -67,8 +67,11 @@ bool ImageCaseRoutes::lower() {
     // front-half admits only TYPE=8, triangle-return-mode=1 descriptors; keeping
     // the instruction gate equally narrow makes every unverified variant fail visibly.
     if (auto routed = ir::BvhCaseRoutes{
-            ir::LoweringContext{b, rs, in, ok, allow_wave}, rt, [this](int r) {
-                return vread(r);
+            ir::LoweringContext{b, rs, in, ok, allow_wave}, rt, [this](int r) { return vread(r); },
+            [this](int r) {
+                Operand word = in.src[1];
+                word.value = r;
+                return operand_bits(b, rs, in, word, &ok);
             }}.route())
         return *routed;
 

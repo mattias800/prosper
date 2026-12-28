@@ -9,12 +9,18 @@ Earthion was recorded at **rung 1** with the note *"the 320x224 game picture ins
 missing"*, and #1590 spent several sessions explaining the black rectangle inside the CRT bezel.
 
 Every capture in that history was of the **intro story-text sequence**, and no route had ever pressed
-a button. The intro is white text on black — the rectangle is black on purpose. Pressing through it
+a button. Pressing through it
 reaches the title screen and the menus, in full colour, with no code changes.
 
 The lesson generalises past this title: **a rung is a claim about the furthest state reached, so it
 cannot be measured from a boot that never sends input.** A no-input capture bounds the title from
 below and nothing more.
+
+## `reach-gameplay.pad`
+
+Presses the touchpad (the game's Start) through the title screen and its menu, then Cross, into the
+first stage. The stage begins about 95 s after the first pad poll; nobody steers, so the ship is lost
+at about 135 s and the route ends on the CONTINUE screen.
 
 ## `reach-title-menu.pad`
 

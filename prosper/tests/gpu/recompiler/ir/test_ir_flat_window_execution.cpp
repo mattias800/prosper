@@ -88,7 +88,7 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
     const fs::path dump = compare_witness_dump("ir_flat_window_witness");
     ASSERT_TRUE(fs::create_directories(dump));
     std::ofstream attributes(root / "attributes.jsonl");
-    size_t index = 0, accepted = 0, refused = 0;
+    size_t index = 0, accepted = 0, refused = 0, served_by_address = 0;
     for (const auto& c : fixture::cases()) {
         SCOPED_TRACE(index);
         const auto p = fixture::program(c);
@@ -104,7 +104,16 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
                                                  p.config, reason));
         const auto replay = replay_refused_shader_inputs(
             p.code, read_refused_shader_inputs(stem.string() + ".inputs"));
-        ASSERT_EQ(replay.produced, c.admitted()) << replay.reject << " " << replay.incomplete;
+        // A load that no window covers is refused here. The replay offers it all of guest memory, as a
+        // device that can bind that would (ADR 0042).
+        std::vector<Rdna2Inst> decoded;
+        rdna2_walk(p.code.data(), p.code.size(), decoded);
+        const bool by_address = !c.admitted() && has_unresolved_address_load(decoded, p.table);
+        if (by_address && replay.produced) {
+            ++served_by_address;
+        } else {
+            ASSERT_EQ(replay.produced, c.admitted()) << replay.reject << " " << replay.incomplete;
+        }
         if (c.admitted()) {
             ASSERT_EQ(replay.spirv, module);
             ASSERT_TRUE(save(stem.string() + ".spv", module));
@@ -112,7 +121,7 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
             ++accepted;
         } else {
             ASSERT_FALSE(reason.empty());
-            ASSERT_EQ(replay.reject, reason);
+            if (!replay.produced) ASSERT_EQ(replay.reject, reason);
             ++refused;
         }
         attributes << "{\"index\":" << index++ << ",\"wave\":" << c.wave
@@ -123,6 +132,8 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
     }
     attributes.close();
     ASSERT_TRUE(attributes.good());
+    EXPECT_GT(served_by_address, 0u);
+    EXPECT_LT(served_by_address, refused) << "an unsupported form stays refused";
     EXPECT_EQ(index, 64u);
     EXPECT_EQ(accepted, 56u);
     EXPECT_EQ(refused, 8u);

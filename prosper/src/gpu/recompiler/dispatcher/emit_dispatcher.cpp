@@ -108,6 +108,10 @@ void prove_phase_end(const DispatchEmission& e, RegState& state) {
     const EntryValidity* known = e.plan.validity.at(end->second);
     if (!known) return;
     if (!known->missing_scalars.contains(kSccOperand)) state.phase_end_proof.scc = state.scc;
+    // state.vcc has an id only where the tags say that VCC holds a mask.
+    const auto& missing = known->missing_scalars;
+    if (!missing.contains(106) && (e.b.wave_size == 32 || !missing.contains(107)))
+        state.phase_end_proof.vcc = state.vcc;
     for (const auto& slot : known->defined_slots) {
         // With a dword variable beside it, an untyped slot may have its value there.
         if (known->untyped_slots.contains(slot) && e.vars.lane_words.contains(slot)) continue;

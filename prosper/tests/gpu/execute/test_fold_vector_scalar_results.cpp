@@ -73,4 +73,11 @@ TEST(FoldVectorScalarResults, AMaskReplacesAsManyRegistersAsTheWaveHasWords) {
         EXPECT_EQ(offset_known(kCompareVcc, kAtVccHi, wave32), wave32);
     }
 }
+
+// Little Nightmares III's 0x418783900 keeps a table offset in VCC_LO past such a compare.
+TEST(FoldVectorScalarResults, AWave32CompareMayNameVccHighAlone) {
+    constexpr std::array kCompareVccHi{0x7d8448f9u, 0x0686eb85u};   // v_cmp_eq_u32_sdwa vcc_hi
+    EXPECT_FALSE(offset_known(kCompareVccHi, kAtVccHi, true));
+    EXPECT_TRUE(offset_known(kCompareVccHi, kAtVccLo, true));
+}
 }   // namespace

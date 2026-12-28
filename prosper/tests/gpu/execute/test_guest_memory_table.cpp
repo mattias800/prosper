@@ -1,0 +1,451 @@
+// The guest memory table (ADR 0042): its directory names the right page of the right element, and a
+// shader that finds an address in a buffer reads what the guest has there, or is reported.
+#include "gpu/memory/guest_memory_table.hpp"
+#include "fixtures/deferred_result_mapping.hpp"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "host/memory/direct_memory_export.hpp"
+#include "shared/live/live_compute.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <random>
+#include <span>
+#include <vector>
+
+namespace gpu = prosper::gpu;
+namespace host = prosper::host;
+
+namespace {
+using Layout = gpu::GuestMemoryTableLayout;
+constexpr uint64_t kPage = 1ull << Layout::kPageShift;
+
+// What the shader does with an address, in C++.
+std::optional<uint64_t> physical(const gpu::GuestMemoryTable& table, uint64_t address) {
+    const auto word = [&](uint64_t index) {
+        uint32_t value = 0;
+        std::memcpy(&value, table.directory->data() + index * 4, 4);
+        return value;
+    };
+    const uint64_t region = address >> Layout::kRegionShift, first = word(0), count = word(1);
+    if (region < first || region - first >= count) return std::nullopt;
+    const uint64_t page = (address >> Layout::kPageShift) % Layout::kPagesPerRegion;
+    const uint32_t entry = word(word(Layout::kHeaderDwords + region - first) + page);
+    if (entry < Layout::kPresent) return std::nullopt;
+    return table.elements.at((entry - Layout::kPresent) >> Layout::kElementShift) +
+           (entry % (1u << Layout::kElementShift)) * kPage + address % kPage;
+}
+}   // namespace
+
+TEST(GuestMemoryTable, FindsEveryPageAndNothingElse) {
+    constexpr uint64_t kStep = Layout::kElementBytes;
+    const std::vector<host::DirectMemoryRun> runs = {
+        {0x41'0000'4000, 3 * kPage, 5 * kPage},
+        {0x41'0002'0000, 2 * kStep + kPage, kStep - 2 * kPage},   // in three blocks
+        {0x7f'ffff'0000, kPage, 0},
+        {0x7fff'ffff'0000, kPage, 3 * kPage},
+    };
+    const auto table = gpu::build_guest_memory_table(runs, 3 * kStep);
+    ASSERT_TRUE(table);
+    EXPECT_EQ(table->elements.size(), 3u);
+    for (const auto& run : runs) {
+        for (uint64_t at = 0; at < run.bytes; at += kPage) {
+            EXPECT_EQ(physical(*table, run.addr + at), run.phys + at);
+            EXPECT_EQ(physical(*table, run.addr + at + kPage - 1), run.phys + at + kPage - 1);
+        }
+        EXPECT_FALSE(physical(*table, run.addr + run.bytes));
+    }
+    for (const uint64_t nowhere : {0ull, 0x41'0000'3fffull, 0x60'0000'0000ull, ~0ull})
+        EXPECT_FALSE(physical(*table, nowhere));
+}
+
+// Little Nightmares III has 5,000 mappings, far more than a shader can bind buffers.
+TEST(GuestMemoryTable, ScatteredPagesShareAnElement) {
+    std::vector<host::DirectMemoryRun> scattered(8000);
+    for (uint64_t i = 0; i < scattered.size(); ++i)
+        scattered[i] = {0x4000'0000 + i * kPage, kPage, (i * 7 % 8192) * kPage};
+    const auto table = gpu::build_guest_memory_table(scattered, 3 * Layout::kElementBytes);
+    ASSERT_TRUE(table);
+    EXPECT_EQ(table->elements.size(), 2u);
+    for (const auto& run : scattered) EXPECT_EQ(physical(*table, run.addr + 20), run.phys + 20);
+}
+
+TEST(GuestMemoryTable, RefusesWhatItCannotName) {
+    const auto refused = [](const host::DirectMemoryRun& run) {
+        return !gpu::build_guest_memory_table(std::span(&run, 1), 64 * kPage);
+    };
+    EXPECT_FALSE(gpu::build_guest_memory_table({}, 64 * kPage));
+    EXPECT_FALSE(refused({0x4000'0000, kPage, 63 * kPage}));
+    EXPECT_TRUE(refused({0x4000'1000, kPage, 0}));
+    EXPECT_TRUE(refused({0x4000'0000, kPage, 0x1000}));
+    EXPECT_TRUE(refused({0x4000'0000, 2 * kPage, 63 * kPage}));   // past the end of memory
+    const std::array<host::DirectMemoryRun, 1> huge = {
+        {{0x4000'0000, (Layout::kMostElements + 1) * Layout::kElementBytes, 0}}};
+    EXPECT_FALSE(gpu::build_guest_memory_table(huge, huge[0].bytes));
+}
+
+// The length of the array is part of the module, so a little more memory must not change it.
+TEST(GuestMemoryTable, ALittleMoreMemoryKeepsTheModule) {
+    const auto offered = [](uint64_t blocks) {
+        const std::array<host::DirectMemoryRun, 1> run = {
+            {{0x4000'0000, blocks * Layout::kElementBytes - kPage, 0}}};
+        gpu::ShaderResourceTable resources;
+        gpu::add_guest_memory_table(resources, *gpu::build_guest_memory_table(run, run[0].bytes));
+        const auto* memory = gpu::guest_table_resource(resources, gpu::GuestTableResource::Memory);
+        EXPECT_TRUE(gpu::valid_shader_buffer_table_contract(*memory));
+        EXPECT_EQ(memory->table_entries[blocks - 1].size, Layout::kElementBytes - kPage);
+        return memory->table_index_count;
+    };
+    EXPECT_EQ(offered(1), 256u);
+    EXPECT_EQ(offered(256), 256u);
+    EXPECT_EQ(offered(257), 512u);
+}
+
+#if defined(__linux__)
+namespace {
+// Lane i takes an address from s[0:3][i] and stores four words to s[8:11][i]:
+//   buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+//   global_load_dwordx2 v[4:5], v[2:3], off offset:-4
+//   global_load_ushort v6, v[2:3], off offset:3
+//   global_load_sbyte v7, v[2:3], off offset:1
+//   buffer_store_dwordx4 v[4:7], v0, s[8:11], 0 idxen
+constexpr uint32_t kFollowPointers[] = {
+    0xe0342000u, 0x80000200u, 0xbf8c3f70u, 0xdc348ffcu, 0x047d0002u, 0xdc288003u, 0x067d0002u,
+    0xdc248001u, 0x077d0002u, 0xbf8c3f70u, 0xe0782000u, 0x80020400u, 0xbf810000u};
+constexpr uint32_t kLanes = 64;
+
+gpu::ShaderResource buffer(uint32_t sgpr, const uint8_t* guest, uint32_t stride) {
+    gpu::ShaderResource r;
+    r.cls = gpu::ResourceClass::ConstantBuffer;
+    r.format = gpu::DataFormat::Uint32;
+    r.num_components = 1;
+    r.sgpr_base = sgpr;
+    r.stride = stride;
+    r.gpu_addr = reinterpret_cast<uint64_t>(guest);
+    r.size = kLanes * stride;
+    return r;
+}
+
+struct GuestMemoryLoads : testing::Test {
+    void SetUp() override {
+        if (!host::direct_memory_export_available()) GTEST_SKIP() << "no access to /dev/udmabuf";
+        ASSERT_TRUE(memory.ok());
+        prosper::frontend::execute_live_compute_items({});   // makes the device
+        for (uint32_t i = 0; i < kSize / 4; ++i) {
+            const uint32_t value = i * 0x01030507u;
+            std::memcpy(memory.view(0) + i * 4ull, &value, 4);
+        }
+    }
+    [[nodiscard]] uint64_t address(uint64_t offset, int view = 0) const {
+        return reinterpret_cast<uint64_t>(memory.view(view)) + offset;
+    }
+    // One wave of 64 lanes, offered all of direct memory besides `table`.
+    void run(std::span<const uint32_t> code, gpu::ShaderResourceTable table,
+             const std::vector<uint32_t>& user_sgprs) {
+        std::vector<gpu::Rdna2Inst> program;
+        gpu::rdna2_walk(code.data(), code.size(), program);
+        EXPECT_TRUE(gpu::has_unresolved_address_load(program, table));
+        const auto all = gpu::current_guest_memory_table();
+        EXPECT_TRUE(all);
+        if (!all) return;
+        gpu::add_guest_memory_table(table, *all);
+        for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = i;
+        gpu::ComputeShaderConfig config;
+        config.local_x = kLanes;
+        config.user_sgprs = user_sgprs;
+        gpu::ComputeItem item;
+        item.spirv = gpu::recompile_compute(code.data(), code.size(), &table, config);
+        EXPECT_FALSE(item.spirv.empty());
+        if (item.spirv.empty()) return;
+        item.user_sgprs = config.user_sgprs;
+        item.code_addr = 0x4242;
+        item.resources = std::make_shared<gpu::ShaderResourceTable>(table);
+        item.launch.threads_x = item.launch.local_x = kLanes;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        const uint64_t before = prosper::frontend::live_compute_in_place_buffers();
+        const bool ran = prosper::frontend::execute_live_compute_items({item});
+        imported = prosper::frontend::live_compute_in_place_buffers() != before;
+        EXPECT_EQ(ran, runs && imported);
+    }
+    // The four words of each lane.
+    std::vector<std::array<uint32_t, 4>> follow(const std::vector<uint64_t>& addresses) {
+        std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
+        gpu::ShaderResourceTable table;
+        table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                           buffer(8, memory.view(0) + kResults, 16)};
+        run(kFollowPointers, table, std::vector<uint32_t>(16));
+        std::vector<std::array<uint32_t, 4>> results(addresses.size());
+        std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+        return results;
+    }
+    [[nodiscard]] std::array<uint32_t, 4> expected(uint64_t offset) const {
+        std::array<uint32_t, 4> words{};
+        std::memcpy(words.data(), memory.view(0) + offset - 4, 8);
+        uint16_t half = 0;
+        std::memcpy(&half, memory.view(0) + offset + 3, 2);
+        words[2] = half;
+        words[3] = static_cast<uint32_t>(
+            static_cast<int32_t>(static_cast<int8_t>(memory.view(0)[offset + 1])));
+        return words;
+    }
+    static constexpr uint64_t kSize = 0x40000, kPointers = 0x20000, kResults = 0x21000;
+    bool runs = true;   // what the dispatch should do on a device that can
+    bool imported = false;   // the device bound guest memory in place
+    prosper::test::DeferredResultMapping memory{kSize};
+};
+}   // namespace
+
+TEST_F(GuestMemoryLoads, ReadThroughAnyViewAndOverPageBoundaries) {
+    (void)gpu::take_guest_table_miss();
+    std::vector<uint64_t> offsets(kLanes), addresses(kLanes);
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        // Dwords around a page boundary of the guest, then all over the first pages.
+        offsets[i] = i < 8 ? kPage - 16 + i * 4ull : 4 + i * 0x7f4ull;
+        addresses[i] = address(offsets[i], static_cast<int>(i % 2));
+    }
+    const auto results = follow(addresses);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    ASSERT_EQ(results.size(), kLanes);
+    for (uint32_t i = 0; i < kLanes; ++i) EXPECT_EQ(results[i], expected(offsets[i])) << i;
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
+TEST_F(GuestMemoryLoads, AMissReadsZeroAndIsReported) {
+    std::vector<uint64_t> addresses(kLanes, address(0x100));
+    addresses[7] = 0x12'3456'7890;
+    const auto results = follow(addresses);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    ASSERT_EQ(results.size(), kLanes);
+    EXPECT_EQ(results[7], (std::array<uint32_t, 4>{}));
+    EXPECT_EQ(results[8], expected(0x100));
+    const auto miss = gpu::take_guest_table_miss();
+    EXPECT_EQ(miss.what, gpu::GuestTableNote::NoMemory);
+    EXPECT_LE(miss.address - 0x12'3456'788c, 0x10u);
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
+// Lane i's ray at s[0:3][i] meets the same node twice, and s[8:11][i] gets both answers:
+//   buffer_load_dwordx4 v[4:7], v[8:11], v[12:15] and buffer_load_dword v16, v0, s[0:3], 0 idxen
+//   image_bvh64_intersect_ray v[20:23], v[4:15], s[4:7]          found by address
+//   image_bvh_intersect_ray v[24:27], [v16, v6 .. v15], s[12:15]  the bound buffer
+constexpr uint32_t kTestRays[] = {0xe0382000u, 0x80000400u, 0xe0382010u, 0x80000800u, 0xe0382020u,
+                                  0x80000c00u, 0xe0302030u, 0x80001000u, 0xbf8c3f70u, 0xf19c9f01u,
+                                  0x00011404u, 0xf1989f07u, 0x00031810u, 0x09080706u, 0x0d0c0b0au,
+                                  0x00000f0eu, 0xbf8c3f70u, 0xe0782000u, 0x80021400u, 0xe0782010u,
+                                  0x80021800u, 0xbf810000u};
+constexpr uint32_t kBoundRayTest = 11;   // pc of the second one
+
+TEST_F(GuestMemoryLoads, RaysMeetTheNodesThatTheirPointersName) {
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): the same cases every time
+    std::mt19937 random(7);
+    const auto between = [&](float low, float high) {
+        return std::uniform_real_distribution<float>(low, high)(random);
+    };
+    constexpr uint64_t kNodes = 0x8100;   // 128 bytes each: a wide box, or a triangle pair
+    constexpr uint32_t kNodeCount = 32;
+    for (uint32_t n = 0; n < kNodeCount; ++n) {
+        std::array<uint32_t, 32> node{};
+        const auto put = [&](size_t word, float value) {
+            node.at(word) = std::bit_cast<uint32_t>(value);
+        };
+        if (n % 2 == 0) {
+            for (uint32_t child = 0; child < 4; ++child) {
+                node.at(child) = 0x100 * (child + 1);
+                for (uint32_t axis = 0; axis < 3; ++axis) {
+                    put(4 + child * 6 + axis, between(-3, 0));
+                    put(7 + child * 6 + axis, between(0, 3));
+                }
+            }
+        } else {
+            for (uint32_t word = 0; word < 12; ++word) put(word, between(-3, 3));
+            node[15] = 0x09090909;
+        }
+        std::memcpy(memory.view(0) + kNodes + n * 128ull, node.data(), sizeof node);
+    }
+    for (const bool from_base : {false, true}) {
+        constexpr uint32_t kGrow = 6;
+        const uint64_t base = address(kNodes);
+        for (uint32_t i = 0; i < kLanes; ++i) {
+            const uint32_t n = i % kNodeCount, type = n % 2 ? i / kNodeCount : 5;
+            const uint32_t from_nodes = n * 16 + type;
+            const uint64_t pointer = (from_base ? 0 : base >> 3) + from_nodes;
+            std::array<uint32_t, 16> ray{static_cast<uint32_t>(pointer),
+                                         static_cast<uint32_t>(pointer >> 32),
+                                         std::bit_cast<uint32_t>(100.0f)};
+            for (uint32_t axis = 0; axis < 3; ++axis) {
+                const float direction = between(-1, 1);
+                ray.at(3 + axis) = std::bit_cast<uint32_t>(between(-1, 1) - 5 * direction);
+                ray.at(6 + axis) = std::bit_cast<uint32_t>(direction);
+                ray.at(9 + axis) = std::bit_cast<uint32_t>(1 / direction);
+            }
+            ray[12] = from_nodes;
+            std::memcpy(memory.view(0) + kPointers + i * 64ull, ray.data(), sizeof ray);
+        }
+        gpu::ShaderResourceTable table;
+        table.resources = {buffer(0, memory.view(0) + kPointers, 64),
+                           buffer(8, memory.view(0) + kResults, 32)};
+        gpu::ShaderResource nodes = buffer(0, memory.view(0) + kNodes, 0);
+        nodes.sgpr_base = UINT32_MAX;
+        nodes.fetch_pc = kBoundRayTest;
+        nodes.size = kNodeCount * 128;
+        nodes.bvh_box_grow = kGrow;
+        nodes.bvh_sort_enabled = true;
+        table.resources.push_back(nodes);
+        std::vector<uint32_t> sgprs(16);
+        const uint64_t base256 = from_base ? base >> 8 : 0;
+        sgprs[4] = static_cast<uint32_t>(base256);
+        sgprs[5] = static_cast<uint32_t>(base256 >> 32) | kGrow << 23 | 1u << 31;
+        sgprs[6] = ~0u;
+        sgprs[7] = 0x810003ffu;
+        run(kTestRays, table, sgprs);
+        if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+        std::vector<std::array<uint32_t, 4>> results(kLanes * 2ull);
+        std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+        size_t hits = 0;
+        for (uint32_t i = 0; i < kLanes; ++i) {
+            EXPECT_EQ(results[2ull * i], results[2ull * i + 1])
+                << "lane " << i << " base " << from_base;
+            hits += results[2ull * i][0] != ~0u && results[2ull * i][0] != 0x7f800000u;
+        }
+        EXPECT_GT(hits, kLanes / 4);
+        EXPECT_LT(hits, kLanes);
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
+// Pages that follow each other for the guest lie apart in memory.
+TEST_F(GuestMemoryLoads, GoOnInTheNextPageOfTheGuest) {
+    const auto odd_and_even = [](uint64_t page) { return page ^ 1u; };
+    uint8_t* const shuffled = memory.map(odd_and_even);
+    ASSERT_NE(shuffled, nullptr);
+    // Its first dword ends page 0 of the view, its second begins page 1; a halfword goes across too.
+    std::vector<uint64_t> addresses(kLanes, reinterpret_cast<uint64_t>(shuffled) + kPage);
+    addresses[1] = reinterpret_cast<uint64_t>(shuffled) + kPage - 4;
+    const auto results = follow(addresses);
+    const auto word = [&](uint64_t offset) {
+        uint32_t value = 0;
+        std::memcpy(&value, shuffled + offset, 4);
+        return value;
+    };
+    const uint32_t last = word(kPage - 4), next = word(kPage);
+    memory.unmap(shuffled);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    EXPECT_NE(next, last + 0x01030507u);
+    EXPECT_EQ(results[0][0], last);
+    EXPECT_EQ(results[0][1], next);
+    EXPECT_EQ(results[1][1], last);
+    EXPECT_EQ(results[1][2], last >> 24 | (next & 0xffu) << 8);
+}
+
+// Lane i loads four words from s[12:13] - 8 + its offset at s[0:3][i], unless the word behind says not to:
+//   v_cmpx_ne_u32 0, v8 ; global_load_dwordx4 v[4:7], v1, s[12:13] offset:-8 glc
+constexpr uint32_t kFromScalarBase[] = {
+    0xe0302000u, 0x80000100u, 0xe0302004u, 0x80000800u, 0xbf8c3f70u, 0x7e0802ffu, 0x00000077u,
+    0x7e0a02ffu, 0x00000077u, 0x7e0c02ffu, 0x00000077u, 0x7e0e02ffu, 0x00000077u, 0x7daa1080u,
+    0xdc398ff8u, 0x040c0001u, 0xbefe04c1u, 0xbf8c3f70u, 0xe0782000u, 0x80020400u, 0xbf810000u};
+
+TEST_F(GuestMemoryLoads, AddAScalarBaseAndLeaveInactiveLanesAlone) {
+    const uint64_t base = address(0x3000);
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        // An inactive lane holds any offset at all, and nothing is there.
+        const std::array<uint32_t, 2> lane{i % 3 ? i * 0x140u : 0xfffffff0u, i % 3};
+        std::memcpy(memory.view(0) + kPointers + i * 8ull, lane.data(), sizeof lane);
+    }
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, memory.view(0) + kResults, 16)};
+    std::vector<uint32_t> sgprs(16);
+    sgprs[12] = static_cast<uint32_t>(base);
+    sgprs[13] = static_cast<uint32_t>(base >> 32);
+    run(kFromScalarBase, table, sgprs);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        std::array<uint32_t, 4> got{}, want{0x77, 0x77, 0x77, 0x77};
+        std::memcpy(got.data(), memory.view(1) + kResults + i * 16ull, sizeof got);
+        if (i % 3)
+            std::memcpy(want.data(), memory.view(0) + 0x3000 - 8 + i * 0x140ull, sizeof want);
+        EXPECT_EQ(got, want) << i;
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
+// The shader might load what it stored, and a copy would not show it.
+TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
+    uint8_t* const shuffled = memory.map([](uint64_t page) { return page ^ 1u; });
+    ASSERT_NE(shuffled, nullptr);
+    std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),
+                kLanes * 8ull);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, shuffled + kPage - 0x200, 16)};   // over two pages that lie apart
+    runs = false;
+    run(kFollowPointers, table, std::vector<uint32_t>(16));
+    memory.unmap(shuffled);
+}
+
+// Other programs work on a copy where a depth image's metadata may be, to see whether they changed it.
+// One that could load the bytes again stores them in place.
+TEST_F(GuestMemoryLoads, StoreInPlaceOverDepthMetadata) {
+    gpu::set_retained_depth_metadata_query([&](uint64_t addr, uint64_t bytes) {
+        return addr < address(kResults) + 1 && address(kResults) < addr + bytes;
+    });
+    const auto results = follow(std::vector<uint64_t>(kLanes, address(0x100)));
+    gpu::set_retained_depth_metadata_query({});
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    uint32_t want = 0;
+    std::memcpy(&want, memory.view(0) + 0x100, sizeof want);
+    EXPECT_EQ(results[7][1], want);
+}
+
+// The note of a miss is an output to Vulkan and nothing to the guest: whoever keeps images of guest
+// memory would have to drop them for a write at an address that it cannot place.
+TEST_F(GuestMemoryLoads, OnlyTheGuestsOwnOutputsAreAnnounced) {
+    std::vector<uint64_t> announced;
+    gpu::set_guest_gpu_write_observer(
+        [&](uint64_t addr, uint64_t, const char*) { announced.push_back(addr); });
+    (void)follow(std::vector<uint64_t>(kLanes, 0x123456789000ull));
+    (void)follow(std::vector<uint64_t>(kLanes, address(0x100)));
+    gpu::set_guest_gpu_write_observer({});
+    (void)gpu::take_guest_table_miss();
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    EXPECT_FALSE(announced.empty());
+    for (const uint64_t addr : announced) {
+        EXPECT_GE(addr, address(0));
+        EXPECT_LT(addr, address(0) + kSize);
+    }
+}
+
+// The trace prints what each binding holds, and the table's blocks have no address on this side.
+TEST_F(GuestMemoryLoads, ATracedDispatchRunsLikeAnyOther) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one thread
+    ASSERT_EQ(setenv("PROSPER_COMPUTELOG_CODE", "0x4242", 1), 0);
+    const auto results = follow(std::vector<uint64_t>(kLanes, address(0x100)));
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one thread
+    unsetenv("PROSPER_COMPUTELOG_CODE");
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    uint32_t want = 0;
+    std::memcpy(&want, memory.view(0) + 0x100, sizeof want);
+    EXPECT_EQ(results[7][1], want);
+}
+
+// A result kept with the GPU is not in the pages yet.
+TEST_F(GuestMemoryLoads, SeeAResultThatIsStillKept) {
+    auto kept = std::make_shared<std::vector<uint8_t>>(16 * 4096, uint8_t{0x5a});
+    const uint64_t at = address(0x8000);
+    ASSERT_NE(host::defer_guest_result({at, kept->size(), kept->data(), kept, kept->size()}), 0u);
+    const auto results = follow(std::vector<uint64_t>(kLanes, address(0x9000, 1)));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    ASSERT_EQ(results.size(), kLanes);
+    EXPECT_EQ(results[0], (std::array<uint32_t, 4>{0x5a5a5a5au, 0x5a5a5a5au, 0x5a5au, 0x5au}));
+}
+#endif

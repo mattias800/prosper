@@ -26,6 +26,9 @@ void notify_output_write(uint64_t advertised, const void* destination, uint64_t 
 
 void notify_output_write(const prosper::gpu::ShaderResource* resource, const void* destination,
                          uint64_t bytes, bool preserving_bytes) {
+    // The guest memory table's note of a miss is prosper's own. Announced as the guest's, at an address
+    // of no guest mapping, it would end every rendered volume: it might alias any of them.
+    if (resource->guest_table) return;
     notify_output_write(resource->gpu_addr, destination, bytes, preserving_bytes,
                         hosted_output_bytes(resource, destination));
 }

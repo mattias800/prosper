@@ -12,6 +12,12 @@ inline FragmentDrawBackendStats& fragment_draw_backend_stats() {
 }
 
 class FragmentDrawBackendBatch {
+    // Usually one object, which need not be compared word by word for every draw.
+    static bool same_module(const std::shared_ptr<const std::vector<uint32_t>>& source,
+                            const std::vector<uint32_t>& drawn) {
+        return source && (source.get() == &drawn || *source == drawn);
+    }
+
 public:
     FragmentDrawBackendBatch(const RenderVkCtx& context, std::span<const BackendDraw> draws,
                              uint32_t width, uint32_t height, uint32_t colors)
@@ -29,10 +35,9 @@ public:
                      ? inputs->original_fragment_producer->matches(*inputs) &&
                            inputs->original_fragment_producer->matches_modules(
                                draw.vs_shared, draw.gs_words(), draw.fs_words())
-                     : inputs->source_vs && inputs->source_gs && inputs->source_fs &&
-                           *inputs->source_vs == draw.vs_words() &&
-                           *inputs->source_gs == draw.gs_words() &&
-                           *inputs->source_fs == draw.fs_words());
+                     : same_module(inputs->source_vs, draw.vs_words()) &&
+                           same_module(inputs->source_gs, draw.gs_words()) &&
+                           same_module(inputs->source_fs, draw.fs_words()));
             const auto prepared =
                 prosper::gpu::prepare_fragment_packet_inputs(inputs, producing_match);
             const prosper::gpu::FragmentPacketDeviceContract device{

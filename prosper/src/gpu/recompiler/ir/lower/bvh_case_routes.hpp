@@ -14,8 +14,12 @@ namespace prosper::gpu::ir {
 struct BvhCaseRoutes : LoweringContext {
     const ShaderResourceTable*& rt;
     std::function<uint32_t(int)> vread;
+    std::function<uint32_t(int)> sread;
+    // Set when the descriptor is only known when the shader runs; otherwise the resource has them.
+    uint32_t box_multiplier = 0, sorted = 0;
     std::optional<bool> route();
     bool load();
+    bool load_by_address();
     bool setup(const uint32_t& node_type, const uint32_t& valid64, const uint32_t& valid128,
                uint32_t (&w)[28], uint32_t (&a)[11], const ShaderResource*& bvh);
     bool triangles(const uint32_t& is_tri1, uint32_t (&w)[28],
