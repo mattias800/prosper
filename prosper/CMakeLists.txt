@@ -1451,6 +1451,7 @@ if(TARGET prosper_core)
   # hosts). Golden bit-math vectors — header-only, no game dump required.
   # Does not link prosper_core, so it does not inherit its PUBLIC `src`.
   prosper_add_gtest(test_sse4a SOURCES tests/host/x86/test_sse4a.cpp INCLUDES src)
+  prosper_add_gtest(test_monitorx SOURCES tests/host/x86/test_monitorx.cpp LIBRARIES prosper_core)
 
   # macOS/Rosetta %fs trap-emulation decode core (guest-TLS access redirection). Golden
   # instruction vectors incl. the #727 no-REX AH/CH/DH/BH byte-register rules — header-only,

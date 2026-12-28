@@ -9,6 +9,7 @@
 #include "host/image/guest_fs_swap_stub.hpp"
 #include "host/abi/sysv_ms_bridge.hpp"
 #include "host/platform/immortal.hpp"   // #2613: registries a guest thread can reach after exit()
+#include "host/x86/monitorx.hpp"
 #include "host/x86/sse4a.hpp"
 #include "host/x86/x86_read_decode.hpp"
 #include "host/memory/deferred_guest_result.hpp"
@@ -1402,6 +1403,15 @@ namespace {
     void fault_handler(int sig, siginfo_t* si, void* uctx) {
         // Emulate AMD-only SSE4a bitfield ops (insertq/extrq) that #UD on Intel hosts, then resume.
         if (sig == SIGILL && try_emulate_sse4a((ucontext_t*)uctx)) return;
+        // Likewise MONITORX/MWAITX, which an Intel host does not have: step over them.
+        if (sig == SIGILL) {
+            auto g = PROSPER_GREGS((ucontext_t*)uctx);
+            if (const size_t length =
+                    monitorx_mwaitx_length((const uint8_t*)(uintptr_t)g[REG_RIP])) {
+                g[REG_RIP] = (greg_t)((uint64_t)g[REG_RIP] + length);
+                return;
+            }
+        }
 #ifdef __APPLE__
         // macOS/Rosetta: a guest `%fs:`-relative TLS access faults (fs base is 0). Redirect it to the
         // guest TCB (guest_TP + offset) and resume. Only fires when trap-mode TLS is active and the
