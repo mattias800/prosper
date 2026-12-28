@@ -189,12 +189,14 @@ bool write_refused_graphics_inputs(const std::filesystem::path& path, const std:
         static std::atomic<uint64_t> serial{0};
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         for (unsigned attempt = 0; attempt < 32; ++attempt) {
-            auto candidate = path;
-            candidate += ".partial-" + std::to_string(stamp) + "-" +
-                         std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+            // Beside the file, but without its name: the two together can be longer than the 260
+            // characters that Windows allows, and then nothing is recorded.
+            const auto candidate = path.parent_path() /
+                                   (".partial-" + std::to_string(stamp) + "-" +
+                                    std::to_string(serial.fetch_add(1, std::memory_order_relaxed)));
             std::error_code error;
             if (std::filesystem::create_directory(candidate, error)) {
-                temporary = std::move(candidate);
+                temporary = candidate;
                 break;
             }
             if (error) return false;
