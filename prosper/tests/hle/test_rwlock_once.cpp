@@ -6,6 +6,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include <gtest/gtest.h>
 #include "hle/dispatch/nid.hpp"
+#include "fixtures/guest_entry.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <ctime>
@@ -419,8 +420,11 @@ TEST(RwlockOnce, Contract) {
 
     // once: init runs exactly once no matter how many times it's called.
     int ctl = 0; g_once_count = 0;
-    for (int i = 0; i < 3; i++) call2(ONCE, (uint64_t)(uintptr_t)&ctl, (uint64_t)(uintptr_t)&once_init);
+    for (int i = 0; i < 3; i++)
+        call2(ONCE, (uint64_t)(uintptr_t)&ctl, test::GuestEntry<&once_init>::address());
     CHECK(g_once_count == 1, "scePthreadOnce runs init exactly once across 3 calls");
+    // The guest libc reads the control word itself; "done" stored anywhere else leaves it at 2.
+    CHECK(ctl == 1, "the control word says done after the init routine has overwritten registers");
 
     // Cross-control independence (#69): init routine for control X blocks until ANOTHER thread
     // completes once(Y). The old one-global-recursive-mutex implementation deadlocked here (Y's
@@ -430,17 +434,22 @@ TEST(RwlockOnce, Contract) {
         static HleFn s_once = ONCE;
         static int s_ctl_y = 0;
         static std::atomic<bool> s_y_done{false};
-        static auto s_init_y = +[]() { s_y_done.store(true); };
-        static auto s_init_x = +[]() {
+        static constexpr auto s_init_y = +[]() { s_y_done.store(true); };
+        static constexpr auto s_init_x = +[]() {
             // From inside X's init: run once(Y) on a worker and WAIT for it — cross-thread,
             // cross-control dependency, legal on real hardware.
-            std::thread t([]{ s_once((uint64_t)(uintptr_t)&s_ctl_y, (uint64_t)(uintptr_t)+s_init_y, 0, 0, 0, 0); });
+            std::thread t([] {
+                s_once((uint64_t)(uintptr_t)&s_ctl_y, test::GuestEntry<s_init_y>::address(), 0, 0,
+                       0, 0);
+            });
             t.join();
         };
         int ctl_x = 0;
         std::atomic<bool> x_returned{false};
-        std::thread xt([&]{ s_once((uint64_t)(uintptr_t)&ctl_x, (uint64_t)(uintptr_t)+s_init_x, 0, 0, 0, 0);
-                            x_returned.store(true); });
+        std::thread xt([&] {
+            s_once((uint64_t)(uintptr_t)&ctl_x, test::GuestEntry<s_init_x>::address(), 0, 0, 0, 0);
+            x_returned.store(true);
+        });
         // Deadlock watchdog: the whole thing must finish well within 5 s.
         for (int i = 0; i < 500 && !x_returned.load(); i++)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

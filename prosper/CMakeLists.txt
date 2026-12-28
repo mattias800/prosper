@@ -1900,6 +1900,7 @@ if(TARGET prosper_core)
 
   prosper_add_gtest(test_guard_recursion
     SOURCES tests/hle/test_guard_recursion.cpp
+    INCLUDES tests
     LIBRARIES prosper_core Threads::Threads
     PROPERTIES TIMEOUT 30)
 
@@ -6334,6 +6335,7 @@ endif()
 
     prosper_add_gtest(test_rwlock_once
       SOURCES tests/hle/test_rwlock_once.cpp
+      INCLUDES tests
       LIBRARIES prosper_core)
 
     # #2042: a destroyed guest sync object's storage is quarantined, not returned to the allocator,
