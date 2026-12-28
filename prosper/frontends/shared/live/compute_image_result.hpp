@@ -32,6 +32,16 @@ inline bool snapshot_result_format(const BoundImage& bi, const prosper::gpu::Sha
     return found.has_value();
 }
 
+// The renderer gets this result as pixels in host memory, in `format`: no copy on the GPU brings it
+// there. Asked twice, because the row-major bytes have to be brought to the host for it.
+inline bool renderer_takes_cpu_snapshot(const BoundImage& bi, const prosper::gpu::ShaderResource& r,
+                                        prosper::gpu::LiveTargetPixelFormat& format) {
+    return bi.storage && !bi.mirror_destination.valid() && !bi.mirror_destination_recorded &&
+           !bi.mirror_result_to_imported && r.width && r.height && r.depth == 1 && !r.in_mip_tail &&
+           !r.layer_mip_offset_bytes && !r.mip_chain_base_level &&
+           snapshot_result_format(bi, r, format);
+}
+
 // Guest memory holds the published result too, as the same bytes, and a reader that cannot use the
 // UNORM16 image may take it from there (see draw_reads_guest_memory_instead).
 inline bool result_is_also_in_guest_memory(const BoundImage& bi,

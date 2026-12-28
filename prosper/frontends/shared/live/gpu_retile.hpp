@@ -370,7 +370,8 @@ struct GpuRetilePipeline {
     void record(VkCommandBuffer command, VkBuffer source, VkBuffer output, VkDescriptorSet set,
                 const GpuRetileParameters& p, VkImage image = VK_NULL_HANDLE,
                 VkBuffer baseline = VK_NULL_HANDLE, VkBuffer flag = VK_NULL_HANDLE,
-                VkDeviceSize flag_offset = 0, const RetileDeviceOutput& device_output = {}) const {
+                VkDeviceSize flag_offset = 0, const RetileDeviceBuffer& device_output = {},
+                bool source_on_host = true) const {
         // The shader's own target; `set` must bind the same buffer.
         const VkBuffer written = device_output.buffer ? device_output.buffer : output;
         const bool from_image = image_source != prosper::gpu::RetileImageSource::LinearBuffer;
@@ -428,8 +429,8 @@ struct GpuRetilePipeline {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         }
         gpu_retile_recordings().fetch_add(1, std::memory_order_relaxed);
-        if (from_image) {
-            gpu_direct_retile_recordings().fetch_add(1, std::memory_order_relaxed);
+        if (from_image) gpu_direct_retile_recordings().fetch_add(1, std::memory_order_relaxed);
+        if (from_image && source_on_host) {
             // Linear output is now shader-produced, including any allocation later adopted as
             // a comparison baseline or recycled and read through another buffer handle.
             prosper::gpu::record_host_read_barrier(command, source,
@@ -437,9 +438,10 @@ struct GpuRetilePipeline {
         }
         // The host reads the entire tiled output, even if exact-result comparison later skips
         // this mapping.
-        if (written != output)
+        if (written != output) {
             device_output.record_copy_to(command, output, p.tiled_bytes);
-        else
+            gpu_retile_device_output_copies().fetch_add(1, std::memory_order_relaxed);
+        } else
             prosper::gpu::record_host_read_barrier(
                 command, output, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }

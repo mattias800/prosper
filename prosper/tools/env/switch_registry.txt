@@ -577,6 +577,7 @@ PROSPER_NO_COMPUTE_ALIAS_WRITEBACK  unclassified
 PROSPER_NO_COMPUTE_BLOCK_SYNC  diagnostic  # A/B control: separate compare and full copy of a cached compute buffer; guest-visible result identical
 PROSPER_NO_COMPUTE_BUFFER_ARENA  diagnostic  # A/B control for ADR 0010: off = one private resident copy per window; guest-visible result identical
 PROSPER_NO_COMPUTE_DCC_FAST_CLEAR  unclassified
+PROSPER_NO_COMPUTE_DEVICE_BUFFERS  diagnostic  # control arm: on a discrete GPU compute shaders work on host memory; guest-visible result identical
 PROSPER_NO_COMPUTE_ITEMS_CENSUS  unclassified
 PROSPER_NO_COMPUTE_NATIVE_BC  host-capability  # decode BC textures on the CPU for compute
 PROSPER_NO_COMPUTE_PROGRAM_FACTS_CACHE  unclassified
@@ -604,6 +605,7 @@ PROSPER_NO_DEFERRED_TEXTURE_EVICTION  unclassified
 PROSPER_NO_DEPTH  unclassified
 PROSPER_NO_DEPTH_BIAS  unclassified
 PROSPER_NO_DESCRIPTOR_POOL_REUSE  unclassified
+PROSPER_NO_DEVICE_BUFFER_CENSUS  diagnostic  # what compute dispatches copied to and from device memory, at exit
 PROSPER_NO_DIRECT_COMPUTE_IMAGE_BIND  unclassified
 PROSPER_NO_DIRECT_IMAGE_RETILE  unclassified
 PROSPER_NO_DIRECT_INDEX_VIEW  unclassified

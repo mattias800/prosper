@@ -19,6 +19,7 @@
 #include "shared/compute/compute_buffer_timing.hpp"
 #include "shared/compute/compute_image_cache_key.hpp"
 #include "shared/live/discrete_compute_memory.hpp"
+#include "shared/live/dispatch_device_buffers.hpp"
 #include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
@@ -34,6 +35,9 @@ struct BoundBuffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     // Offset of this window inside a shared arena allocation (0 when it has its own buffer).
     VkDeviceSize buffer_offset = 0;
+    // What the shader is given: a copy of that window in device memory, or the window itself.
+    VkBuffer shader_buffer = VK_NULL_HANDLE;
+    VkDeviceSize shader_offset = 0;
     size_t alias_of = SIZE_MAX;         // exact guest range sharing an earlier storage buffer
     size_t bytes = 0;                   // Vulkan buffer bytes (may be a detiled image view)
     size_t guest_bytes = 0;             // physical guest backing (may exceed logical image bytes)
@@ -74,7 +78,11 @@ struct BoundImage {
     GpuDetileSeed detile_seed;   // the texels come out of guest tiling on the GPU
     VkBuffer retile_buffer = VK_NULL_HANDLE;
     VkDeviceMemory retile_memory = VK_NULL_HANDLE;
-    RetileDeviceOutput retile_device_output;   // discrete GPUs: the shader writes here first
+    // Discrete GPUs: the retile shader's row-major and tiled side.
+    RetileDeviceBuffer retile_device_linear, retile_device_output;
+    VkBuffer retile_linear(VkBuffer staging) const {
+        return retile_device_linear.buffer ? retile_device_linear.buffer : staging;
+    }
     VkBuffer retile_output() const {
         return retile_device_output.buffer ? retile_device_output.buffer : retile_buffer;
     }
@@ -88,6 +96,8 @@ struct BoundImage {
     GpuRetilePipeline* fused_retile = nullptr;
     GpuRetileParameters retile_parameters{};
     bool direct_retile = false;
+    // The row-major result is in retile_device_linear and was not copied to the staging buffer.
+    bool linear_on_device = false;
     uint32_t image_retile_index = 0;
     VkFormat materialized_format = VK_FORMAT_UNDEFINED;
     bool storage = false;               // descriptor/representation, independent of access

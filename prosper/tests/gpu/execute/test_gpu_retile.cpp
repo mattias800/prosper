@@ -4,6 +4,7 @@
 #include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/live_target_format.hpp"
 #include "shared/perf/performance_capture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -78,12 +79,14 @@ int run_case(int argc, char** argv) {
     const auto fused_before = gpu_retile_compare_recordings().load();
     const auto retiles_at_start = gpu_retile_recordings().load();
     const auto device_copies_at_start = gpu_retile_device_output_copies().load();
+    const auto row_major_at_start = row_major_results_left_on_device().load();
     const bool compare_fallback = direct && std::strstr(argv[1], "compare-fallback");
     const bool compare_transfer = direct && std::strstr(argv[1], "compare-transfer");
     const bool device_oom = argc == 2 && std::strstr(argv[1], "device-oom");
     gpu_retile_device_output_failure_for_test().store(device_oom);
     const bool compare_loss = direct && std::strstr(argv[1], "compare-loss");
     bool compare_fault_exercised = false;
+    uint32_t renderer_results = 0, unread_results = 0;
     const bool host_baseline = direct && std::strstr(argv[1], "host");
     const bool failed_readback = direct && std::strstr(argv[1], "readback");
     const bool mixed = argc == 2 && std::strstr(argv[1], "mixed");
@@ -552,6 +555,7 @@ int run_case(int argc, char** argv) {
             if (host_baseline && direct_format && !(linear_bytes & 15))
                 live_compute_force_next_image_result_host_fallback_for_test();
             const auto barriers_before = backend_host_read_barrier_count().load();
+            const auto row_major_before = row_major_results_left_on_device().load();
             const auto retile_before = gpu_retile_recordings().load();
             const bool inject = fault_mode && code == 0x34070000 && round == 0;
             const auto submits_before = live_compute_queue_submit_attempts();
@@ -563,7 +567,13 @@ int run_case(int argc, char** argv) {
                 gpu_retile_compare_bind_failure_for_test().store(VK_ERROR_OUT_OF_POOL_MEMORY);
                 gpu_retile_bind_failure_for_test().store(VK_ERROR_OUT_OF_POOL_MEMORY);
             }
+            std::vector<LiveTargetImageWrite> published;
+            set_live_target_image_written_notifier([&](const LiveTargetImageWrite& write) {
+                if (write.gpu_addr == reinterpret_cast<uint64_t>(destination.data()))
+                    published.push_back(write);
+            });
             const bool executed = !item.spirv.empty() && execute_live_compute_items({item});
+            set_live_target_image_written_notifier({});
             if (transfer_failure) {
                 check(gpu_retile_compare_bind_failure_for_test().load() == VK_SUCCESS &&
                       gpu_retile_bind_failure_for_test().load() == VK_SUCCESS,
@@ -596,10 +606,24 @@ int run_case(int argc, char** argv) {
             check(gpu_retile_recordings().load() - retile_before == (!gpu ? 0 : output_images - ((inject || transfer_failure) ? 1 : 0)),
                   "every actual output takes the selected GPU/CPU path");
             if (code == 0x34070000 && round == 0 && !inject)
-                check(backend_host_read_barrier_count().load() - barriers_before == output_images * (gpu ? 2 : 1),
-                      "first dispatch records host availability for every linear and tiled output");
+                check(backend_host_read_barrier_count().load() - barriers_before +
+                              row_major_results_left_on_device().load() - row_major_before ==
+                          output_images * (gpu ? 2 : 1),
+                      "first dispatch records host availability for every output the host reads");
             std::vector<uint8_t> expected(tiled_bytes, 0xcc);
             tile(expected.data(), expected_linear.data());
+            // No renderer image takes this result, so its pixels have to be handed over.
+            const auto* output = std::find_if(
+                resources.resources.data(), resources.resources.data() + resources.resources.size(),
+                [](const ShaderResource& r) { return r.binding == 5; });
+            if (depth == 1 && storage_target_format(*output)) {
+                ++renderer_results;
+                check(published.size() == 1 && published[0].linear_pixels &&
+                          *published[0].linear_pixels == expected_linear,
+                      "the renderer is handed every pixel of a result it can show");
+            } else if (!direct_format) {
+                ++unread_results;
+            }
             check(std::equal(expected.begin(), expected.end(), destination.begin()),
                   "every guest byte matches CPU tiling, including untouched texels and padding");
             check(std::all_of(destination.begin() + tiled_bytes, destination.end(),
@@ -717,8 +741,14 @@ int run_case(int argc, char** argv) {
     if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && !device_oom)
         check(device_copies == gpu_retile_recordings().load() - retiles_at_start,
               "a discrete GPU writes every retile to device memory first");
-    else
+    if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && !device_oom &&
+        device_copies && unread_results)
+        check(row_major_results_left_on_device().load() > row_major_at_start,
+              "a discrete GPU keeps row-major results that no CPU reads");
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || device_oom)
         check(device_copies == 0, "integrated, software and full devices retile to host memory");
+    if (mixed && !volume && !array16)
+        check(renderer_results > 0, "a format the renderer can show was tested");
     if (compare_fallback || compare_loss || compare_transfer)
         check(compare_fault_exercised, "requested fused-setup failure was exercised");
     if (direct && !host_baseline && !fault_mode && !cpu) {

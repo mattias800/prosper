@@ -65,8 +65,12 @@ struct GpuDetileSeed {
         vkGetBufferMemoryRequirements(ctx.device, staging, &requirements);
         device_output_.prepare(ctx, q.discrete, requirements.memoryTypeBits, q.linear_bytes);
         if (device_output_.buffer) linear = device_output_.buffer;
-        if (pipeline_->bind(linear, tiled_, parameters_, pool_, set_, VK_NULL_HANDLE,
-                            VK_NULL_HANDLE, VK_NULL_HANDLE, 0, tiled_offset_) != VK_SUCCESS) {
+        if (compute_device_buffers_enabled())
+            device_input_.prepare(ctx, q.discrete, requirements.memoryTypeBits, q.guest_bytes);
+        const bool device = device_input_.buffer != VK_NULL_HANDLE;
+        if (pipeline_->bind(linear, device ? device_input_.buffer : tiled_, parameters_, pool_,
+                            set_, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0,
+                            device ? 0 : tiled_offset_) != VK_SUCCESS) {
             release(ctx);
             return false;
         }
@@ -80,6 +84,13 @@ struct GpuDetileSeed {
 
     // Leaves `linear` ready to be copied from.
     void record(VkCommandBuffer command) const {
+        if (device_input_.buffer) {
+            record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                           VK_ACCESS_TRANSFER_READ_BIT |
+                                               VK_ACCESS_TRANSFER_WRITE_BIT);
+            const VkBufferCopy whole{tiled_offset_, 0, parameters_.tiled_bytes};
+            vkCmdCopyBuffer(command, tiled_, device_input_.buffer, 1, &whole);
+        }
         record_recycled_output_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_->pipeline);
@@ -107,6 +118,7 @@ struct GpuDetileSeed {
     void release(Context& ctx) {
         if (pool_) vkDestroyDescriptorPool(ctx.device, pool_, nullptr);
         device_output_.destroy(ctx);
+        device_input_.destroy(ctx);
         if (copied_) vkDestroyBuffer(ctx.device, copied_, nullptr);
         if (copied_memory_) ctx.release_memory(copied_memory_);
         *this = {};
@@ -140,7 +152,7 @@ private:
         }
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         ci.size = q.guest_bytes;
-        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if (vkCreateBuffer(ctx.device, &ci, nullptr, &copied_) != VK_SUCCESS) {
             copied_ = VK_NULL_HANDLE;
             return false;
@@ -167,7 +179,7 @@ private:
     bool kept_ = false;
     VkBuffer copied_ = VK_NULL_HANDLE;
     VkDeviceMemory copied_memory_ = VK_NULL_HANDLE;
-    RetileDeviceOutput device_output_;
+    RetileDeviceBuffer device_output_, device_input_;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
 };

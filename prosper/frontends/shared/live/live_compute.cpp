@@ -31,6 +31,7 @@
 #include "shared/compute/linear_image_pitch.hpp"
 #include "shared/live/borrowed_seed_copy.hpp"
 #include "shared/live/layered_image_sources.hpp"
+#include "shared/live/kept_retile_output.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 #include "shared/live/sampled_clear_color.hpp"
 #include "shared/live/pipeline_observe_hook.hpp"
@@ -686,6 +687,8 @@ struct CachedComputeBuffer {
     VkDeviceMemory result_memory = VK_NULL_HANDLE;
     VkDeviceSize result_bytes = 0;
     VkDeviceSize result_allocation_bytes = 0;
+    // What shaders use instead of `buffer` on a discrete GPU.
+    prosper::frontend::CachedDeviceCopy device_copy;
 };
 
 ComputeImageCacheKey storage_image_cache_key(const prosper::gpu::ShaderResource& resource,
@@ -1147,6 +1150,8 @@ struct VulkanComputeContext {
     ComputeMemoryPool memory_pool;
     std::unordered_map<ComputeBufferCacheKey, CachedComputeBuffer,
                        ComputeBufferCacheKeyHash> buffer_cache;
+    // The uncached buffers of the current dispatch in device memory.
+    prosper::frontend::DeviceBuffer shared_device_buffer;
     // Shared resident copies of overlapping windows (interim, see buffer_arena_plan.hpp).
     BufferArenaRegistry buffer_arenas;
     VkDeviceSize buffer_cache_bytes = 0;
@@ -1609,7 +1614,13 @@ struct VulkanComputeContext {
             compute_memory_pool_enabled()) {
             // Cached allocations are expendable. Under real heap pressure, release them before
             // propagating OOM so an enlarged reuse cache can never strand memory needed now.
-            const size_t released = release_available_memory();
+            size_t released = 0;
+            for (auto& [key, cached] : buffer_cache)
+                if (!cached.pins && cached.device_copy.storage.memory) {
+                    cached.device_copy.drop(*this);
+                    ++released;   // a large one goes to the driver, not to the pool
+                }
+            released += release_available_memory();
             if (released) {
                 fprintf(stderr,
                         "[compute] allocation failed (%d); evicted %zu cached allocation(s) and retrying\n",
@@ -1741,7 +1752,9 @@ struct VulkanComputeContext {
             if (cached.memory) release_memory(cached.memory);
             if (cached.result_buffer) vkDestroyBuffer(device, cached.result_buffer, nullptr);
             if (cached.result_memory) release_memory(cached.result_memory);
+            cached.device_copy.storage.destroy(*this);
         }
+        shared_device_buffer.destroy(*this);
         buffer_cache.clear();
         buffer_cache_bytes = 0;
     }
@@ -1921,6 +1934,7 @@ struct VulkanComputeContext {
             victim->second.write_watches.clear();
             if (victim->second.buffer) vkDestroyBuffer(device, victim->second.buffer, nullptr);
             if (victim->second.memory) release_memory(victim->second.memory);
+            victim->second.device_copy.storage.destroy(*this);
             buffer_cache_bytes -= victim->second.allocation_bytes;
             buffer_cache.erase(victim);
         }
@@ -1938,6 +1952,7 @@ struct VulkanComputeContext {
         if (found->second.result_buffer)
             vkDestroyBuffer(device, found->second.result_buffer, nullptr);
         if (found->second.result_memory) release_memory(found->second.result_memory);
+        found->second.device_copy.storage.destroy(*this);
         buffer_cache_bytes -= found->second.allocation_bytes;
         buffer_cache.erase(found);
     }
@@ -2063,6 +2078,7 @@ struct VulkanComputeContext {
                 unmap_memory(cached.memory);
             }
             cached.content_valid = true;
+            if (!upload_skipped) cached.device_copy.current = false;
             if (!key.host_data) {
                 ComputeBufferCostScope cost(timing.enabled, timing.upload_watch_ms);
                 validate_cached_buffer_source(key, upload_skipped
@@ -3144,6 +3160,19 @@ struct VulkanComputeContext {
         return true;
     }
 
+    // Whether completing this retiled result reads its row-major bytes on the CPU. `watched`: a test
+    // or trace looks at them.
+    bool host_reads_row_major_result(const BoundImage& bi, bool watched) {
+        const auto found = image_cache.find(bi.cache_key);
+        prosper::gpu::LiveTargetPixelFormat format{};
+        return watched || bi.storage_write_mask || !bi.exact_storage_bytes() ||
+               prosper::frontend::renderer_takes_cpu_snapshot(bi, *bi.resource, format) ||
+               (found != image_cache.end() && !found->second.result_snapshot.empty()) ||
+               (bi.persistent && bi.exact_result_bytes <= max_gpu_compare_image_bytes() &&
+                (!result_compare_group_count(bi.exact_result_bytes) ||
+                 !prepare_compare_pipeline()));
+    }
+
     bool retain_cached_image_result_buffer(const ComputeImageCacheKey& key,
                                            VkBuffer& buffer, VkDeviceMemory& memory,
                                            VkDeviceSize allocation_bytes,
@@ -3627,6 +3656,7 @@ struct VulkanComputeContext {
         image.retile_pool = VK_NULL_HANDLE;
         image.retile_set = VK_NULL_HANDLE;
         image.retile_device_output.destroy(*this);
+        image.retile_device_linear.destroy(*this);
         if (!image.deferred_result) {
             if (image.retile_buffer) vkDestroyBuffer(device, image.retile_buffer, nullptr);
             if (image.retile_memory) release_memory(image.retile_memory);
@@ -5615,51 +5645,6 @@ struct DispatchTailState {
 // The completed-dispatch tail of execute_item: indirect-argument readback, buffer and image
 // writeback, publication, cache retention and the fill proof. Moved verbatim; the only edits are
 // the five `break`s that left execute_item's do/while, which are now `return`s.
-// The mapped retile output of a completed dispatch, handed to the host layer until the guest or
-// prosper reads it (host/memory/deferred_guest_result.hpp).
-struct DeferredRetileOwner {
-    VulkanComputeContext& context;
-    VkBuffer buffer;
-    VkDeviceMemory memory;
-    ~DeferredRetileOwner() {
-        // A lost submission may still be reading the buffer.
-        if (!memory || context.completion_unproven) return;
-        context.unmap_memory(memory);
-        vkDestroyBuffer(context.device, buffer, nullptr);
-        context.release_memory(memory);
-    }
-};
-
-// Leave the finished guest-layout bytes in the retile buffer instead of copying them to the guest.
-// Returns those bytes, or null when the caller must write back now. On success `bi` no longer owns
-// the buffer, and the guest pages already count as written.
-static const uint8_t* defer_retiled_result(VulkanComputeContext& ctx, BoundImage& bi) {
-    const auto* r = bi.resource;
-    if (!bi.retile_buffer || bi.storage_write_mask || r->host_data || !r->gpu_addr ||
-        !prosper::host::deferred_guest_results_enabled())
-        return nullptr;
-    void* mapped = nullptr;
-    if (ctx.map_memory(bi.retile_memory, 0, bi.retile_parameters.tiled_bytes, &mapped) !=
-        VK_SUCCESS)
-        return nullptr;
-    // The owner destroys its handles, so it must not exist unless the result is taken over.
-    auto owner = std::shared_ptr<DeferredRetileOwner>(
-        new DeferredRetileOwner{ctx, bi.retile_buffer, bi.retile_memory});
-    bi.deferred_result = owner;
-    const auto* bytes = static_cast<const uint8_t*>(mapped);
-    bi.deferred_version =
-        prosper::host::defer_guest_result({r->gpu_addr, bi.guest_bytes, bytes, owner,
-                                           static_cast<size_t>(bi.retile_parameters.tiled_bytes),
-                                           reinterpret_cast<uint64_t>(bi.retile_buffer), 0});
-    if (bi.deferred_version) return bytes;
-    // Declined: `bi` keeps the buffer, so the owner must forget it.
-    owner->buffer = VK_NULL_HANDLE;
-    owner->memory = VK_NULL_HANDLE;
-    bi.deferred_result.reset();
-    ctx.unmap_memory(bi.retile_memory);
-    return nullptr;
-}
-
 static void finish_dispatch_tail(DispatchTailState& state) {
     using namespace prosper::gpu;
     using ComputeClock = std::chrono::steady_clock;
@@ -6201,7 +6186,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 readback_ok = false;
                 break;
             }
-            if (ctx.map_memory(staging_memory[i], 0, staging_bytes[i], &mapped) != VK_SUCCESS) {
+            // Stays null when the row-major bytes never left the device: no path below reads them.
+            if (!bi.linear_on_device &&
+                ctx.map_memory(staging_memory[i], 0, staging_bytes[i], &mapped) != VK_SUCCESS) {
                 readback_ok = false;
                 break;
             }
@@ -6329,7 +6316,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 tiled_mapping.memory = bi.retile_memory;
                 if (!vk_ok(ctx.map_memory(bi.retile_memory, 0, bi.retile_parameters.tiled_bytes,
                         &tiled_mapping.data), "retile-readback-map")) {
-                    ctx.unmap_memory(staging_memory[i]); readback_ok = false; break;
+                    if (!bi.linear_on_device) ctx.unmap_memory(staging_memory[i]);
+                    readback_ok = false;
+                    break;
                 }
             } else if (bi.exact_storage_bytes()) {
                 // The typed Vulkan image has already applied the PS5 descriptor's UNORM/float
@@ -6521,10 +6510,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                  "binding=%u addr=0x%llx extent=%ux%u\n",
                                  bi.binding, (unsigned long long)r->gpu_addr,
                                  mirror.imported_width, mirror.imported_height);
-            } else if (bi.storage && layout_source && r->width && r->height && r->depth == 1 &&
-                       !r->in_mip_tail && !r->layer_mip_offset_bytes && !r->mip_chain_base_level) {
+            } else if (layout_source) {
                 LiveTargetPixelFormat target_format{};
-                if (prosper::frontend::snapshot_result_format(bi, *r, target_format)) {
+                if (prosper::frontend::renderer_takes_cpu_snapshot(bi, *r, target_format)) {
                     // This snapshot is distinct from architectural guest writeback. This
                     // opt-in per-record diagnostic is intrusive: it times allocation plus copy
                     // and writes one line per snapshot. Bound its observation window externally.
@@ -6724,12 +6712,17 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             if (bi.persistent)
                 ctx.note_cached_image_content(bi.cache_key, {.version = bi.deferred_version});
             const auto cache_done = ComputeClock::now();
-            ctx.unmap_memory(staging_memory[i]);
-            const VkBuffer retained_result = staging[i];
+            if (!bi.linear_on_device) ctx.unmap_memory(staging_memory[i]);
+            VkBuffer& result = bi.linear_on_device ? bi.retile_device_linear.buffer : staging[i];
+            VkDeviceMemory& result_memory =
+                bi.linear_on_device ? bi.retile_device_linear.memory : staging_memory[i];
+            const VkBuffer retained_result = result;
             if (retain_gpu_result_baseline &&
-                ctx.retain_cached_image_result_buffer(
-                    bi.cache_key, staging[i], staging_memory[i],
-                    bi.staging_allocation_bytes, bi.exact_result_bytes)) {
+                ctx.retain_cached_image_result_buffer(bi.cache_key, result, result_memory,
+                                                      bi.linear_on_device
+                                                          ? bi.retile_device_linear.bytes
+                                                          : bi.staging_allocation_bytes,
+                                                      bi.exact_result_bytes)) {
                 bi.result_baseline = retained_result;
                 if (trace)
                     std::fprintf(stderr,
@@ -7500,6 +7493,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     if (buffer_resources.size() != buffer_plan.total_descriptor_count) return decline("buffer-descriptor-count-mismatch");
 
     std::vector<BoundBuffer> buffers(buffer_plan.total_descriptor_count);
+    prosper::frontend::DispatchDeviceBuffers device_buffers;
     for (size_t i = 0; i < buffers.size(); ++i) {
         buffers[i].descriptor_index = buffer_descriptor_indices[i];
         buffers[i].timing.enabled = buffer_timing;
@@ -11332,7 +11326,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     if (!retile_ready) return false;
                     VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                     ci.size = bi.retile_parameters.tiled_bytes;
-                    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                               VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
                     if (!vk_soft_ok(vkCreateBuffer(ctx.device, &ci, nullptr, &bi.retile_buffer),
                                     "retile-buffer")) return false;
                     VkMemoryRequirements requirements{};
@@ -11344,6 +11339,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         !vk_soft_handle_ok(bi.retile_memory, "retile-memory-handle") ||
                         !vk_soft_ok(vkBindBufferMemory(ctx.device, bi.retile_buffer,
                             bi.retile_memory, 0), "retile-bind")) return false;
+                    if (prosper::frontend::compute_device_buffers_enabled())
+                        bi.retile_device_linear.prepare(ctx, compute_memory_is_discrete(),
+                                                        requirements.memoryTypeBits,
+                                                        staging_bytes[i]);
                     if (linear) return true;
                     bi.retile_device_output.prepare(ctx, compute_memory_is_discrete(),
                                                     requirements.memoryTypeBits, ci.size);
@@ -11357,7 +11356,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.exact_result_bytes <= max_gpu_compare_image_bytes() &&
                         ctx.result_compare_group_count(bi.exact_result_bytes);
                     if (bi.retile_binding_pending) return true;
-                    return vk_soft_ok(retile.bind(staging[i], bi.retile_output(),
+                    return vk_soft_ok(retile.bind(bi.retile_linear(staging[i]), bi.retile_output(),
                                                   bi.retile_parameters, bi.retile_pool,
                                                   bi.retile_set,
                                                   bi.direct_retile ? bi.view : VK_NULL_HANDLE),
@@ -11545,8 +11544,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         buffer_infos.resize(buffers.size());
         image_infos.resize(images.size());
         writes.resize(descriptors.size() + images.size());
+        plan_device_buffers(ctx, buffers, compute_memory_is_discrete(), device_buffers);
         for (size_t i = 0; i < buffers.size(); i++) {
-            buffer_infos[i] = {buffers[i].buffer, buffers[i].buffer_offset, buffers[i].bytes};
+            buffer_infos[i] = {buffers[i].shader_buffer, buffers[i].shader_offset,
+                               buffers[i].bytes};
         }
         for (size_t descriptor_index = 0; descriptor_index < descriptors.size();
              ++descriptor_index) {
@@ -11687,9 +11688,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 buffer.upload_skipped && buffer.result_baseline &&
                 ctx.result_compare_group_count(buffer.resource->size)) {
                 buffer.timing.gpu_compare = "eligible";
-                compare_targets.push_back({
-                    buffer.buffer, buffer.result_baseline, buffer.resource->size,
-                    VK_ACCESS_SHADER_WRITE_BIT, &buffer, nullptr});
+                compare_targets.push_back({buffer.shader_buffer, buffer.result_baseline,
+                                           buffer.resource->size, VK_ACCESS_SHADER_WRITE_BIT,
+                                           &buffer, nullptr});
             }
         }
         for (size_t i = 0; i < images.size(); ++i) {
@@ -11698,10 +11699,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 image.cache_candidate && image.persistent && image.upload_skipped &&
                 image.result_baseline && image.exact_result_bytes <= max_gpu_compare_image_bytes() &&
                 ctx.result_compare_group_count(image.exact_result_bytes) && staging[i])
-                compare_targets.push_back({
-                    staging[i], image.result_baseline, image.exact_result_bytes,
-                    image.direct_retile ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
-                    nullptr, &image});
+                compare_targets.push_back({image.retile_linear(staging[i]), image.result_baseline,
+                                           image.exact_result_bytes,
+                                           image.direct_retile ? VK_ACCESS_SHADER_WRITE_BIT
+                                                               : VK_ACCESS_TRANSFER_WRITE_BIT,
+                                           nullptr, &image});
         }
         bool compare_ready = compare_targets.empty();
         if (!compare_targets.empty() && ctx.prepare_compare_pipeline()) {
@@ -11812,8 +11814,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 if (vk_soft_ok(prepared, "retile-compare-pipeline")) {
                     bound =
-                        vk_soft_ok(fused.bind(staging[i], bi.retile_output(), bi.retile_parameters,
-                                              bi.retile_pool, bi.retile_set,
+                        vk_soft_ok(fused.bind(bi.retile_linear(staging[i]), bi.retile_output(),
+                                              bi.retile_parameters, bi.retile_pool, bi.retile_set,
                                               bi.direct_retile ? bi.view : VK_NULL_HANDLE,
                                               bi.result_baseline, compare_flags,
                                               bi.compare_flag_index * ctx.compare_flag_stride()),
@@ -11827,17 +11829,20 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             if (!bound && !ctx.device_lost)
                 bound =
-                    vk_soft_ok(fallback.bind(staging[i], bi.retile_output(), bi.retile_parameters,
-                                             bi.retile_pool, bi.retile_set,
+                    vk_soft_ok(fallback.bind(bi.retile_linear(staging[i]), bi.retile_output(),
+                                             bi.retile_parameters, bi.retile_pool, bi.retile_set,
                                              bi.direct_retile ? bi.view : VK_NULL_HANDLE),
                                "retile-fallback-descriptor");
             decline(bound ? GpuRetileDecline::Admitted : GpuRetileDecline::PrepareFailed,
                     bi.resource, 4u << bi.retile_parameters.words[2]);
             if (!bound) {
+                // Descriptor failure restores image transfer plus CPU tiling. The comparator is
+                // already bound to the row-major buffer, so that one stays, but its last writer is
+                // now TRANSFER.
+                const auto linear = std::exchange(bi.retile_device_linear, {});
                 ctx.release_retile_output(bi);
+                bi.retile_device_linear = linear;
                 bi.direct_retile = false;
-                // Descriptor failure restores image transfer plus CPU tiling. The comparator still
-                // consumes the same staging allocation, but its last writer is now TRANSFER.
                 for (auto& target : compare_targets)
                     if (target.image == &bi) target.current_src_access = VK_ACCESS_TRANSFER_WRITE_BIT;
             }
@@ -12599,6 +12604,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
                                  1, &to_general);
         }
+        device_buffers.record_fill(command);
         // #3656: copy the device-produced counts into the scratch record and bound them before the
         // shader's own pipeline, descriptor set and push constants are bound below.
         if (device_indirect)
@@ -12654,11 +12660,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // comparator and the baseline copy that follow only read them. Nothing later in this
         // command buffer invalidates that, so the dependency is correct at this point.
         for (const BoundBuffer& buffer : buffers) {
-            if (buffer.alias_of != SIZE_MAX || !buffer.writable) continue;
+            if (buffer.alias_of != SIZE_MAX || !buffer.writable ||
+                buffer.shader_buffer != buffer.buffer)
+                continue;
             prosper::gpu::record_host_read_barrier(command, buffer.buffer,
                                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                                    VK_ACCESS_SHADER_WRITE_BIT);
         }
+        device_buffers.record_return(command);
         // Fused comparisons write flags during retile, before the separate comparison loop.
         if (!compare_targets.empty())
             vkCmdFillBuffer(command, compare_flags, 0,
@@ -12674,14 +12683,24 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Future partial writers and guest readers need completed architectural bytes,
             // independently of which texels this dispatch happened to store (#3455).
             const ShaderResource* r = bi.resource;
+            bi.linear_on_device =
+                bi.retile_device_linear.buffer && bi.retile_buffer &&
+                !ctx.host_reads_row_major_result(
+                    bi, trace || g_image_readback_observer_for_test ||
+                            g_force_next_image_result_host_fallback_for_test.load());
+            if (bi.linear_on_device)
+                prosper::frontend::row_major_results_left_on_device().fetch_add(
+                    1, std::memory_order_relaxed);
             if (bi.direct_retile) {
                 const uint32_t retile_start = storage_timestamp();
                 (bi.fused_retile ? *bi.fused_retile
                                  : ctx.image_retile_pipelines[bi.image_retile_index])
-                    .record(command, staging[i], bi.retile_buffer, bi.retile_set,
+                    .record(command, bi.retile_linear(staging[i]), bi.retile_buffer, bi.retile_set,
                             bi.retile_parameters, bi.image, bi.result_baseline, compare_flags,
                             bi.compare_flag_offset(ctx.compare_flag_stride()),
-                            bi.retile_device_output);
+                            bi.retile_device_output, !bi.retile_device_linear.buffer);
+                if (!bi.linear_on_device)
+                    bi.retile_device_linear.record_copy_to(command, staging[i], staging_bytes[i]);
                 storage_timestamp();
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
             }
@@ -12705,12 +12724,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 region.imageExtent = {r->width, r->height,
                                       bi.array_layers > 1 ? 1u : bi.texel_depth};
                 const uint32_t transfer_start = storage_timestamp();
+                if (bi.retile_device_linear.buffer)
+                    prosper::frontend::record_recycled_output_barrier(
+                        command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
                 vkCmdCopyImageToBuffer(command, bi.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       staging[i], 1, &region);
+                                       bi.retile_linear(staging[i]), 1, &region);
                 // #3249: the storage-image writeback maps this staging buffer and reads every texel.
                 // TRANSFER, not COMPUTE_SHADER: the shader wrote the IMAGE, the copy above wrote this
                 // buffer, and the source scope has to name the write that actually produced the bytes.
-                prosper::gpu::record_host_read_barrier(command, staging[i]);
+                if (!bi.retile_device_linear.buffer)
+                    prosper::gpu::record_host_read_barrier(command, staging[i]);
+                else if (!bi.linear_on_device)
+                    bi.retile_device_linear.record_copy_to(command, staging[i], staging_bytes[i]);
                 storage_timestamp();
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(transfer_start, false);
                 if (bi.retile_parameters.linear_copy && bi.retile_buffer) {
@@ -12720,9 +12745,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const uint32_t retile_start = storage_timestamp();
                     (bi.fused_retile ? *bi.fused_retile
                                      : ctx.retile_pipelines[size_t(bi.retile_parameters.kind)])
-                        .record(command, staging[i], bi.retile_buffer, bi.retile_set,
-                                bi.retile_parameters, VK_NULL_HANDLE, bi.result_baseline,
-                                compare_flags, bi.compare_flag_offset(ctx.compare_flag_stride()),
+                        .record(command, bi.retile_linear(staging[i]), bi.retile_buffer,
+                                bi.retile_set, bi.retile_parameters, VK_NULL_HANDLE,
+                                bi.result_baseline, compare_flags,
+                                bi.compare_flag_offset(ctx.compare_flag_stride()),
                                 bi.retile_device_output);
                     storage_timestamp();
                     if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
@@ -12734,8 +12760,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     r->depth);
             if (bi.mirror_destination.valid()) {
                 // staging[i] holds canonical row-major guest texels (staging_mirror_copy.hpp).
-                prosper::frontend::record_staging_ready_for_transfer(command, staging[i],
-                                                                     staging_bytes[i]);
+                prosper::frontend::record_staging_ready_for_transfer(
+                    command, bi.retile_linear(staging[i]), staging_bytes[i]);
                 VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                 to_dst.srcAccessMask = bi.mirror_destination.fresh_uninitialized
                     ? 0u : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -12756,8 +12782,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
                                      1, &to_dst);
                 prosper::frontend::record_staging_to_image_copy(
-                    command, staging[i], static_cast<VkImage>(bi.mirror_destination.image),
-                    r->width, r->height);
+                    command, bi.retile_linear(staging[i]),
+                    static_cast<VkImage>(bi.mirror_destination.image), r->width, r->height);
                 VkImageMemoryBarrier restore = to_dst;
                 restore.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 restore.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -12774,8 +12800,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (bi.scanout_mirror.valid()) {
                 // staging[i] holds the canonical row-major result, the same bytes the writeback
                 // below retiles into guest memory (#3915).
-                prosper::frontend::compute_scanout_record_copy(command, staging[i],
-                                                               bi.scanout_mirror);
+                prosper::frontend::compute_scanout_record_copy(
+                    command, bi.retile_linear(staging[i]), bi.scanout_mirror);
                 bi.scanout_mirror_recorded = true;
             }
             // Promotion is decided after host writeback, but a possible retained result must
@@ -12893,7 +12919,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (buffer.alias_of != SIZE_MAX || !buffer.writable || !buffer.result_baseline ||
                 buffer.compare_flag_index != SIZE_MAX)
                 continue;
-            copy_result_baseline(buffer.buffer, buffer.result_baseline,
+            copy_result_baseline(buffer.shader_buffer, buffer.result_baseline,
                                  buffer.resource->size, VK_ACCESS_SHADER_WRITE_BIT);
         }
         for (size_t i = 0; i < images.size(); ++i) {
@@ -12902,9 +12928,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Compared words update the baseline in the comparator only when they differ. An
             // identical result therefore has no redundant 66 MiB baseline copy at all.
             if (image.compare_flag_index != SIZE_MAX) continue;
-            copy_result_baseline(staging[i], image.result_baseline,
-                                 image.exact_result_bytes,
-                                 image.direct_retile ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT);
+            copy_result_baseline(
+                image.retile_linear(staging[i]), image.result_baseline, image.exact_result_bytes,
+                image.direct_retile ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT);
         }
         if (!compare_targets.empty()) {
             // The comparator's flag word is the one host read on this path that always had its
@@ -13124,6 +13150,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      .writeback_images_ms = writeback_images_ms,
                                      .writeback_prepare_ms = writeback_prepare_ms,
                                      .writeback_publish_ms = writeback_publish_ms};
+        device_buffers.completed();
         finish_dispatch_tail(tail_state);
     } while (false);
     // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.

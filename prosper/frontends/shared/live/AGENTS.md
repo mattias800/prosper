@@ -26,6 +26,9 @@ found Vulkan.
 - `discrete_compute_memory.hpp` — which memory the compute retile output and the comparison flags
   use. On a discrete GPU both are device memory (the retile is then copied to the host buffer
   once), because per-word shader stores and atomics are very slow over PCIe (#5613).
+- `dispatch_device_buffers.hpp` — on a discrete GPU, which of a dispatch's buffers the shader sees as
+  a copy in device memory, and the copies in and out. Rules and findings:
+  `docs/gpu/COMPUTE_IN_CARD_MEMORY.md`.
 - `gpu_retile.hpp` — exact 2D and standard 3D storage-image writeback layout conversion in the
   guest compute submission. 3D SW_4KB_S/SW_64KB_S, and 16-pipe SW_64KB_R_X volumes (one 64 KiB
   block row per slice, z terms XORed into the offset), use a separate pipeline variant and check
