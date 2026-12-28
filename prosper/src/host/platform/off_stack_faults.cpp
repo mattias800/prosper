@@ -247,6 +247,19 @@ bool on_off_stack_fault_stack(uint64_t stack_pointer) {
     return g_shared && stack_pointer - g_shared->stacks < kSlots * kStackBytes;
 }
 
+unsigned long suspend_outside_fault_handler(void* thread) {
+    for (int tries = 0;; ++tries) {
+        const DWORD previous = SuspendThread(thread);
+        if (previous != 0) return previous;
+        CONTEXT at{};
+        at.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(thread, &at) || !on_off_stack_fault_stack(at.Rsp)) return 0;
+        if (tries == 10000) return 1;
+        ResumeThread(thread);
+        Sleep(0);
+    }
+}
+
 bool stop_off_stack_fault_helper_for_test() {
     return g_helper && TerminateProcess(g_helper, 0) &&
            WaitForSingleObject(g_helper, 5000) == WAIT_OBJECT_0;
