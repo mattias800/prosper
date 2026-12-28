@@ -306,6 +306,13 @@ struct RendererImageReader {
     uint32_t w = 0, h = 0;   // a depth target serves the same extent only
 };
 
+inline bool color_image_serves(const RttSurf& target, uint32_t w, uint32_t h,
+                               bool normalized_sampling, uint32_t view_bytes_per_texel) {
+    return prosper::frontend::live_rtt_serves_sampled_view(
+        w, h, target.w, target.h, configured_render_scale(), normalized_sampling, target.format,
+        target.guest_format, target.volume_depth, view_bytes_per_texel);
+}
+
 template <typename Visit>
 inline bool any_depth_target_at(uint64_t address, Visit visit) {
     const auto& cache = prosper::test::persistent_ds_cache();

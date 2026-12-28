@@ -134,9 +134,11 @@ struct GpuRetileParameters {
         *this = {};
         std::array<uint32_t, 16> equation{};
         uint32_t bw = 0, bh = 0;
-        if ((bpe != 1 && bpe != 2) || !width || (width % (4 / bpe)) || !height || !layers) return false;
+        if ((bpe != 1 && bpe != 2) || !width || (width % (4 / bpe)) || !height || !layers)
+            return false;
         const bool quads = bpe == 1 && prosper::gpu::tile64_quad_equation(mode, equation, bw, bh);
-        if (!quads && !prosper::gpu::tile64_packed_equation(mode, bpe, equation, bw, bh)) return false;
+        if (!quads && !prosper::gpu::tile64_packed_equation(mode, bpe, equation, bw, bh))
+            return false;
         const uint32_t packed_shift = std::countr_zero(4 / bpe);
         const uint64_t row_words = width >> packed_shift;
         const uint64_t bx = (uint64_t(width) + bw - 1) / bw;

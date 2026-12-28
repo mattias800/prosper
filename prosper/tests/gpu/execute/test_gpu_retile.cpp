@@ -258,11 +258,11 @@ int run_case(int argc, char** argv) {
             check(!equation_covers_block(mode, bpe, 0, 0),
                   "mode-24 bytes interleave y in the low word and refuse horizontal packing");
             check(params.initialize_packed_array(2560, 1440, 1, bpe, mode, limits) &&
-                  params.kind == RetileShaderKind::PackedQuadArray &&
-                  params.linear_bytes == uint64_t(2560) * 1440 &&
-                  params.tiled_bytes == tiled_surface_bytes(2560, 1440, mode, 0, bpe) &&
-                  params.groups_x == 5 && params.groups_y == 768 &&
-                  !params.initialize_packed_array(2558, 1440, 1, bpe, mode, limits),
+                      params.kind == RetileShaderKind::PackedQuadArray &&
+                      params.linear_bytes == uint64_t(2560) * 1440 &&
+                      params.tiled_bytes == tiled_surface_bytes(2560, 1440, mode, 0, bpe) &&
+                      params.groups_x == 5 && params.groups_y == 768 &&
+                      !params.initialize_packed_array(2558, 1440, 1, bpe, mode, limits),
                   "they are tiled as 2x2 squares, two rows to an invocation");
             continue;
         }

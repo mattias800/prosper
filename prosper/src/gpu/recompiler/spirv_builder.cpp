@@ -616,30 +616,37 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
             binary(Op_IMul, binary(Op_ShiftRightLogical, z, block_depth), blocks_y));
     const auto tiled_word = [&](uint32_t column) {
         const auto block = binary(Op_IAdd, binary(Op_IMul, block_row, params[5]),
-            binary(Op_ShiftRightLogical, column, params[3]));
+                                  binary(Op_ShiftRightLogical, column, params[3]));
         uint32_t byte_offset = binary(Op_ShiftLeftLogical, component, constant(2));
         for (uint32_t bit = 2; bit < 16; ++bit) {
             const auto equation = load(push, push_word, constant(bit + 6));
             uint32_t coordinate;
             if (volume) {
-                const auto xy = binary(Op_BitwiseXor,
+                const auto xy = binary(
+                    Op_BitwiseXor,
                     binary(Op_BitwiseAnd, column, binary(Op_BitwiseAnd, equation, constant(255))),
-                    binary(Op_BitwiseAnd, y, binary(Op_BitwiseAnd,
-                        binary(Op_ShiftRightLogical, equation, constant(8)), constant(255))));
-                coordinate = binary(Op_BitwiseXor, xy,
+                    binary(Op_BitwiseAnd, y,
+                           binary(Op_BitwiseAnd,
+                                  binary(Op_ShiftRightLogical, equation, constant(8)),
+                                  constant(255))));
+                coordinate = binary(
+                    Op_BitwiseXor, xy,
                     binary(Op_BitwiseAnd, z, binary(Op_ShiftRightLogical, equation, constant(16))));
             } else {
-                coordinate = binary(Op_BitwiseXor,
+                coordinate = binary(
+                    Op_BitwiseXor,
                     binary(Op_BitwiseAnd, column, binary(Op_BitwiseAnd, equation, constant(65535))),
                     binary(Op_BitwiseAnd, y, binary(Op_ShiftRightLogical, equation, constant(16))));
             }
             const auto population = e.id();
             Emitter::put(e.code, Op_BitCount, {uint_t, population, coordinate});
-            byte_offset = binary(Op_BitwiseOr, byte_offset,
-                binary(Op_ShiftLeftLogical, binary(Op_BitwiseAnd, population, constant(1)), constant(bit)));
+            byte_offset =
+                binary(Op_BitwiseOr, byte_offset,
+                       binary(Op_ShiftLeftLogical, binary(Op_BitwiseAnd, population, constant(1)),
+                              constant(bit)));
         }
         auto address = binary(Op_IAdd, binary(Op_ShiftLeftLogical, block, block_shift),
-            binary(Op_ShiftRightLogical, byte_offset, constant(2)));
+                              binary(Op_ShiftRightLogical, byte_offset, constant(2)));
         if (layered) address = binary(Op_IAdd, address, binary(Op_IMul, z, tiled_layer_words));
         return address;
     };
@@ -657,9 +664,9 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
             Emitter::put(e.code, Op_SelectionMerge, {merged, 0});
             Emitter::put(e.code, Op_BranchConditional, {visible, taken, merged});
             Emitter::put(e.code, Op_Label, {taken});
-            const uint32_t result = then(
-                binary(Op_IAdd, binary(Op_IAdd, binary(Op_IMul, row, row_words), word_x),
-                       binary(Op_IMul, z, linear_layer_words)));
+            const uint32_t result =
+                then(binary(Op_IAdd, binary(Op_IAdd, binary(Op_IMul, row, row_words), word_x),
+                            binary(Op_IMul, z, linear_layer_words)));
             Emitter::put(e.code, Op_Branch, {merged});
             Emitter::put(e.code, Op_Label, {merged});
             Emitter::put(e.code, Op_Phi, {uint_t, value, result, taken, zero, current});

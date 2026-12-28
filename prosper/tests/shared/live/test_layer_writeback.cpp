@@ -358,10 +358,10 @@ TEST_F(LayerWriteback, ALevelOfTheTailIsSampledInTheRenderersOwnImage) {
     ASSERT_TRUE(face_target(0, 2).in_mip_tail);
     const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
     const uint64_t before = in_place.load();
-    const auto actual = render_submit_items(
-        {face_draw(0, 2, {200, 100}), downsampling_draw(3), downsampling_draw(4),
-         downsampling_draw(5), level_sampling_draw(5, 0x77200000)},
-        kSize, kSize);
+    const auto actual = render_submit_items({face_draw(0, 2, {200, 100}), downsampling_draw(3),
+                                             downsampling_draw(4), downsampling_draw(5),
+                                             level_sampling_draw(5, 0x77200000)},
+                                            kSize, kSize);
     ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
     expect_colour({actual[0], actual[1]}, {200, 100});
     EXPECT_EQ(in_place.load(), before + 4);

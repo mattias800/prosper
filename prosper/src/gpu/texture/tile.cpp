@@ -1343,7 +1343,6 @@ bool tile64_packed_equation(uint32_t mode, uint32_t bpe,
     return true;
 }
 
-
 bool tile64_quad_equation(uint32_t mode, std::array<uint32_t, 16>& equation, uint32_t& block_width,
                           uint32_t& block_height) {
     if (mode != uint32_t(TileMode::Sw64KbZX)) return false;

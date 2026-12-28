@@ -250,15 +250,17 @@ inline std::atomic<uint64_t>& tail_levels_sampled_in_place() {
 }
 
 // The target that is exactly the one tail level `texture` reads, when nothing newer is in guest
-// memory; else null. Its image then serves the reader as it is. A game that builds a mip chain draws
+// memory and `usable(address, target)` says that the draw can bind it; else the cache's end. Guest
+// memory is then left stale, so the caller must take the image. A game that builds a mip chain draws
 // each level from the one before, and the way through guest memory costs, for every level, a wait for
 // the GPU, two copies and tiling there and back on the CPU.
-inline RttCache::iterator tail_level_target(RttCache& cache,
-                                            const prosper::gpu::ShaderResource& texture) {
+template <typename Usable>
+inline RttCache::iterator
+tail_level_target(RttCache& cache, const prosper::gpu::ShaderResource& texture, Usable&& usable) {
     if (PROSPER_ENV_ON("PROSPER_NO_TAIL_LEVEL_SAMPLING")) return cache.end();
-    if (!texture.in_mip_tail || texture.host_data || texture.cls != prosper::gpu::ResourceClass::Texture ||
-        texture.img_dim != 1u || texture.depth > 1u || texture.sample_count > 1u ||
-        texture.declared_mip_levels > 1u)
+    if (!texture.in_mip_tail || texture.host_data ||
+        texture.cls != prosper::gpu::ResourceClass::Texture || texture.img_dim != 1u ||
+        texture.depth > 1u || texture.sample_count > 1u || texture.declared_mip_levels > 1u)
         return cache.end();
     const auto entry = cache.find(texture.gpu_addr + texture.mip_tail_offset);
     if (entry == cache.end()) return entry;
@@ -268,9 +270,11 @@ inline RttCache::iterator tail_level_target(RttCache& cache,
         layout.height != texture.height || layout.tile_mode != texture.tile_mode ||
         layout.tail_x != texture.mip_tail_x || layout.tail_y != texture.mip_tail_y ||
         layout.bytes_per_texel != guest_view_texel_bytes(texture.format, texture.num_components) ||
-        !surface.gpu_valid || !may_be_written_back(surface) ||
+        surface.w != layout.width || surface.h != layout.height || !surface.gpu_valid ||
+        !may_be_written_back(surface) || !usable(entry->first, surface) ||
         why_memory_keeps_its_bytes(cache, surface, layer_guest_bytes(layout)))
         return cache.end();
+    tail_levels_sampled_in_place().fetch_add(1, std::memory_order_relaxed);
     return entry;
 }
 
