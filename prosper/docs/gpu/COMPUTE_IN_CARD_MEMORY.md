@@ -29,6 +29,9 @@ memory. The output of tiling and untiling stays in device memory (#5613).
   gets no copy: the comparison writes the 16-byte words that changed to the host buffer as well. The
   host buffer holds the previous result at that point, because only an unchanged source is compared.
   `PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS=1` is the control arm.
+- **An image copied to another by way of a buffer** (`bridged_image_copy.hpp`) uses a buffer on the
+  card. An RTX 4090 needs 5.2 ms to write a 3200x1800 stencil plane to host memory and 0.06 ms to
+  its own; a depth plane differs far less (0.88 and 0.69 ms).
 - **Memory pressure.** Device copies are dropped before an allocation is given up.
 
 ## Ruled out

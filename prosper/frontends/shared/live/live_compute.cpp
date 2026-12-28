@@ -1,3 +1,4 @@
+#include "shared/live/bridged_image_copy.hpp"
 #include "shared/live/compressed_base_proof.hpp"
 #include "shared/live/compute_image_result.hpp"
 #include "shared/live/live_compute.hpp"
@@ -3656,6 +3657,7 @@ struct VulkanComputeContext {
         image.retile_set = VK_NULL_HANDLE;
         image.retile_device_output.destroy(*this);
         image.retile_device_linear.destroy(*this);
+        image.bridge.destroy(*this);
         if (!image.deferred_result) {
             if (image.retile_buffer) vkDestroyBuffer(device, image.retile_buffer, nullptr);
             if (image.retile_memory) release_memory(image.retile_memory);
@@ -12310,11 +12312,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (bi.depth_bits_source) {
                 // D32 and R32_UINT have the same four-byte texel payload but are not Vulkan
                 // view-compatible (nor are S8 and R8_UINT, for a stencil read). Preserve the guest's
-                // raw-bit alias with two transfer copies: plane -> device buffer -> integer image. This binding never host-maps the
-                // buffer -- but its ALLOCATION returns to the shared host-visible pool, where a
-                // later binding maps it and reads the retained contents to decide whether an upload
-                // is needed (`compute_buffers_equal(mapped, source, ...)`). So the transfer write
-                // below still needs the #3249 availability operation before the submit ends.
+                // raw-bit alias with two transfer copies: plane -> buffer -> integer image.
                 const bool source_already_general = [&] {
                     for (size_t prior = 0; prior < i; ++prior) {
                         const BoundImage& candidate = images[prior];
@@ -12362,36 +12360,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                                      nullptr, 2, to_copy);
 
-                VkBufferImageCopy source_copy{};
-                source_copy.imageSubresource = {
-                    static_cast<VkImageAspectFlags>(bi.depth_bits_aspect), 0, 0, 1};
-                source_copy.imageExtent = {r->width, r->height, 1};
-                vkCmdCopyImageToBuffer(command, bi.depth_bits_image,
-                                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       staging[i], 1, &source_copy);
-                prosper::gpu::record_host_read_barrier(command, staging[i]);   // #3249
-                VkBufferMemoryBarrier buffer_ready{
-                    VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-                buffer_ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                buffer_ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                buffer_ready.srcQueueFamilyIndex = buffer_ready.dstQueueFamilyIndex =
-                    VK_QUEUE_FAMILY_IGNORED;
-                buffer_ready.buffer = staging[i];
-                buffer_ready.size = staging_bytes[i];
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
-                                     &buffer_ready, 0, nullptr);
-
-                VkBufferImageCopy target_copy{};
-                target_copy.imageSubresource = {
-                    VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                target_copy.imageExtent = {r->width, r->height, 1};
                 // No texels for a query-only binding -- see BoundImage::query_only_shape.
-                if (!bi.query_only_shape) {
-                    vkCmdCopyBufferToImage(command, staging[i], bi.image,
-                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                           1, &target_copy);
-                }
+                if (!bi.query_only_shape)
+                    prosper::frontend::record_bridged_image_copy(
+                        ctx, compute_memory_is_discrete(), command, bi.depth_bits_image,
+                        bi.depth_bits_aspect, bi.image, {r->width, r->height, 1}, staging[i],
+                        staging_bytes[i], bi.bridge);
 
                 VkImageMemoryBarrier ready[2]{source_to_copy, target_to_copy};
                 ready[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -12472,40 +12446,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
 
                 if (standalone && bi.packed_r11_storage) {
                     // The renderer image is packed R11G11B10F while the shader writes R32_UINT.
-                    // Copy through the already-allocated canonical staging buffer so the partial
-                    // writer sees the exact old 32-bit words, including untouched texels.
-                    VkBufferImageCopy words{};
-                    words.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                    words.imageExtent = {r->width, r->height, 1};
-                    vkCmdCopyImageToBuffer(command, source_image,
-                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                           staging[i], 1, &words);
-                    // Even a read-only storage binding returns this host-visible allocation to
-                    // the pool. A later CPU-mapped comparison may read its retained contents.
-                    prosper::gpu::record_host_read_barrier(command, staging[i]);
-                    VkBufferMemoryBarrier words_ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-                    words_ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                    words_ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    words_ready.srcQueueFamilyIndex = words_ready.dstQueueFamilyIndex =
-                        VK_QUEUE_FAMILY_IGNORED;
-                    words_ready.buffer = staging[i];
-                    words_ready.size = staging_bytes[i];
-                    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
-                                         &words_ready, 0, nullptr);
-                    vkCmdCopyBufferToImage(command, staging[i], bi.image,
-                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &words);
+                    // Copy through a buffer so the partial writer sees the exact old 32-bit words,
+                    // including untouched texels.
+                    prosper::frontend::record_bridged_image_copy(
+                        ctx, compute_memory_is_discrete(), command, source_image,
+                        VK_IMAGE_ASPECT_COLOR_BIT, bi.image, {r->width, r->height, 1}, staging[i],
+                        staging_bytes[i], bi.bridge);
                     rtt_destination_census().r11_source_seed_recorded.add();
-                    // Retile or output transfer later overwrites staging. Complete this seed read
-                    // before either compute or transfer can write the same buffer again.
-                    VkBufferMemoryBarrier staging_reuse = words_ready;
-                    staging_reuse.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    staging_reuse.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT |
-                                                  VK_ACCESS_TRANSFER_WRITE_BIT;
-                    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                                             VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         0, 0, nullptr, 1, &staging_reuse, 0, nullptr);
                 } else if (standalone && bi.standalone_seed_swap_rb) {
                     ctx.bgra_seed_scratch.record(command, source_image, bi.image, r->width, r->height);
                     rtt_destination_census().bgra_source_seed_recorded.add();
