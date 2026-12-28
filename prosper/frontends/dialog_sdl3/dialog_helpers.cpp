@@ -1,5 +1,6 @@
 // dialog_helpers.cpp — see dialog_helpers.hpp. Pure struct parsing (no SDL). SaveData's nested guest
 // pointers use fault-contained OS copies; memcpy keeps local unaligned fields alias-safe.
+#include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "dialog_helpers.hpp"
 #include <algorithm>
@@ -16,7 +17,6 @@
 #endif
 #include <windows.h>
 #else
-#include "host/memory/deferred_guest_result.hpp"
 #include "host/platform/posix_shim.hpp"
 #include <sys/uio.h>
 #include <unistd.h>
@@ -74,6 +74,8 @@ namespace {
 
 bool guest_read_bytes(uint64_t address, void* destination, size_t size) {
     if (!address || !destination || !size || address > UINT64_MAX - (size - 1)) return false;
+    prosper::host::bring_guest_bytes_home(address, size,
+                                          prosper::host::GuestResultReader::HostCall);
 #ifdef _WIN32
     SIZE_T copied = 0;
     return ReadProcessMemory(GetCurrentProcess(), (const void*)(uintptr_t)address,
@@ -81,8 +83,6 @@ bool guest_read_bytes(uint64_t address, void* destination, size_t size) {
 #else
     iovec local{destination, size};
     iovec remote{(void*)(uintptr_t)address, size};
-    prosper::host::bring_guest_bytes_home(address, size,
-                                          prosper::host::GuestResultReader::HostCall);
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)size;
 #endif
 }

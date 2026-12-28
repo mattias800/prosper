@@ -83,7 +83,7 @@ template <class Copy>
 size_t with_results_home(uint64_t addr, size_t n, Copy&& copy) {
     bring_guest_bytes_home(addr, n, GuestResultReader::HostCall);
     const size_t moved = copy();
-    if (moved || !deferred_guest_results_enabled()) return moved;
+    if (moved || !guest_results_may_be_hidden()) return moved;
     const GuestBufferInKernel open(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), n);
     return copy();
 }

@@ -425,6 +425,8 @@ void guest_dmem_write_trace_unlock_state_for_test();
 // default-on handler has SA_ONSTACK; a diagnostic opt-out makes `create` refuse to arm so callers
 // retain the exact byte-comparison fallback. No-op on other platforms.
 void guest_write_watch_set_fault_onstack(bool on_altstack);
+// Whether pages can be watched at all in this run. Without it, only comparing bytes proves anything.
+bool guest_write_watch_available();
 // The other way round, during a run: opens every closed page and closes none again. Watches answer
 // Dirty and can neither be made nor renewed. Faults already under way are still answered.
 void guest_write_watch_stop_closing_pages();
