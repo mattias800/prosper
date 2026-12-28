@@ -146,17 +146,18 @@ inline uint64_t compared_buffer_minimum_mib(bool discrete,
     return on_card ? 1 : 8;
 }
 
-// How much released memory the compute pool keeps for reuse, in MiB, unless a switch says so.
+// How much released memory the compute pool keeps for reuse in one place, in MiB, unless a switch says
+// so: on a discrete card (`on_card`), or in the PC's memory.
 //
 // Astro Bot settles at about 614 MiB of images and staging buffers of different sizes; 256 MiB threw
-// about 200 allocations away and paid for their pages again. A discrete GPU has more to keep, because
-// what shaders work on has a copy on the card. In Kena 640 MiB allocated 2 to 4 GiB anew every five
-// seconds, and freeing memory is slow on Windows; 3 GiB made a frame 3 to 5% shorter on a 24 GiB card.
-// An eighth of the card leaves the rest to the renderer and to other programs.
-inline uint64_t compute_memory_pool_default_mib(bool discrete,
+// about 200 allocations away and paid for their pages again. A discrete card has more to keep, because
+// what shaders work on has a copy there. In Kena 640 MiB for both allocated 2 to 4 GiB anew every five
+// seconds, and freeing memory is slow on Windows. An eighth of the card leaves the rest to the renderer
+// and to other programs. The PC's memory keeps the old limit: many PCs have little of it.
+inline uint64_t compute_memory_pool_default_mib(bool on_card,
                                                 const VkPhysicalDeviceMemoryProperties& props) {
     constexpr uint64_t kLeast = 640, kMost = 3072;
-    if (!discrete || !host_memory_crosses_bus(discrete, props, UINT32_MAX)) return kLeast;
+    if (!on_card || !host_memory_crosses_bus(true, props, UINT32_MAX)) return kLeast;
     VkDeviceSize card = 0;
     for (uint32_t i = 0; i < props.memoryHeapCount; ++i)
         if (props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)

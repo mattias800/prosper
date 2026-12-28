@@ -30,6 +30,7 @@ next use — rate-limited, gated on live `VK_EXT_memory_budget` headroom, and ba
 dropped comes back spilled. `memory_type_select`'s `allocate_releasing_pool_on_oom` is the pool side
 of the same story (#3902): a pool frees its idle cache and retries the same type before the fallback
 moves on.
+`idle_memory_release` lets the renderer ask compute for what lies idle on the same card in that case.
 
 `memory_pool_recency` is what a full pool gives up: the size unused for longest. Turning the new
 size away instead kept a dead scene's sizes and re-allocated every live one per draw.
