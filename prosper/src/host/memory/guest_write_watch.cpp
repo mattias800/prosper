@@ -84,6 +84,9 @@ size_t guest_dmem_write_trace_format_post(const GuestDmemWriteTraceEvent& event,
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 namespace prosper::host {
 namespace {
@@ -132,7 +135,11 @@ int watch_mprotect(void* addr, size_t len, int prot) {
     int rc = 0;
     if (!hidden_guest_pages_take_protection(reinterpret_cast<uintptr_t>(addr), len,
                                             (prot & kPageWrite) == 0, prot, rc))
+#ifdef _WIN32
         rc = protect_pages(reinterpret_cast<uintptr_t>(addr), len, prot) ? 0 : -1;
+#else
+        rc = ::mprotect(addr, len, prot);
+#endif
     notify_guest_page_protection_changed();
     return rc;
 }

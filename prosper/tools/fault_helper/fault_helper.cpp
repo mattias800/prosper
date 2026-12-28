@@ -57,7 +57,7 @@ public:
                     if (event.u.LoadDll.hFile) CloseHandle(event.u.LoadDll.hFile);
                     break;
                 case EXCEPTION_DEBUG_EVENT:
-                    if (!event.u.Exception.dwFirstChance) return let_it_crash(event, DBG_CONTINUE);
+                    if (!event.u.Exception.dwFirstChance) return unhandled(event);
                     // It leaves too little stack to come back to, so go before anybody has seen it.
                     if (event.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_STACK_OVERFLOW)
                         return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
@@ -148,7 +148,37 @@ private:
     }
 
     // Nobody handled this exception. Windows skips the program's own crash report while a debugger is
-    // attached, so leave first and let the instruction fault again.
+    // attached, so leave first and let it happen again: a faulting instruction does so by itself,
+    // for a raised exception the thread is sent into RaiseException.
+    int unhandled(const DEBUG_EVENT& event) {
+        const EXCEPTION_RECORD& record = event.u.Exception.ExceptionRecord;
+        constexpr DWORD kGccThrow = 0x20474343;   // returns, and the runtime calls terminate()
+        switch (record.ExceptionCode) {
+            case EXCEPTION_ACCESS_VIOLATION:
+            case EXCEPTION_ILLEGAL_INSTRUCTION:
+            case EXCEPTION_IN_PAGE_ERROR:
+            case EXCEPTION_PRIV_INSTRUCTION:
+            case EXCEPTION_DATATYPE_MISALIGNMENT:
+            case EXCEPTION_INT_DIVIDE_BY_ZERO:
+            case kGccThrow: return let_it_crash(event, DBG_CONTINUE);
+            case STATUS_STACK_BUFFER_OVERRUN:   // __fastfail: no program hears of it
+                return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
+            default: break;
+        }
+        const HANDLE thread = threads_[event.dwThreadId].handle;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        if (!thread || !GetThreadContext(thread, &context))
+            return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
+        context.Rip = reinterpret_cast<uintptr_t>(&RaiseException);   // the same in every process
+        context.Rsp = (context.Rsp & ~uint64_t{15}) - 8;   // as after a call
+        context.Rcx = record.ExceptionCode;
+        context.Rdx = EXCEPTION_NONCONTINUABLE;
+        context.R8 = context.R9 = 0;
+        SetThreadContext(thread, &context);
+        return let_it_crash(event, DBG_CONTINUE);
+    }
+
     int let_it_crash(const DEBUG_EVENT& event, DWORD answer) {
         const HANDLE thread = threads_[event.dwThreadId].handle;
         if (thread) SuspendThread(thread);

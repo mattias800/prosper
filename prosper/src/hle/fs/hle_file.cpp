@@ -2047,7 +2047,9 @@ HLE(f_readv)  { ScopedCrtInvalidParameterHandler suppress_invalid_parameter;
                 for (int i = 0; i < nc; i++) {
                     const host::KernelWritesGuestBuffer in_kernel(v[i].base, v[i].len);
                     int64_t r = (int64_t)(int)::read((int)a0, v[i].base, (unsigned)v[i].len);
-                    if (r < 0) return tot ? (uint64_t)tot : (uint64_t)-1; tot += r; if ((size_t)r < v[i].len) break;
+                    if (r < 0) return tot ? (uint64_t)tot : (uint64_t)-1;
+                    tot += r;
+                    if ((size_t)r < v[i].len) break;
                 }
                 return (uint64_t)tot; }
 HLE(f_writev) { ScopedCrtInvalidParameterHandler suppress_invalid_parameter;

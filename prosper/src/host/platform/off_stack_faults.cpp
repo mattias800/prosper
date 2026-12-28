@@ -93,15 +93,20 @@ extern "C" void prosper_off_stack_fault(const Record* record) {
     // The thread may be between a failed call and the look at its error.
     const DWORD last_error = GetLastError();
     const int saved_errno = errno;
-    // Repeating it on the word of VirtualQuery is for once: the next time it goes on.
-    static Shared::Declined repeated[kSlots];
-    Shared::Declined& last = repeated[record->slot];
+    // Repeating it on the word of VirtualQuery must end some time, should that word be wrong.
+    constexpr uint32_t kRepeats = 8;
+    static struct {
+        uint64_t rip, address;
+        uint32_t times;
+    } repeated[kSlots];
+    auto& last = repeated[record->slot];
     bool handled = g_handler(fault);
     if (handled) {
         last = {};
-    } else if ((last.rip != fault.rip || last.address != fault.address) && access_allowed(fault)) {
-        last = {fault.rip, fault.address};
-        handled = true;
+    } else if (access_allowed(fault)) {
+        if (last.rip != fault.rip || last.address != fault.address)
+            last = {fault.rip, fault.address, 0};
+        handled = last.times++ < kRepeats;
     }
     errno = saved_errno;
     SetLastError(last_error);

@@ -175,11 +175,13 @@ TEST_F(WriteWatchWindows, FileReadsIntoWatchedPagesArriveAndAreSeen) {
 }
 
 TEST_F(WriteWatchWindows, AClosedPageIsStillWritableToTheGuest) {
-    using prosper::gpu::guest_writable;
+    using prosper::gpu::guest_store_allowed;
     GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]) + kPage, kPage);
     ASSERT_EQ(protection_of(views_[0] + kPage), DWORD{PAGE_READONLY});
-    EXPECT_TRUE(guest_writable(address(views_[0]) + kPage, 8));
-    EXPECT_TRUE(guest_writable(address(views_[0]), kSize));
+    // The compute fill shortcuts depend on this refusal (test_cached_compute_fill).
+    EXPECT_FALSE(prosper::gpu::guest_writable(address(views_[0]) + kPage, 8));
+    EXPECT_TRUE(guest_store_allowed(address(views_[0]) + kPage, 8));
+    EXPECT_TRUE(guest_store_allowed(address(views_[0]), kSize));
     // sceAmprCommandBufferWriteAddress: a lost store leaves the guest waiting for good.
     const prosper::HleFn write_address = prosper::Hle::lookup("j0+3uJMxYJY");
     ASSERT_NE(write_address, nullptr);
@@ -187,7 +189,7 @@ TEST_F(WriteWatchWindows, AClosedPageIsStillWritableToTheGuest) {
     EXPECT_EQ(*static_cast<volatile uint64_t*>(static_cast<void*>(views_[1] + kPage + 8)), 0x1234u);
     EXPECT_EQ(watch.query(), Query::Dirty);
     protect(views_[0], PAGE_READONLY, kRead);
-    EXPECT_FALSE(guest_writable(address(views_[0]) + kPage, 8));
+    EXPECT_FALSE(guest_store_allowed(address(views_[0]) + kPage, 8));
 }
 
 // WriteProcessMemory would open an executable page, store and close it: a change nobody sees. The

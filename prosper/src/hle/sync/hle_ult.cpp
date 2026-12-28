@@ -126,12 +126,12 @@
 #endif
 #include <time.h>
 
-// guest_readable / guest_writable are core (non-Vulkan) symbols always linked into prosper_core; declare it rather
+// guest_readable / guest_store_allowed are core (non-Vulkan) symbols always linked into prosper_core; declare it rather
 // than pulling the Vulkan-gated gpu headers into the HLE. It is a probe that cannot fault, used here
 // only to reject a wild object pointer before prosper writes a header into it.
 namespace prosper::gpu {
 bool guest_readable(uint64_t addr, uint32_t bytes);
-bool guest_writable(uint64_t addr, uint32_t bytes);
+bool guest_store_allowed(uint64_t addr, uint32_t bytes);
 }   // namespace prosper::gpu
 
 namespace prosper {
@@ -1935,7 +1935,7 @@ uint64_t ult_queue_pop_impl(UltObject* o, uint32_t gen, uint64_t a0, uint64_t a1
     }
     const uint64_t size = o->queue_data_size;   // fixed for this incarnation
     pthread_mutex_unlock(&o->mtx);
-    if (!a1 || !gpu::guest_writable(a1, (uint32_t)size)) {
+    if (!a1 || !gpu::guest_store_allowed(a1, (uint32_t)size)) {
         log_line("%s on queue 0x%llx: unwritable item pointer 0x%llx", fn, (unsigned long long)a0,
                  (unsigned long long)a1);
         return kUltErrInval;

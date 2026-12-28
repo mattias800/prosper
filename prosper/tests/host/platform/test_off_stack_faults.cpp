@@ -169,6 +169,13 @@ TEST_F(OffStackFaults, ADeclinedFaultThatCuredItselfLeavesNothingBehind) {
     }
     EXPECT_EQ(g_seen.ordinary, 0u);
     EXPECT_EQ(g_seen.handled, 4u);
+    // Again and again at one place, until the decline is written down after all: it is for that
+    // instruction and address only.
+    g_seen.open_and_decline = true;
+    for (int i = 0; i < 9; ++i) EXPECT_EQ(fault_on(1), 0u) << i;
+    g_seen.open_and_decline = false;
+    EXPECT_EQ(fault_on(2), 0u);
+    EXPECT_EQ(g_seen.ordinary, 0u);
 }
 
 TEST_F(OffStackFaults, ThreadsFaultTogetherAndComeAndGo) {
@@ -214,6 +221,16 @@ TEST_F(OffStackFaultsDeathTest, ACrashStillWritesItsOwnReport) {
         {
             SetUnhandledExceptionFilter(report);
             *reinterpret_cast<volatile int*>(uintptr_t{16}) = 1;
+        },
+        testing::ExitedWithCode(7), "own crash report");
+}
+TEST_F(OffStackFaultsDeathTest, SoDoesARaisedException) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            SetUnhandledExceptionFilter(report);
+            RaiseException(0xe0000001, 0, 0, nullptr);
+            std::_Exit(9);   // it must not simply return
         },
         testing::ExitedWithCode(7), "own crash report");
 }
