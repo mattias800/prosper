@@ -27,11 +27,11 @@ DWORD windows_protection(int protection) {
 // own block, so that no call below allocates.
 struct ThreadWords {
     DWORD index[static_cast<size_t>(ThreadWord::kCount)];
-    ThreadWords() {
+    ThreadWords() noexcept {
         for (DWORD& i : index) i = TlsAlloc();
     }
 };
-DWORD thread_word_index(ThreadWord which) {
+DWORD thread_word_index(ThreadWord which) noexcept {
     static const ThreadWords words;
     return words.index[static_cast<size_t>(which)];
 }
