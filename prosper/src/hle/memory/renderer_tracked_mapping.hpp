@@ -20,6 +20,10 @@ prosper_renderer_guest_address_tracked(uint64_t addr);
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
     uint64_t addr, uint64_t bytes);
 
+// The first byte of [addr, end) that is committed, readable or not, or `end`. Reservations are
+// skipped.
+extern "C" uint64_t prosper_renderer_next_committed_guest_byte(uint64_t addr, uint64_t end);
+
 // Advances whenever the set of tracked guest mappings changes. A result derived from the mapping table
 // (such as a window clamp) stays valid exactly while this value is unchanged.
 extern "C" uint64_t prosper_renderer_tracked_mapping_generation();

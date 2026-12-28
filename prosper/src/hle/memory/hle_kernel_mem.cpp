@@ -3471,16 +3471,6 @@ extern "C" int prosper_reserved_range_state(uint64_t addr) {
             addr - decline_base < kAmmWindowSize) ? 4 : 1;
 }
 
-// Positive-only renderer cache for the one predicate its buffer admission gate needs:
-// `prosper_reserved_range_state(addr) != 0`. Numeric state is deliberately absent because AMM
-// decline and Windows sparse commitment can change independently of membership. On a miss, keep
-// the authoritative g_maps lookup; untracked loader/host mappings must not become admitted merely
-// because an OS readability probe succeeds.
-extern "C" ProsperRendererTrackedMappingResult
-prosper_renderer_guest_address_tracked(uint64_t addr) {
-    return detail::renderer_guest_address_tracked(addr, g_mx, g_maps);
-}
-
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
         uint64_t addr, uint64_t bytes) {
     return mapped_readable_prefix(g_maps, g_mx, addr, bytes, PROT_READ);
@@ -6882,11 +6872,6 @@ extern "C" int prosper_reserved_range_state(uint64_t addr) {
     return addr != UINT64_MAX && sparse_dmem_page_uncommitted(addr) ? 3 : 2;
 }
 
-extern "C" ProsperRendererTrackedMappingResult
-prosper_renderer_guest_address_tracked(uint64_t addr) {
-    return detail::renderer_guest_address_tracked(addr, g_mx, g_maps);
-}
-
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
         uint64_t addr, uint64_t bytes) {
     return mapped_readable_prefix(g_maps, g_mx, addr, bytes, HP_R);
@@ -8455,5 +8440,18 @@ bool guest_memory_direct_range_fault_safe(const GuestMappingLease&,
     (void)size;
     return false;
 #endif
+}
+
+// Positive-only renderer cache for the one predicate its buffer admission gate needs:
+// `prosper_reserved_range_state(addr) != 0`. Numeric state is deliberately absent because AMM
+// decline and Windows sparse commitment can change independently of membership. On a miss, keep
+// the authoritative g_maps lookup; untracked loader/host mappings must not become admitted merely
+// because an OS readability probe succeeds.
+extern "C" ProsperRendererTrackedMappingResult
+prosper_renderer_guest_address_tracked(uint64_t addr) {
+    return detail::renderer_guest_address_tracked(addr, g_mx, g_maps);
+}
+extern "C" uint64_t prosper_renderer_next_committed_guest_byte(uint64_t addr, uint64_t end) {
+    return next_committed_byte(g_maps, g_mx, addr, end);
 }
 } // namespace prosper

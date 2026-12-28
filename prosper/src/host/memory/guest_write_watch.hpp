@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -236,6 +238,12 @@ public:
     static GuestWriteWatch create(uint64_t addr, uint64_t size);
     explicit operator bool() const { return id_ != 0; }
     GuestWriteWatchQuery query() const;
+    // Otherwise the first write opens every page, and later ones cost no fault. Call it on a new watch,
+    // before the next `rearm`.
+    void track_each_page();
+    // The 4 KiB pages written since the watch was last clean, as {address, bytes} runs, whatever was
+    // written to them. Null where nothing watches them (any more), or not each of them.
+    std::optional<std::vector<std::pair<uint64_t, uint64_t>>> written_pages() const;
     // A removed/replaced original mapping or a changed alias protection requires reset/create;
     // rearm cannot retarget a watch to new physical memory or bless stale protection metadata.
     bool rearm();

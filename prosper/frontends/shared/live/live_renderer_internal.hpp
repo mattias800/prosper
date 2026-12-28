@@ -172,6 +172,8 @@ struct RttSurf {
     prosper::frontend::VolumeSupersededRanges volume_superseded;
     uint64_t volume_claim_depth_generation = 0;
     prosper::frontend::OverwrittenVolumeImage overwritten_volume;
+    std::shared_ptr<prosper::gpu::VolumeGuestPages>
+        volume_guest_pages;   // what the game wrote since
     // The native layout the producer wrote, so the claim can be published to guest memory (#4625).
     prosper::gpu::VolumeGuestLayout volume_layout;
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -1319,6 +1321,12 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
         surface.volume_superseded.clear();   // the volume is the newest version of its bytes again
         surface.overwritten_volume = {};
         surface.volume_claim_depth_generation = depth_write_generation();
+        surface.volume_guest_pages.reset();
+        if (surface.volume_guest_bytes) {
+            surface.volume_guest_pages =
+                prosper::gpu::VolumeGuestPages::of(base, surface.volume_guest_bytes);
+            surface.volume_guest_pages->volume_is_newest();
+        }
     }
     if (surface.volume_guest_bytes) g_volume_targets.note(base);
 }

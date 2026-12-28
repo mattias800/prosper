@@ -8,6 +8,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_write_watch.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -16,6 +17,9 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -102,6 +106,9 @@ std::shared_ptr<const VolumePageSamples> sample_volume_pages(uint64_t base, uint
 }
 
 VolumeParts unchanged_volume_parts(const VolumePageSamples& samples, const VolumeParts& parts) {
+    // The publication refuses memory that is gone. It is not for reading here either.
+    if (!guest_readable(samples.base, static_cast<uint32_t>(samples.pages.size() * kSamplePage)))
+        return parts;
     VolumeParts kept;
     for (const auto& [address, bytes] : parts) {
         uint64_t from = address;
@@ -119,6 +126,62 @@ VolumeParts unchanged_volume_parts(const VolumePageSamples& samples, const Volum
     return kept;
 }
 
+std::shared_ptr<VolumeGuestPages> VolumeGuestPages::of(uint64_t base, uint64_t bytes) {
+    static std::mutex mutex;
+    static std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<VolumeGuestPages>> trackers;
+    constexpr size_t kKept = 64;
+    const std::scoped_lock lock(mutex);
+    if (trackers.size() >= kKept && !trackers.contains({base, bytes}))
+        std::erase_if(trackers, [](const auto& entry) { return entry.second.use_count() == 1; });
+    auto& tracker = trackers[{base, bytes}];
+    if (!tracker) tracker = std::make_shared<VolumeGuestPages>(base, bytes);
+    return tracker;
+}
+
+void VolumeGuestPages::volume_is_newest() {
+    // A result the GPU side still keeps for these bytes is older than the volume, and must not arrive
+    // later as if the game had written it.
+    host::bring_guest_bytes_home(base_, bytes_, host::GuestResultReader::Graphics);
+    if (samples_ && watch_.query() == host::GuestWriteWatchQuery::Unchanged) return;
+    if (!watch_.rearm()) {
+        watch_ = host::GuestWriteWatch::create(base_, bytes_);
+        watch_.track_each_page();
+        watch_.rearm();   // a page another watch had already given up
+    }
+    samples_ = sample_volume_pages(base_, bytes_);
+}
+
+VolumeParts VolumeGuestPages::still_the_volumes(const VolumeParts& parts) const {
+    auto written = watch_.written_pages();
+    if (!written) {
+        if (!samples_ || !guest_readable(base_, static_cast<uint32_t>(bytes_))) return parts;
+        // Samples miss a page whose sampled words happen to be equal. What replaced the volume is one
+        // run of memory, so the pages between two changed ones are its as well.
+        uint64_t first = UINT64_MAX, end = 0;
+        for (size_t page = 0; page < samples_->pages.size(); ++page) {
+            const uint64_t at = base_ + page * kSamplePage;
+            if (sample_page(at) == samples_->pages[page]) continue;
+            first = std::min(first, at);
+            end = at + kSamplePage;
+        }
+        written.emplace();
+        if (end) written->emplace_back(first, end - first);
+    }
+    VolumeParts kept = parts;
+    for (const auto& [address, bytes] : *written) {
+        VolumeParts rest;
+        for (const auto& [from, size] : kept) {
+            const uint64_t end = from + size;
+            const uint64_t cut = std::clamp(address, from, end);
+            const uint64_t resume = std::clamp(address + bytes, from, end);
+            if (cut > from) rest.emplace_back(from, cut - from);
+            if (end > resume) rest.emplace_back(resume, end - resume);
+        }
+        kept = std::move(rest);
+    }
+    return kept;
+}
+
 VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
                                           const VolumeReadbackFn& readback, uint8_t* guest,
                                           const VolumeParts* parts) {
@@ -129,6 +192,7 @@ VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
     // refuse exactly the GPU allocations a volume lives in.
     if (!guest || !guest_readable(source.base, static_cast<uint32_t>(source.claimed_bytes)))
         return VolumePublication::GuestUnmapped;
+    if (parts && parts->empty()) return VolumePublication::Published;   // all of it was replaced
     const VolumeGuestLayout& layout = source.layout;
     const uint64_t linear_bytes =
         static_cast<uint64_t>(layout.width) * layout.height * layout.depth * layout.bytes_per_texel;

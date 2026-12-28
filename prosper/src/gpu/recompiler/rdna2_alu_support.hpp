@@ -192,6 +192,12 @@ inline uint32_t mbcnt_source_bit(SpirvCompute& b, const RegState& rs, const Oper
                           bool high_half) {
     if (source.value == 126 || source.value == 127)
         return (source.value == (high_half ? 127 : 126)) ? rs.exec : 0;
+    if (b.wave_size == 32 && source.value == 107) {
+        // A Wave32 mask is one word, so VCC_HI holds one of its own, unrelated to VCC_LO (The Blood
+        // of Dawnwalker 0x2680195b00: v_cmp_ne_u32_sdwa vcc_hi, 0, v2; v_mbcnt_lo_u32_b32 v0, vcc_hi).
+        const auto own = rs.sreg_bool.find(107);
+        return high_half || own == rs.sreg_bool.end() ? 0 : own->second;
+    }
     if (source.value == 106 || source.value == 107)
         return (source.value == (high_half ? 107 : 106)) ? rs.vcc : 0;
     if (source.kind == OperandKind::InlineInt)

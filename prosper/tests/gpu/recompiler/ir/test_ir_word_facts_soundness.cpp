@@ -94,6 +94,8 @@ struct Wave {
     std::optional<bool> scc_set;   // its value where a mask operation wrote it
     void set_scc_of(const Mask& mask) { scc = mask.validity, scc_set = mask.lanes != 0; }
     void set_scc(Validity validity) { scc = validity, scc_set.reset(); }
+    // Both words: only one of them may have been written since a comparison wrote the pair.
+    bool vcc_zero() const { return !vcc[0].lanes && !vcc[1].lanes; }
     bool take_scc(bool guess) const { return scc_set.value_or(guess); }
     std::map<uint32_t, Dword> lds;   // by address; a dword not in it was never written
     uint32_t m0 = 0;
@@ -564,7 +566,7 @@ Op random_op(Rng& rng, Spills spills) {
     switch (rng() % 12) {
         case 0: return branch(kExecz, [](const Wave& w, Rng&) { return !w.exec.lanes; });
         case 1: return branch(kExecnz, [](const Wave& w, Rng&) { return w.exec.lanes != 0; });
-        case 2: return branch(kVccnz, [](const Wave& w, Rng&) { return w.vcc[0].lanes != 0; });
+        case 2: return branch(kVccnz, [](const Wave& w, Rng&) { return !w.vcc_zero(); });
         case 3:
             return branch(kScc0, [](const Wave& w, Rng& r) { return !w.take_scc(r() % 2 != 0); });
         case 4: return branch(kBranch, [](const Wave&, Rng&) { return true; });
@@ -684,7 +686,7 @@ std::vector<Op> loop_with_exits(Rng& rng) {
     if (rng() % 2) {
         step(compared());
         narrow(kAnd);
-        exit(kVccz, [](const Wave& w, Rng&) { return !w.vcc[0].lanes; });
+        exit(kVccz, [](const Wave& w, Rng&) { return w.vcc_zero(); });
     }
     vectors();
     if (rng() % 4) {
@@ -1077,7 +1079,15 @@ void execute(const Case& c, Rng& rng, Tally& tally) {
         if (testing::Test::HasFailure()) return;
         const Op& op = c.ops[at];
         if (op.taken) {
-            inst += 1 + (op.taken(w, rng) ? op.skip : 0);
+            const bool taken = op.taken(w, rng);
+            inst += 1 + (taken ? op.skip : 0);
+            // Where the branch goes when it finds VCC zero, VCC is zero whatever it was made of.
+            // Nothing is learnt where both ways go to one place.
+            const uint32_t opcode = op.word >> 16 & 0x7Fu;
+            if (op.skip && ((opcode == kVccz && taken) || (opcode == kVccnz && !taken))) {
+                ASSERT_TRUE(w.vcc_zero());
+                w.vcc = dwords(0, D);
+            }
             continue;
         }
         op.run(w, rng);

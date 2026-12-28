@@ -131,7 +131,8 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
     // Those two write a part of the EXEC they find.
     if (result.file == PlaceholderFile::Scalar && result.reg >= 126 &&
         (in.fmt == Rdna2Format::VOPC || (in.fmt == Rdna2Format::SOP1 && in.dst.value < 126)))
-        add(PlaceholderFile::Scalar, 126, 2);
+        add(PlaceholderFile::Scalar, program.wave_size == 32 ? result.reg : 126,
+            program.wave_size == 32 ? 1 : 2);
     if (result.file == PlaceholderFile::Scalar || result.file == PlaceholderFile::Scc)
         add(PlaceholderFile::Scalar, in.dst.value, scalar_implicit_destination_read_width(in));
     return words;

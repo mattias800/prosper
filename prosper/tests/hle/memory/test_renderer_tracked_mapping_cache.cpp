@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "gpu/execute/gpu_execute.hpp"
+#include "hle/memory/guest_mapping_queries.hpp"
 #include "hle/memory/renderer_tracked_mapping.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -351,4 +353,27 @@ TEST(RendererTrackedMappingCache, Contract) {
               "remove committed-source/empty-tail pair");
     }
 
+}
+
+// The Blood of Dawnwalker reserves 4 GiB for a buffer and maps the first 528 MiB of it: only what is
+// committed counts, readable or not.
+TEST(RendererTrackedMappingCache, TheNextCommittedByteSkipsReservations) {
+    struct Record {
+        uint64_t base, size;
+        bool committed;
+    };
+    const std::vector<Record> maps{{0x1000, 0x1000, true},
+                                   {0x2000, 0x4000, false},
+                                   {0x6000, 0x1000, true},
+                                   {0x9000, 0x1000, false}};
+    std::mutex mutex;
+    const auto next = [&](uint64_t address, uint64_t end) {
+        return next_committed_byte(maps, mutex, address, end);
+    };
+    EXPECT_EQ(next(0x1800, 0x10000), 0x1800u);
+    EXPECT_EQ(next(0x2000, 0x10000), 0x6000u);
+    EXPECT_EQ(next(0x3000, 0x6000), 0x6000u);
+    EXPECT_EQ(next(0x7000, 0x10000), 0x10000u);
+    EXPECT_EQ(next(0x0, 0x800), 0x800u);
+    EXPECT_EQ(next(0x0, 0x10000), 0x1000u);
 }

@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
+#include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -288,8 +289,21 @@ bool branch_condition_available(DispatchEmission& e, const RegState& state, cons
     return true;
 }
 
+// Where the branch finds VCC empty, VCC_LO is the number zero too, and compilers read it as one (The
+// Blood of Dawnwalker 0x2b80aa3000 pc 2708 and 2756). The other way keeps what the word held.
+void store_zero_vcc_word(DispatchEmission& e, uint32_t dispatch, uint32_t any, uint32_t when_zero,
+                         uint32_t otherwise) {
+    auto& b = e.b;
+    const auto word = e.vars.sgprs.find(106);
+    if (word == e.vars.sgprs.end()) return;
+    b.store_function(word->second, b.sel(any, b.load_function(b.t_u32, word->second), e.zero));
+    if (when_zero != otherwise)
+        b.lost_scalars.dispatchers.back().cases[dispatch].settled.emplace_back(when_zero,
+                                                                               word->second);
+}
+
 bool emit_conditional_branch(DispatchEmission& e, const CrossLaneServices& cross_lane,
-                             const RegState& state, const Rdna2Inst& in) {
+                             const RegState& state, uint32_t dispatch, const Rdna2Inst& in) {
     auto& b = e.b;
     const auto& shape = e.plan.shape;
     const auto& blocks = e.plan.blocks;
@@ -331,6 +345,10 @@ bool emit_conditional_branch(DispatchEmission& e, const CrossLaneServices& cross
         const uint32_t wave_any = b.native_wave_any(in.opcode <= 0x07 ? state.vcc : state.exec);
         const uint32_t wave_condition =
             in.opcode == 0x06 || in.opcode == 0x08 ? b.logical_not(wave_any) : wave_any;
+        if (in.opcode <= 0x07 && keeps_zero_vcc_word(b))
+            store_zero_vcc_word(e, dispatch, wave_any,
+                                in.opcode == 0x06 ? taken_dispatch : next_dispatch,
+                                in.opcode == 0x06 ? next_dispatch : taken_dispatch);
         route(wave_condition);
     } else {
         cross_lane.votes.publish_branch(e, in.opcode <= 0x07 ? state.vcc : state.exec,
@@ -368,7 +386,7 @@ bool emit_case_exit(DispatchEmission& e, const CrossLaneServices& cross_lane, co
     }
     if (in.opcode == 0x02)
         return set_next(e, branch_target(in)) || reject_cfg(b, in.pc, "branch-successor");
-    return emit_conditional_branch(e, cross_lane, state, in);
+    return emit_conditional_branch(e, cross_lane, state, dispatch, in);
 }
 
 }   // namespace prosper::gpu::dispatcher

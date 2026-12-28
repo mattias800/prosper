@@ -31,17 +31,19 @@ std::optional<bool> Vop1ConversionLowering::route_half_integer() {
     // PLAIN e32 ONLY — see the `!has_sdwa` note on the transcendental block above.
     // The 16-bit convert family, in the plain e32 form (no SDWA control word at all) or in
     // the WORD-destination SDWA form the decoder admits: dst WORD_0/1 + UNUSED_PRESERVE
-    // from a full-DWORD source with no modifier. A DWORD-destination SDWA form still
-    // rejects, because its control word can carry src0 NEG/ABS that the generic VOP1 path
-    // would apply in the f32 domain to the packed dword — the wrong half for an op that
-    // reads bits[15:0].
+    // from a full-DWORD source with no modifier, or to a whole register with UNUSED_PAD, which
+    // zero-fills [31:16] (The Blood of Dawnwalker 0x2b40021000 pc 868). A source modifier in the
+    // control word refuses: this route has no f16-domain ABS or NEG.
     const auto* def = find_vector_half_integer_conversion_op(in.fmt, in.opcode);
     if (!def) return std::nullopt;
     const bool convert16_word_sdwa =
         in.has_sdwa && in.sdwa_dst_sel != 6 && in.sdwa_src0_sel <= 6 &&
         (in.sdwa_src0_sel >= 4 ||
          (in.src[0].kind != OperandKind::InlineFloat && in.src[0].kind != OperandKind::InlineInt));
-    if ((!in.has_sdwa || convert16_word_sdwa) && !in.clamp && !in.omod) {
+    const bool padded_dword = in.has_sdwa && in.sdwa_dst_sel == 6 &&
+                              ((in.words[1] >> 11) & 3u) == 0 && in.sdwa_src0_sel >= 4 &&
+                              !in.src_neg[0] && !in.src_abs[0] && !in.sdwa_src0_sext;
+    if ((!in.has_sdwa || convert16_word_sdwa || padded_dword) && !in.clamp && !in.omod) {
         uint32_t raw = a;   // inline constants: 16-bit-width encoding, not the f32 pattern
         if (in.src[0].kind == OperandKind::InlineFloat)
             raw = b.uconst(inline_float_f16_bits(in.src[0].value));
@@ -56,7 +58,7 @@ std::optional<bool> Vop1ConversionLowering::route_half_integer() {
         const uint32_t r16 = emit_conversion_op(b, *def, raw);
         // dst_sel 6 (plain e32) and 4 (WORD_0) both write bits [15:0]; 5 writes [31:16].
         // Either way the opposite half is preserved.
-        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
+        d = padded_dword ? r16 : emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }

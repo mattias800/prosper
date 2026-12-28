@@ -35,6 +35,14 @@ The title's 3D scene was black under its text. Its colour grading table is a 3D 
 draw whose program picks the layer, and all layers landed in the first. No frame of a 170 s run was
 yellow; the section below is kept until that is checked on a longer run.
 
+### 2026-12-28: the logo no longer disappears
+
+On some runs the title screen had no logo. The title renders a 64x64x64 volume early, frees it, and
+loads the logo's texture into memory that may overlap it; which address the logo gets differs between
+runs. prosper then published the old volume over it. A publication now leaves out every page the game
+has written since the volume was rendered (`VolumeGuestPages`); the log line reads
+`[render-volume] publish … bytes=1572864 of 4194304`.
+
 ### The open defect: the UI's background clears to yellow instead of black
 
 Menu frames are intermittently degraded: the background behind the UI is `RGB(255,255,0)` where it
