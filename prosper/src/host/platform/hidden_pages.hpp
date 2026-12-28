@@ -9,15 +9,24 @@
 // no allocation, no stdio, errno unchanged.
 namespace prosper::host {
 
-// Closing guest pages is possible at all here. False on Windows, where a page fault is reported on
-// the guest's own stack and overwrites the 128 bytes below the stack pointer that guest code may
-// use, and on macOS, where it has not been tried.
+// Guest pages can be closed to every access, with a second way to their memory. Not done yet on
+// Windows (its faults are safe with off_stack_faults.hpp, the second way is missing: #5713) and not
+// tried on macOS.
 #if defined(__linux__)
 inline constexpr bool kCanHidePages = true;
 #else
 inline constexpr bool kCanHidePages = false;
 #endif
-// `protection` in mmap's PROT_ bits.
+// Can protect_pages open pages that are reserved and have no memory? Windows opens only committed
+// ones, and a page that is made read-only there would never become writable at a guest's first store.
+#if defined(_WIN32)
+inline constexpr bool kCanReadReservedPages = false;
+#else
+inline constexpr bool kCanReadReservedPages = true;
+#endif
+// Page access in mmap's PROT_ bits, which are the same on every POSIX host. Windows translates.
+inline constexpr int kPageRead = 1, kPageWrite = 2, kPageExecute = 4;
+// Whole pages; the range may span several mappings. False: some of it may have changed.
 bool protect_pages(uint64_t addr, uint64_t bytes, int protection);
 // The same with a memory protection key: access per thread. False where the host has none.
 bool protect_pages_with_key(uint64_t addr, uint64_t bytes, int protection, int key);

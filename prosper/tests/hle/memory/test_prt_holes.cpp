@@ -5,10 +5,15 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "host/image/exec_image.hpp"
+#include "host/platform/hidden_pages.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+
+#ifdef _WIN32
+extern "C" int prosper_try_commit_reserved_placeholder(uint64_t addr, uint64_t len);
+#endif
 
 using prosper::Hle;
 using prosper::nid_hash;
@@ -43,6 +48,8 @@ protected:
     void SetUp() override {
         prosper::register_builtin_hle();
         aperture(0, 0);
+        if (!prosper::host::kCanReadReservedPages)
+            GTEST_SKIP() << "not possible on this host yet (#5716)";
     }
     void TearDown() override {
         aperture(0, 0);
@@ -95,6 +102,20 @@ TEST_F(PrtHoles, BackedPagesKeepTheirContents) {
     EXPECT_EQ(*at<const uint32_t>(mapped), 8u) << "still writable";
     call("sceKernelReleaseDirectMemory", physical, kPage);
 }
+
+#ifdef _WIN32
+// Holes cannot be shown on Windows yet (#5716), so an aperture must leave the pages alone.
+TEST(PrtHolesWithoutSupport, APageInUseStaysWritable) {
+    prosper::register_builtin_hle();
+    const uint64_t base = reserve();
+    ASSERT_NE(prosper_try_commit_reserved_placeholder(base, 0x4000), 0) << "as a first store does";
+    *at<volatile uint32_t>(base) = 7;
+    ASSERT_EQ(call("sceKernelSetPrtAperture", 0, base, kRange), 0u);
+    EXPECT_TRUE(prosper::gpu::guest_writable(base, 4));
+    call("sceKernelSetPrtAperture", 0, 0, 0);
+    call("sceKernelMunmap", base, kRange);
+}
+#endif
 
 #ifdef __linux__
 // A page touched before it was committed is in use, although the reservation still lists it.

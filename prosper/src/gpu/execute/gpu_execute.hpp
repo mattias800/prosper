@@ -309,6 +309,13 @@ bool guest_readable(uint64_t addr, uint32_t bytes);
 // copying into a guest-provided destination so a read-only mapping cannot turn a malformed packet
 // into a host fault.
 bool guest_writable(uint64_t addr, uint32_t bytes);
+// Also true where a page is only closed to see the next store (host/memory/guest_write_watch.hpp),
+// which guest_writable refuses. For a store that must not be lost. Where the refusal selects another
+// way to the same bytes, as in the compute fill shortcuts, ask guest_writable.
+bool guest_store_allowed(uint64_t addr, uint32_t bytes);
+// The same question right before storing through the guest address. Pages that are only closed are
+// opened in one step: flexible memory has no other way in, and a fault for each watch costs more.
+bool open_for_guest_store(uint64_t addr, uint32_t bytes);
 
 // PROSPER_DBG can encounter the same failed shader pair millions of times in a draw loop. Return
 // true for the first and power-of-two occurrences so diagnostics retain recurrence/count evidence

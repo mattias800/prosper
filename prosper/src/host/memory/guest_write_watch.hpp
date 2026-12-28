@@ -219,10 +219,11 @@ enum class GuestDmemWriteTraceStepAction : uint8_t {
     LockTimeout,
 };
 
-// Windows direct memory is section-backed so MEM_WRITE_WATCH cannot observe it. Page-protection
-// watches are deliberately unsupported: Windows writes its exception-dispatch frame into the guest
-// SysV red zone before a vectored handler can restore the page, corrupting valid guest locals.
-// Callers receive Unknown and retain their exact byte-comparison fallback.
+// Tells whether guest pages were written since it was made or renewed, by keeping them read-only. A
+// guest thread's fault must not touch its stack (the SysV red zone), so this works where a fault has
+// a stack of its own: a signal stack on Linux, the fault helper on Windows
+// (host/platform/off_stack_faults.hpp). Elsewhere, and when the helper is missing, callers receive
+// Unknown and keep their exact byte comparison.
 class GuestWriteWatch {
 public:
     GuestWriteWatch() = default;
@@ -292,9 +293,8 @@ void guest_write_watch_invalidate_all();
 //
 // `alias_count` (optional) receives the SEARCHED DOMAIN -- how many direct-mapping alias ranges were
 // available to match against -- read under the SAME lock acquisition as the lookup, so the pair is
-// mutually consistent rather than two samples of a table that can change between them. Zero on
-// Windows (page-protection watches never arm there) and on any run that never reached
-// guest_write_watch_set_fault_onstack.
+// mutually consistent rather than two samples of a table that can change between them. Zero on any
+// run that never reached guest_write_watch_set_fault_onstack.
 bool guest_write_watch_va_to_phys(uint64_t addr, uint64_t& phys, size_t* alias_count = nullptr);
 
 // Every guest page that maps the physical bytes under [addr, addr+size), aliases included. `page` is
@@ -312,7 +312,7 @@ bool guest_write_watch_set_page_key(uint64_t page, uint32_t guest_protection, in
 
 // Called by the HLE, by guest VA range, immediately BEFORE a host/kernel store into guest memory (e.g. a
 // read()/pread() that streams bytes straight into a guest dmem buffer). Restores write on any armed pages
-// the range overlaps and marks them Dirty. No-op on Windows/macOS (no pages are ever armed there).
+// the range overlaps and marks them Dirty. No-op where watches are off (macOS, Windows without the fault helper).
 void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size);
 // The same for a store that replaces every byte of the range: a compute result that is kept there on
 // the GPU side is forgotten instead of being copied home first.
@@ -353,8 +353,7 @@ void guest_write_watch_gpu_copy(uint64_t addr, void* destination, const void* so
 
 // Retained for callers that can only resume a handled fault and cannot own a TF completion. On Linux
 // it preserves production dirty-watch behavior but fail-visibly invalidates/opens an overlapping dmem
-// diagnostic rather than publishing a step nobody can complete. Windows returns false because
-// page-fault write watches are unsafe for SysV guest code.
+// diagnostic rather than publishing a step nobody can complete. Windows uses this one.
 bool guest_write_watch_handle_fault(uint64_t addr);
 
 // Extended Linux signal-path interface. The SIGSEGV caller sets TF only for SingleStep. On the
@@ -418,5 +417,11 @@ void guest_dmem_write_trace_unlock_state_for_test();
 // default-on handler has SA_ONSTACK; a diagnostic opt-out makes `create` refuse to arm so callers
 // retain the exact byte-comparison fallback. No-op on other platforms.
 void guest_write_watch_set_fault_onstack(bool on_altstack);
+// The other way round, during a run: opens every closed page and closes none again. Watches answer
+// Dirty and can neither be made nor renewed. Faults already under way are still answered.
+void guest_write_watch_stop_closing_pages();
+// Whether all of [addr, addr+bytes) is direct memory the guest may write. The operating system says
+// no for a page that is only closed to see the next store; a store by this process still goes through.
+bool guest_write_watch_guest_may_write(uint64_t addr, uint64_t bytes);
 
 } // namespace prosper::host

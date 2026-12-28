@@ -5093,9 +5093,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               uint8_t* destination = replay_data;
                               if (!destination) {
                                   if (guest_bytes > UINT32_MAX ||
-                                      !prosper::gpu::guest_writable(
-                                          guest_addr,
-                                          static_cast<uint32_t>(guest_bytes)))
+                                      !prosper::gpu::guest_store_allowed(
+                                          guest_addr, static_cast<uint32_t>(guest_bytes)))
                                       return;
                                   prosper::host::guest_write_watch_notify_host_write(
                                       guest_addr, guest_bytes);
@@ -5201,9 +5200,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               uint8_t* destination = replay_data;
                               if (!destination) {
                                   if (guest_bytes > UINT32_MAX ||
-                                      !prosper::gpu::guest_writable(
-                                          guest_addr,
-                                          static_cast<uint32_t>(guest_bytes)))
+                                      !prosper::gpu::guest_store_allowed(
+                                          guest_addr, static_cast<uint32_t>(guest_bytes)))
                                       return;
                                   prosper::host::guest_write_watch_notify_host_write(
                                       guest_addr, guest_bytes);

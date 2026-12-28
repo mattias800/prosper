@@ -104,8 +104,9 @@ Enforcement: runtime:host-copy-per-flip, runtime:host-copy-pressure, adr:0031
 ### PERF-P13 -- write protection is armed over guest memory only where its fault is red-zone safe
 
 The guest memory tracker is portable and each host supplies only the primitive. A host whose write
-fault is delivered below the guest thread's RSP (Windows) tracks guest-writable memory with a
-fault-free primitive or falls back to a counted compare, never with a page-protection guard.
+fault is delivered below the guest thread's RSP tracks guest-writable memory with a fault-free
+primitive or falls back to a counted compare, never with a page-protection guard. Windows is such a
+host unless its fault helper runs (`src/host/platform/off_stack_faults.hpp`).
 Status: proposed (adr:0032)
 Enforcement: runtime:host-copy-pressure, adr:0032
 

@@ -571,7 +571,7 @@ inline bool patch_check(uint32_t* cmd, uint32_t want_r, const char* who) {
 inline bool patch_target_writable(uint64_t cmd_addr, size_t bytes, const char* who) {
     if (in_known_dcb((uintptr_t)cmd_addr, bytes)) return true;
     g_patch_probe_calls.fetch_add(1, std::memory_order_relaxed);
-    if (gpu::guest_writable(cmd_addr, (uint32_t)bytes)) return true;
+    if (gpu::guest_store_allowed(cmd_addr, (uint32_t)bytes)) return true;
     if (patch_budget_ok(who))
         fprintf(stderr, "[agc] %s: packet 0x%llx (%zu bytes) is not writable guest memory -- patch refused\n",
                 who, (unsigned long long)cmd_addr, bytes);
@@ -654,7 +654,7 @@ static void agc_write_interpolant_defaults(uint64_t* out) {
 }
 
 HLE(agc_build_interpolant_mapping) {  // (uint64_t out[32], opaque descriptor, opaque source)
-    if (!a0 || !gpu::guest_writable(a0, 32u * sizeof(uint64_t))) return kAgcErrInvalidArg;
+    if (!a0 || !gpu::guest_store_allowed(a0, 32u * sizeof(uint64_t))) return kAgcErrInvalidArg;
     auto* out = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(a0));
     agc_write_interpolant_defaults(out);
     return 0;
@@ -3925,17 +3925,18 @@ inline void jump_patch_refusal_detail(const uint32_t* cmd, uint64_t policy, uint
 
     float as_float = 0.0f;
     memcpy(&as_float, &cmd[0], sizeof(as_float));
-    fprintf(stderr,
-            "[agc] JumpPatchTarget REFUSED-DETAIL cmd=%p hdr=0x%08x type=%u (as f32 %.9g)\n"
-            "      writable-via=%s (registry %u/%u slots used, single call site, thread-local FIFO --\n"
-            "                       a MISS does NOT mean 'not a command buffer')\n"
-            "      args: policy=0x%llx target=0x%llx ndw=%llu -> target-in-registry=%s target-writable=%s\n",
-            (const void*)cmd, cmd[0], (unsigned)(cmd[0] >> 30), (double)as_float,
-            ring ? "DCB-ring-registry HIT" : "guest_writable OS probe (registry MISS)",
-            occupied, (unsigned)kDcbExtentSlots,
-            (unsigned long long)policy, (unsigned long long)target, (unsigned long long)ndw,
-            in_known_dcb((uintptr_t)target, 4) ? "YES" : "no",
-            gpu::guest_writable(target, 4) ? "YES" : "no");
+    fprintf(
+        stderr,
+        "[agc] JumpPatchTarget REFUSED-DETAIL cmd=%p hdr=0x%08x type=%u (as f32 %.9g)\n"
+        "      writable-via=%s (registry %u/%u slots used, single call site, thread-local FIFO --\n"
+        "                       a MISS does NOT mean 'not a command buffer')\n"
+        "      args: policy=0x%llx target=0x%llx ndw=%llu -> target-in-registry=%s "
+        "target-writable=%s\n",
+        (const void*)cmd, cmd[0], (unsigned)(cmd[0] >> 30), (double)as_float,
+        ring ? "DCB-ring-registry HIT" : "guest_writable OS probe (registry MISS)", occupied,
+        (unsigned)kDcbExtentSlots, (unsigned long long)policy, (unsigned long long)target,
+        (unsigned long long)ndw, in_known_dcb((uintptr_t)target, 4) ? "YES" : "no",
+        gpu::guest_store_allowed(target, 4) ? "YES" : "no");
 
     // Walk back for the nearest type-3 header and ask whether its own length covers `cmd`. A hit that
     // spans us means this pointer is mid-packet; a hit that stops exactly at `cmd` means `cmd` is a
@@ -3943,8 +3944,10 @@ inline void jump_patch_refusal_detail(const uint32_t* cmd, uint64_t policy, uint
     constexpr size_t kBack = 64;
     auto read_dw = [&](ptrdiff_t off, uint32_t* out) -> bool {
         const uintptr_t a = p + (uintptr_t)(off * (ptrdiff_t)sizeof(uint32_t));
-        if (ring) { if (a < ring->bottom || a + sizeof(uint32_t) > ring->top) return false; }
-        else if (!gpu::guest_writable((uint64_t)a, (uint32_t)sizeof(uint32_t))) return false;
+        if (ring) {
+            if (a < ring->bottom || a + sizeof(uint32_t) > ring->top) return false;
+        } else if (!gpu::guest_store_allowed((uint64_t)a, (uint32_t)sizeof(uint32_t)))
+            return false;
         memcpy(out, (const void*)a, sizeof(uint32_t));
         return true;
     };

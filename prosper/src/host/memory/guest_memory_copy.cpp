@@ -2,6 +2,7 @@
 #include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/gpu_result_read_census.hpp"
+#include "host/memory/guest_write_watch.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -55,9 +56,14 @@ size_t kernel_read(uint64_t addr, void* dst, size_t n) {
 
 size_t kernel_write(uint64_t addr, const void* src, size_t n) {
 #ifdef _WIN32
+    // Not WriteProcessMemory: it opens closed pages for the time of the copy, past the write watch.
+    using Write = LONG(NTAPI*)(HANDLE, void*, const void*, SIZE_T, SIZE_T*);
+    static const auto write = reinterpret_cast<Write>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtWriteVirtualMemory")));
     SIZE_T put = 0;
-    WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(static_cast<uintptr_t>(addr)),
-                       src, n, &put);
+    if (write)
+        write(GetCurrentProcess(), reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), src, n,
+              &put);
     return static_cast<size_t>(put);
 #else
     for (;;) {
@@ -150,9 +156,16 @@ bool guest_write_exact(uint64_t dst, const void* src, size_t bytes) {
     if (src == nullptr || wraps(dst, bytes)) return false;
     ErrnoGuard keep;
     const auto* in = static_cast<const uint8_t*>(src);
-    return copy_while_progress(dst, bytes, [&](uint64_t a, size_t off, size_t n) {
-               return raw_write(a, in + off, n);
-           }) == bytes;
+    // The second try is for a watch that was renewed between the announcement and the copy.
+    bool complete = false;
+    for (int tries = 0; !complete && tries < 2; ++tries) {
+        guest_write_watch_notify_host_write(dst, bytes);
+        complete = copy_while_progress(dst, bytes, [&](uint64_t a, size_t off, size_t n) {
+                       return raw_write(a, in + off, n);
+                   }) == bytes;
+        guest_write_watch_notify_host_write_done(dst, bytes);
+    }
+    return complete;
 }
 
 }  // namespace prosper::host

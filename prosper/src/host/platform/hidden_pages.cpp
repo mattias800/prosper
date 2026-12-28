@@ -122,12 +122,57 @@ void SignalSafeLock::unlock() {
 
 #include <thread>
 
+#if defined(_WIN32)
+#include "host/platform/off_stack_faults.hpp"
+
+#include <algorithm>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
 namespace prosper::host {
 
-// Nothing is ever hidden here, so only the lock has to work.
-bool protect_pages(uint64_t, uint64_t, int) {
-    return false;
+#if defined(_WIN32)
+namespace {
+DWORD windows_protection(int protection) {
+    const bool read = (protection & kPageRead) != 0, write = (protection & kPageWrite) != 0;
+    if (protection & kPageExecute)
+        return write ? PAGE_EXECUTE_READWRITE : read ? PAGE_EXECUTE_READ : PAGE_EXECUTE;
+    return write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS;
 }
+}  // namespace
+
+bool protect_pages(uint64_t addr, uint64_t bytes, int protection) {
+    const DWORD wanted = windows_protection(protection);
+    // Before the pages close: the first fault may come at once.
+    if (!(protection & kPageWrite)) cover_off_stack_faults(addr, addr + bytes);
+    auto* const all = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
+    DWORD old = 0;
+    if (VirtualProtect(all, bytes, wanted, &old)) return true;
+    // One call cannot span two mappings: take them one at a time.
+    const uint64_t end = addr + bytes;
+    while (addr < end) {
+        auto* const at = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
+        MEMORY_BASIC_INFORMATION region{};
+        if (!VirtualQuery(at, &region, sizeof region) || region.State != MEM_COMMIT) return false;
+        const uint64_t stop =
+            std::min(end, reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize);
+        if (!VirtualProtect(at, stop - addr, wanted, &old)) return false;
+        addr = stop;
+    }
+    return true;
+}
+#else
+bool protect_pages(uint64_t addr, uint64_t bytes, int protection) {
+    return mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), bytes, protection) == 0;
+}
+#endif
+
+// Nothing is ever hidden here, so of the rest only the lock has to work.
 bool protect_pages_with_key(uint64_t, uint64_t, int, int) {
     return false;
 }

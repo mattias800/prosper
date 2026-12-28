@@ -13,6 +13,7 @@
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
 #include "host/platform/host_work_stack.hpp"   // guest_stack_pointer for the suspend handlers
+#include "host/platform/off_stack_faults.hpp"
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
 #include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
@@ -2852,7 +2853,7 @@ HLE(k_ef_create) {   // (ef*, name, attr, initPattern, opt)
     // exists either way -- we have no Sony body and the guest almost certainly only tests non-zero
     // -- so internal consistency is the tiebreaker. CONFIDENCE: MED on the exact code, HIGH that
     // refusing beats faulting.
-    if (!a0 || !gpu::guest_writable(a0, sizeof(void*))) {
+    if (!a0 || !gpu::guest_store_allowed(a0, sizeof(void*))) {
         static std::atomic<unsigned> refused{0};
         if (const unsigned n = refused.fetch_add(1); n < 8)
             fprintf(stderr,
@@ -2918,7 +2919,7 @@ HLE(k_ef_cancel)  {
         // Still define the out-parameter. Returning SCE_OK while leaving it untouched is exactly the
         // false-success-with-unwritten-out-param shape this registration exists to remove, reached by
         // another door: nothing was cancelled, so the honest count is 0.
-        if (a2 && gpu::guest_writable(a2, sizeof(int32_t))) *(int32_t*)(uintptr_t)a2 = 0;
+        if (a2 && gpu::guest_store_allowed(a2, sizeof(int32_t))) *(int32_t*)(uintptr_t)a2 = 0;
         return 0;
     }
     interruptible_mutex_lock(&e->m);
@@ -2932,7 +2933,7 @@ HLE(k_ef_cancel)  {
     // out-pointer (#1963): the pointer comes from the guest, and an unwritable one is a guest-side
     // null/uninitialised object, not a reason to fault prosper. Unlike the create path this does not
     // fail the call -- the cancel has already happened and reporting failure would be a second lie.
-    if (a2 && gpu::guest_writable(a2, sizeof(int32_t))) {
+    if (a2 && gpu::guest_store_allowed(a2, sizeof(int32_t))) {
         *(int32_t*)(uintptr_t)a2 = parked;
     } else if (a2) {
         // Loud, rate-limited, like sceKernelCreateEventFlag's refusal (#1963). Skipping the store
@@ -4404,7 +4405,7 @@ uint64_t win_raise_exception(uint64_t target, uint64_t type) {
     CONTEXT captured{};
     bool target_suspended = false;
     if (stack_slot->active.load(std::memory_order_acquire)) {
-        DWORD previous_suspend = SuspendThread(thread);
+        DWORD previous_suspend = host::suspend_outside_fault_handler(thread);
         if (previous_suspend == (DWORD)-1) {
             DWORD e = GetLastError();
             VirtualFree(delivery, 0, MEM_RELEASE);
@@ -4438,8 +4439,7 @@ uint64_t win_raise_exception(uint64_t target, uint64_t type) {
     } else {
         stack_slot->active.store(1, std::memory_order_release);
     }
-
-    DWORD previous_suspend = target_suspended ? 0 : SuspendThread(thread);
+    DWORD previous_suspend = target_suspended ? 0 : host::suspend_outside_fault_handler(thread);
     if (previous_suspend == (DWORD)-1) { DWORD e = GetLastError(); stack_slot->active.store(0, std::memory_order_release); VirtualFree(delivery, 0, MEM_RELEASE); return win_exc_sce_error("raise-exception host call", e); }
     if (previous_suspend != 0) {
         ResumeThread(thread);

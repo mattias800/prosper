@@ -6,9 +6,11 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
+#include "host/memory/guest_write_watch.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -38,6 +40,23 @@ constexpr uint32_t packet_header(uint32_t len, uint32_t op, uint32_t r) {
 template <typename T>
 uint64_t address(T* pointer) {
     return reinterpret_cast<uint64_t>(pointer);
+}
+
+void dma(uint64_t to, uint64_t from, uint64_t count) {
+    using namespace prosper::gpu;
+    const auto low = [](uint64_t value) { return static_cast<uint32_t>(value); };
+    const auto high = [](uint64_t value) { return static_cast<uint32_t>(value >> 32); };
+    const std::array<uint32_t, 7> packet{packet_header(7, IT_NOP, R_DMA_DATA),
+                                         low(to),
+                                         high(to),
+                                         low(from),
+                                         high(from),
+                                         low(count),
+                                         0x10303};
+    GpuState state;
+    run_command_buffer(packet.data(), packet.size(), state);
+    execute_nonrender_submit_work(state);
+    prosper_gpu_drain_completion_writes();
 }
 
 // Two spans of direct memory. `target_` is made of four mappings. The CPU may only read the second,
@@ -138,21 +157,61 @@ TEST_F(GpuMemoryWrite, AnOverlappingSourceInPiecesKeepsItsBytes) {
 }
 
 TEST_F(GpuMemoryWrite, ADmaPacketMovesATexture) {
-    using namespace prosper::gpu;
-    const auto low = [](uint64_t value) { return static_cast<uint32_t>(value); };
-    const auto high = [](uint64_t value) { return static_cast<uint32_t>(value >> 32); };
-    const std::array<uint32_t, 7> packet{packet_header(7, IT_NOP, R_DMA_DATA),
-                                         low(target_),
-                                         high(target_),
-                                         low(source_),
-                                         high(source_),
-                                         low(kSpan),
-                                         0x10303};
-    GpuState state;
-    run_command_buffer(packet.data(), packet.size(), state);
-    execute_nonrender_submit_work(state);
-    prosper_gpu_drain_completion_writes();
+    dma(target_, source_, kSpan);
     EXPECT_EQ(first_difference(0, kSpan, 0), kSpan);
+}
+
+// prosper closes the pages of what it has cached, to see the next store. The operating system then
+// calls them read-only, and flexible memory has no second way in: the copy used to be dropped.
+// Nothing here takes a fault, so the watch needs no fault handler.
+class GpuMemoryWriteWatched : public GpuMemoryWrite {
+protected:
+    void SetUp() override {
+        host::guest_write_watch_set_fault_onstack(true);
+        GpuMemoryWrite::SetUp();   // before a skip, because TearDown runs after one too
+#if !defined(__linux__) && !defined(_WIN32)
+        GTEST_SKIP() << "no write watch on this host";
+#endif
+    }
+    void TearDown() override {
+        GpuMemoryWrite::TearDown();
+        host::guest_write_watch_set_fault_onstack(false);
+    }
+};
+
+TEST_F(GpuMemoryWriteWatched, ADmaPacketReachesWatchedFlexibleMemory) {
+    uint64_t flexible = 0;
+    ASSERT_EQ(call("sceKernelMapNamedFlexibleMemory", address(&flexible), kPage, kReadWrite, 0,
+                   address("dma target")),
+              0u);
+    {
+        auto watch = host::GuestWriteWatch::create(flexible, kPage);
+        ASSERT_TRUE(static_cast<bool>(watch));
+        ASSERT_FALSE(gpu::guest_writable(flexible, 64));
+        dma(flexible + 0x100, source_, 0x3000);
+        uint64_t wrong = 0;
+        for (uint64_t i = 0; i < 0x3000; ++i) wrong += bytes(flexible)[0x100 + i] != pattern(i);
+        EXPECT_EQ(wrong, 0u);
+        EXPECT_EQ(watch.query(), host::GuestWriteWatchQuery::Dirty);
+    }
+    call("sceKernelMunmap", flexible, kPage);
+}
+
+// Two views of one memory: which end to start from does not show in the addresses.
+TEST_F(GpuMemoryWriteWatched, AnOverlappingDmaBetweenTwoViewsKeepsItsBytes) {
+    std::array<uint64_t, 2> views{};
+    for (uint64_t& view : views) ASSERT_EQ(map(view, physical_ + kSpan), 0u);
+    std::sort(views.begin(), views.end());
+    {
+        auto watch = host::GuestWriteWatch::create(source_, kSpan);
+        ASSERT_TRUE(static_cast<bool>(watch));
+        dma(views[0] + 0x2040, views[1], kSpan / 2);
+        uint64_t wrong = 0;
+        for (uint64_t i = 0; i < kSpan / 2; ++i) wrong += bytes(source_)[0x2040 + i] != pattern(i);
+        EXPECT_EQ(wrong, 0u);
+        EXPECT_EQ(watch.query(), host::GuestWriteWatchQuery::Dirty);
+    }
+    for (const uint64_t view : views) call("sceKernelMunmap", view, kSpan);
 }
 
 }   // namespace

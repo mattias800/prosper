@@ -5099,8 +5099,8 @@ namespace {
             }
             g_dviews.push_back(std::move(tracked));
         }
-        host::guest_write_watch_notify_direct_mapping_added(
-            (uint64_t)(uintptr_t)guest, len, phys, win_page_prot(hp));
+        host::guest_write_watch_notify_direct_mapping_added((uint64_t)(uintptr_t)guest, len, phys,
+                                                            hp);
         if (sparse)
             MLOG("map_dmem sparse placeholder view va=0x%llx len=0x%llx phys=0x%llx align=0x%llx\n",
                  (unsigned long long)(uintptr_t)guest, (unsigned long long)len,
@@ -5553,8 +5553,8 @@ namespace {
             }
         }
         if (result)
-            host::guest_write_watch_notify_direct_mapping_added(
-                (uint64_t)(uintptr_t)result, len, (uint64_t)(uintptr_t)result, pp);
+            host::guest_write_watch_notify_direct_mapping_added((uint64_t)(uintptr_t)result, len,
+                                                                (uint64_t)(uintptr_t)result, hp);
         return result;
     }
 
@@ -5589,7 +5589,7 @@ namespace {
         if (result)
             host::guest_write_watch_notify_direct_mapping_added(
                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), len,
-                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), pp);
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), hp);
         return result;
     }
 
@@ -5619,7 +5619,7 @@ namespace {
                             static_cast<SIZE_T>(len), MEM_RESERVE | MEM_COMMIT, pp)) {
                         host::guest_write_watch_notify_direct_mapping_added(
                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), len,
-                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), pp);
+                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), hp);
                         return result;
                     }
                 }
@@ -6264,10 +6264,6 @@ namespace {
             cursor = region_end;
         }
 
-        // Update the alias registry before changing committed pages so an overlapping watch first
-        // restores its old writable pages. Unrelated mappings leave existing watches armed.
-        host::guest_write_watch_notify_direct_mapping_protection(
-            addr, len, win_page_prot(hp));
         size_t changed = 0;
         for (const auto& region : committed) {
             DWORD old = 0;
@@ -6288,13 +6284,16 @@ namespace {
                 for (const TrackedMappingSlice& slice : tracked) {
                     if (slice.committed)
                         host::guest_write_watch_notify_direct_mapping_protection(
-                            slice.base, slice.size, win_page_prot(slice.prot));
+                            slice.base, slice.size, slice.prot);
                 }
                 if (error_out) *error_out = error;
                 return false;
             }
             changed++;
         }
+        // After the change, as on the other hosts: a watch over these pages is over, and what it
+        // restores from here on is the new protection.
+        host::guest_write_watch_notify_direct_mapping_protection(addr, len, hp);
         return true;
     }
     struct ProtectionSlice { uint64_t base, size; int prot; };
@@ -6357,16 +6356,15 @@ namespace {
             view.guest_base, view.guest_base + view.guest_size);
         for (const ProtectionSlice& slice : slices) {
             host::guest_write_watch_notify_direct_mapping_added(
-                slice.base, slice.size,
-                view.phys + (slice.base - view.guest_base), win_page_prot(slice.prot));
+                slice.base, slice.size, view.phys + (slice.base - view.guest_base), slice.prot);
         }
     }
 
     void notify_private_watch_added(const PrivatePlaceholderView& view) {
         const auto slices = tracked_protection_slices(view.base, view.base + view.size);
         for (const ProtectionSlice& slice : slices) {
-            host::guest_write_watch_notify_direct_mapping_added(
-                slice.base, slice.size, slice.base, win_page_prot(slice.prot));
+            host::guest_write_watch_notify_direct_mapping_added(slice.base, slice.size, slice.base,
+                                                                slice.prot);
         }
     }
 
@@ -6848,14 +6846,6 @@ extern "C" int prosper_try_commit_reserved_placeholder(uint64_t addr, uint64_t l
 //   4 reserved-uncommitted and DECLINING lazy commit        (POSIX arm only, libSceAmpr AMM).
 // 3 and 4 refine different parents and are not interchangeable. This arm cannot answer 4 because it
 // does not implement AMM; if it ever does, 4 is the value to use rather than a second private one.
-std::vector<std::pair<uint64_t, uint64_t>>
-protect_reserved_parts_in(uint64_t base, uint64_t size,
-                          bool (*protect)(uint64_t base, uint64_t size)) {
-    const std::lock_guard<std::mutex> lk(g_mx);
-    auto parts = parts_in_locked(base, size, false);
-    std::erase_if(parts, [&](const auto& part) { return !protect(part.first, part.second); });
-    return parts;
-}
 extern "C" int prosper_reserved_range_state(uint64_t addr) {
     bool tracked = false;
     bool committed = false;
@@ -7079,6 +7069,14 @@ std::vector<std::pair<uint64_t, uint64_t>> parts_in_locked(uint64_t base, uint64
 std::vector<std::pair<uint64_t, uint64_t>> committed_parts_in(uint64_t base, uint64_t len) {
     const std::lock_guard<std::mutex> lk(g_mx);
     return parts_in_locked(base, len, true);
+}
+std::vector<std::pair<uint64_t, uint64_t>>
+protect_reserved_parts_in(uint64_t base, uint64_t size,
+                          bool (*protect)(uint64_t base, uint64_t size)) {
+    const std::lock_guard<std::mutex> lk(g_mx);
+    auto parts = parts_in_locked(base, size, false);
+    std::erase_if(parts, [&](const auto& part) { return !protect(part.first, part.second); });
+    return parts;
 }
 
 // sceKernelMemoryPoolDecommit(void* addr, size_t len, int flags) -- the fourth member of the pool
@@ -7816,23 +7814,16 @@ HLE(k_ampr_measure_write_address) {
 }
 
 // APR command-buffer WriteAddress (NID j0+3uJMxYJY) — the completion-notification write (#1149).
+namespace gpu {
+bool guest_store_allowed(uint64_t addr, uint32_t bytes);   // core, always linked: see hle_ult.cpp
+}
 // Windows sibling of the POSIX handler above (full contract documented there): write `value` (a2)
-// verbatim to `*address` (a1). Fault-safe via VirtualQuery — an uncommitted / non-writable / partially
-// mapped target is skipped rather than faulting the emulator (mirrors windows_prepare_guest_write).
+// verbatim to `*address` (a1). An uncommitted, read-only or partially mapped target is skipped.
 HLE(k_ampr_write_address) {   // j0+3uJMxYJY (cb, address, value, flags)
     (void)a0; (void)a3;
     ampr_arglog("j0+3uJMxYJY(WriteAddress)", a0, a1, a2, a3, a4, a5);
-    if (a1) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        constexpr DWORD kWritable = PAGE_READWRITE | PAGE_WRITECOPY |
-                                    PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &mbi, sizeof(mbi)) &&
-            mbi.State == MEM_COMMIT && (mbi.Protect & kWritable) &&
-            static_cast<uintptr_t>(a1) + sizeof(uint64_t) <=
-                reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
-            *reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(a1)) = a2;
-        }
-    }
+    if (gpu::guest_store_allowed(a1, sizeof(uint64_t)))
+        memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &a2, sizeof(uint64_t));
     return 0;
 }
 

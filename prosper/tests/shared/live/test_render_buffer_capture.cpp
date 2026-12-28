@@ -547,7 +547,14 @@ int main(int argc, char** argv) {
                       (copy ? 0 : snapshot_bytes[i]),
                   "F8 records exact admitted snapshot owner transfers and no work on cache hits");
             const double handoff_ms = milliseconds(r, "frontend_tex_source_snapshot_handoff_ms");
-            check(i == 2 ? handoff_ms == 0 : handoff_ms > 0,
+            // The clock ticks every 100 ns on Windows, and moving 16 bytes can take less.
+#ifdef _WIN32
+            constexpr bool below_clock_tick = true;
+#else
+            constexpr bool below_clock_tick = false;
+#endif
+            check(i == 2 ? handoff_ms == 0
+                         : handoff_ms > 0 || (below_clock_tick && handoff_ms == 0),
                   "real handoff timing reaches F8 and resets for the unchanged cached submit");
         }
     } else if (records.size() == 3) {

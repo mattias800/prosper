@@ -51,6 +51,16 @@ needs a real descriptor but answers its own reads (the guest's served `/dev/uran
 **`shared_count_atomics.cpp`** has no header. It replaces two libstdc++ functions so that `std::shared_ptr`
 counts are atomic on MinGW, where the library's own lose updates; it is empty on every other toolchain.
 
+**`delayed_call.hpp`** runs small pieces of work a little later on one shared thread: guest timers and
+file-read completions. Use it rather than a sleeping thread per event.
+
+**`off_stack_faults.hpp`** makes page faults on guest threads safe on Windows, where the system
+otherwise writes the fault's record into the guest's red zone. A helper process
+(`tools/fault_helper`, started next to the executable) is attached as the debugger and moves the
+thread to a stack of its own. Every debugger event stops the whole process, and on a busy machine
+until its last thread has been scheduled: faults, thread starts and exits must stay rare. One
+debugger at a time, so set `PROSPER_NO_FAULT_HELPER=1` to run under gdb, or to compare without it.
+
 **`hidden_pages.hpp`** is what a kept compute result needs from the host: change page protection,
 write and compare bytes through the backing file, and a lock that is safe inside a fault handler.
 `kCanHidePages` is false where the host cannot do it. The rules are in `src/host/memory`.

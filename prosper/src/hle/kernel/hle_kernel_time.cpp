@@ -11,7 +11,7 @@
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // guest_frames_from_rbp / describe_code_address
 #include "host/fault/guest_caller.hpp"    // PROSPER_CAPTURE_RBP at a fatal handler's entry
-#include "host/platform/detached_thread.hpp"   // short-lived helpers must be created detached (#5630)
+#include "host/platform/delayed_call.hpp"
 #include "host/platform/posix_shim.hpp"     // PROSPER_ASM_TRAMPOLINE (pass entry %rsp as 7th arg)
 #include "host/platform/precise_sleep.hpp"   // guest sleeps must not inherit the winpthreads tick (#3013)
 #include "hle/kernel/timedwait_census.hpp"   // PROSPER_TIMEDWAIT_CENSUS: which primitive a title paces on
@@ -2413,9 +2413,7 @@ void post_apr_constant_zero(uint64_t eq, uint64_t eq_identity, int64_t id, uint6
         fprintf(stderr,
                 "[ev] AprTagComplete token=0x%llx (ring=%u id=%lld) -> eq=0x%llx scheduled\n",
                 (unsigned long long)token, ring, (long long)id, (unsigned long long)eq);
-    prosper::host::start_detached_thread([eq, eq_identity, id, ring, token] {
-        struct timespec ts{0, 2000000};   // 2 ms
-        nanosleep(&ts, nullptr);
+    prosper::host::call_after(std::chrono::milliseconds(2), [eq, eq_identity, id, ring, token] {
         apr_post(eq, eq_identity, id, ring, token, /*coalesce=*/false,
                  prosper_eq_apr_udata(eq, id));
     });
@@ -2424,7 +2422,7 @@ void post_apr_constant_zero(uint64_t eq, uint64_t eq_identity, int64_t id, uint6
 // Counter dialect (#180/#208, the UE4 FAPREventQueueListener channel). The listener consumes
 // `last+1 ..= cnt` and stores `last := cnt`, so one knote carrying the HIGHEST counter retires
 // every batch below it -- genuine kqueue "completed up to" level semantics, which is why this is
-// the ONLY dialect that coalesces. The deferred thread posts the ring's highest counter recorded
+// the ONLY dialect that coalesces. The deferred call posts the ring's highest counter recorded
 // at post time, not the captured token: two deferred posts can run out of order, and the
 // coalesced knote must never regress the counter. Only this dialect feeds the high-water mark;
 // a pointer or zero tag on the same (eq, ring) must not poison it.
@@ -2458,9 +2456,7 @@ void post_apr_counter(uint64_t eq, uint64_t eq_identity, int64_t id, uint64_t to
         fprintf(stderr,
                 "[ev] AprTagComplete token=0x%llx (ring=%u id=%lld) -> eq=0x%llx scheduled\n",
                 (unsigned long long)token, ring, (long long)id, (unsigned long long)eq);
-    prosper::host::start_detached_thread([eq, eq_identity, id, ring, hwm_key] {
-        struct timespec ts{0, 2000000};   // 2 ms
-        nanosleep(&ts, nullptr);
+    prosper::host::call_after(std::chrono::milliseconds(2), [eq, eq_identity, id, ring, hwm_key] {
         AprTokenState& state = apr_token_state();
         std::lock_guard post(state.counter_post_mx);
         uint64_t hwm;
@@ -2608,45 +2604,58 @@ HLE(k_trigger_user_event) {   // (eq, id, udata) — fire the user event: post i
     return 0;
 }
 // One-shot timer: post an EVFILT_TIMER event to the equeue after `usec` microseconds. The timer is
-// CANCELLABLE (#67): registration stores a token in g_timers; the detached thread re-checks it after
-// the sleep, so sceKernelDelete(HR)TimerEvent / DeleteEqueue really stop a pending timer (previously
+// CANCELLABLE (#67): registration stores a token in g_timers; it is checked again when the timer
+// falls due, so sceKernelDelete(HR)TimerEvent / DeleteEqueue really stop a pending timer (previously
 // Delete* were no-ops — a "cancelled" timer still fired, delivering a phantom event whose udata the
 // guest may have freed). Posting through eq_post's shared_ptr lookup is safe even if the queue died.
 // Post an EVFILT_(HR)TIMER event to the equeue after `usec` microseconds. `periodic` timers re-arm and
 // keep firing every `usec` until cancelled (sceKernelAddTimerEvent — matches FreeBSD kqueue EVFILT_TIMER,
 // which repeats by default); one-shot timers fire once (sceKernelAddHRTimerEvent). The delivered event's
 // `data` carries the running expiration count (kqueue semantics), NOT the interval. Timers are CANCELLABLE
-// (#67): registration stores a token in g_timers; the thread re-checks it, so Delete*/DeleteEqueue stop it.
-static void post_after(uint64_t eq, int64_t id, uint64_t udata, uint64_t usec, int16_t filter, bool periodic) {
-    auto cancelled = std::make_shared<std::atomic<bool>>(false);
-    {
-        std::lock_guard lk(g_eq_mx);
-        auto key = std::make_pair(eq, id);
-        auto it = g_timers.find(key);
-        if (it != g_timers.end()) it->second.cancelled->store(true);   // re-arm replaces the pending shot
-        g_timers[key] = TimerTok{ cancelled };
-    }
-    prosper::host::start_detached_thread([eq, id, udata, usec, filter, periodic, cancelled] {
-        struct timespec ts{ (time_t)(usec / 1000000), (long)((usec % 1000000) * 1000) };
-        do {
-            nanosleep(&ts, nullptr);
-            if (cancelled->load()) break;
+// (#67): registration stores a token in g_timers, checked at every expiry, so Delete*/DeleteEqueue stop it.
+struct PendingTimer {
+    uint64_t eq, udata, usec;
+    int64_t id;
+    int16_t filter;
+    bool periodic;
+    std::shared_ptr<std::atomic<bool>> cancelled;
+};
+static void fire_after(const PendingTimer& timer) {
+    // As long as the clock can count, or a guest's "never" would wrap into "at once".
+    const auto delay = std::chrono::microseconds(
+        std::min<uint64_t>(timer.usec, std::chrono::nanoseconds::max().count() / 1000));
+    prosper::host::call_after(delay, [timer] {
+        if (!timer.cancelled->load()) {
             // One expiration per fire. eq_post ACCUMULATES coalesced timer expirations, so the delivered
             // event carries expirations-since-last-read (kqueue EVFILT_TIMER semantics) and delivery clears
             // it -- previously data was a cumulative running total (++count), so a guest that accumulates
             // timer.data (a common fixed-timestep pattern) over-counted without bound after any missed tick.
             SceKEvent e{};
-            e.ident = id;
-            e.filter = filter;
+            e.ident = timer.id;
+            e.filter = timer.filter;
             e.data = 1;
-            e.udata = udata;
-            eq_post(eq, e);
-        } while (periodic && !cancelled->load());
+            e.udata = timer.udata;
+            eq_post(timer.eq, e);
+        }
+        if (timer.periodic && !timer.cancelled->load()) return fire_after(timer);
         // forget the registration once we stop firing (only if it is still OUR token, not a re-arm's)
         std::lock_guard lk(g_eq_mx);
-        auto it = g_timers.find(std::make_pair(eq, id));
-        if (it != g_timers.end() && it->second.cancelled == cancelled) g_timers.erase(it);
+        const auto it = g_timers.find(std::make_pair(timer.eq, timer.id));
+        if (it != g_timers.end() && it->second.cancelled == timer.cancelled) g_timers.erase(it);
     });
+}
+static void post_after(uint64_t eq, int64_t id, uint64_t udata, uint64_t usec, int16_t filter,
+                       bool periodic) {
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    {
+        std::lock_guard lk(g_eq_mx);
+        auto key = std::make_pair(eq, id);
+        auto it = g_timers.find(key);
+        if (it != g_timers.end())
+            it->second.cancelled->store(true);   // re-arm replaces the pending shot
+        g_timers[key] = TimerTok{cancelled};
+    }
+    fire_after({eq, udata, usec, id, filter, periodic, cancelled});
 }
 // Cancel a pending one-shot timer registered for (eq, id). Shared by both Delete*TimerEvent names.
 HLE(k_del_timer_event) {   // (eq, id)

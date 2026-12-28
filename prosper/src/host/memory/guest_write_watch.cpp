@@ -71,522 +71,22 @@ size_t guest_dmem_write_trace_format_post(const GuestDmemWriteTraceEvent& event,
 
 } // namespace prosper::host
 
-#ifdef _WIN32
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-#include <algorithm>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <unordered_map>
-#include <vector>
-
-namespace prosper::host {
-namespace {
-
-constexpr uint64_t kPageSize = 0x1000;
-
-struct AliasRange {
-    uint64_t addr = 0;
-    uint64_t size = 0;
-    uint64_t phys = 0;
-    DWORD protection = 0;
-};
-
-struct PageAlias {
-    uint64_t addr = 0;
-    DWORD protection = 0;
-};
-
-struct WatchedPage {
-    uint64_t phys = 0;
-    uint64_t generation = 0;
-    uint32_t references = 0;
-    bool armed = false;
-    std::vector<PageAlias> aliases;
-};
-
-struct RegistrationPage {
-    WatchedPage* page = nullptr;
-    uint64_t generation = 0;
-};
-
-struct Registration {
-    std::vector<RegistrationPage> pages;
-};
-
-struct WatchState {
-    std::mutex mutex;
-    uint64_t next_id = 0;
-    std::vector<AliasRange> aliases;
-    std::unordered_map<uint64_t, std::unique_ptr<WatchedPage>> pages_by_phys;
-    std::unordered_map<uint64_t, WatchedPage*> pages_by_addr;
-    std::unordered_map<uint64_t, Registration> registrations;
-};
-
-WatchState& state() {
-    // Watches can outlive other translation-unit statics during process teardown.
-    static WatchState* value = new WatchState;
-    return *value;
-}
-
-struct AtomicStats {
-    std::atomic<uint64_t> create_attempts{0};
-    std::atomic<uint64_t> registrations{0};
-    std::atomic<uint64_t> registered_pages{0};
-    std::atomic<uint64_t> create_no_mapping{0};
-    std::atomic<uint64_t> create_incomplete_aliases{0};
-    std::atomic<uint64_t> create_oversized{0};
-    std::atomic<uint64_t> create_bytes_le_1m{0};
-    std::atomic<uint64_t> create_bytes_le_8m{0};
-    std::atomic<uint64_t> create_bytes_le_32m{0};
-    std::atomic<uint64_t> create_bytes_gt_32m{0};
-    std::atomic<uint64_t> create_protect_failures{0};
-    std::atomic<uint64_t> queries{0};
-    std::atomic<uint64_t> unchanged{0};
-    std::atomic<uint64_t> dirty{0};
-    std::atomic<uint64_t> unknown{0};
-    std::atomic<uint64_t> faults{0};
-    std::atomic<uint64_t> stale_faults{0};
-    std::atomic<uint64_t> physical_writes{0};
-    std::atomic<uint64_t> rearms{0};
-};
-
-AtomicStats& stats() {
-    static AtomicStats value;
-    return value;
-}
-
-void log_create_failure(const char* reason, uint64_t addr, uint64_t size, uint64_t page) {
-    if (!std::getenv("PROSPER_WRITE_WATCH_LOG")) return;
-    static std::atomic<uint32_t> count{0};
-    if (count.fetch_add(1, std::memory_order_relaxed) >= 128) return;
-    std::fprintf(stderr,
-                 "[write-watch] create failed reason=%s addr=0x%llx bytes=0x%llx page=0x%llx\n",
-                 reason, (unsigned long long)addr, (unsigned long long)size,
-                 (unsigned long long)page);
-}
-
-bool writable_protection(DWORD protection) {
-    const DWORD base = protection & 0xffu;
-    return base == PAGE_READWRITE || base == PAGE_WRITECOPY ||
-           base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY;
-}
-
-DWORD read_only_protection(DWORD protection) {
-    const DWORD base = protection & 0xffu;
-    if (base == PAGE_EXECUTE || base == PAGE_EXECUTE_READ ||
-        base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY)
-        return PAGE_EXECUTE_READ;
-    return PAGE_READONLY;
-}
-
-// #2393: every protection change in this arm goes through here, for the same reason as the POSIX
-// arm's watch_mprotect() -- gpu_executor.cpp's guest_readable/guest_writable caches memoize
-// positive permission answers and drop them only when host::guest_mapping_generation() moves, so
-// an unpublished revocation leaves guest_writable answering TRUE for a page that is now read-only.
-// notify_guest_page_protection_changed() is one fetch_add on a lock-free atomic; see
-// guest_memory_map.hpp. Unconditional, including on failure: a spurious advance costs one cache
-// refill and can never produce a wrong answer.
-BOOL watch_virtual_protect(void* addr, SIZE_T size, DWORD protection, DWORD* previous) {
-    const BOOL ok = VirtualProtect(addr, size, protection, previous);
-    notify_guest_page_protection_changed();
-    return ok;
-}
-
-bool restore_page(WatchedPage& page) {
-    bool ok = true;
-    for (const PageAlias& alias : page.aliases) {
-        DWORD ignored = 0;
-        if (!watch_virtual_protect(reinterpret_cast<void*>(static_cast<uintptr_t>(alias.addr)),
-                                   kPageSize, alias.protection, &ignored))
-            ok = false;
-    }
-    page.armed = false;
-    return ok;
-}
-
-struct ProtectionRun {
-    uint64_t addr = 0;
-    uint64_t size = 0;
-    DWORD from = 0;
-    DWORD to = 0;
-};
-
-std::vector<ProtectionRun> protection_runs(const std::vector<WatchedPage*>& pages,
-                                           bool arm) {
-    std::vector<ProtectionRun> runs;
-    for (WatchedPage* page : pages) {
-        if (!page || page->armed != !arm) continue;
-        for (const PageAlias& alias : page->aliases) {
-            if (!writable_protection(alias.protection)) continue;
-            runs.push_back({alias.addr, kPageSize,
-                            arm ? alias.protection : read_only_protection(alias.protection),
-                            arm ? read_only_protection(alias.protection) : alias.protection});
-        }
-    }
-    std::sort(runs.begin(), runs.end(), [](const ProtectionRun& a, const ProtectionRun& b) {
-        if (a.from != b.from) return a.from < b.from;
-        if (a.to != b.to) return a.to < b.to;
-        return a.addr < b.addr;
-    });
-    std::vector<ProtectionRun> merged;
-    merged.reserve(runs.size());
-    for (const ProtectionRun& run : runs) {
-        if (!merged.empty() && merged.back().from == run.from && merged.back().to == run.to &&
-            merged.back().addr + merged.back().size == run.addr) {
-            merged.back().size += run.size;
-        } else {
-            merged.push_back(run);
-        }
-    }
-    return merged;
-}
-
-bool set_pages_armed(const std::vector<WatchedPage*>& pages, bool armed) {
-    std::vector<ProtectionRun> runs = protection_runs(pages, armed);
-    size_t changed = 0;
-    for (const ProtectionRun& run : runs) {
-        DWORD ignored = 0;
-        if (!watch_virtual_protect(reinterpret_cast<void*>(static_cast<uintptr_t>(run.addr)),
-                                   static_cast<SIZE_T>(run.size), run.to, &ignored)) {
-            while (changed) {
-                const ProtectionRun& prior = runs[--changed];
-                watch_virtual_protect(reinterpret_cast<void*>(static_cast<uintptr_t>(prior.addr)),
-                                      static_cast<SIZE_T>(prior.size), prior.from, &ignored);
-            }
-            return false;
-        }
-        ++changed;
-    }
-    for (WatchedPage* page : pages)
-        if (page && page->armed == !armed) page->armed = armed;
-    return true;
-}
-
-void clear_locked(WatchState& watch) {
-    std::vector<WatchedPage*> pages;
-    pages.reserve(watch.pages_by_phys.size());
-    for (auto& [phys, page] : watch.pages_by_phys) {
-        (void)phys;
-        pages.push_back(page.get());
-    }
-    set_pages_armed(pages, false);
-    watch.registrations.clear();
-    watch.pages_by_addr.clear();
-    watch.pages_by_phys.clear();
-}
-
-bool watched_phys_overlaps(const WatchState& watch, uint64_t begin, uint64_t end) {
-    for (const auto& [phys, page] : watch.pages_by_phys) {
-        (void)page;
-        if (phys < end && phys + kPageSize > begin) return true;
-    }
-    return false;
-}
-
-bool watched_addr_overlaps(const WatchState& watch, uint64_t begin, uint64_t end) {
-    for (const auto& [addr, page] : watch.pages_by_addr) {
-        (void)page;
-        if (addr < end && addr + kPageSize > begin) return true;
-    }
-    return false;
-}
-
-const AliasRange* alias_at(const WatchState& watch, uint64_t addr) {
-    for (const AliasRange& alias : watch.aliases)
-        if (addr >= alias.addr && addr < alias.addr + alias.size) return &alias;
-    return nullptr;
-}
-
-bool collect_aliases(const WatchState& watch, uint64_t phys, std::vector<PageAlias>& out) {
-    for (const AliasRange& alias : watch.aliases) {
-        if (phys < alias.phys || phys + kPageSize > alias.phys + alias.size) continue;
-        const uint64_t addr = alias.addr + (phys - alias.phys);
-        if (alias.protection & (PAGE_GUARD | PAGE_NOACCESS))
-            return false;
-        out.push_back({addr, alias.protection});
-    }
-    return !out.empty();
-}
-
-void release_registration_locked(WatchState& watch,
-                                 std::unordered_map<uint64_t, Registration>::iterator reg) {
-    std::vector<WatchedPage*> released;
-    for (const RegistrationPage& registered : reg->second.pages) {
-        WatchedPage* page = registered.page;
-        if (!page || !page->references) continue;
-        if (--page->references) continue;
-        released.push_back(page);
-    }
-    set_pages_armed(released, false);
-    for (WatchedPage* page : released) {
-        for (const PageAlias& alias : page->aliases) watch.pages_by_addr.erase(alias.addr);
-        watch.pages_by_phys.erase(page->phys);
-    }
-    watch.registrations.erase(reg);
-}
-
-} // namespace
-
-GuestWriteWatch::~GuestWriteWatch() { reset(); }
-
-GuestWriteWatch::GuestWriteWatch(GuestWriteWatch&& other) noexcept
-    : id_(std::exchange(other.id_, 0)) {}
-
-GuestWriteWatch& GuestWriteWatch::operator=(GuestWriteWatch&& other) noexcept {
-    if (this != &other) {
-        reset();
-        id_ = std::exchange(other.id_, 0);
-    }
-    return *this;
-}
-
-GuestWriteWatch GuestWriteWatch::create(uint64_t addr, uint64_t size) {
-    stats().create_attempts.fetch_add(1, std::memory_order_relaxed);
-    (void)addr;
-    if (size <= (1ull << 20))
-        stats().create_bytes_le_1m.fetch_add(1, std::memory_order_relaxed);
-    else if (size <= (8ull << 20))
-        stats().create_bytes_le_8m.fetch_add(1, std::memory_order_relaxed);
-    else if (size <= (32ull << 20))
-        stats().create_bytes_le_32m.fetch_add(1, std::memory_order_relaxed);
-    else
-        stats().create_bytes_gt_32m.fetch_add(1, std::memory_order_relaxed);
-    // Windows constructs an exception-dispatch frame below the interrupted RSP before a vectored
-    // handler can restore a watched page. Guest code follows the SysV ABI and may keep live locals
-    // in that 128-byte red zone, so page-protection write watches can silently corrupt the guest.
-    // Report unsupported and let renderer callers use their exact byte-comparison fallback.
-    return {};
-}
-
-GuestWriteWatchQuery GuestWriteWatch::query() const {
-    stats().queries.fetch_add(1, std::memory_order_relaxed);
-    if (!id_) {
-        stats().unknown.fetch_add(1, std::memory_order_relaxed);
-        return GuestWriteWatchQuery::Unknown;
-    }
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    auto found = watch.registrations.find(id_);
-    if (found == watch.registrations.end()) {
-        stats().unknown.fetch_add(1, std::memory_order_relaxed);
-        return GuestWriteWatchQuery::Unknown;
-    }
-    for (const RegistrationPage& registered : found->second.pages) {
-        if (!registered.page || !registered.page->armed ||
-            registered.page->generation != registered.generation) {
-            stats().dirty.fetch_add(1, std::memory_order_relaxed);
-            return GuestWriteWatchQuery::Dirty;
-        }
-    }
-    stats().unchanged.fetch_add(1, std::memory_order_relaxed);
-    return GuestWriteWatchQuery::Unchanged;
-}
-
-bool GuestWriteWatch::rearm() {
-    return false;
-}
-
-void GuestWriteWatch::reset() {
-    if (!id_) return;
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    auto found = watch.registrations.find(id_);
-    if (found != watch.registrations.end()) release_registration_locked(watch, found);
-    id_ = 0;
-}
-
-GuestWriteWatchStats guest_write_watch_stats() {
-    AtomicStats& value = stats();
-    return {
-        value.create_attempts.load(std::memory_order_relaxed),
-        value.registrations.load(std::memory_order_relaxed),
-        value.registered_pages.load(std::memory_order_relaxed),
-        value.create_no_mapping.load(std::memory_order_relaxed),
-        value.create_incomplete_aliases.load(std::memory_order_relaxed),
-        value.create_oversized.load(std::memory_order_relaxed),
-        value.create_bytes_le_1m.load(std::memory_order_relaxed),
-        value.create_bytes_le_8m.load(std::memory_order_relaxed),
-        value.create_bytes_le_32m.load(std::memory_order_relaxed),
-        value.create_bytes_gt_32m.load(std::memory_order_relaxed),
-        value.create_protect_failures.load(std::memory_order_relaxed),
-        value.queries.load(std::memory_order_relaxed),
-        value.unchanged.load(std::memory_order_relaxed),
-        value.dirty.load(std::memory_order_relaxed),
-        value.unknown.load(std::memory_order_relaxed),
-        value.faults.load(std::memory_order_relaxed),
-        value.stale_faults.load(std::memory_order_relaxed),
-        value.physical_writes.load(std::memory_order_relaxed),
-        value.rearms.load(std::memory_order_relaxed),
-    };
-}
-
-void guest_write_watch_notify_direct_mapping_added(uint64_t addr, uint64_t size, uint64_t phys,
-                                                    uint32_t protection) {
-    if (!addr || !size || addr > UINT64_MAX - size || phys > UINT64_MAX - size) return;
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    if (watched_phys_overlaps(watch, phys, phys + size)) clear_locked(watch);
-    watch.aliases.push_back({addr, size, phys, static_cast<DWORD>(protection)});
-}
-
-void guest_write_watch_notify_direct_mapping_protection(uint64_t addr, uint64_t size,
-                                                        uint32_t protection) {
-    if (!addr || !size || addr > UINT64_MAX - size) return;
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    const uint64_t end = addr + size;
-    if (watched_addr_overlaps(watch, addr, end)) clear_locked(watch);
-    std::vector<AliasRange> updated;
-    updated.reserve(watch.aliases.size() + 2);
-    for (const AliasRange& alias : watch.aliases) {
-        const uint64_t alias_end = alias.addr + alias.size;
-        if (end <= alias.addr || addr >= alias_end) {
-            updated.push_back(alias);
-            continue;
-        }
-        const uint64_t overlap_begin = std::max(addr, alias.addr);
-        const uint64_t overlap_end = std::min(end, alias_end);
-        if (alias.addr < overlap_begin)
-            updated.push_back({alias.addr, overlap_begin - alias.addr,
-                               alias.phys, alias.protection});
-        updated.push_back({overlap_begin, overlap_end - overlap_begin,
-                           alias.phys + (overlap_begin - alias.addr),
-                           static_cast<DWORD>(protection)});
-        if (overlap_end < alias_end)
-            updated.push_back({overlap_end, alias_end - overlap_end,
-                               alias.phys + (overlap_end - alias.addr), alias.protection});
-    }
-    watch.aliases.swap(updated);
-}
-
-void guest_write_watch_notify_direct_mapping_removed(uint64_t addr, uint64_t size) {
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    const uint64_t end = addr <= UINT64_MAX - size ? addr + size : UINT64_MAX;
-    if (watched_addr_overlaps(watch, addr, end)) clear_locked(watch);
-    watch.aliases.erase(
-        std::remove_if(watch.aliases.begin(), watch.aliases.end(), [&](const AliasRange& alias) {
-            return addr < alias.addr + alias.size && end > alias.addr;
-        }),
-        watch.aliases.end());
-}
-
-void guest_write_watch_notify_physical_write(uint64_t phys, uint64_t size) {
-    if (!size || phys > UINT64_MAX - size) return;
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    const uint64_t end = phys + size;
-    std::vector<WatchedPage*> dirty;
-    for (const auto& [page_phys, page] : watch.pages_by_phys) {
-        if (page_phys >= end || page_phys + kPageSize <= phys) continue;
-        ++page->generation;
-        dirty.push_back(page.get());
-    }
-    if (!dirty.empty()) {
-        set_pages_armed(dirty, false);
-        stats().physical_writes.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
-void guest_write_watch_invalidate_all() {
-    WatchState& watch = state();
-    std::lock_guard lock(watch.mutex);
-    clear_locked(watch);
-}
-
-// Windows never arms pages (create() always refuses), so a host/kernel write can never EFAULT here.
-void guest_write_watch_notify_host_write(uint64_t, uint64_t) {}
-void guest_write_watch_notify_host_overwrite(uint64_t, uint64_t) {}
-void guest_write_watch_notify_host_write_done(uint64_t, uint64_t) {}
-void guest_write_watch_notify_gpu_write(uint64_t, uint64_t) {}
-void guest_write_watch_gpu_copy(uint64_t, void* destination, const void* source,
-                                size_t bytes, GuestWriteWatchByteCopy copy) {
-    if (copy) copy(destination, source, bytes);
-}
-bool guest_write_watch_desynchronize_for_test(uint64_t) { return false; }
-bool guest_write_watch_collect_page_aliases(uint64_t, uint64_t,
-                                            std::vector<GuestDirectPageAlias>& out) {
-    out.clear();
-    return false;
-}
-bool guest_write_watch_set_page_key(uint64_t, uint32_t, int) {
-    return false;
-}
-struct GuestWriteWatchPublication::Held {};
-GuestWriteWatchPublication::GuestWriteWatchPublication(uint64_t, uint64_t) {}
-GuestWriteWatchPublication::~GuestWriteWatchPublication() = default;
-bool GuestWriteWatchPublication::page_read_only(uint64_t) const {
-    return false;
-}
-
-bool guest_write_watch_handle_fault(uint64_t addr) {
-    (void)addr;
-    return false;
-}
-
-GuestWriteWatchFaultAction guest_write_watch_handle_fault_ex(uint64_t, uint64_t, int64_t, bool) {
-    return GuestWriteWatchFaultAction::NotHandled;
-}
-GuestDmemWriteTraceStepAction guest_dmem_write_trace_complete_step(
-        int64_t, uint64_t, GuestDmemWriteTraceEvent&) {
-    return GuestDmemWriteTraceStepAction::NotHandled;
-}
-void guest_dmem_write_trace_init_from_environment() {}
-bool guest_dmem_write_trace_configure(const GuestDmemWriteTraceConfig&) { return false; }
-bool guest_dmem_write_trace_enabled() { return false; }
-GuestDmemWriteTraceSnapshot guest_dmem_write_trace_snapshot() { return {}; }
-void guest_dmem_write_trace_report() {}
-void guest_dmem_write_trace_notify_allocation(uint64_t, uint64_t, uint32_t) {}
-void guest_dmem_write_trace_set_contention_hook_for_test(
-        GuestDmemWriteTraceContentionHookForTest) {}
-void guest_dmem_write_trace_set_dynamic_protection_hook_for_test(
-        GuestDmemWriteTraceDynamicProtectionHookForTest) {}
-// Stubbed for the same reason as everything above it, not as a gap: the rebaseline mode is a modifier
-// on a trace that never arms here, because the whole mechanism is mprotect + SIGSEGV and Windows'
-// create() always refuses. A real implementation would set a flag no code path reads.
-void guest_dmem_write_trace_set_rebase_enabled_for_test(int) {}
-
-void guest_dmem_write_trace_lock_state_for_test() {}
-void guest_dmem_write_trace_unlock_state_for_test() {}
-
-void guest_write_watch_set_fault_onstack(bool) {}   // Windows never arms page-protection watches
-
-// #2932 VA->phys probe. Stubbed on the same grounds as everything above it: the alias table is
-// populated only while page-protection watches are armed, and Windows' create() always refuses, so
-// there is never anything here to search. Returning false with a count of 0 is the honest answer --
-// and it is why the count is part of the contract, so a caller cannot read this platform's
-// structural "nothing to search" as a measured "no alias covers that VA".
-bool guest_write_watch_va_to_phys(uint64_t, uint64_t&, size_t* alias_count) {
-    if (alias_count) *alias_count = 0;
-    return false;
-}
-
-} // namespace prosper::host
-
-#else   // ---- Linux / macOS: real page-protection dirty-tracking (mprotect + SIGSEGV) --------------
 
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/platform/hidden_pages.hpp"
 
-#include <sched.h>
-#include <sys/mman.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 namespace prosper::host {
 namespace {
@@ -597,9 +97,9 @@ constexpr uint64_t kPage = 0x1000;   // host page size (mprotect granularity)
 // bit0=CPU_READ, bit1=CPU_WRITE (implies read), bit2=EXEC. 0 == PROT_NONE.
 int host_prot(uint32_t p) {
     int hp = 0;
-    if (p & 0x1) hp |= PROT_READ;
-    if (p & 0x2) hp |= PROT_READ | PROT_WRITE;
-    if (p & 0x4) hp |= PROT_EXEC;
+    if (p & 0x1) hp |= kPageRead;
+    if (p & 0x2) hp |= kPageRead | kPageWrite;
+    if (p & 0x4) hp |= kPageExecute;
     return hp;
 }
 bool cpu_writable(uint32_t p) { return (p & 0x2) != 0; }
@@ -634,8 +134,12 @@ int watch_mprotect(void* addr, size_t len, int prot) {
     // A page that hides a compute result keeps refusing every access; the wish is remembered there.
     int rc = 0;
     if (!hidden_guest_pages_take_protection(reinterpret_cast<uintptr_t>(addr), len,
-                                            (prot & PROT_WRITE) == 0, prot, rc))
-        rc = mprotect(addr, len, prot);
+                                            (prot & kPageWrite) == 0, prot, rc))
+#ifdef _WIN32
+        rc = protect_pages(reinterpret_cast<uintptr_t>(addr), len, prot) ? 0 : -1;
+#else
+        rc = ::mprotect(addr, len, prot);
+#endif
     notify_guest_page_protection_changed();
     return rc;
 }
@@ -760,6 +264,7 @@ struct WatchState {
     // Reused by mark_pages_changed_locked. Always used under `mutex`, never retained across a call.
     std::vector<uint64_t> mark_scratch;
     std::atomic<bool> fault_onstack{false};                               // red-zone-safe gate
+    std::atomic<bool> closing_stopped{false};   // see guest_write_watch_stop_closing_pages
     // Lock-free ownership gate for SIGTRAP coexistence. Most TRAP_TRACE deliveries belong to other
     // debugger/profiler machinery; they must not touch (or wait for) the dmem state mutex unless this
     // exact thread owns the diagnostic's one-instruction step.
@@ -964,8 +469,8 @@ std::vector<ProtectionRun> protection_runs(const WatchState& w,
             if (!cpu_writable(alias.prot)) continue;
             const int full = host_prot(alias.prot);
             const ProtectionRun run{alias.addr, kPage,
-                                    prior_read_only ? (full & ~PROT_WRITE) : full,
-                                    wanted_read_only ? (full & ~PROT_WRITE) : full};
+                                    prior_read_only ? (full & ~kPageWrite) : full,
+                                    wanted_read_only ? (full & ~kPageWrite) : full};
             // Ordered single-alias spans are common for image writeback. Combine them while
             // collecting, so a contiguous texture needs one record rather than thousands of
             // per-page records to allocate and sort. Keep the general sort/merge below for
@@ -1005,6 +510,7 @@ std::vector<ProtectionRun> protection_runs(const WatchState& w,
 // a complete pass succeeds; rollback itself can fail and is not proof that all aliases are restored.
 template <typename Page>
 bool set_pages_armed(WatchState& w, const std::vector<Page>& pages, bool arm) {
+    if (arm && w.closing_stopped.load(std::memory_order_relaxed)) return false;
     if (arm && w.trace.status == GuestDmemWriteTraceStatus::Stepping &&
         std::any_of(pages.begin(), pages.end(), [&](const auto& entry) {
             const WatchedPage* page = page_pointer(entry);
@@ -1266,10 +772,9 @@ bool set_trace_armed_locked(WatchState& w, bool armed, bool force_writable) {
         for (const PageAlias& alias : page.aliases) {
             if (!cpu_writable(alias.prot)) continue;
             const int full = host_prot(alias.prot);
-            const int prior = (trace.armed || production_armed) ? (full & ~PROT_WRITE) : full;
-            const int wanted = armed || (!force_writable && production_armed)
-                                   ? (full & ~PROT_WRITE)
-                                   : full;
+            const int prior = (trace.armed || production_armed) ? (full & ~kPageWrite) : full;
+            const int wanted =
+                armed || (!force_writable && production_armed) ? (full & ~kPageWrite) : full;
             if (watch_mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(alias.addr)), kPage,
                                wanted) != 0) {
                 while (!changed.empty()) {
@@ -1401,7 +906,8 @@ bool trace_collect_pages_locked(WatchState& w) {
 void trace_maybe_arm_locked(WatchState& w) {
     DmemTraceState& trace = w.trace;
     if (trace.status != GuestDmemWriteTraceStatus::WaitingMapping) return;
-    if (!w.fault_onstack.load(std::memory_order_acquire)) {
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed)) {
         trace_invalidate_locked(w, GuestDmemWriteTraceInvalidReason::NoAlternateSignalStack);
         return;
     }
@@ -1515,7 +1021,7 @@ bool guest_write_watch_set_page_key(uint64_t page_va, uint32_t guest_protection,
         for (const PageAlias& alias : found->second->aliases)
             if ((alias.addr & ~(kPage - 1)) == page_va) protection = host_prot(alias.prot);
         if (page_requires_read_only_locked(w, *found->second, found->second->armed))
-            protection &= ~PROT_WRITE;
+            protection &= ~kPageWrite;
     }
     const bool changed = protect_pages_with_key(page_va, kPage, protection, key);
     notify_guest_page_protection_changed();
@@ -1536,7 +1042,11 @@ GuestWriteWatch GuestWriteWatch::create(uint64_t addr, uint64_t size) {
     WatchState& w = state();
     // Red-zone safety: a write fault runs the SIGSEGV handler; without SA_ONSTACK the kernel writes the
     // signal frame into the faulting store's red zone. Refuse until exec_image_linux confirms onstack.
-    if (!w.fault_onstack.load(std::memory_order_acquire)) { bump(stats().create_no_mapping); return {}; }
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed)) {
+        bump(stats().create_no_mapping);
+        return {};
+    }
 
     const uint64_t begin = addr & ~(kPage - 1);
     const uint64_t raw_end = addr + size;
@@ -2051,7 +1561,7 @@ void guest_dmem_write_trace_notify_allocation(uint64_t phys, uint64_t size, uint
 }
 
 void guest_write_watch_set_fault_onstack(bool on_altstack) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
     WatchState& w = state();
     w.fault_onstack.store(on_altstack, std::memory_order_release);
     if (!on_altstack) {
@@ -2120,7 +1630,7 @@ void guest_write_watch_notify_direct_mapping_added(uint64_t addr, uint64_t size,
         index_page_addr_locked(w, va, page);
         if (page->armed && cpu_writable(protection) &&
             watch_mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(va)), kPage,
-                           host_prot(protection) & ~PROT_WRITE) != 0) {
+                           host_prot(protection) & ~kPageWrite) != 0) {
             page->generation++;
             page->coverage_incomplete = true;
             mark_page_changed_locked(w, page);
@@ -2297,7 +1807,9 @@ bool trace_rebase_enabled() {
 bool trace_rebase_locked(WatchState& w, uint64_t caller_begin, uint64_t caller_end) {
     DmemTraceState& trace = w.trace;
     if (!trace.rebase_pending) return false;
-    if (!w.fault_onstack.load(std::memory_order_acquire)) return false;
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed))
+        return false;
     // B1: never re-arm while a host write is IN FLIGHT. The notification contract is "notify, then
     // write", and the write does not happen under this mutex -- so "the write that is notifying now
     // does not overlap" is not the same as "no overlapping write is running". The vectored read path
@@ -2696,10 +2208,7 @@ bool guest_write_watch_desynchronize_for_test(uint64_t addr) {
     return true;
 }
 
-void guest_write_watch_invalidate_all() {
-    bring_all_guest_results_home();
-    WatchState& w = state();
-    std::lock_guard lock(w.mutex);
+static void open_all_pages_locked(WatchState& w) {
     std::vector<WatchedPage*> all;
     all.reserve(w.pages_by_phys.size());
     for (auto& [phys, page] : w.pages_by_phys) { (void)phys; all.push_back(page.get()); }
@@ -2711,9 +2220,83 @@ void guest_write_watch_invalidate_all() {
     for (WatchedPage* page : all) page->generation++;
 }
 
+void guest_write_watch_invalidate_all() {
+    bring_all_guest_results_home();
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    open_all_pages_locked(w);
+}
+
+void guest_write_watch_stop_closing_pages() {
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    if (w.closing_stopped.exchange(true)) return;
+    trace_invalidate_locked(w, GuestDmemWriteTraceInvalidReason::NoAlternateSignalStack);
+    open_all_pages_locked(w);
+}
+
+bool guest_write_watch_guest_may_write(uint64_t addr, uint64_t bytes) {
+    WatchState& w = state();
+    if (!addr || !bytes || addr > UINT64_MAX - bytes ||
+        !w.fault_onstack.load(std::memory_order_acquire))
+        return false;
+    const uint64_t end = addr + bytes;
+    const std::lock_guard lock(w.mutex);
+    while (addr < end) {
+        const auto mapping = std::find_if(w.aliases.begin(), w.aliases.end(), [&](const auto& a) {
+            return addr >= a.addr && addr - a.addr < a.size && cpu_writable(a.prot);
+        });
+        if (mapping == w.aliases.end()) return false;
+        addr = mapping->addr + mapping->size;
+    }
+    return true;
+}
+
 // Unified page-fault path for the production dirty bit and the opt-in dmem provenance overlay. The
 // latter single-steps exactly one faulting store so it can retain before/after bytes; all vectors are
 // built before arming, so this signal path performs no allocation.
+// A registration answers Dirty until it is renewed, however many of its pages change, so after the
+// first store the rest need no faults of their own: a movie decoder filling a watched frame took one
+// per page. Pages that a clean registration also watches stay closed. Runs in the fault handler: no
+// allocation.
+static void open_pages_only_dirty_registrations_watch_locked(WatchState& w,
+                                                             const Registration& reg) {
+    const auto may_open = [&](const WatchedPage* page) {
+        return page && page->armed && !page->coverage_incomplete &&
+               !trace_covers_phys_locked(w, page->phys) &&
+               std::all_of(page->registrations.begin(), page->registrations.end(),
+                           [&](uint64_t id) {
+                               const auto found = w.registrations.find(id);
+                               return found == w.registrations.end() || found->second.pages_dirty;
+                           });
+    };
+    const auto follows = [](const WatchedPage& page, const WatchedPage& next) {
+        return page.aliases.size() == next.aliases.size() &&
+               std::equal(page.aliases.begin(), page.aliases.end(), next.aliases.begin(),
+                          [](const PageAlias& a, const PageAlias& b) {
+                              return b.addr == a.addr + kPage && b.prot == a.prot;
+                          });
+    };
+    for (size_t first = 0, past = 0; first < reg.pages.size(); first = past) {
+        past = first + 1;
+        const WatchedPage* const head = reg.pages[first].page;
+        if (!may_open(head)) continue;
+        while (past < reg.pages.size() && may_open(reg.pages[past].page) &&
+               follows(*reg.pages[past - 1].page, *reg.pages[past].page))
+            ++past;
+        bool opened = true;
+        for (const PageAlias& alias : head->aliases)
+            if (cpu_writable(alias.prot) &&
+                watch_mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(alias.addr)),
+                               (past - first) * kPage, host_prot(alias.prot)) != 0)
+                opened = false;
+        for (size_t at = first; at < past; ++at) {
+            reg.pages[at].page->armed = false;
+            reg.pages[at].page->coverage_incomplete = !opened;
+        }
+    }
+}
+
 static GuestWriteWatchFaultAction guest_write_watch_handle_fault_impl(
         uint64_t addr, uint64_t writer_rip, int64_t tid, bool trap_flag_already_owned,
         bool single_step_available) {
@@ -2721,6 +2304,12 @@ static GuestWriteWatchFaultAction guest_write_watch_handle_fault_impl(
     if (!w.fault_onstack.load(std::memory_order_acquire))
         return GuestWriteWatchFaultAction::NotHandled;
     std::unique_lock<std::mutex> lock(w.mutex, std::try_to_lock);
+    // A new fault costs more than a short wait, on Windows by far. The wait is bounded because the
+    // holder may be this very thread.
+    for (int tries = 0; !lock.owns_lock() && tries < 256; ++tries) {
+        std::this_thread::yield();
+        if (lock.try_lock()) break;
+    }
     if (!lock.owns_lock()) {
         // Contended. We CANNOT decide ownership without the lock (pages_by_addr is being mutated), and
         // returning false here would fall through the caller's fault handler to a fatal _exit — even
@@ -2729,8 +2318,8 @@ static GuestWriteWatchFaultAction guest_write_watch_handle_fault_impl(
         // frees. The private-alias GPU copy can also hold this lock during a bounded byte transfer;
         // its workers touch only host staging and a private mapping, never watched guest pages or
         // this mutex. A genuine (non-watched) fault then re-enters, wins the lock, and takes the false
-        // path below into the real fault handler. sched_yield keeps the retry from spinning hot.
-        sched_yield();
+        // path below into the real fault handler. The yield keeps the retry from spinning hot.
+        std::this_thread::yield();
         return GuestWriteWatchFaultAction::Resume;
     }
     const uint64_t fault_page = addr & ~(kPage - 1);
@@ -2851,7 +2440,19 @@ static GuestWriteWatchFaultAction guest_write_watch_handle_fault_impl(
     }
 
     if (!trace_page) {
+        const auto for_each_registration = [&](auto&& visit) {
+            for (const uint64_t id : production_page->registrations) {
+                const auto found = w.registrations.find(id);
+                if (found != w.registrations.end()) visit(found->second);
+            }
+        };
+        bool first_change = false;
+        for_each_registration([&](const Registration& reg) { first_change |= !reg.pages_dirty; });
         disarm_production_page(production_page);
+        if (first_change)
+            for_each_registration([&](const Registration& reg) {
+                open_pages_only_dirty_registrations_watch_locked(w, reg);
+            });
         if (production_handled) bump(stats().faults);
         return production_faulting_alias_restored ? GuestWriteWatchFaultAction::Resume
                                                  : GuestWriteWatchFaultAction::NotHandled;
@@ -2984,7 +2585,7 @@ GuestDmemWriteTraceStepAction guest_dmem_write_trace_complete_step(
             contention_hook_called = true;
             if (auto hook = trace_contention_hook_for_test.load(std::memory_order_acquire)) hook();
         }
-        sched_yield();
+        std::this_thread::yield();
     }
     if (!lock.owns_lock()) return GuestDmemWriteTraceStepAction::LockTimeout;
     DmemTraceState& trace = w.trace;
@@ -3006,8 +2607,8 @@ GuestDmemWriteTraceStepAction guest_dmem_write_trace_complete_step(
         for (const DmemTracePage& page : trace.pages) {
             for (const PageAlias& alias : page.aliases) {
                 if (!cpu_writable(alias.prot)) continue;
-                if (watch_mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(alias.addr)), kPage,
-                                   host_prot(alias.prot) & ~PROT_WRITE) != 0)
+                if (watch_mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(alias.addr)),
+                                   kPage, host_prot(alias.prot) & ~kPageWrite) != 0)
                     rearmed = false;
             }
         }
@@ -3076,5 +2677,3 @@ void guest_dmem_write_trace_lock_state_for_test() { state().mutex.lock(); }
 void guest_dmem_write_trace_unlock_state_for_test() { state().mutex.unlock(); }
 
 } // namespace prosper::host
-
-#endif

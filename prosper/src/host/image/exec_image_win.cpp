@@ -27,6 +27,7 @@
 #include "host/fault/rbp_chain.hpp"   // guest_frames_from_rbp: the shared frame-pointer walk
 #include "host/fault/guest_stack_scan.hpp"   // the scan-based sibling, shared by both platforms
 #include "host/fault/win_recovery.hpp"
+#include "host/platform/off_stack_faults.hpp"
 #include "host/platform/immortal.hpp"   // #2613: registries a guest thread can reach after exit()
 #include "host/memory/guest_write_watch.hpp"
 #include "host/tls/thread_pointer_load.hpp"
@@ -1054,9 +1055,13 @@ namespace {
             // the other handlers because it is cheap and strictly scoped to reads below 64 KiB.
             if (try_emulate_null_read(c, a, (ULONG)ep->ExceptionRecord->ExceptionInformation[0]))
                 return EXCEPTION_CONTINUE_EXECUTION;
+            // Normally off_stack_fault has seen it. Here the stack is already written to, so when the
+            // helper is gone or failed, no page may be left closed for the next one.
             if (ep->ExceptionRecord->ExceptionInformation[0] == 1 &&
-                host::guest_write_watch_handle_fault(a))
+                host::guest_write_watch_handle_fault(a)) {
+                if (!host::off_stack_faults_running()) host::guest_write_watch_stop_closing_pages();
                 return EXCEPTION_CONTINUE_EXECUTION;
+            }
             // Direct-memory views are allowed below the historical 64 GiB GPU-VA window. Astro's
             // texture-streaming allocator, for example, receives a sparse view near 12 GiB and can
             // place a libc heap object across a 16 KiB page boundary there. The helper performs the
@@ -1423,6 +1428,11 @@ void install_trap_handler() {
     if (installed) return;
     installed = true;
     AddVectoredExceptionHandler(1 /*first*/, veh);
+    // Pages may only be closed under a guest whose red zone survives the fault.
+    if (host::start_off_stack_faults([](const host::OffStackFault& fault) {
+            return fault.write && host::guest_write_watch_handle_fault(fault.address);
+        }))
+        host::guest_write_watch_set_fault_onstack(true);
 }
 
 int recovery_thunk_call_rsp_mod16() {

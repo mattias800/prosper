@@ -10,6 +10,10 @@
 #include <stdexcept>
 #include <thread>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 using prosper::host::call_on_host_work_stack;
 using prosper::host::guest_stack_room;
 using prosper::host::with_host_work_stack;
@@ -32,7 +36,12 @@ public:
     GuestThread& operator=(const GuestThread&) = delete;
 
 private:
+    // The key each platform's thread trampoline registers under.
+#ifdef _WIN32
+    uint64_t id_ = GetCurrentThreadId();
+#else
     uint64_t id_ = static_cast<uint64_t>(pthread_self());
+#endif
 };
 
 // More than a job's whole stack, written to its far end.
