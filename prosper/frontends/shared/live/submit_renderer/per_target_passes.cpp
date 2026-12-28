@@ -462,8 +462,17 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 .viewport_extent_valid = viewport_extent_valid};
             note_ds_viewport_extent(note_ds_viewport_extent_ctx);
             if (viewport_extent_valid) {
+                const uint32_t color_w = native_w, color_h = native_h;
                 native_w = std::max(native_w, static_cast<uint32_t>(viewport_native_w));
                 native_h = std::max(native_h, static_cast<uint32_t>(viewport_native_h));
+                if (native_w != color_w || native_h != color_h) {
+                    // The pass no longer has the size of the color target it names, and it writes
+                    // no color. Published under that address it would replace the picture there
+                    // with an empty one: Dragon Quest VII lost its opening movie this way (#5740).
+                    base = 0;
+                    pass_bases.fill(0);
+                    is_vo = false;
+                }
             }
         }
         if (native_w && native_h) {
