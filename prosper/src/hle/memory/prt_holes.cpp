@@ -20,7 +20,7 @@ std::array<Aperture, kApertures> g_apertures;
 
 bool make_readable(uint64_t base, uint64_t size) {
     constexpr int kRead = 1;
-    if (host::protect_pages(base, size, kRead)) return true;
+    if (host::kCanReadReservedPages && host::protect_pages(base, size, kRead)) return true;
     static std::atomic<bool> told{false};
     if (!told.exchange(true))
         (void)std::fprintf(

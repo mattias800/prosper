@@ -17,6 +17,13 @@ inline constexpr bool kCanHidePages = true;
 #else
 inline constexpr bool kCanHidePages = false;
 #endif
+// Can protect_pages open pages that are reserved and have no memory? Windows opens only committed
+// ones, and a page that is made read-only there would never become writable at a guest's first store.
+#if defined(_WIN32)
+inline constexpr bool kCanReadReservedPages = false;
+#else
+inline constexpr bool kCanReadReservedPages = true;
+#endif
 // Page access in mmap's PROT_ bits, which are the same on every POSIX host. Windows translates.
 inline constexpr int kPageRead = 1, kPageWrite = 2, kPageExecute = 4;
 // Whole pages; the range may span several mappings. False: some of it may have changed.
