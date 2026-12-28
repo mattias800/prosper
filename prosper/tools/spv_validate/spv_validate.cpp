@@ -2577,6 +2577,10 @@ int main(int argc, char** argv) {
     dump(dir, "builder_retile_packed_quad_array",
          build_compute_retile_words(RetileShaderKind::PackedQuadArray),
          "build_compute_retile_words");
+    dump(dir, "builder_retile_tail_words", build_compute_retile_words(RetileShaderKind::TailWords),
+         "build_compute_retile_words");
+    dump(dir, "builder_retile_tail_packed",
+         build_compute_retile_words(RetileShaderKind::TailPacked), "build_compute_retile_words");
     dump(dir, "builder_retile_volume_words", build_compute_retile_words(RetileShaderKind::Volume3D),
          "build_compute_retile_words");
     dump(dir, "builder_retile_packed_volume",

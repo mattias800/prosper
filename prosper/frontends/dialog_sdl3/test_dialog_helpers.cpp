@@ -207,6 +207,13 @@ int main() {
                   request.message.find("0x809F000F") != std::string::npos &&
                   request.buttons.count == 1,
               "SaveDataDialog ERROR_CODE maps to an error box with bounded code text");
+        error_code =
+            0x809F0008;   // the answer to a save that does not exist, e.g. a PS4 save to import
+        std::memcpy(error, &error_code, 4);
+        request = read_savedata_request((uint64_t)(uintptr_t)save_param);
+        CHECK(request.supported && request.message.find("does not exist") != std::string::npos &&
+                  request.message.ends_with("Error code: 0x809F0008"),
+              "SaveDataDialog says in words that a save does not exist, and keeps the whole code");
 
         CHECK(!read_savedata_request(0).supported,
               "SaveDataDialog null outer param declines ownership without dereference");
