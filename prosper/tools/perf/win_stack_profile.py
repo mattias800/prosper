@@ -12,6 +12,10 @@ A sample says where a thread IS, so shares are of wall time: a thread that waits
 wait. Without --thread it watches the threads that used the most processor time in the first seconds.
 Guest code has no unwind tables: a stack that ends there says "guest code". Frames without a symbol
 are shown as module+offset, never dropped. Exit code 2: no stack could be read at all.
+
+While a thread is paused, prosper cannot raise a guest exception on it. A run that logs
+`already-suspended` was disturbed by this tool, and a Unity game may then hang. End the tool with
+Ctrl-C if you must: killing it can leave a thread of the game paused.
 """
 
 import argparse

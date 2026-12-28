@@ -7,6 +7,7 @@
 
 namespace prosper::gpu {
 void PendingMemoryQueue::push_back(PendingMemoryWrite write) {
+    write.number = queued_so_far_++;
     auto& queue = write.cmd.kind == Pm4Command::Kind::Flip ? flips_ : writes_;
     queue.push_back(std::move(write));
 }

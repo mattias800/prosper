@@ -58,7 +58,7 @@ std::optional<PendingWriteSnapshot> observe(Predicate predicate) {
     return std::nullopt;
 }
 
-enum class Outcome { None, FreshGate, EarlyPublication };
+enum class Outcome { None, Returned, EarlyPublication };
 struct Rendezvous {
     std::mutex fixture_mutex;
     std::condition_variable fixture_cv;
@@ -94,10 +94,10 @@ struct Rendezvous {
                 [&] { return fixture_resume_drainer; }))
             apparatus_failure("post-CV rendezvous was not released");
     }
-    void signal_fresh_gate() {
+    void finish() {
         std::lock_guard lock(fixture_mutex);
-        if (fixture_post_cv_park && fixture_outcome == Outcome::None)
-            fixture_outcome = Outcome::FreshGate;
+        fixture_drainer_finished = true;
+        if (fixture_outcome == Outcome::None) fixture_outcome = Outcome::Returned;
         fixture_cv.notify_all();
     }
 };
@@ -162,11 +162,7 @@ void modern_control() {
         fixture_drainer = &rendezvous;
         prosper_gpu_drain_completion_writes();
         fixture_drainer = nullptr;
-        {
-            std::lock_guard lock(rendezvous.fixture_mutex);
-            rendezvous.fixture_drainer_finished = true;
-        }
-        rendezvous.fixture_cv.notify_all();
+        rendezvous.finish();
     });
     rendezvous.await([&] { return rendezvous.fixture_inflight_wait; },
                      "old drainer did not enter the actual inflight CV wait");
@@ -201,7 +197,7 @@ void modern_control() {
     }
     rendezvous.fixture_cv.notify_all();
     rendezvous.await([&] { return rendezvous.fixture_outcome != Outcome::None; },
-                     "old drainer produced neither a fresh gate nor an actual publication");
+                     "old drainer neither returned nor published");
     Outcome outcome;
     unsigned private_publications;
     {
@@ -209,16 +205,16 @@ void modern_control() {
         outcome = rendezvous.fixture_outcome;
         private_publications = rendezvous.fixture_private_publications;
     }
-    check(outcome == Outcome::FreshGate,
-          "resumed old drainer rechecks the new active submit before publication");
+    check(outcome == Outcome::Returned,
+          "resumed old drainer has what it waited for and leaves the new active submit alone");
     check(private_publications == 0,
           "no actual completion publication occurs before the new submit returns");
     // On the bad arm B1's post-write callback holds its writer, so the ordinary label is stable.
-    // On the good arm the fresh gate holds both completions in the queue. No racing read oracle.
+    // On the good arm both completions are still in the queue. No racing read oracle.
     const auto boundary = observe([&](const auto& q) {
         return q.active_submits == 1 &&
-            (outcome == Outcome::FreshGate ? q.queued == 2 && q.inflight_batches == 0 :
-                                            q.queued == 1 && q.inflight_batches == 1);
+               (outcome == Outcome::Returned ? q.queued == 2 && q.inflight_batches == 0
+                                             : q.queued == 1 && q.inflight_batches == 1);
     });
     if (!boundary) apparatus_failure("actual outcome did not match its queue boundary");
     check(b == 0, "new submit's label remains private at the synchronized boundary");
@@ -253,9 +249,6 @@ extern "C" void prosper_pending_drain_inflight_wait_for_test() {
 }
 extern "C" void prosper_pending_drain_resume_for_test() {
     if (fixture_drainer) fixture_drainer->park_after_cv();
-}
-extern "C" void prosper_pending_drain_active_wait_for_test() {
-    if (fixture_drainer) fixture_drainer->signal_fresh_gate();
 }
 
 int main() {

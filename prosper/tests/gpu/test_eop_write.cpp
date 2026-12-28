@@ -399,6 +399,36 @@ TEST(EopWrite, Contract) {
         CHECK(landed_by_caller > 0, "the next submitter does not wait for the worker to wake");
     }
 
+    // An event is delivered behind the writes of the submit that raised it, also behind those the
+    // submit queues after the delivery thread began to wait.
+    {
+        uint64_t label = 0;
+        const uint64_t address = reinterpret_cast<uintptr_t>(&label);
+        const uint32_t stream[] = {PM4(7, IT_NOP, R_RELEASE_MEM),
+                                   static_cast<uint32_t>(address),
+                                   static_cast<uint32_t>(address >> 32),
+                                   2,
+                                   9,
+                                   0,
+                                   0x04};
+        prosper_gpu_submit_scope_begin();
+        std::atomic<bool> returned{false};
+        uint64_t seen = 0;
+        std::thread delivery([&] {
+            prosper_gpu_drain_completion_writes();
+            seen = label;
+            returned = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        GpuState st;
+        CHECK(run_command_buffer(stream, 7, st) == 1, "the active submit queues its label late");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(!returned && label == 0, "delivery waits while the submit that raised it is active");
+        prosper_gpu_submit_scope_end();
+        delivery.join();
+        CHECK(seen == 9, "delivery saw the label that was queued after it began to wait");
+    }
+
     // Hold an actual worker effect outside p.mx so the next caller deterministically enters
     // admission wait. No assertion depends on winning a race against the modeled grace timer.
     {
