@@ -31,6 +31,7 @@ struct NoMemory {
     static VkDeviceMemory allocate_memory(VkDeviceSize, uint32_t) { return VK_NULL_HANDLE; }
     static void release_memory(VkDeviceMemory) {}
     static void retire_chained(bool) {}
+    bool completion_unproven = false;
 };
 
 class DeviceBufferPlan : public ::testing::Test {

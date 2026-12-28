@@ -114,12 +114,15 @@ public:
             VkDeviceSize size = VkDeviceSize{1} << 20;
             while (size < shared_bytes) size *= 2;
             if (shared.buffer) ctx.retire_chained(true);   // a dispatch may still be using it
-            shared.destroy(ctx);
-            shared.create(ctx, size, "compute buffers");
+            if (!ctx.completion_unproven) {   // else it stays: the GPU may never have let go of it
+                shared.destroy(ctx);
+                shared.create(ctx, size, "compute buffers");
+            }
         }
+        const bool room = shared.buffer && shared_bytes <= shared.bytes;
         for (DispatchDeviceBinding& binding : bindings) {
             if (!binding.host || binding.shader_buffer) continue;
-            if (!shared.buffer) {
+            if (!room) {
                 binding.shader_buffer = binding.host;
                 binding.shader_offset = binding.offset;
                 continue;

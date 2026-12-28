@@ -1609,6 +1609,7 @@ struct VulkanComputeContext : DispatchObjects {
             compute_memory_pool_enabled()) {
             // Cached allocations are expendable. Under real heap pressure, release them before
             // propagating OOM so an enlarged reuse cache can never strand memory needed now.
+            retire_chained(true);   // they hold allocations of their own
             size_t released = 0;
             for (auto& [key, cached] : buffer_cache)
                 if (!cached.pins && cached.device_copy.storage.memory) {

@@ -102,25 +102,30 @@ ComputeItem copier(uint8_t* from, uint8_t* to) {
     return dispatch(code, {image(from, 5, 8), image(to, 6, 16)}, 0x5eed1001u);
 }
 
-// The same with the key from a guest buffer.
-ComputeItem writer_by_buffer(uint8_t* to, const std::vector<uint32_t>& key) {
+// The same with key = the first word of `one` ^ the first word of `two`, both guest buffers.
+ComputeItem writer_by_buffers(uint8_t* to, const std::vector<uint32_t>& one,
+                              const std::vector<uint32_t>& two) {
     std::vector<uint32_t> code;
     for_rows(code, {0x34040a88u, 0x38040902u,   // v2 = x | y << 8
                     0x7e1a0280u,   // v_mov_b32 v13, 0
                     0xe00c2000u, 0x8000090du,   // v9..12 = the first four words of s[0:3]
+                    0xe00c2000u, 0x80040e0du,   // v14..17 = those of s[16:19]
                     0xbf8c0000u,   // wait for them
-                    0x3a040509u,   // v_xor_b32 v2, v9, v2
+                    0x3a040509u, 0x3a04050eu,   // v2 ^= v9, v2 ^= v14
                     0xf0200108u, 0x00020204u});
-    ShaderResource buffer{};
-    buffer.cls = ResourceClass::ConstantBuffer;
-    buffer.binding = 2;
-    buffer.sgpr_base = 0;
-    buffer.format = DataFormat::Uint32;
-    buffer.num_components = 4;
-    buffer.stride = 16;
-    buffer.size = static_cast<uint32_t>(key.size() * 4);
-    buffer.gpu_addr = reinterpret_cast<uint64_t>(key.data());
-    return dispatch(code, {image(to, 5, 8), buffer}, 0x5eed2001u);
+    const auto buffer = [](const std::vector<uint32_t>& words, uint32_t binding, uint32_t sgpr) {
+        ShaderResource r{};
+        r.cls = ResourceClass::ConstantBuffer;
+        r.binding = binding;
+        r.sgpr_base = sgpr;
+        r.format = DataFormat::Uint32;
+        r.num_components = 4;
+        r.stride = 16;
+        r.size = static_cast<uint32_t>(words.size() * 4);
+        r.gpu_addr = reinterpret_cast<uint64_t>(words.data());
+        return r;
+    };
+    return dispatch(code, {image(to, 5, 8), buffer(one, 2, 0), buffer(two, 3, 16)}, 0x5eed3001u);
 }
 
 std::vector<uint8_t> tiled(uint32_t key) {
@@ -140,6 +145,7 @@ void run(const ComputeItem& item) {
 
 class LiveComputeDeferredResult : public ::testing::Test {
 protected:
+    explicit LiveComputeDeferredResult(size_t images = 4) : mapping_(kBytes * images) {}
     void SetUp() override {
         ASSERT_TRUE(mapping_.ok());
         before_ = deferred_guest_result_stats();
@@ -158,7 +164,7 @@ protected:
         now.eager_results -= before_.eager_results;
         return now;
     }
-    prosper::test::DeferredResultMapping mapping_{kBytes * 4};
+    prosper::test::DeferredResultMapping mapping_;
     DeferredGuestResultStats before_;
 };
 
@@ -253,36 +259,68 @@ TEST_F(LiveComputeDeferredResult, ALaterDispatchReadsTheResult) {
     }
 }
 
-// Nobody waits for these dispatches. Each reads another key, the guest changes the keys while earlier
-// dispatches may still run, and the larger ones need more room on the card than the first.
-TEST_F(LiveComputeDeferredResult, DispatchesThatNobodyWaitsForEachReadTheirOwnInput) {
-    std::vector<std::vector<uint32_t>> keys{
-        std::vector<uint32_t>(16), std::vector<uint32_t>(200'000), std::vector<uint32_t>(600'000)};
-    const auto run_all = [&](uint32_t salt) {
-        for (uint32_t i = 0; i < 12; ++i) {
-            auto& key = keys[i / 4];
-            key[0] = salt + (i << 20);
-            guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(key.data()), 4);
-            ComputeItem item = writer_by_buffer(mapping_.view(0) + i % 4 * kBytes, key);
-            item.may_be_chained = true;
-            run(item);
-            if (HasFatalFailure()) return;
-        }
-        for (uint32_t i = 8; i < 12; ++i)
-            EXPECT_EQ(std::memcmp(mapping_.view(1) + i % 4 * kBytes, tiled(salt + (i << 20)).data(),
-                                  kBytes),
-                      0)
-                << "dispatch " << i;
-    };
-    const uint64_t before = prosper::frontend::live_compute_chained_dispatches();
-    prosper::frontend::set_live_compute_chain_on_own_device_for_test(true);
-    run_all(0x01000000u);
-    run_all(0x02000000u);
-    run_all(0x03000000u);
-    prosper::frontend::set_live_compute_chain_on_own_device_for_test(false);
-    // Not all of them: a result that is compared with the one before it is waited for.
-    EXPECT_GE(prosper::frontend::live_compute_chained_dispatches(), before + 4);
-    prosper::frontend::retire_chained_live_compute();
+class LiveComputeUnwaited : public LiveComputeDeferredResult {
+protected:
+    LiveComputeUnwaited() : LiveComputeDeferredResult(16) {}
+    void SetUp() override {
+        LiveComputeDeferredResult::SetUp();
+        prosper::frontend::set_live_compute_chain_on_own_device_for_test(true);
+    }
+    void TearDown() override {
+        prosper::frontend::set_live_compute_chain_on_own_device_for_test(false);
+        prosper::frontend::retire_chained_live_compute();
+    }
+    // Every image has its own place, so none is compared with an earlier one, which is waited for.
+    void write_image(const std::vector<uint32_t>& one, const std::vector<uint32_t>& two) {
+        ComputeItem item = writer_by_buffers(mapping_.view(0) + keys_.size() * kBytes, one, two);
+        item.may_be_chained = true;
+        const uint64_t before = prosper::frontend::live_compute_chained_dispatches();
+        run(item);
+        EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 1)
+            << "image " << keys_.size() << " was waited for";
+        keys_.push_back(one[0] ^ two[0]);
+    }
+    static void store(std::vector<uint32_t>& words, uint32_t value) {
+        words[0] = value;
+        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(words.data()), 4);
+    }
+    void check_images() const {
+        for (size_t i = 0; i < keys_.size(); ++i)
+            EXPECT_EQ(std::memcmp(mapping_.view(1) + i * kBytes, tiled(keys_[i]).data(), kBytes), 0)
+                << "image " << i;
+    }
+    std::vector<uint32_t> keys_;
+};
+
+// The guest changes the inputs while earlier dispatches may still read them. On a discrete GPU all of
+// them go through one block of card memory, which has to grow for the larger ones.
+TEST_F(LiveComputeUnwaited, EachDispatchReadsItsOwnInputs) {
+    std::vector<uint32_t> small(16), one(200'000), two(200'000);
+    for (uint32_t i = 1; i <= 5; ++i) {
+        store(small, i << 24);
+        write_image(small, small);
+        store(small, i << 24 | 0x5a0000u);
+        store(one, i << 20);
+        write_image(small, one);
+    }
+    for (uint32_t i = 1; i <= 5; ++i) {
+        store(one, i << 24);
+        store(two, i << 20);
+        write_image(one, two);
+    }
+    check_images();
+}
+
+// An input that is used again unchanged gets a lasting copy on a discrete GPU. It changes while
+// dispatches that read the copy may still be running.
+TEST_F(LiveComputeUnwaited, ACopyThatStaysFollowsTheGuest) {
+    std::vector<uint32_t> small(16), large(600'000);
+    for (uint32_t i = 0; i < 15; ++i) {
+        if (i % 5 == 0) store(large, (i + 1) << 24);
+        store(small, i << 16);
+        write_image(large, small);
+    }
+    check_images();
 }
 
 // The writer uses one guest address of the memory and the reader another, so the reader has an image
