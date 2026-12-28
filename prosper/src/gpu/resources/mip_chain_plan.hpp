@@ -105,7 +105,7 @@ inline uint64_t mip_chain_level_address(const ShaderResource& resource, const Mi
     return resource.gpu_addr - plan.levels[0].byte_offset + plan.levels[level].byte_offset;
 }
 
-// Whether a view reads more than one renderer image can serve, or a level that has no image lookup.
+// Whether a view reads more than one renderer image can serve, or a level that its address does not name.
 inline bool reads_several_layers_or_tail(const ShaderResource& r) {
     return r.in_mip_tail || (r.layer_stride_bytes && r.depth > 1u);
 }

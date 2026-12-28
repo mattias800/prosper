@@ -1343,6 +1343,19 @@ bool tile64_packed_equation(uint32_t mode, uint32_t bpe,
     return true;
 }
 
+bool tile64_quad_equation(uint32_t mode, std::array<uint32_t, 16>& equation, uint32_t& block_width,
+                          uint32_t& block_height) {
+    if (mode != uint32_t(TileMode::Sw64KbZX)) return false;
+    const auto* pattern = sw64kb_pattern(mode, 0);
+    // Bit 0 of the address is x's and bit 1 is y's, and no other bit depends on either.
+    if (pattern[0].x != 1 || pattern[0].y || pattern[1].x || pattern[1].y != 1) return false;
+    for (size_t bit = 2; bit < equation.size(); ++bit)
+        if ((pattern[bit].x | pattern[bit].y) & 1u) return false;
+    sw64kb_dims(0, block_width, block_height);
+    for (size_t bit = 0; bit < equation.size(); ++bit)
+        equation[bit] = uint32_t(pattern[bit].x) | (uint32_t(pattern[bit].y) << 16);
+    return true;
+}
 
 bool tile64_word_equation(uint32_t mode, uint32_t bpe,
                           std::array<uint32_t, 16>& equation,

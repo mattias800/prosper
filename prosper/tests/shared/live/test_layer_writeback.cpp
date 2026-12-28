@@ -111,6 +111,7 @@ protected:
         item.vertex_count = 3;
         item.ps.topology = 3;
         item.ps.color_write_mask = 15;
+        item.ps.color0_format = VK_FORMAT_R8G8B8A8_UNORM;
         item.color0_base = target;
         item.color0_width = width;
         item.color0_height = height;
@@ -194,6 +195,31 @@ protected:
                      std::bit_cast<uint32_t>(static_cast<float>(face)), 0xf0800f18u, 0x00820000u,
                      0xf800000fu, 0x03020100u, 0xbf810000u},
                     target, kTarget, kTarget, std::move(table));
+    }
+
+    // Samples the middle of one level, seen as a 2D texture of its own, into `target`.
+    DrawItem level_sampling_draw(uint32_t level, uint64_t target, uint32_t size = kTarget) const {
+        auto table = std::make_shared<ShaderResourceTable>();
+        ShaderResource view = faces(level, 0, 1);
+        view.sgpr_base = 8;
+        view.img_dim = 1;
+        view.layer_stride_bytes = 0;
+        table->resources.push_back(view);
+        const uint32_t middle = std::bit_cast<uint32_t>(0.5f);
+        return draw({0x7e0002ffu, middle, 0x7e0202ffu, middle, 0xf0800f08u, 0x00820000u,
+                     0xf800000fu, 0x03020100u, 0xbf810000u},
+                    target, size, size, std::move(table));
+    }
+
+    // Draws level `level` from the level above it, as a game that builds a mip chain does.
+    DrawItem downsampling_draw(uint32_t level) const {
+        const ColorTargetState state = face_target(0, level);
+        DrawItem item = level_sampling_draw(level - 1, state.base, state.width);
+        item.color_targets[0].base = state.base;
+        item.color_targets[0].width = state.width;
+        item.color_targets[0].height = state.height;
+        item.color_targets[0].layer_layout = color_target_guest_layout(state);
+        return item;
     }
 
     // The whole cube with its levels; `level` selects one in the shader.
@@ -282,6 +308,11 @@ protected:
                 static_cast<uint32_t>(std::lround(output[1] * 255.0f))};
     }
 
+    // Without them no tail level is sampled in place.
+    bool has_write_watches() const {
+        return static_cast<bool>(prosper::host::GuestWriteWatch::create(guest_, 0x10000));
+    }
+
     static void expect_colour(Colour actual, Colour wanted) {
         EXPECT_EQ(actual.red, wanted.red);
         EXPECT_EQ(actual.green, wanted.green);
@@ -325,6 +356,131 @@ TEST_F(LayerWriteback, ALaterDrawOfTheSameSubmitSamplesTheFaces) {
         ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
         expect_colour({actual[0], actual[1]}, colour_of(4, level));
     }
+}
+
+// Dragon Quest VII builds two such chains in every frame.
+TEST_F(LayerWriteback, ALevelOfTheTailIsSampledInTheRenderersOwnImage) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
+    shape_ = {.layers = 1};
+    ASSERT_TRUE(face_target(0, 2).in_mip_tail);
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    const auto actual = render_submit_items({face_draw(0, 2, {200, 100}), downsampling_draw(3),
+                                             downsampling_draw(4), downsampling_draw(5),
+                                             level_sampling_draw(5, 0x77200000)},
+                                            kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {200, 100});
+    EXPECT_EQ(in_place.load(), before + 4);
+    const auto* tail = reinterpret_cast<const uint8_t*>(guest_);
+    EXPECT_TRUE(std::all_of(tail, tail + 0x10000, [](uint8_t byte) { return byte == 0xee; }))
+        << "nobody read guest memory";
+    // A reader without an image lookup still gets the bytes.
+    expect_colour(computed(0, faces(4, 0, 1), 1), {200, 100});
+}
+
+TEST_F(LayerWriteback, ATailLevelTheGpuWroteAfterTheDrawIsReadFromMemory) {
+    shape_ = {.layers = 1};
+    (void)render_submit_items({face_draw(0, 3, {200, 100})}, kSize, kSize);
+    fill_guest(0x33);
+    const auto actual = render_submit_items({level_sampling_draw(3, 0x77210000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0x33, 0x33});
+}
+
+TEST_F(LayerWriteback, ATailLevelTheGameWroteAfterItWasSampledInPlaceStaysTheGames) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
+    shape_ = {.layers = 1};
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    (void)render_submit_items({face_draw(0, 3, {200, 100}), level_sampling_draw(3, 0x77230000)},
+                              kSize, kSize);
+    ASSERT_EQ(in_place.load(), before + 1);
+    std::memset(reinterpret_cast<void*>(guest_), 0x44, 0x10000);   // not announced to anyone
+    const auto actual = render_submit_items({level_sampling_draw(3, 0x77240000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0x44, 0x44});
+    expect_colour(computed(0, faces(3, 0, 1)), {0x44, 0x44});
+}
+
+// Writing one level back is no write by the game into the levels that share its block.
+TEST_F(LayerWriteback, AWriteBackOfOneTailLevelLeavesTheOthersAsTheyWere) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
+    shape_ = {.layers = 1};
+    prosper::frontend::RttCache cache;
+    const auto drawn = [&](uint32_t level) -> prosper::frontend::RttSurf& {
+        const ColorTargetState state = face_target(0, level);
+        prosper::frontend::RttSurf& surface = cache[state.base];
+        surface.w = state.width;
+        surface.h = state.height;
+        surface.guest_format = VK_FORMAT_R8G8B8A8_UNORM;
+        surface.rgba = std::make_shared<const std::vector<uint8_t>>(
+            size_t{state.width} * state.height * 4u, uint8_t{0x55});
+        prosper::frontend::note_target_guest_layout(state.base, surface,
+                                                    color_target_guest_layout(state));
+        return surface;
+    };
+    const auto write_back = [&](uint32_t level) {
+        const uint64_t base = face_target(0, level).base;
+        prosper::frontend::RttSurf& surface = cache[base];
+        return prosper::frontend::write_back_layer(
+            cache, base, surface, prosper::frontend::layer_guest_bytes(surface.guest_layout),
+            nullptr);
+    };
+    const prosper::frontend::RttSurf& third = drawn(3);
+    const prosper::frontend::RttSurf& fourth = drawn(4);
+    ASSERT_NE(&third, &fourth);
+    ASSERT_STREQ(write_back(3), nullptr);
+    EXPECT_FALSE(third.drawn->overwritten_by_game());
+    EXPECT_FALSE(fourth.drawn->overwritten_by_game());
+
+    reinterpret_cast<volatile uint8_t*>(guest_)[0] = 1;   // the game
+    ASSERT_TRUE(fourth.drawn->overwritten_by_game());
+    (void)drawn(3);
+    ASSERT_STREQ(write_back(3), nullptr);
+    EXPECT_TRUE(fourth.drawn->overwritten_by_game()) << "the game's write is not forgotten";
+}
+
+TEST_F(LayerWriteback, LevelsOfATailAreWrittenBackOneAfterTheOther) {
+    shape_ = {.layers = 1};
+    (void)render_submit_items({face_draw(0, 3, {200, 100}), face_draw(0, 4, {60, 70})}, kSize,
+                              kSize);
+    write_back_renderer_layers(faces(3, 0, 1));
+    expect_colour(computed(0, faces(3, 0, 1)), {200, 100});
+    expect_colour(computed(0, faces(4, 0, 1)), {60, 70});
+}
+
+// The image would give a float where the program wants the bits.
+TEST_F(LayerWriteback, ATailLevelReadInAnotherFormatIsReadFromMemory) {
+    using prosper::frontend::live_target_is_viewed_as_drawn;
+    const VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM;
+    EXPECT_TRUE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Unorm8, 4));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Uint8, 4));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Uint32, 1));
+    EXPECT_FALSE(
+        live_target_is_viewed_as_drawn(VK_FORMAT_R8G8B8A8_SNORM, rgba8, DataFormat::Snorm8, 4));
+    const VkFormat packed = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    EXPECT_TRUE(live_target_is_viewed_as_drawn(packed, packed, DataFormat::Float10_11_11, 3));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(packed, packed, DataFormat::Unorm8, 4));
+
+    shape_ = {.layers = 1};
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    DrawItem reader = level_sampling_draw(3, 0x77250000);
+    ShaderResource& view = reader.prt->resources[0];
+    view.format = DataFormat::Float32;
+    view.num_components = 1;
+    (void)render_submit_items({face_draw(0, 3, {0, 0}), reader}, kSize, kSize);
+    EXPECT_EQ(in_place.load(), before);
+}
+
+// The other levels share the block, not the bytes.
+TEST_F(LayerWriteback, ATailLevelNobodyDrewIsReadFromMemory) {
+    shape_ = {.layers = 1};
+    const auto actual = render_submit_items(
+        {face_draw(0, 3, {200, 100}), level_sampling_draw(4, 0x77220000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0xee, 0xee});
 }
 
 TEST_F(LayerWriteback, AComputeProgramLoadsTheFaces) {

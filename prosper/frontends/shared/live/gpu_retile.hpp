@@ -134,8 +134,11 @@ struct GpuRetileParameters {
         *this = {};
         std::array<uint32_t, 16> equation{};
         uint32_t bw = 0, bh = 0;
-        if ((bpe != 1 && bpe != 2) || !width || (width % (4 / bpe)) || !height || !layers ||
-            !prosper::gpu::tile64_packed_equation(mode, bpe, equation, bw, bh)) return false;
+        if ((bpe != 1 && bpe != 2) || !width || (width % (4 / bpe)) || !height || !layers)
+            return false;
+        const bool quads = bpe == 1 && prosper::gpu::tile64_quad_equation(mode, equation, bw, bh);
+        if (!quads && !prosper::gpu::tile64_packed_equation(mode, bpe, equation, bw, bh))
+            return false;
         const uint32_t packed_shift = std::countr_zero(4 / bpe);
         const uint64_t row_words = width >> packed_shift;
         const uint64_t bx = (uint64_t(width) + bw - 1) / bw;
@@ -148,7 +151,7 @@ struct GpuRetileParameters {
             bx * by > UINT32_MAX / 65536u / uint64_t(layers)) return false;
         const uint64_t linear_words = row_words * height, tiled_words = bx * by * 16384;
         linear_bytes = linear_words * layers * 4; tiled_bytes = tiled_words * layers * 4;
-        const uint64_t gx = (bx * (bw >> packed_shift) + 127) / 128, gy = by * bh;
+        const uint64_t gx = (bx * (bw >> packed_shift) + 127) / 128, gy = by * bh / (quads ? 2 : 1);
         if (linear_bytes > limits.maxStorageBufferRange || tiled_bytes > limits.maxStorageBufferRange ||
             limits.maxComputeWorkGroupSize[0] < 128 || limits.maxComputeWorkGroupInvocations < 128 ||
             limits.maxPushConstantsSize < sizeof(words) || gx > limits.maxComputeWorkGroupCount[0] ||
@@ -159,7 +162,8 @@ struct GpuRetileParameters {
         std::copy(equation.begin(), equation.end(), words.begin() + 6);
         words[22] = layers; words[23] = uint32_t(linear_words); words[24] = uint32_t(tiled_words);
         groups_x = uint32_t(gx); groups_y = uint32_t(gy); groups_z = layers;
-        kind = prosper::gpu::RetileShaderKind::PackedSubwordArray;
+        kind = quads ? prosper::gpu::RetileShaderKind::PackedQuadArray
+                     : prosper::gpu::RetileShaderKind::PackedSubwordArray;
         return true;
     }
     // The layout of a whole tiled plane, array or volume, as its T# gives it.

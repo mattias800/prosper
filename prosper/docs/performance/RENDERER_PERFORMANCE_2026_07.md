@@ -2117,6 +2117,17 @@ pipeline contracts. Keep the exact-byte and disable-switch A/B discipline used h
 screenshot/capture correctness while reducing the synchronous boundaries.
 
 
+### Ruled out: polling a dispatch's fence before sleeping on it (2026-12-28)
+
+A dispatch waits about 0.4 ms longer than its GPU work takes, which looks like the cost of waking the
+thread. Polling `vkGetFenceStatus` for up to 1 ms before `vkWaitForFences` did not recover it. Six
+`prosper-app` runs on Windows (RTX 4090, `--present-mode immediate`), polling in every other second of
+each run, compared program by program: on *Dragon Quest VII* (`PPSA17942`, four runs, 4,590 dispatches)
+the summed median wait was 884 ms with polling and 906 ms without; on *Kena* (`PPSA01802`, two runs,
+3,064 dispatches) 1,130 and 1,164 ms. The frame rate was lower in the polling seconds of four of the six
+runs. The PC was busy with other builds, so a small gain on an idle one is not excluded. Fewer waits,
+not shorter ones, is what is left (`docs/adr/`, ADR 0009).
+
 ### Ruled out: moving compute work from the GPU onto the CPU (2026-09-15)
 
 **On this machine's balance, a cheaper-looking CPU path is usually the more expensive one.** Stated

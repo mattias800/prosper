@@ -184,10 +184,18 @@ Since 2026-12 volumes of one- and two-byte texels are packed the same way, slice
 (`RetileShaderKind::PackedVolume3D`). `test_gpu_retile --volume-subword` compares every byte with
 the CPU tiler, padding included.
 
+## Mode-24 bytes
+
+Since 2026-12 these are tiled on the GPU too (`RetileShaderKind::PackedQuadArray`). A 32-bit word
+holds a 2x2 square of texels, so an invocation takes four texels of a row and the four below them,
+which are two words in either layout. Swapping the inner halves of the two words turns one layout
+into the other, so the same shader body also reads such images back to rows. *Kena: Bridge of
+Spirits* (`PPSA01802`) writes four or five 3200x1800 images of this kind in every frame.
+
 ## Ruled out
 
 - Horizontal packing does not apply to every sub-word mode: mode-24 byte texels put y0 in address
-  bit1. The equation proof refuses them, and real runtime cases preserve correct CPU fallback. #3407.
+  bit1. The equation proof refuses them (#3407); they are packed as squares instead, see above.
 - Reduced CPU layout alone is not an end-to-end speedup. The enclosing GPU/dispatch and presentation
   costs remain the acceptance measurements; the previous buffer-cache experiment remains closed.
 - **CPU tiling is not a material cost on the measured Sonic Frontiers route, and `layout_ms` is not a

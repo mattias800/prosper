@@ -45,7 +45,7 @@ inline void write_back_small_targets(RttCache& cache, std::span<const uint64_t> 
         const LayerBytes range = layer_guest_bytes(surface.guest_layout);
         if (!range.bytes) continue;
         const char* why_not = why_memory_keeps_its_bytes(cache, surface, range);
-        if (!why_not) why_not = write_back_layer(base, surface, range, nullptr);
+        if (!why_not) why_not = write_back_layer(cache, base, surface, range, nullptr);
         written += why_not ? 0u : 1u;
         report_small_target(base, surface, why_not);
     }
