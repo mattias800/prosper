@@ -13,6 +13,7 @@ uint32_t SpirvCompute::sampled_image_type(uint32_t dim, bool is_uint, bool array
     // upstream; #657 admits Sonic Frontiers' query-only 1D binding, which is what surfaced it.
     // NOT Image1D: that capability is for a 1D STORAGE image, and this type has Sampled=1.
     if (dim == Dim_1D) declare_cap_sampled1d();
+    if (dim == Dim_Cube && arrayed) declare_cap_sampled_cube_array();
     uint32_t ti = id();
     put(types, Op_TypeImage,
         {ti, is_uint ? t_u32 : t_f32, dim, depth ? 1u : 0u, arrayed ? 1u : 0u, 0, 1,

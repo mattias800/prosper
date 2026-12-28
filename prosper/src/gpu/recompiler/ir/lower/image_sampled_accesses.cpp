@@ -12,6 +12,12 @@
 
 namespace prosper::gpu::ir {
 
+bool ImageCaseRoutes::reads_cube_image() const {
+    const bool compute_program =
+        b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane && !b.is_fragment_packet();
+    return !uint_texture && !compute_program && draw_samples_cube_image(*res);
+}
+
 std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // Cube-processed coordinates encode face selection and a normalized in-face pair;
     // no axis is a plain texel coordinate. FORCE_UNNORMALIZED on this combination has no
@@ -33,21 +39,28 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     }
     // Modifier-first order: _b carries bias in vaddr0; _c_lz carries DREF there.
     const uint32_t ci = (is_sample_b || is_sample_c_lz) ? 1u : 0u;
-    const bool compute_program =
-        b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane && !b.is_fragment_packet();
-    if (!is_sample_c_lz && !uint_texture && !compute_program && draw_samples_cube_image(*res)) {
+    if (!is_sample_c_lz && reads_cube_image()) {
         // A real cube image with the game's own levels: how rough a reflection is selects the level.
-        const auto direction =
-            ir::emit_image_cube_direction(b, ci, [&](uint32_t k) { return vread(cvg(k)); });
+        const auto read = [&](uint32_t k) { return vread(cvg(k)); };
+        const bool array = draw_samples_cube_array(*res);
+        std::array<uint32_t, 3> direction{};
+        uint32_t which_cube = 0;
+        if (array) {
+            const auto at = ir::emit_image_cube_array_coordinates(b, ci, read);
+            direction = {at[0], at[1], at[2]};
+            which_cube = at[3];
+        } else {
+            direction = ir::emit_image_cube_direction(b, ci, read);
+        }
         const uint32_t level = is_sample_l   ? vread(cvg(3))
                                : is_sample_b ? vread(cvg(0))
                                              : b.uconst(0);
-        if (!b.declare_texture(res->binding, Dim_Cube)) { return refuse_here(); }
+        if (!b.declare_texture(res->binding, Dim_Cube, false, array)) { return refuse_here(); }
         b.image_sample_cube(res->binding, direction,
                             is_sample     ? SpirvCompute::CubeLevel::Implicit
                             : is_sample_b ? SpirvCompute::CubeLevel::Bias
                                           : SpirvCompute::CubeLevel::Explicit,
-                            level, out);
+                            level, out, which_cube);
         return std::nullopt;
     }
     const auto cube =

@@ -126,11 +126,13 @@ bool backend_texture_plane_span_valid(const FrameResource& resource) {
     if (resource.img_dim == 5u) return backend_texture_array_span_valid(resource);
     if (backend_is_cube_image(resource)) {
         if (resource.is_storage_image || !resource.tex_rgba || !resource.tw || resource.td != 1u ||
-            resource.tw != resource.th)
+            resource.tw != resource.th || resource.sample_count > kBackendMaxArrayLayers ||
+            (resource.sample_count > 6u && !resource.guest_array))
             return false;
         const uint64_t face = backend_texture_chain_bytes(resource.texture_format, resource.tw,
                                                           resource.th, resource.uploaded_mip_levels);
-        return face && face <= UINT64_MAX / 6u && resource.tex_byte_size >= face * 6u;
+        return face && face <= UINT64_MAX / resource.sample_count &&
+               resource.tex_byte_size >= face * resource.sample_count;
     }
     if (resource.sample_count != 4u || resource.img_dim != 6u || resource.td != 1u ||
         resource.declared_mip_levels != 1u || resource.is_storage_image ||

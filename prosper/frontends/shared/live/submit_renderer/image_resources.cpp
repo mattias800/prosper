@@ -779,11 +779,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
               }
               const auto can_sample_blocks = &prosper::test::backend_native_bc_sampled_supported;
-              // The shader samples a cube image, so all six faces with their levels. The faces the
+              // The shader samples a cube image, so all its faces with their levels. The faces the
               // renderer drew were written to guest memory above.
               if (r.cls == RC::Texture && r.img_dim == 3u && reflected_binding->image_dim == 3u) {
-                  const GuestCube cube = load_guest_cube(r, decode_span_ordinal, can_sample_blocks);
-                  bind_guest_cube(cube, r.srgb, fr);
+                  const bool array = reflected_binding->image_arrayed;
+                  const GuestCube cube =
+                      load_guest_cube(r, decode_span_ordinal, can_sample_blocks, array);
+                  bind_guest_cube(cube, r.srgb, array, fr);
                   resource_local_reuse = cube.reused;
                   copy_sampler_state(r, fr);
                   return {ImageDisposition::Keep};

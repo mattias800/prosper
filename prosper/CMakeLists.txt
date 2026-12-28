@@ -6691,10 +6691,6 @@ endif()
         SOURCES tests/shared/live/test_compute_samples_drawn_volume.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
-      prosper_add_gtest(test_draw_cube_textures
-        SOURCES tests/shared/live/test_draw_cube_textures.cpp
-        INCLUDES frontends src tests
-        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_srgb_render
         SOURCES tests/shared/live/test_srgb_render.cpp
         INCLUDES frontends src tests
@@ -8475,6 +8471,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     SOURCES tests/shared/live/test_live_compute_depth_stencil_copy.cpp
     INCLUDES tests frontends src
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+  prosper_add_gtest(test_draw_cube_textures
+    SOURCES tests/shared/live/test_draw_cube_textures.cpp
+    INCLUDES frontends src tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
   prosper_add_gtest(test_layer_writeback
     SOURCES tests/shared/live/test_layer_writeback.cpp
     INCLUDES frontends src tests

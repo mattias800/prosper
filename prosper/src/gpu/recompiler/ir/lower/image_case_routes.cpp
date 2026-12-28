@@ -9,6 +9,7 @@
 #include "gpu/recompiler/ir/lower/image_storage_routes.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_unresolved_operand.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -245,9 +246,10 @@ std::optional<bool> ImageCaseRoutes::resinfo() {
             dim = Dim_2D;
         else { return refuse_here(); }
         if (res->cls != ResourceClass::Texture) { return refuse_here(); }
-        if (!b.declare_texture(res->binding, dim, uint_texture, array_contract.declared_arrayed)) {
-            return refuse_here();
-        }
+        const bool arrayed =
+            array_contract.declared_arrayed ||
+            (dim == Dim_Cube && reads_cube_image() && draw_samples_cube_array(*res));
+        if (!b.declare_texture(res->binding, dim, uint_texture, arrayed)) { return refuse_here(); }
         uint32_t out[4];
         b.image_get_resinfo(res->binding, dim, vread(in.src[0].value), out);
         int vd = in.dst.value, w = 0;

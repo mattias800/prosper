@@ -170,4 +170,21 @@ TEST(IrImageCubeCoordinates, ADirectionStaysOnItsFace) {
               (D{f(-0.5f), f(-0.5f), f(-1.0f)}));
     EXPECT_EQ(build_image_cube_direction(1).slots, (std::array<uint32_t, 3>{1u, 2u, 3u}));
 }
+
+TEST(IrImageCubeCoordinates, AnArrayCountsEightFacesPerCube) {
+    for (const uint32_t cube : {0u, 1u, 16u})
+        for (uint32_t face = 1; face < 6; ++face) {
+            SCOPED_TRACE(cube * 8 + face);
+            const auto one =
+                eval_image_cube_direction({f(1.75f), f(1.25f), f(static_cast<float>(face))});
+            const auto array = eval_image_cube_array_coordinates(
+                {f(1.75f), f(1.25f), f(static_cast<float>(cube * 8 + face))});
+            for (size_t i = 0; i < 3; ++i) EXPECT_EQ(array[i], one[i]) << i;
+            EXPECT_EQ(array[3], Known{f(static_cast<float>(cube))});
+        }
+    // No cube has a face six or seven.
+    EXPECT_EQ(eval_image_cube_array_coordinates({f(1.75f), f(1.25f), f(15.0f)}),
+              eval_image_cube_array_coordinates({f(1.75f), f(1.25f), f(13.0f)}));
+    EXPECT_EQ(build_image_cube_array_coordinates(1).slots, (std::array<uint32_t, 3>{1u, 2u, 3u}));
+}
 }   // namespace

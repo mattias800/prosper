@@ -1,5 +1,6 @@
 // shader_resources.cpp — see shader_resources.hpp. Pure lookups + format sizing; no Vulkan, no state.
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/word_hash.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/texture/bc_decode.hpp"   // guest_texture_is_uploaded_array (#3588)
@@ -1702,7 +1703,7 @@ check_descriptor_interface(DescriptorValidationReport report, SpirvShaderStage s
             const bool backend_builds_array =
                 (guest_texture_is_uploaded_array(r.img_dim, r.depth, r.format) &&
                  r.cls == ResourceClass::Texture && !declared_base_slice) ||
-                r.sample_count > 1u;
+                r.sample_count > 1u || (d.image_dim == 3u && draw_samples_cube_array(r));
             if (graphics_stage && d.image_arrayed != backend_builds_array)
                 report.issues.push_back({DescriptorIssueCode::InvalidImageMetadata, false, d.set,
                                          d.binding, d.kind, actual});

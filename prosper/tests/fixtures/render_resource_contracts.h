@@ -340,9 +340,11 @@ std::array<uint32_t, 4> backend_sampled_component_swizzle(const FrameResource& r
 bool backend_storage_image_numeric_contract_valid(const FrameResource& resource);
 bool backend_texture_array_span_valid(const FrameResource& resource);
 bool backend_texture_plane_span_valid(const FrameResource& resource);
-// A real cube image: six square layers, each level holding all six faces one after the other.
+// A real cube image: six square layers for each of its cubes, each level holding all faces one after
+// the other. `guest_array` says that the shader declares an array of cubes.
 inline bool backend_is_cube_image(const FrameResource& resource) {
-    return resource.img_dim == 3u && resource.sample_count == 6u;
+    return resource.img_dim == 3u && resource.sample_count >= 6u &&
+           resource.sample_count % 6u == 0u;
 }
 
 } // namespace prosper::test
