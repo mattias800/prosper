@@ -75,7 +75,8 @@ struct State {
     InKernel in_kernel[kMaxInKernel];
     uint32_t in_kernel_count = 0, in_kernel_overflow = 0;
     Page pages[kMaxBackingPages];   // by physical page; costs memory only where it is touched
-    uint64_t backing_first = 0, backing_bytes = 0, budget = kDefaultBudget, next_version = 1, hidden_pages = 0;
+    uint64_t backing_first = 0, backing_bytes = 0, budget = kDefaultBudget, next_version = 1,
+             hidden_pages = 0;
     BackingHandle backing = kNoBacking;
     uint64_t backing_serial = 0;
     DeferredGuestResultStats stats;

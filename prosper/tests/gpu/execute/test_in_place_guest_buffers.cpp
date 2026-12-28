@@ -78,11 +78,16 @@ protected:
         ASSERT_TRUE(memory.ok());
         live::execute_live_compute_items({});
         ASSERT_TRUE(live::live_compute_storage_image_device().initialized);
+        // The first window of a run decides whether this device can import at all. Across a bus the
+        // first result, and then one in 64, goes through the CPU, which looks whether it changed.
+        for (uint32_t i = 0; i < 3 && !per_dispatch; ++i) {
+            put(kSource, {11 + i % 2, 22, 33, 44});
+            const uint64_t before = live::live_compute_in_place_buffers();
+            ASSERT_TRUE(dispatch());
+            per_dispatch = live::live_compute_in_place_buffers() - before;
+        }
         put(kSource, {11, 22, 33, 44});
-        // The first window of a run decides whether this device can import at all.
-        const uint64_t before = live::live_compute_in_place_buffers();
         ASSERT_TRUE(dispatch());
-        per_dispatch = live::live_compute_in_place_buffers() - before;
         if (!per_dispatch) GTEST_SKIP() << "this device does not import guest memory";
         // Across a bus the GPU copies: the output, but no input that nobody is writing.
         EXPECT_LE(per_dispatch, 2u);
@@ -132,19 +137,46 @@ TEST(InPlaceWindows, OnlyRangesWorthACopyKeepTheirWindow) {
     const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
     constexpr uint64_t a = 0x10000000, k = 0x1000, m = 0x100000;
     const auto kept = [&](std::vector<live::InPlaceBinding> bindings) {
-        live::keep_windows_worth_copying(
-            bindings, [&](uint64_t addr, uint64_t bytes) { return addr <= a && a < addr + bytes; });
+        live::ResultHistory history;
+        for (const auto& binding : bindings) history.seen(binding.addr, binding.bytes, false);
+        live::keep_windows_worth_copying(bindings, history, [&](uint64_t addr, uint64_t bytes) {
+            return addr <= a && a < addr + bytes;
+        });
         std::string text;
         for (const auto& binding : bindings) text += binding.window ? 'w' : '-';
         return text;
     };
-    EXPECT_EQ(kept({{a, k, false, window}, {a + k, k, false, window}, {a + 2 * k, k, true, window}}),
-              "w-w");
+    EXPECT_EQ(
+        kept({{a, k, false, window}, {a + k, k, false, window}, {a + 2 * k, k, true, window}}),
+        "w-w");
     EXPECT_EQ(kept({{a, 32 * m, true, window}, {a + 64 * m, 33 * m, true, window}}), "w-");
     // Two outputs that overlap would bring back stale bytes of each other; one range does not.
     EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 10 * k, 4 * k, true, window}}), "--");
     EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 8 * k, 4 * k, true, window}}), "ww");
     EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 10 * k, 4 * k, true, {}}}), "--");
+}
+
+// The CPU looks at a result until it sees one that changed something, and then at one in 64.
+TEST(InPlaceWindows, AResultThatRepeatsIsStillCompared) {
+    live::ResultHistory history;
+    EXPECT_FALSE(history.may_go_unseen(0x1000, 64)) << "nothing is known";
+    history.seen(0x1000, 64, true);
+    EXPECT_FALSE(history.may_go_unseen(0x1000, 64));
+    history.seen(0x1000, 64, false);
+    EXPECT_FALSE(history.may_go_unseen(0x1000, 128)) << "another range";
+    for (uint32_t i = 0; i < live::ResultHistory::kUnseen; ++i)
+        ASSERT_TRUE(history.may_go_unseen(0x1000, 64)) << i;
+    EXPECT_FALSE(history.may_go_unseen(0x1000, 64));
+
+    // An input and an output of one range get one answer, and count once.
+    const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
+    history.seen(0x1000, 64, false);
+    for (uint32_t i = 0; i <= live::ResultHistory::kUnseen; ++i) {
+        std::vector<live::InPlaceBinding> both(2, {0x1000, 64, true, window});
+        live::keep_windows_worth_copying(both, history, [](uint64_t, uint64_t) { return false; });
+        EXPECT_EQ(static_cast<bool>(both[0].window), i < live::ResultHistory::kUnseen) << i;
+        EXPECT_EQ(static_cast<bool>(both[0].window), static_cast<bool>(both[1].window)) << i;
+    }
 }
 
 // What the guest keeps beside the words that a shader stores is still there, in every link.
@@ -178,6 +210,7 @@ TEST_F(InPlaceGuestBuffers, AChainOfDispatchesPassesItsResultOn) {
     const uint64_t before = live::live_compute_chained_dispatches();
     constexpr uint64_t kStep = 0x2000;
     constexpr int kLinks = 40;   // more than may be outstanding
+    const uint64_t looked_at = per_dispatch == 2 ? 0 : 3;   // the first of a target, and one in 64
     for (int i = 0; i < kLinks; ++i) {
         const uint64_t from = i ? kTarget + (i % 2) * kStep : kSource;
         ComputeItem item = copy_item(at(from), at(kTarget + ((i + 1) % 2) * kStep));
@@ -185,7 +218,7 @@ TEST_F(InPlaceGuestBuffers, AChainOfDispatchesPassesItsResultOn) {
         ASSERT_TRUE(live::execute_live_compute_items({item}));
     }
     live::set_live_compute_chain_on_own_device_for_test(false);
-    EXPECT_EQ(live::live_compute_chained_dispatches(), before + kLinks);
+    EXPECT_GE(live::live_compute_chained_dispatches(), before + kLinks - looked_at);
     ASSERT_TRUE(guest_readable(reinterpret_cast<uint64_t>(at(kTarget)), 16)) << "waits";
     EXPECT_EQ(words_at(at(kTarget)), (Words{21, 22, 23, 24}));
     live::retire_chained_live_compute();

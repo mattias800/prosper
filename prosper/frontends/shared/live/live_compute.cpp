@@ -1208,6 +1208,7 @@ struct VulkanComputeContext : DispatchObjects {
     bool storage_image_device_adopted = false;
     prosper::frontend::ComputeBcFormats bc_formats;
     prosper::gpu::GuestMemoryImport guest_memory;
+    prosper::frontend::ResultHistory result_history;
     // Stage 1 of the descriptor lift (#2412): true when this compute device can express an indexed
     // descriptor array. Assigned on the own-device path below, and inherited from SharedVulkanContext on
     // the adopt path -- both are real assignments. An earlier revision of this comment claimed the
@@ -5868,6 +5869,12 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             ComputeClock::now() - writeback_prepare_start).count();
         const auto writeback_buffers_start = ComputeClock::now();
         bool readback_ok = true;
+        const auto note_result = [&ctx](const BoundBuffer& buffer, bool unchanged) {
+            ctx.result_history.seen(buffer.resource->gpu_addr,
+                                    buffer.atomic_image ? buffer.guest_bytes
+                                                        : size_t{buffer.resource->size},
+                                    unchanged);
+        };
         for (auto& buffer : buffers) {
             if (buffer.alias_of != SIZE_MAX) continue;
             auto& timing = buffer.timing;
@@ -5889,6 +5896,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // host-visible buffer merely to rediscover equality.
             if (!buffer.output_conflict && buffer.gpu_result_unchanged) {
                 timing.writeback = "gpu-unchanged";
+                note_result(buffer, true);
                 g_buffer_gpu_result_skips.fetch_add(1, std::memory_order_relaxed);
                 if (trace)
                     std::fprintf(stderr,
@@ -5942,6 +5950,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const auto* result = static_cast<const uint8_t*>(mapped);
             if (buffer.atomic_image) {
                 timing.writeback = "atomic";
+                note_result(buffer, false);
                 if (trace) {
                     buffer.after_hash = fnv1a(result, buffer.bytes);
                     for (size_t i = 0; i < buffer.bytes; ++i)
@@ -5988,6 +5997,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             timing.result_compared_bytes = buffer.bytes;
             timing.writeback = changed ? "changed" : "unchanged";
+            note_result(buffer, !changed);
             if (trace) {
                 buffer.after_hash = fnv1a(result, buffer.bytes);
                 for (size_t i = 0; i < buffer.bytes; i++)
@@ -7845,7 +7855,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const auto awaited = [](uint64_t addr, uint64_t bytes) {
                 return prosper::host::pending_gpu_write(addr, bytes) != 0;
             };
-            prosper::frontend::keep_windows_worth_copying(in_place, awaited);
+            prosper::frontend::keep_windows_worth_copying(in_place, ctx.result_history, awaited);
         }
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere = nullptr;

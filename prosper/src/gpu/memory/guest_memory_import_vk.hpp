@@ -137,8 +137,7 @@ guest_memory_import_extensions(const std::vector<VkExtensionProperties>& availab
     std::vector<const char*> names;
     // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
     if (PROSPER_ENV_ON("PROSPER_NO_GUEST_MEMORY_IMPORT")) return names;
-    const auto all =
-        guest_memory_import_detail::extensions_for(host::direct_memory_export_kind());
+    const auto all = guest_memory_import_detail::extensions_for(host::direct_memory_export_kind());
     for (const char* wanted : all)
         if (std::ranges::any_of(available, [&](const VkExtensionProperties& e) {
                 return std::string_view(e.extensionName) == wanted;
@@ -194,8 +193,7 @@ inline void GuestMemoryImport::destroy() {
 }
 
 inline bool GuestMemoryImport::create(Import& import) {
-    const host::DirectMemoryExport exported =
-        host::export_direct_memory(import.phys, import.bytes);
+    const host::DirectMemoryExport exported = host::export_direct_memory(import.phys, import.bytes);
     if (!exported) return false;
     const VkExternalMemoryHandleTypeFlagBits handle =
         exported.address ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT
@@ -254,7 +252,8 @@ inline bool GuestMemoryImport::create(Import& import) {
     allocate.memoryTypeIndex = static_cast<uint32_t>(std::countr_zero(types));
     result = allocate_device_memory(device_, &allocate, &import.memory);
     if (result != VK_SUCCESS) {
-        host::close_direct_memory_export(exported);   // only a successful import owns the descriptor
+        host::close_direct_memory_export(
+            exported);   // only a successful import owns the descriptor
         return refuse("the import", result);
     }
     result = vkBindBufferMemory(device_, import.buffer, import.memory, 0);

@@ -6,6 +6,7 @@
 #include "gpu/resources/atomic_image_staging.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "host/memory/guest_memory_topology.hpp"
+#include "shared/compute/result_history.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -103,26 +104,40 @@ inline void drop_overwritten_windows(std::vector<InPlaceBinding>& bindings) {
 // Where windows are only for copies, the GPU copies a range to its own memory for the shader and, if it
 // is an output, all of it back. That saves the CPU a wait and two copies for an output, and a wait for
 // an input that an earlier dispatch is still writing; `awaited` tells which those are. Any other input
-// keeps to the buffer cache, which knows when nothing changed and nothing has to be copied.
+// keeps to the buffer cache, which knows when nothing changed and nothing has to be copied. So does an
+// output whose results usually repeat (`history`): only a comparison shows that nothing changed.
 //
 // Two outputs that overlap without being the same would each bring back stale bytes of the other.
 template <class Awaited>
-void keep_windows_worth_copying(std::vector<InPlaceBinding>& bindings, Awaited&& awaited) {
+void keep_windows_worth_copying(std::vector<InPlaceBinding>& bindings, ResultHistory& history,
+                                Awaited&& awaited) {
     constexpr uint64_t kLargest = uint64_t{32} << 20;   // as for copies from host buffers
-    for (InPlaceBinding& binding : bindings) {
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        InPlaceBinding& binding = bindings[i];
         if (!binding.window) continue;
-        const bool clash = binding.writable &&
-                           std::ranges::any_of(bindings, [&](const InPlaceBinding& other) {
-                               return other.writable && other.addr && other.bytes &&
-                                      (other.addr != binding.addr || other.bytes != binding.bytes) &&
-                                      windows_overlap(binding, other);
-                           });
+        // Bindings of one range share one buffer.
+        const auto same = std::find_if(bindings.begin(), bindings.begin() + i, [&](const auto& b) {
+            return b.addr == binding.addr && b.bytes == binding.bytes;
+        });
+        if (same != bindings.begin() + i) {
+            binding.window = same->window;
+            binding.why_copied = same->why_copied;
+            continue;
+        }
+        const bool clash =
+            binding.writable && std::ranges::any_of(bindings, [&](const InPlaceBinding& other) {
+                return other.writable && other.addr && other.bytes &&
+                       (other.addr != binding.addr || other.bytes != binding.bytes) &&
+                       windows_overlap(binding, other);
+            });
         if (clash || binding.bytes > kLargest)
             binding.why_copied = clash ? "it overlaps another output" : "it is large";
-        else if (binding.writable || awaited(binding.addr, binding.bytes))
+        else if (binding.writable ? history.may_go_unseen(binding.addr, binding.bytes)
+                                  : awaited(binding.addr, binding.bytes))
             continue;
         else
-            binding.why_copied = "it is an input that no dispatch writes";
+            binding.why_copied = binding.writable ? "its result may be the same again"
+                                                  : "it is an input that no dispatch writes";
         binding.window = {};
     }
 }
