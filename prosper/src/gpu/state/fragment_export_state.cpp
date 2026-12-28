@@ -1,6 +1,7 @@
 // fragment_export_state.cpp -- see fragment_export_state.hpp.
 #include "gpu/state/fragment_export_state.hpp"
 
+#include "gpu/recompiler/spirv_dual_source.hpp"
 #include "gpu/state/vk_translate.hpp"
 
 #include <atomic>
@@ -87,6 +88,16 @@ StencilExport stencil_export_use(const ResolvedPipelineState& pipeline) {
     return front;
 }
 
+bool blends_second_color(const ResolvedPipelineState& pipeline) {
+    const auto& target = pipeline.color_targets[0];
+    return target.blend_enable &&
+           color_format_output_class(target.format) == FragmentOutputClass::Float &&
+           (blend_factor_reads_second_color(target.src_color_blend_factor) ||
+            blend_factor_reads_second_color(target.dst_color_blend_factor) ||
+            blend_factor_reads_second_color(target.src_alpha_blend_factor) ||
+            blend_factor_reads_second_color(target.dst_alpha_blend_factor));
+}
+
 FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipeline) {
     FragmentOutputClass classes[8]{};
     for (uint32_t mrt = 0; mrt < 8u && mrt < pipeline.color_targets.size(); ++mrt) {
@@ -96,6 +107,7 @@ FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipel
         if (!format && mrt == 1) format = pipeline.color1_format;
         classes[mrt] = color_format_output_class(format);
     }
+    if (blends_second_color(pipeline)) classes[1] = classes[0];
     auto formats = make_fragment_export_formats(pipeline.spi_shader_col_format, classes);
     formats.stencil = stencil_export_use(pipeline);
     return formats;

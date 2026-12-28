@@ -145,6 +145,9 @@ uint32_t storage_unpack_float16_bits(uint16_t half_bits);
 // payloads so every output bit remains identical to half_to_float.
 void storage_unpack_float16x4_range(const uint8_t* rgba16f, size_t texels, uint32_t* channels);
 uint8_t sampled_float16_to_unorm8(uint16_t half_bits);
+// Bytes a texture lacks read as (0, 0, 0, 1). For formats without an image of their own (R8 sRGB).
+void sampled_unorm8_to_rgba8_range(const uint8_t* source, uint32_t components, size_t texels,
+                                   uint8_t* rgba);
 void sampled_float16_to_unorm8_range(const uint8_t* source, uint32_t components,
                                      size_t texels, uint8_t* rgba);
 // Pack tightly-strided RGBA32F channel bits to RGBA16F. Uses a runtime-dispatched F16C path where

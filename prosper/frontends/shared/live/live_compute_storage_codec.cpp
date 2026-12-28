@@ -320,6 +320,18 @@ void pack_float32_to_rgba16f_range(const uint8_t* source, uint32_t components,
     }
 }
 
+void sampled_unorm8_to_rgba8_range(const uint8_t* source, uint32_t components, size_t texels,
+                                   uint8_t* rgba) {
+    if (!source || !rgba || !components || components > 4) return;
+    parallel_compute_texels(texels, texels * (components + 4u), [&](size_t begin, size_t end) {
+        for (size_t texel = begin; texel < end; ++texel)
+            for (uint32_t channel = 0; channel < 4; ++channel)
+                rgba[texel * 4 + channel] = channel < components
+                                                ? source[texel * components + channel]
+                                                : static_cast<uint8_t>(channel == 3 ? 255 : 0);
+    });
+}
+
 void sampled_float16_to_unorm8_range(const uint8_t* source, uint32_t components, size_t texels,
                                      uint8_t* rgba) {
     if (!source || !rgba || !components || components > 4) return;

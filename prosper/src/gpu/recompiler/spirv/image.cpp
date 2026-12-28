@@ -139,12 +139,18 @@ void SpirvCompute::image_sample_lod_3d(uint32_t binding, uint32_t u_bits, uint32
     }
 
     void SpirvCompute::image_sample_cube(uint32_t binding, const std::array<uint32_t, 3>& direction,
-                                         CubeLevel level, uint32_t level_bits, uint32_t out[4]) {
+                                         CubeLevel level, uint32_t level_bits, uint32_t out[4],
+                                         uint32_t cube_bits) {
         const uint32_t sampled = id();
         put(code, Op_Load, {tex_binding_simg[binding], sampled, tex_var[binding]});
         const uint32_t coord = id();
-        put(code, Op_CompositeConstruct,
-            {t_v3f(), coord, bcf(direction[0]), bcf(direction[1]), bcf(direction[2])});
+        if (tex_is_arrayed(binding))
+            put(code, Op_CompositeConstruct,
+                {t_v4f, coord, bcf(direction[0]), bcf(direction[1]), bcf(direction[2]),
+                 cube_bits ? bcf(cube_bits) : fconstf(0.0f)});
+        else
+            put(code, Op_CompositeConstruct,
+                {t_v3f(), coord, bcf(direction[0]), bcf(direction[1]), bcf(direction[2])});
         const uint32_t result = id(), type = texture_vec4(binding);
         if (level == CubeLevel::Explicit)
             put(code, Op_ImageSampleExplicitLod,
@@ -319,9 +325,10 @@ void SpirvCompute::image_get_resinfo(uint32_t binding, uint32_t dim, uint32_t lo
         } else {
             // #325: an Arrayed 2D image queries as ivec3, its third component being the layer
             // COUNT -- which is exactly what GET_RESINFO's third result means for a 2D_ARRAY T#, so
-            // reporting it is right rather than merely legal. Dim_Cube queries as ivec2 (width, height).
-            const bool arrayed_2d = dim == Dim_2D && tex_is_arrayed(binding);
-            const bool is_2d_or_cube = (dim == Dim_2D && !arrayed_2d) || dim == Dim_Cube;
+            // reporting it is right rather than merely legal. Dim_Cube queries as ivec2 (width, height),
+            // and an array of cubes as ivec3 with the count of cubes.
+            const bool is_2d_or_cube =
+                (dim == Dim_2D || dim == Dim_Cube) && !tex_is_arrayed(binding);
             const uint32_t size_type = is_2d_or_cube ? t_v2i() : t_v3i();
             uint32_t size = id(); put(code, Op_ImageQuerySizeLod, {size_type, size, img, bcs(lod_bits)});
             const uint32_t components = is_2d_or_cube ? 2u : 3u;
@@ -329,6 +336,8 @@ void SpirvCompute::image_get_resinfo(uint32_t binding, uint32_t dim, uint32_t lo
                 uint32_t value = id(); put(code, Op_CompositeExtract, {t_i32, value, size, c});
                 out[c] = i2u(value);
             }
+            // The guest counts faces.
+            if (dim == Dim_Cube && !is_2d_or_cube) out[2] = ibin(Op_IMul, out[2], uconst(6));
         }
         uint32_t levels = id(); put(code, Op_ImageQueryLevels, {t_i32, levels, img});
         out[3] = i2u(levels);

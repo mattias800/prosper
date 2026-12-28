@@ -1339,9 +1339,10 @@ static int run_destination_mirror_regression() {
     cold_target = prosper::test::find_persistent_color_target(
         cold_address, W, H, VK_FORMAT_R8G8B8A8_UNORM, false);
     CHECK(cold_after.recorded == cold_before.recorded + 1 &&
-              cold_after.published == cold_before.published + 1 &&
-              cold_target && cold_target->image == cold_image && cold_target->valid &&
-              cold_target->layout == VK_IMAGE_LAYOUT_GENERAL && !cold_target->pin_count &&
+              cold_after.published == cold_before.published + 1 && cold_target &&
+              cold_target->image == cold_image && cold_target->valid &&
+              cold_target->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+              !cold_target->pin_count &&
               import_live_render_target_image(cold_address, source_request, source_import),
           "completed first overwrite publishes the exact device image and releases its lease");
     if (source_import.valid()) release_live_render_target_image(cold_address);
@@ -1495,11 +1496,10 @@ static int run_destination_mirror_regression() {
         const auto* cold16_target = prosper::test::find_persistent_color_target(
             cold16_address, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, false);
         CHECK(cold16_after.recorded == cold16_before.recorded + 1 &&
-                  cold16_after.published == cold16_before.published + 1 &&
-                  cold16_target && cold16_target->valid &&
-                  cold16_target->layout == VK_IMAGE_LAYOUT_GENERAL &&
-                  import_live_render_target_image(
-                      cold16_address, source_request, rgba16_source),
+                  cold16_after.published == cold16_before.published + 1 && cold16_target &&
+                  cold16_target->valid &&
+                  cold16_target->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                  import_live_render_target_image(cold16_address, source_request, rgba16_source),
               "cold RGBA16F result becomes a readable exact renderer image");
         if (rgba16_source.valid()) release_live_render_target_image(cold16_address);
         std::vector<uint16_t> cold16_expected(W * H * 4);

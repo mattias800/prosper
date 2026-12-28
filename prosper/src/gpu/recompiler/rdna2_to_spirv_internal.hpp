@@ -466,6 +466,7 @@ enum : uint32_t {
     Dim_3D = 2,
     Dim_Cube = 3,   // SPIR-V Dim. (2D coincides with the SQ_RSRC 2D dim value, but distinct.)
     Cap_Sampled1D = 43,
+    Cap_SampledCubeArray = 45,
     Cap_Image1D =
         44,   // Dim=1D needs Sampled1D; a 1D STORAGE image (read/write) also needs Image1D
     Cap_StorageImageMultisample = 27,   // MS=1 storage image (read/write a multisampled image)

@@ -47,3 +47,9 @@ out of the file. Do not punch holes into the backing file anywhere else.
 physical block and page, and the blocks as one array of buffers. It is for loads whose address is itself
 data; a load with a known allocation keeps its own window. The shader half is
 `../recompiler/ir/lower/guest_table_load.cpp`, and the layout struct is shared by both.
+
+`device_memory_recycler` is the layer below every pool and cache: GPU-only memory that anyone frees is
+kept for a few seconds (a sixteenth of the heap, at most 2 GiB) and handed out again, because the driver
+clears new memory and takes up to 70 ms for it. It works under `allocate_device_memory()`, on the
+renderer's device only, and the live budgets here do not count what is idle. Before adding another pool, read `[device-memory]` at the end of a run log:
+it says who still asks the driver for memory, and how long that took.

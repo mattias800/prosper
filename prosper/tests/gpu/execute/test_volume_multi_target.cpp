@@ -563,3 +563,10 @@ TEST(VolumeMultiTarget, ResourceOrderRefusalAfterARetainingPassRetainsNothing) {
     EXPECT_EQ(color.writes, 0u);
     EXPECT_EQ(color.retained_slots, 0u) << "the refused pass reported the earlier pass's slots";
 }
+
+TEST(VolumeMultiTarget, AnAttachmentViewAlwaysHasALayer) {
+    EXPECT_EQ(prosper::test::attachment_view_range({}).layerCount, 1u) << "a 2D target";
+    const VkImageSubresourceRange slices = prosper::test::attachment_view_range({8, 2, 3});
+    EXPECT_EQ(slices.baseArrayLayer, 2u);
+    EXPECT_EQ(slices.layerCount, 3u);
+}

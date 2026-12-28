@@ -121,14 +121,27 @@ inline void backend_volume_image_info(VkImageCreateInfo& info, const BackendVolu
     info.extent.depth = view.depth;
 }
 
-// The per-call attachment view: a 2D array over the slot's slice range of its retained 3D image.
+// The layout of a depth plane that a pass tests against and samples. The pass may still change the
+// stencil beside it, by a draw or because it has no content yet and is cleared at the start.
+inline VkImageLayout sampled_depth_layout(bool stencil_changes) {
+    return stencil_changes ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
+                           : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+}
+
+// An ordinary target gets a view of its own too, in another format; it has no slices to name.
+inline VkImageSubresourceRange attachment_view_range(const BackendVolumeSlot& view) {
+    return {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, view.first_slice, view.depth ? view.slice_count : 1u};
+}
+
+// The per-call attachment view: a 2D array over the slot's slice range of its retained 3D image,
+// or the one layer of a 2D image.
 inline VkResult create_volume_attachment_view(VkDevice dev, VkImage image, VkFormat format,
                                               const BackendVolumeSlot& view, VkImageView* out) {
     VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     info.format = format;
-    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, view.first_slice, view.slice_count};
+    info.subresourceRange = attachment_view_range(view);
     return create_render_image_view_checked(dev, info,
                                             RenderVkObjectCreateSite::VolumeAttachmentView, out);
 }
@@ -209,7 +222,7 @@ struct VolumeContentsUpload {
         if (copies.empty() && image_copies.empty()) return;
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image = image;
-        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
         barrier.oldLayout = old_layout;
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -252,7 +265,7 @@ private:
                                                VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image = from.image;
-        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
         barrier.oldLayout = from.layout;
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;

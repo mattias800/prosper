@@ -41,6 +41,7 @@
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "render_reconvergence_device.hpp"
 #include "render_reconvergence_shader.hpp"
+#include "gpu/recompiler/spirv_dual_source.hpp"
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include "gpu/resources/word_hash.hpp"
 #include "host/platform/shared_workers.hpp"
@@ -1146,8 +1147,11 @@ inline const RenderVkCtx& render_vk_ctx() {
         // Binary64 guest instructions (#5325): enabled when advertised, published after creation.
         feats.shaderFloat64 = supported.shaderFloat64;
         if (supported.independentBlend) feats.independentBlend = VK_TRUE;
+        feats.dualSrcBlend = supported.dualSrcBlend;   // blend factors that read MRT1
         // Dynamic texel offsets on OpImageGather require ImageGatherExtended (#3417).
         feats.shaderImageGatherExtended = supported.shaderImageGatherExtended;
+        // Shaders that sample an array of cubes declare SampledCubeArray (#4767).
+        feats.imageCubeArray = supported.imageCubeArray;
         // Guest BCn textures upload natively when the device can sample them (lavapipe may not).
         feats.textureCompressionBC = supported.textureCompressionBC;
         r.texture_compression_bc = supported.textureCompressionBC;
@@ -1517,6 +1521,7 @@ inline const RenderVkCtx& render_vk_ctx() {
             VkPhysicalDeviceMemoryProperties heap_properties{};
             vkGetPhysicalDeviceMemoryProperties(r.phys, &heap_properties);
             prosper::gpu::set_device_heaps(heap_properties);
+            prosper::gpu::recycle_device_memory(r.dev, heap_properties);
         }
         // Measure the float contract this device offers and publish it to the recompiler (#3479).
         // Here rather than earlier because a device that failed to create must not contribute a
@@ -2878,7 +2883,8 @@ inline uint64_t render_spill_recovery_allowance(const RenderVkCtx& ctx,
     if (heap != UINT32_MAX && ctx.memory_budget_enabled && !vram_budget_disabled()) {
         in.have_budget = true;
         in.heap_budget = budget_props.heapBudget[heap];
-        in.heap_usage = budget_props.heapUsage[heap];
+        in.heap_usage = prosper::gpu::less_idle(
+            budget_props.heapUsage[heap], prosper::gpu::idle_device_bytes(ctx.dev, memp, heap));
         if (const uint64_t fake = fake_heap_budget_bytes()) in.heap_budget = fake;
     }
     return prosper::gpu::spill_recovery_allowance(in, state);
@@ -2925,8 +2931,10 @@ inline void refresh_persistent_texture_cache_device_budget(const RenderVkCtx& ct
     in.heap_size = memp.memoryHeaps[heap].size;
     in.have_budget = query_budget && !vram_budget_disabled();
     in.heap_budget = query_budget ? budget_props.heapBudget[heap] : 0;
-    in.heap_usage = query_budget ? budget_props.heapUsage[heap] : 0;
-    in.prosper_held = prosper::gpu::device_bytes_held(heap);
+    prosper::gpu::free_expired_device_memory(ctx.dev);
+    const uint64_t idle = prosper::gpu::idle_device_bytes(ctx.dev, memp, heap);
+    in.heap_usage = query_budget ? prosper::gpu::less_idle(budget_props.heapUsage[heap], idle) : 0;
+    in.prosper_held = prosper::gpu::less_idle(prosper::gpu::device_bytes_held(heap), idle);
     // A deferred eviction lowers texture_bytes at once while its memory stays in usage/held until
     // the batch completes, so for up to one period it reads as non-texture usage and can shrink the
     // next answer a little further. That errs conservative, and the hysteresis bounds it.
@@ -3178,10 +3186,10 @@ inline bool restore_persistent_color_target_after_mirrored_write(
         (target->layout == VK_IMAGE_LAYOUT_UNDEFINED &&
          (!fresh_uninitialized || !target->compute_overwrite_uninitialized))) return false;
     // The caller reports this only after a completed full buffer-to-image copy and its final
-    // TRANSFER_DST -> GENERAL barrier. Before that point an allocated image has no read authority.
+    // TRANSFER_DST -> SHADER_READ_ONLY barrier. Before that point an allocated image has no read authority.
     if (fresh_uninitialized) {
         if (target->layout != VK_IMAGE_LAYOUT_UNDEFINED) return false;
-        target->layout = VK_IMAGE_LAYOUT_GENERAL;
+        target->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     target->compute_overwrite_uninitialized = false;
     target->valid = true;
@@ -3918,8 +3926,9 @@ inline size_t release_idle_render_memory(VkDevice device) {
 
 // Pooled device memory of exactly `memory_type`. Returns the driver's result (VK_SUCCESS for a pool
 // hit); `*out` is VK_NULL_HANDLE on any failure.
-inline VkResult allocate_transient_render_memory_status(VkDevice device, VkDeviceSize bytes,
-                                                        uint32_t memory_type, VkDeviceMemory* out) {
+inline VkResult allocate_transient_render_memory_status(
+    VkDevice device, VkDeviceSize bytes, uint32_t memory_type, VkDeviceMemory* out,
+    const std::source_location& where = std::source_location::current()) {
     *out = VK_NULL_HANDLE;
     if (memory_type == UINT32_MAX) return prosper::gpu::kNoCompatibleMemoryType;
     RenderMemoryKey key{bytes, memory_type};
@@ -3948,7 +3957,7 @@ inline VkResult allocate_transient_render_memory_status(VkDevice device, VkDevic
     // #3902: under real heap pressure the pool's idle allocations are expendable -- release them
     // and retry this same type once before the #3897 fallback moves on to system memory.
     const VkResult status = prosper::gpu::allocate_releasing_pool_on_oom(
-        [&] { return prosper::gpu::allocate_device_memory(device, &allocation, &memory); },
+        [&] { return prosper::gpu::allocate_device_memory(device, &allocation, &memory, where); },
         [&]() -> size_t {
             if (!render_memory_pool_enabled()) return 0;
             const size_t released = release_idle_render_memory(device) +
@@ -3973,10 +3982,11 @@ inline VkResult allocate_transient_render_memory_status(VkDevice device, VkDevic
     return VK_SUCCESS;
 }
 
-inline VkDeviceMemory allocate_transient_render_memory(VkDevice device, VkDeviceSize bytes,
-                                                       uint32_t memory_type) {
+inline VkDeviceMemory allocate_transient_render_memory(
+    VkDevice device, VkDeviceSize bytes, uint32_t memory_type,
+    const std::source_location& where = std::source_location::current()) {
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    allocate_transient_render_memory_status(device, bytes, memory_type, &memory);
+    allocate_transient_render_memory_status(device, bytes, memory_type, &memory, where);
     return memory;
 }
 
@@ -3984,13 +3994,14 @@ inline VkDeviceMemory allocate_transient_render_memory(VkDevice device, VkDevice
 // VK_ERROR_OUT_OF_DEVICE_MEMORY the next type `bits` allows (#3897). Each candidate type checks the
 // pool before asking the driver. VK_NULL_HANDLE when every candidate failed, as before.
 inline VkDeviceMemory allocate_transient_gpu_only_render_memory(
-        VkDevice device, prosper::gpu::GpuOnlyMemoryClass cls,
-        const VkPhysicalDeviceMemoryProperties& props, uint32_t bits, VkDeviceSize bytes) {
+    VkDevice device, prosper::gpu::GpuOnlyMemoryClass cls,
+    const VkPhysicalDeviceMemoryProperties& props, uint32_t bits, VkDeviceSize bytes,
+    const std::source_location& where = std::source_location::current()) {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     prosper::gpu::allocate_gpu_only(
         cls, props, bits, bytes,
         [&](uint32_t type) {
-            return allocate_transient_render_memory_status(device, bytes, type, &memory);
+            return allocate_transient_render_memory_status(device, bytes, type, &memory, where);
         },
         prosper::gpu::force_gpu_only_oom(cls));
     return memory;
@@ -4052,13 +4063,13 @@ inline uint32_t render_memory_type(VkPhysicalDevice phys, uint32_t bits,
 // A resource only the GPU touches: a DEVICE_LOCAL type when one is allowed, retrying the other
 // allowed types on VK_ERROR_OUT_OF_DEVICE_MEMORY (#3888, #3897). `info.memoryTypeIndex` is set to
 // the type used; `*out` is VK_NULL_HANDLE on failure.
-inline VkResult render_allocate_gpu_only_memory(VkPhysicalDevice phys, VkDevice device,
-                                                prosper::gpu::GpuOnlyMemoryClass cls,
-                                                uint32_t bits, VkMemoryAllocateInfo& info,
-                                                VkDeviceMemory* out) {
+inline VkResult render_allocate_gpu_only_memory(
+    VkPhysicalDevice phys, VkDevice device, prosper::gpu::GpuOnlyMemoryClass cls, uint32_t bits,
+    VkMemoryAllocateInfo& info, VkDeviceMemory* out,
+    const std::source_location& where = std::source_location::current()) {
     VkPhysicalDeviceMemoryProperties properties{};
     vkGetPhysicalDeviceMemoryProperties(phys, &properties);
-    return prosper::gpu::allocate_gpu_only_memory(device, cls, properties, bits, info, out);
+    return prosper::gpu::allocate_gpu_only_memory(device, cls, properties, bits, info, out, where);
 }
 
 // Reserve a renderer-owned destination for a byte-exact compute overwrite. The old contents are
@@ -8418,9 +8429,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             if (self_sampled_depth) break;
         }
     }
-    const VkImageLayout self_depth_layout = format_has_stencil && stencil_may_be_written
-        ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
-        : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    const VkImageLayout self_depth_layout =
+        sampled_depth_layout(format_has_stencil && (stencil_may_be_written || !stencil_was_valid));
     if (PROSPER_ENV_ON("PROSPER_DSLOG")) {
         static uint64_t call_id = 0;
         const uint64_t id = ++call_id;
@@ -10919,6 +10929,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         for (uint32_t slot = 0; slot < color_count; ++slot)   // integer targets never blend (#4703)
             if (backend_color_format_is_integer(color_formats[slot]))
                 cba[slot].blendEnable = VK_FALSE;
+        const bool dual_source = backend_dual_source(cba[0]);
+        if (dual_source)   // there is one target then; its second colour is no write to another
+            for (uint32_t slot = 1; slot < color_count; ++slot) cba[slot].colorWriteMask = 0;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         if (ps && ps->logic_op_enable) {
             if (ctx.logic_op_enabled) {
@@ -12116,8 +12129,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     // uploads share the recompiler's array predicate (#325). A one-layer ARRAY view
                     // is legal, but img_dim=5 alone also occurs with non-arrayed base-slice shaders.
                     const VkImageViewType view_type =
-                        r.img_dim == 2                           ? VK_IMAGE_VIEW_TYPE_3D
-                        : backend_is_cube_image(r)               ? VK_IMAGE_VIEW_TYPE_CUBE
+                        r.img_dim == 2             ? VK_IMAGE_VIEW_TYPE_3D
+                        : backend_is_cube_image(r) ? (r.guest_array ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+                                                                    : VK_IMAGE_VIEW_TYPE_CUBE)
                         : (r.guest_array || r.sample_count > 1u) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                                                  : VK_IMAGE_VIEW_TYPE_2D;
                     const VkFormat view_format =
@@ -12932,8 +12946,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             }
             v.vs = mkmod(bd_vs, bd.mesh_draw ? "ms" : "vs", bd.vs_identity);
             v.gs = bd_gs.empty() ? VK_NULL_HANDLE : mkmod(bd_gs, "gs", 0);
-            v.fs = mkmod(*effective_fs, fragment_votes_lowered ? "fs-proven" : "fs", bd.fs_identity,
-                         bd.fs_guest_addr);
+            v.fs = mkmod(
+                dual_source ? prosper::gpu::with_dual_source_output(*effective_fs) : *effective_fs,
+                fragment_votes_lowered ? "fs-proven" : "fs", bd.fs_identity, bd.fs_guest_addr);
             if (backend_trace) {
                 fprintf(stderr,
                         "[backend-trace] draw=%zu create-shaders end vs=%p gs=%p fs=%p\n",
@@ -13581,8 +13596,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         to_feedback.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         to_feedback.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
                                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                    (stencil_may_be_written
-                                         ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0u);
+                                    (stencil_may_be_written || !stencil_was_valid
+                                         ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                                         : 0u);
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,

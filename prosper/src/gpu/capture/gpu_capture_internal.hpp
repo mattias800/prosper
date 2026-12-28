@@ -25,6 +25,7 @@
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
 #include "build_revision.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"
+#include "gpu/resources/cube_sampling.hpp"   // cube_faces
 #include "gpu/resources/linear_row_pitch.hpp"   // resolved_linear_row_pitch
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
@@ -446,8 +447,9 @@ inline uint64_t resource_footprint_impl(const ShaderResource& r, bool legacy_lin
         }
         return result;
     }
-    const uint64_t layers = r.img_dim == 3u ? 6u
-        : ((r.img_dim == 2u || r.img_dim == 5u) ? std::max(r.depth, 1u) : 1u);
+    const uint64_t layers =
+        r.img_dim == 3u ? cube_faces(r)
+                        : ((r.img_dim == 2u || r.img_dim == 5u) ? std::max(r.depth, 1u) : 1u);
     uint32_t w = r.width ? r.width : 4, h = r.height ? r.height : 4;
     const uint32_t bc = bc_block_bytes(r.format);
     uint64_t decoded = 0;
