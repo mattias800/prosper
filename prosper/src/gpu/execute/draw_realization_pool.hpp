@@ -27,7 +27,7 @@ struct DrawRealizationBatch {
     std::atomic<size_t> next{0};
     std::mutex workers_mutex;
     std::condition_variable workers_left;
-    size_t most_workers = 0;   // this and the next two under workers_mutex
+    size_t most_workers = 0;   // these three under workers_mutex while run() is active
     size_t joined = 0;   // workers that ever took part; the n-th one owns measurement slot n
     size_t inside = 0;   // workers taking part now
     std::mutex error_mutex;
@@ -38,7 +38,7 @@ struct DrawRealizationBatch {
 // The pool deliberately supports one batch at a time; callers are serialized at run() even when
 // independent submit threads arrive concurrently. The submit thread participates as slot zero.
 // Workers join a batch while it still has draws to hand out. One that the system wakes later than that
-// takes no part and is not waited for, so a batch never lasts longer than its draws.
+// takes no part and is not waited for.
 class DrawRealizationPool {
 public:
     explicit DrawRealizationPool(size_t workers);

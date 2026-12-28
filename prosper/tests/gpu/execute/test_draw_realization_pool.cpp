@@ -63,6 +63,25 @@ TEST(DrawRealizationPool, RunsEveryDrawOnceWithOneSlotPerHelper) {
     }
 }
 
+TEST(DrawRealizationPool, HelpersTakePart) {
+    struct Meeting {
+        std::atomic<bool> helper_came{false};
+    } meeting;
+    DrawRealizationPool pool(2);
+    auto batch = std::make_shared<DrawRealizationBatch>();
+    batch->context = &meeting;
+    batch->count = 40;
+    batch->draw = [](void* opaque, size_t, size_t slot) {
+        auto& came = static_cast<Meeting*>(opaque)->helper_came;
+        if (slot) came = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!came && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    };
+    pool.run(batch, 2);
+    EXPECT_TRUE(meeting.helper_came);
+    EXPECT_GE(batch->joined, 1u);
+}
+
 // Helpers cannot join before the caller has reached the last draw, as if the system woke them late.
 TEST(DrawRealizationPool, DoesNotWaitForAHelperThatFindsNothingLeft) {
     DrawRealizationPool pool(4);
@@ -82,8 +101,8 @@ TEST(DrawRealizationPool, NoHelperStartsAfterTheCallerThrew) {
     DrawRealizationPool pool(4);
     std::vector<std::unique_ptr<Work>>
         all;   // outlive their batch, so a late draw is seen, not a crash
-    for (int round = 0; round < 200; ++round) {
-        Work& work = *all.emplace_back(std::make_unique<Work>(400, 5));
+    for (int round = 0; round < 2000; ++round) {
+        Work& work = *all.emplace_back(std::make_unique<Work>(60, 5));
         const auto batch = batch_for(work);
         std::unique_lock held(batch->workers_mutex);
         work.held = &held;
