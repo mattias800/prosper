@@ -2192,5 +2192,10 @@ Other work ran on the machine, so compare only within a row.
   was that Windows wakes the thread late. A build that polled `vkGetFenceStatus` for up to 1 ms and
   then slept, switched on and off every second within a run (three runs, 2,580 and 3,500 dispatches),
   waited 0.619 ms against 0.605 ms and gave 13.3 against 13.0 frames per second, although the poll saw
-  the signal in 90 % of the cases. The extra 0.34 ms is therefore the round trip of a submission, not
-  the wake-up. Only fewer round trips can save it (ADR 0009 stage 1, #3157).
+  the signal in 90 % of the cases. So the wake-up is not the cost.
+- **The 0.34 ms between those two figures is not the price of a round trip either.** The 0.61 ms is
+  the capture's `dispatch_wait_ms`, which also holds the recording and the submit call. The fence wait
+  alone, from the `frame-breakdown` summary, exceeds the GPU's own time by 0.08 ms per dispatch in one
+  100 s run of the same game (25,944 dispatches) and by 0.33 ms in another, on a PC that other programs
+  kept busy to a varying degree. In a bare Vulkan program on the same machine, an empty submission
+  takes 0.04-0.09 ms and one with 0.066 ms of work 0.11-0.14 ms (medians).
