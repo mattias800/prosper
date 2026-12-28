@@ -5232,6 +5232,10 @@ endif()
   prosper_add_gtest(test_hidden_pages
     SOURCES tests/host/platform/test_hidden_pages.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_gpu_completion
+    SOURCES tests/host/memory/test_gpu_completion.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_deferred_guest_result
     SOURCES tests/host/memory/test_deferred_guest_result.cpp
     INCLUDES tests
@@ -6027,6 +6031,7 @@ endif()
                                                frontends/shared/live/submit_renderer/single_framebuffer.cpp
                                                frontends/shared/live/submit_renderer/final_span_present.cpp
                                                frontends/shared/live/live_compute.cpp
+                                               frontends/shared/live/live_compute_storage_codec.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/storage_dcc_plane.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
@@ -6463,6 +6468,7 @@ endif()
                                                frontends/shared/live/submit_renderer/single_framebuffer.cpp
                                                frontends/shared/live/submit_renderer/final_span_present.cpp
                                                frontends/shared/live/live_compute.cpp
+                                               frontends/shared/live/live_compute_storage_codec.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/storage_dcc_plane.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp

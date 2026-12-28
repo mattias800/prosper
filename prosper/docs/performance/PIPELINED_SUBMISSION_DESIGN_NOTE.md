@@ -65,6 +65,12 @@ What the model cannot show: write-after-write between dispatches (in-order retir
 writes in order, so that clause is redundant here and rests on its hand-written case), and anything
 about the backend, since the backend does not use the queue yet.
 
+**What was built first (2026-12-28).** Compute dispatches go out without a wait when their results stay with
+the GPU or are written in place. No ranges are compared: a barrier after each dispatch orders the GPU,
+and the CPU waits where it reads. The rules are in `docs/gpu/DEFERRED_GUEST_RESULTS.md`, *Dispatches
+that nobody waits for*. The queue below is still needed for the dispatches whose results the CPU
+writes back.
+
 ## Proposed integration (each step ships behind a default-off switch, with an inline-retire verify mode)
 
 1. **Behaviour-free refactor** (#4650): split `execute_item`'s post-wait tail into a function over an

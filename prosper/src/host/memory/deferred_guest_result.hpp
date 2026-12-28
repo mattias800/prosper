@@ -1,11 +1,13 @@
 #pragma once
 
+#include "host/memory/gpu_completion.hpp"
 #include "host/platform/hidden_pages.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace prosper::host {
@@ -16,9 +18,10 @@ namespace prosper::host {
 // Design and proof: docs/gpu/DEFERRED_GUEST_RESULTS.md.
 //
 // Contract:
-//   * A result is registered only after its fence has signalled, and `source` is host memory that
-//     nobody writes again while `owner` is alive. So bringing bytes home is a plain copy: it waits
-//     for no fence, calls no Vulkan and takes one lock.
+//   * `source` is host memory that nobody writes again while `owner` is alive, once the dispatch that
+//     fills it is complete. It may still be running when the result is registered: `ready` names it
+//     then (gpu_completion.hpp), and bringing bytes home waits for it. That calls no Vulkan and
+//     takes one lock.
 //   * Any ordinary load or store, from guest code or from prosper, may hit a hidden page at any
 //     time. It faults, and the fault handler makes it good. What must NOT meet a hidden page is a
 //     system call: the kernel answers EFAULT. Code that hands a guest pointer to the kernel calls
@@ -49,6 +52,7 @@ struct DeferredGuestResult {
     std::shared_ptr<void> owner;   // keeps `source` alive and unchanged
     size_t owner_bytes = 0;   // what the owner holds, for the budget
     uint64_t gpu_handle = 0, gpu_offset = 0;   // the device's name for `source`, for later binding
+    uint64_t ready = 0;   // the dispatch that writes `source`, 0 when it is complete
 };
 
 // The memory behind direct memory (hidden_pages.hpp says what the handle is) and its size. A guest physical address below the size is an offset
@@ -83,9 +87,38 @@ uint64_t defer_guest_result(const DeferredGuestResult& result);
 // stands still, a range that was brought home stays home and guest_range_in_direct_memory answers
 // the same.
 uint64_t guest_view_serial();
+// Bytes that readers made this module copy to guest memory so far, all of them together.
+uint64_t guest_result_bytes_copied_home();
 
 // Copy home every deferred byte in [addr, addr+bytes) and open the pages.
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader);
+// The same by the GPU, for a dispatch that works on such memory in place. In two steps, because a
+// reader waits for the dispatch as soon as it is promised, with the lock held that every other call
+// here needs:
+//  1. plan_guest_results_home names the copies for one range of whole pages, and the caller records
+//     them. What the GPU cannot copy, or does not fit into `copies`, is brought home here.
+//  2. promise_guest_results_home, for all ranges at once, right ahead of the submit as `number`
+//     (gpu_completion.hpp). The pages stay closed, and whoever touches them waits for that number.
+//     False: a page went home or was replaced since step 1; nothing is promised, plan again.
+// If the submit fails, put_guest_results_home does the copies instead of the GPU, once everything
+// submitted earlier is complete; then the caller reports `number` as complete.
+struct GuestResultHomeCopy {
+    uint64_t addr = 0, bytes = 0;
+    uint64_t gpu_handle = 0, gpu_offset = 0;
+    std::shared_ptr<void> owner;
+    uint64_t phys = 0;
+    const uint8_t* source = nullptr;
+    uint32_t slot = 0, index = 0;   // for this module only
+};
+struct GuestPagesInPlace {
+    uint64_t addr = 0, bytes = 0;
+    bool written = false;   // the results no longer say what the memory holds
+};
+uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
+                                 std::span<GuestResultHomeCopy> copies);
+bool promise_guest_results_home(std::span<const GuestPagesInPlace> ranges,
+                                std::span<const GuestResultHomeCopy> copies, uint64_t number);
+void put_guest_results_home(std::span<const GuestResultHomeCopy> copies);
 // The same for a physical range: ahead of a write that goes through the backing file.
 void bring_guest_physical_home(uint64_t phys, uint64_t bytes, GuestResultReader reader);
 // The caller is about to replace [addr, addr+bytes) completely: pages it covers in full are opened
@@ -116,6 +149,9 @@ struct GuestResultView {
     std::shared_ptr<void> owner;
     uint64_t version = 0;   // what defer_guest_result returned for it
     uint64_t gpu_handle = 0, gpu_offset = 0;
+    uint64_t ready = 0;
+    // Ahead of the CPU reading `bytes`; work on the GPU is ordered by its barriers.
+    void wait() const { wait_for_gpu_completion(ready, GpuCompletionReader::KeptResult); }
 };
 // [addr, addr+bytes) lies whole inside one deferred result and nobody has touched any of it.
 bool find_deferred_guest_result(uint64_t addr, uint64_t bytes, GuestResultView& view);
@@ -146,6 +182,7 @@ struct DeferredGuestResultStats {
     uint64_t deferred_results = 0, deferred_bytes = 0;
     uint64_t eager_results = 0, eager_bytes = 0;   // written back at once
     uint64_t unread_bytes = 0;   // replaced before anybody looked
+    uint64_t home_by_gpu_bytes = 0;   // promise_guest_results_home
     std::array<uint64_t, static_cast<size_t>(GuestResultReader::kCount)> home_bytes{},
         home_events{};
     uint64_t held_bytes = 0, held_peak = 0;   // host memory kept alive by owners

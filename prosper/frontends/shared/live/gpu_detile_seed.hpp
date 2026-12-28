@@ -36,8 +36,11 @@ struct GpuDetileSeed {
     template <class Context, class Copy>
     bool prepare(Context& ctx, const DetileRequest& q, VkBuffer staging, Copy&& copy) {
         const auto& r = *q.resource;
-        if (q.guest_bytes < gpu_detile_fewest_bytes() || !staging || !r.tile_mode ||
-            r.in_mip_tail || r.layer_mip_offset_bytes || r.sample_count > 1)
+        // The CPU would have to wait for bytes that the GPU still writes, which costs more than a
+        // dispatch of any size.
+        const bool gpu_is_writing = host::pending_gpu_write(r.gpu_addr, q.guest_bytes) != 0;
+        if ((q.guest_bytes < gpu_detile_fewest_bytes() && !gpu_is_writing) || !staging ||
+            !r.tile_mode || r.in_mip_tail || r.layer_mip_offset_bytes || r.sample_count > 1)
             return false;
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(ctx.physical, &properties);
@@ -143,8 +146,8 @@ private:
             if (const auto window = ctx.guest_memory.window(q.resource->gpu_addr, q.guest_bytes)) {
                 // Parts of the range may be results that never came home. The GPU cannot fault them
                 // in as a CPU read would.
-                host::bring_guest_bytes_home(q.resource->gpu_addr, q.guest_bytes,
-                                             host::GuestResultReader::Compute);
+                ctx.guest_pages_needed.add(ctx.guest_memory, q.resource->gpu_addr, q.guest_bytes,
+                                           false);
                 tiled_ = window.buffer;
                 tiled_offset_ = window.offset;
                 return true;
@@ -166,6 +169,8 @@ private:
             vkBindBufferMemory(ctx.device, copied_, copied_memory_, 0) != VK_SUCCESS ||
             ctx.map_memory(copied_memory_, 0, q.guest_bytes, &mapped) != VK_SUCCESS)
             return false;
+        if (q.kept) q.kept->wait();
+        host::await_pending_gpu_writes(reinterpret_cast<uint64_t>(q.bytes), q.guest_bytes);
         copy(static_cast<uint8_t*>(mapped), q.bytes, static_cast<size_t>(q.guest_bytes));
         ctx.unmap_memory(copied_memory_);
         tiled_ = copied_;

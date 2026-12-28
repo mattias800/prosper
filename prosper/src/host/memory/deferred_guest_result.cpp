@@ -45,7 +45,8 @@ struct Alias {
 // One physical page. slot 0: at home. Otherwise the page's bytes are page `index` of that result.
 struct Page {
     uint32_t slot;
-    uint32_t index : 31, read_only : 1;
+    // `copied`: the GPU has put them home, once the slot's `home_ready` is done; still closed.
+    uint32_t index : 30, copied : 1, read_only : 1;
 };
 struct Span {
     uint64_t phys, bytes, addr;
@@ -54,6 +55,8 @@ struct Slot {
     DeferredGuestResult made;
     uint64_t version = 0;
     uint64_t first_page_offset = 0;   // of page index 0 in the source
+    uint64_t home_ready = 0;   // the last dispatch that copied pages home
+    bool superseded = false;   // a dispatch changed copied pages: the memory counts, not `made`
     uint32_t live_pages = 0, chunk_pages = 0, span_count = 0;
     Span spans[kMaxSpans] = {};   // the whole pages it was given
 };
@@ -224,6 +227,8 @@ void show(State& s, uint64_t phys, uint64_t bytes) {
     notify_guest_page_protection_changed();
 }
 
+std::atomic<uint64_t> g_copied_home{0};
+
 // Copy the hidden pages in physical [phys, phys+bytes) home and open them; page-aligned. The copy
 // goes through the backing file, so every view stays closed until the bytes are there and no other
 // thread can see half of it.
@@ -239,16 +244,24 @@ void bring_home(State& s, uint64_t phys, uint64_t bytes, GuestResultReader reade
         uint64_t next = phys + kPage;
         while (next < end) {
             const Page& page = *page_of(s, next);
-            if (page.slot != first.slot || page.index != first.index + (next - phys) / kPage) break;
+            if (page.slot != first.slot || page.copied != first.copied ||
+                page.index != first.index + (next - phys) / kPage)
+                break;
             next += kPage;
         }
         const Slot& slot = s.slots[first.slot];
         const uint64_t size = next - phys;
-        if (!write_backing(s.backing, phys,
+        wait_for_gpu_completion(first.copied ? slot.home_ready : slot.made.ready,
+                                GpuCompletionReader::Home);
+        if (!first.copied &&
+            !write_backing(s.backing, phys,
                            slot.made.source + slot.first_page_offset + first.index * kPage, size))
             note_refused_write(s, size);
         for (uint64_t at = phys; at < next; at += kPage) page_of(s, at)->slot = 0;
-        s.stats.home_bytes[static_cast<size_t>(reader)] += size;
+        if (!first.copied) {
+            s.stats.home_bytes[static_cast<size_t>(reader)] += size;
+            g_copied_home.fetch_add(size, std::memory_order_relaxed);
+        }
         leave_slot(s, first.slot, static_cast<uint32_t>(size / kPage));
         show(s, phys, size);
         // Last: as long as a page is still closed, nothing_hidden() must not say otherwise.
@@ -271,6 +284,9 @@ void forget(State& s, uint64_t phys, uint64_t bytes) {
         const uint64_t begin = phys;
         for (; phys < end && page_of(s, phys)->slot; phys += kPage) {
             page = page_of(s, phys);
+            // A copy that is still under way must not land on what replaces these bytes.
+            if (page->copied)
+                wait_for_gpu_completion(s.slots[page->slot].home_ready, GpuCompletionReader::Home);
             leave_slot(s, page->slot, 1);
             page->slot = 0;
         }
@@ -372,7 +388,8 @@ bool hide(State& s, const Span& span, uint32_t index, uint64_t first_page,
             page->read_only = watch.page_read_only(span.addr + done);
         }
         page->slot = index;
-        page->index = static_cast<uint32_t>((span.addr + done - first_page) / kPage) & 0x7fffffffu;
+        page->index = static_cast<uint32_t>((span.addr + done - first_page) / kPage) & 0x3fffffffu;
+        page->copied = 0;
     }
     set_hidden_pages(s, s.hidden_pages + span.bytes / kPage - replaced);
     views_changed();
@@ -584,6 +601,104 @@ GuestResultReader exchange_guest_result_reader(GuestResultReader reader) {
     return previous;
 }
 
+uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
+                                 std::span<GuestResultHomeCopy> copies) {
+    const auto [addr, bytes, written] = range;
+    if (nothing_hidden() || !addr || !bytes || addr > UINT64_MAX - bytes) return 0;
+    uint32_t count = 0;
+    const Locked locked;
+    State& s = state();
+    for_guest_range(s, addr, addr + bytes,
+                    [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
+                        const uint64_t end = std::min(phys + size, s.backing_bytes);
+                        for (uint64_t here = phys, next = phys; here < end; here = next) {
+                            next = here + kPage;
+                            const Page first = *page_of(s, here);
+                            if (!first.slot || first.copied) continue;
+                            for (; next < end; next += kPage) {
+                                const Page& page = *page_of(s, next);
+                                if (page.slot != first.slot || page.copied ||
+                                    page.index != first.index + (next - here) / kPage)
+                                    break;
+                            }
+                            const Slot& slot = s.slots[first.slot];
+                            if (!slot.made.gpu_handle || count == copies.size()) {
+                                bring_home(s, here, next - here, GuestResultReader::Compute);
+                                continue;
+                            }
+                            const uint64_t offset = slot.first_page_offset + first.index * kPage;
+                            copies[count++] = {at + (here - phys),
+                                               next - here,
+                                               slot.made.gpu_handle,
+                                               slot.made.gpu_offset + offset,
+                                               slot.made.owner,
+                                               here,
+                                               slot.made.source + offset,
+                                               first.slot,
+                                               first.index};
+                        }
+                    });
+    return count;
+}
+
+bool promise_guest_results_home(std::span<const GuestPagesInPlace> ranges,
+                                std::span<const GuestResultHomeCopy> copies, uint64_t number) {
+    if (nothing_hidden()) return copies.empty();
+    const Locked locked;
+    State& s = state();
+    const auto for_pages = [&s](const GuestResultHomeCopy& copy, auto&& fn) {
+        for (uint64_t done = 0; done < copy.bytes; done += kPage)
+            fn(*page_of(s, copy.phys + done), copy.index + done / kPage);
+    };
+    bool as_planned = true;
+    for (const GuestResultHomeCopy& copy : copies) {
+        as_planned = as_planned && s.slots[copy.slot].made.owner == copy.owner;
+        for_pages(copy, [&](const Page& page, uint64_t index) {
+            as_planned =
+                as_planned && page.slot == copy.slot && !page.copied && page.index == index;
+        });
+    }
+    if (!as_planned) return false;
+    for (const GuestResultHomeCopy& copy : copies)
+        for_pages(copy, [](Page& page, uint64_t) { page.copied = 1; });
+    const auto for_hidden = [&](const GuestPagesInPlace& range, auto&& fn) {
+        for_guest_range(s, range.addr, range.addr + range.bytes,
+                        [&](uint64_t, uint64_t size, uint64_t phys, const Alias&) {
+                            const uint64_t end = std::min(phys + size, s.backing_bytes);
+                            for (; phys < end; phys += kPage)
+                                if (const Page& page = *page_of(s, phys); page.slot) fn(page);
+                        });
+    };
+    for (const GuestPagesInPlace& range : ranges)
+        for_hidden(range, [&](const Page& page) { as_planned = as_planned && page.copied; });
+    if (!as_planned) {   // a result that was not there yet; the lock is held, so nobody saw this
+        for (const GuestResultHomeCopy& copy : copies)
+            for_pages(copy, [](Page& page, uint64_t) { page.copied = 0; });
+        return false;
+    }
+    for (const GuestPagesInPlace& range : ranges)
+        if (range.written)
+            for_hidden(range, [&](const Page& page) { s.slots[page.slot].superseded = true; });
+    for (const GuestResultHomeCopy& copy : copies) {
+        s.slots[copy.slot].home_ready = number;
+        s.stats.home_by_gpu_bytes += copy.bytes;
+    }
+    return true;
+}
+
+void put_guest_results_home(std::span<const GuestResultHomeCopy> copies) {
+    // Without the lock: whoever holds it may be waiting for exactly this. The pages are closed and
+    // promised, so nobody else moves them.
+    const State& s = state();
+    for (const GuestResultHomeCopy& copy : copies)
+        if (!write_backing(s.backing, copy.phys, copy.source, copy.bytes))
+            g_lost_bytes.store(true, std::memory_order_relaxed);
+}
+
+uint64_t guest_result_bytes_copied_home() {
+    return g_copied_home.load(std::memory_order_relaxed);
+}
+
 uint64_t defer_guest_result(const DeferredGuestResult& made) {
     if (!deferred_guest_results_enabled() || !made.source || !made.owner || !made.addr ||
         made.addr > UINT64_MAX - made.bytes - kPage)
@@ -619,6 +734,8 @@ uint64_t defer_guest_result(const DeferredGuestResult& made) {
         slot.live_pages = static_cast<uint32_t>((hi - lo) / kPage);
         slot.chunk_pages = kFirstChunkPages;
         slot.span_count = 0;
+        slot.home_ready = 0;
+        slot.superseded = false;
         s.stats.live_bytes += hi - lo;
         s.stats.held_bytes += made.owner_bytes;
         s.stats.held_peak = std::max(s.stats.held_peak, s.stats.held_bytes);
@@ -632,6 +749,7 @@ uint64_t defer_guest_result(const DeferredGuestResult& made) {
             const uint64_t to = std::min(span.addr + span.bytes, hi);
             // The partial pages at the ends hold other bytes too, so they are written now.
             const auto write_edge = [&](uint64_t offset, uint64_t bytes) {
+                wait_for_gpu_completion(made.ready, GpuCompletionReader::Home);
                 bring_home(s, page_down(span.phys + offset), kPage, GuestResultReader::Neighbour);
                 if (!write_backing(s.backing, span.phys + offset, source + offset, bytes))
                     note_refused_write(s, bytes);
@@ -781,11 +899,13 @@ bool find_deferred_guest_result(uint64_t addr, uint64_t bytes, GuestResultView& 
         });
     if (!index) return false;
     const Slot& slot = s.slots[index];
-    whole = whole && cursor == addr + bytes && offset + bytes <= slot.made.bytes;
+    whole =
+        whole && !slot.superseded && cursor == addr + bytes && offset + bytes <= slot.made.bytes;
     for (uint32_t i = 0; whole && i < edge_count; ++i) {
         // Only the result's own partial end pages were ever open; there the guest may have written.
         const uint64_t at = offset + edges[i].want;
         const uint64_t where = slot.made.addr + at;
+        wait_for_gpu_completion(slot.made.ready, GpuCompletionReader::KeptResult);
         whole = (where < page_up(slot.made.addr) ||
                  where >= page_down(slot.made.addr + slot.made.bytes)) &&
                 backing_equals(s.backing, edges[i].phys, slot.made.source + at, edges[i].bytes);
@@ -798,6 +918,7 @@ bool find_deferred_guest_result(uint64_t addr, uint64_t bytes, GuestResultView& 
     view.version = slot.version;
     view.gpu_handle = slot.made.gpu_handle;
     view.gpu_offset = slot.made.gpu_offset + offset;
+    view.ready = slot.made.ready;
     view.owner = slot.made.owner;
     return true;
 }
@@ -941,6 +1062,8 @@ std::string deferred_guest_result_report() {
                       stats.home_bytes[reader] / kMib, count(stats.home_events[reader]));
         out += line;
     }
+    std::snprintf(line, sizeof line, " by-gpu=%.2f", stats.home_by_gpu_bytes / kMib);
+    out += line;
     std::snprintf(
         line, sizeof line,
         "\n[guest-results] page protection: %llu calls over %.1f MiB took %.1f ms, faults "

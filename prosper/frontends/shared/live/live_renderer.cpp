@@ -969,7 +969,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     prosper::gpu::set_renderer_layer_writeback(
         [invalidate_ds](const prosper::gpu::ShaderResource& texture) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
-            prosper::gpu::retire_deferred_graphics();   // its draws may read those bytes in place
+            prosper::gpu::retire_submitted_work();   // its draws may read those bytes in place
             prosper::frontend::write_back_layers(g_rtt, texture);
         });
     prosper::gpu::set_live_target_reader(
