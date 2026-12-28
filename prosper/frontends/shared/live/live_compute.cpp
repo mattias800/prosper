@@ -1613,9 +1613,13 @@ struct VulkanComputeContext {
             // Cached allocations are expendable. Under real heap pressure, release them before
             // propagating OOM so an enlarged reuse cache can never strand memory needed now. So are
             // the device copies of buffers that no dispatch is using.
+            size_t released = 0;
             for (auto& [key, cached] : buffer_cache)
-                if (!cached.pins) cached.device_copy.drop(*this);
-            const size_t released = release_available_memory();
+                if (!cached.pins && cached.device_copy.storage.memory) {
+                    cached.device_copy.drop(*this);
+                    ++released;   // a large one goes to the driver, not to the pool
+                }
+            released += release_available_memory();
             if (released) {
                 fprintf(stderr,
                         "[compute] allocation failed (%d); evicted %zu cached allocation(s) and retrying\n",
