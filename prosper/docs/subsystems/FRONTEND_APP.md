@@ -707,7 +707,7 @@ and 256 MiB by default; set `PROSPER_BACKEND_BUFFER_POOL_MB=<MiB>` to change the
 `backend_buffer_pool` reports cumulative hits, misses, cached count/bytes, and evictions.
 
 The persistent compute device has the same exact-requirements allocation pool with a separate budget:
-640 MiB of the PC's memory, and on a discrete GPU also an eighth of the card, at most 3 GiB
+640 MiB of the PC's memory, and on a discrete GPU 640 MiB of the card as well
 (`PROSPER_COMPUTE_MEMORY_POOL_MB=<MiB>` sets each of the two). `PROSPER_NO_MEMORY_POOL=1` disables both
 graphics and compute pools. Decoded texture scratch vectors are also retained across callbacks; they
 are storage only, and every partial decode/read explicitly clears its unwritten tail.

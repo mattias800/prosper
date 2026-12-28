@@ -1010,18 +1010,17 @@ bool compute_memory_pool_enabled() {
     return enabled;
 }
 
-VkDeviceSize compute_memory_pool_limit(IdleComputeMemory::Place place,
-                                       const VkPhysicalDeviceMemoryProperties& props) {
-    const auto limit_of = [&props](bool on_card) {
+// For the card and for the PC's memory each. Astro Bot settles at about 614 MiB of images and staging
+// buffers of different sizes; 256 MiB threw about 200 allocations away and paid for their pages again.
+VkDeviceSize compute_memory_pool_limit() {
+    static const VkDeviceSize limit = []() -> VkDeviceSize {
         const char* value = std::getenv("PROSPER_COMPUTE_MEMORY_POOL_MB");
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMPUTE_MEMORY_POOL_MB", value,
-            prosper::frontend::compute_memory_pool_default_mib(on_card, props),
+            "PROSPER_COMPUTE_MEMORY_POOL_MB", value, 640ull,
             UINT64_MAX / (1024ull * 1024ull), "MiB");
         return static_cast<VkDeviceSize>(mib) * 1024ull * 1024ull;
-    };
-    static const VkDeviceSize host = limit_of(false), card = limit_of(true);
-    return place == IdleComputeMemory::Place::Card ? card : host;
+    }();
+    return limit;
 }
 
 // What the compute device this process runs on offers the recompiled storage-image path (#3531).
@@ -1663,8 +1662,7 @@ struct VulkanComputeContext : DispatchObjects {
             free_pooled_memory(memory);
         };
         const IdleComputeMemory::Place place = memory_place(key.memory_type);
-        if (!memory_pool.idle.keep(place, {key, allocation},
-                                   compute_memory_pool_limit(place, this->memory), discard))
+        if (!memory_pool.idle.keep(place, {key, allocation}, compute_memory_pool_limit(), discard))
             discard(allocation);
     }
 
