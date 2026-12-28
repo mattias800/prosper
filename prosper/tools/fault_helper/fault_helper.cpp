@@ -33,6 +33,18 @@ void say(const char* format, Args... args) {
                   std::min<DWORD>(static_cast<DWORD>(length), sizeof line - 1), &written, nullptr);
 }
 
+// A console handle writes to the console of whoever uses it, and the helper has a hidden one of its
+// own. So take the program's before the first word.
+void use_console_of(DWORD pid) {
+    DWORD mode = 0;
+    if (!GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode)) return;   // a file or a pipe
+    FreeConsole();
+    if (AttachConsole(pid))
+        SetStdHandle(STD_ERROR_HANDLE, CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                                   OPEN_EXISTING, 0, nullptr));
+}
+
 struct Thread {
     HANDLE handle = nullptr;
     uint32_t slot = kSlots;   // none yet
@@ -89,10 +101,13 @@ public:
                         shared_->other.fetch_add(1, std::memory_order_relaxed);
                     break;
                 case EXIT_PROCESS_DEBUG_EVENT:
-                    // An NTSTATUS error: Windows ended it, and may have told nobody.
-                    if (event.u.ExitProcess.dwExitCode >= 0xc0000000)
-                        say("[fault-helper] the program was ended with code 0x%08lx\n",
-                            event.u.ExitProcess.dwExitCode);
+                    // An NTSTATUS error, which nobody else may have reported. Not Ctrl+C, and not the
+                    // -1 of a program that was stopped from outside.
+                    if (const DWORD code = event.u.ExitProcess.dwExitCode;
+                        code >= 0xc0000000 && code != STATUS_CONTROL_C_EXIT && code != MAXDWORD) {
+                        use_console_of(pid_);
+                        say("[fault-helper] the program was ended with code 0x%08lx\n", code);
+                    }
                     ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
                     return 0;
                 default: break;
@@ -121,6 +136,7 @@ private:
         const HANDLE thread = threads_[event.dwThreadId].handle;
         if (thread) GetThreadContext(thread, &context);
         const bool access = record.NumberParameters >= 2;
+        use_console_of(pid_);
         say("[fault-helper] nobody handled exception 0x%08lx in thread %lu: rip=0x%llx rsp=0x%llx "
             "parameters=0x%llx,0x%llx image=0x%llx\n",
             record.ExceptionCode, event.dwThreadId,
