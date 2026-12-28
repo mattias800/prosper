@@ -519,9 +519,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       prosper::gpu::data_format_bytes(r.format) * r.num_components;
                   const auto image_serves = [&](uint64_t at, const RttSurf& surface) {
                       return !draw_reads_guest_memory_instead(surface, *reflected_binding) &&
-                             live_rtt_serves_sampled_view(surface, at, tw, th,
-                                                          render_scale, normalized_sampling,
-                                                          view_bytes);
+                             live_rtt_serves_sampled_view(surface, at, tw, th, render_scale,
+                                                          normalized_sampling, view_bytes);
                   };
                   const auto retained = [&](uint64_t at, const RttSurf& surface, uint32_t depth) {
                       return prosper::test::find_persistent_color_target(

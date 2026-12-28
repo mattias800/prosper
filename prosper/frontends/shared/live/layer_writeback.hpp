@@ -104,12 +104,16 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
         target.since_drawn = {};
 }
 
+inline VkFormat host_format(const RttSurf& surface) {
+    return prosper::test::backend_color_format(surface.format);
+}
+
 // The texels of a target as the guest keeps them, row by row. Null when `texels` has them, else why
 // not.
 inline const char* guest_texels(uint64_t base, RttSurf& surface, std::vector<uint8_t>& texels,
                                 SubmissionBatch* batch, bool keep_readback = false) {
     const prosper::gpu::TargetGuestLayout& layout = surface.guest_layout;
-    const VkFormat format = prosper::test::backend_color_format(surface.format);
+    const VkFormat format = host_format(surface);
     if (!surface.gpu_valid && !surface.rgba && !surface.has_uniform_color)
         return "its pixels are gone, or a clear of it is still to be applied";
     if (surface.w != layout.width || surface.h != layout.height)
@@ -285,9 +289,8 @@ tail_level_target(RttCache& cache, const prosper::gpu::ShaderResource& texture, 
     if (!layout.in_tail || layout.block != texture.gpu_addr || layout.width != texture.width ||
         layout.height != texture.height || layout.tile_mode != texture.tile_mode ||
         layout.tail_x != texture.mip_tail_x || layout.tail_y != texture.mip_tail_y ||
-        !live_target_is_viewed_as_drawn(surface.guest_format,
-                                        prosper::test::backend_color_format(surface.format),
-                                        texture.format, texture.num_components) ||
+        !live_target_is_viewed_as_drawn(surface.guest_format, host_format(surface), texture.format,
+                                        texture.num_components) ||
         surface.w != layout.width || surface.h != layout.height || !surface.gpu_valid ||
         !may_be_written_back(surface) || !surface.drawn->since_drawn ||
         !usable(entry->first, surface) ||

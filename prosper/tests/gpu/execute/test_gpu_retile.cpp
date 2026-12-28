@@ -286,11 +286,11 @@ int run_case(int argc, char** argv) {
         subword   ? std::vector<Format>{{DataFormat::Unorm8, 1, 1}, {DataFormat::Uint8, 1, 1},
                                         {DataFormat::Unorm8, 2, 2}, {DataFormat::Uint16, 1, 2},
                                         {DataFormat::Uint8, 2, 2},  {DataFormat::Float16, 1, 2}}
-        : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},  {DataFormat::Unorm8, 2, 2},
-                                        {DataFormat::Float16, 1, 2}, {DataFormat::Uint32, 1, 4},
-                                        {DataFormat::Unorm8, 4, 4},  {DataFormat::Float16, 4, 8},
-                                        {DataFormat::Uint16, 2, 4},  {DataFormat::Uint16, 4, 8},
-                                        {DataFormat::Uint32, 2, 8},  {DataFormat::Uint32, 4, 16},
+        : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},   {DataFormat::Unorm8, 2, 2},
+                                        {DataFormat::Float16, 1, 2},  {DataFormat::Uint32, 1, 4},
+                                        {DataFormat::Unorm8, 4, 4},   {DataFormat::Float16, 4, 8},
+                                        {DataFormat::Uint16, 2, 4},   {DataFormat::Uint16, 4, 8},
+                                        {DataFormat::Uint32, 2, 8},   {DataFormat::Uint32, 4, 16},
                                         {DataFormat::Float32, 4, 16}, {DataFormat::Unorm8, 1, 1}}
                   : std::vector<Format>{{DataFormat::Uint32, 1, 4},
                                         {DataFormat::Uint8, 4, 4},
