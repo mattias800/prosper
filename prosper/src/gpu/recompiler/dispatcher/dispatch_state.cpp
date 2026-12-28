@@ -92,6 +92,7 @@ void CaseReload::copy_region_analyses() {
     state.smem_x16_descriptor_loads = e.initial.smem_x16_descriptor_loads;
     state.smem_x16_descriptor_analysis_done = e.initial.smem_x16_descriptor_analysis_done;
     state.smem_pointer_loads = e.initial.smem_pointer_loads;
+    state.smem_launch_bases = e.initial.smem_launch_bases;
     state.smem_raw_x2_data_loads = e.initial.smem_raw_x2_data_loads;
     state.smem_raw_immediate_wide_data_loads = e.initial.smem_raw_immediate_wide_data_loads;
     state.smem_raw_register_wide_data_loads = e.initial.smem_raw_register_wide_data_loads;
@@ -541,16 +542,20 @@ bool save_state(DispatchEmission& e, RegState& state, uint32_t dispatch,
         b.store_function(kv.second, it == state.vreg.end() ? e.zero : it->second);
     }
     auto& dropped = b.lost_scalars.dispatchers.back().cases[dispatch].dropped;
+    const BlockTags* entry = e.plan.tags.at(groups.blocks[dispatch].front());
     for (const auto& kv : vars.sgprs) {
         if (!groups.scalar_writes[dispatch].contains(kv.first)) {
-            if (scalar_word_lost(state, kv.first) && !service_words.contains(kv.first))
+            // A word that did not come in was lost by a case before this one, which has said so.
+            const bool came_in = !entry || entry->scalar_words.contains(kv.first) ||
+                                 kv.first == 106 || kv.first == 107;
+            if (came_in && scalar_word_lost(state, kv.first) && !service_words.contains(kv.first))
                 dropped.emplace_back(kv.second, lost_scalar_marker(b, kv.first));
             continue;
         }
         auto it = state.sreg.find(kv.first);
         // The common phase after the switch stores what a service writes.
         const bool lost = scalar_word_lost(state, kv.first) && !service_words.contains(kv.first);
-        const uint32_t missing = lost ? lost_scalar_marker(b, kv.first) : e.zero;
+        const uint32_t missing = lost ? lost_scalar_edge_marker(b, state, kv.first) : e.zero;
         b.store_function(kv.second, it == state.sreg.end() ? missing : it->second);
     }
     for (const auto& kv : vars.masks) {

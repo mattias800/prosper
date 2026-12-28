@@ -27,6 +27,7 @@
 #include "gpu/memory/spill_recovery.hpp"        // #3905: rebuild spilled retained resources in VRAM
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
+#include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
 #include "gpu/execute/float_controls_probe.hpp" // #3479: the device gate on SignedZeroInfNanPreserve
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
@@ -1395,6 +1396,10 @@ inline const RenderVkCtx& render_vk_ctx() {
                       r.shader_output_layer_enabled = true;
                   }
               }
+              if (!strcmp(de[i].extensionName, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME)) {
+                  dev_exts.push_back(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
+                  r.shader_stencil_export_enabled = true;
+              }
               if (!strcmp(de[i].extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
                   VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
                   f2.pNext = &mesh_features;
@@ -1577,6 +1582,7 @@ inline const RenderVkCtx& render_vk_ctx() {
         r.queue_supports_compute = r.qfi < queue_families.size() &&
             (queue_families[r.qfi].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
         publish_ngg_backend_capabilities(r);   // #3135 P5: merged-NGG admission reads it
+        prosper::gpu::publish_stencil_export_support(r.shader_stencil_export_enabled);
         if (!std::getenv("PROSPER_NO_SHARED_VULKAN_DEVICE")) {
             prosper::gpu::SharedVulkanContext shared;
             shared.instance = r.inst;
@@ -5352,37 +5358,13 @@ inline uint64_t& persistent_ds_write_generation() {
     return generation;
 }
 
-// The current backend treats DB_RENDER_CONTROL.DEPTH_CLEAR_ENABLE as a requested clear only when
-// the depth write path is enabled. This is a conservative gate for the observed writes-disabled
-// Blue Prince case, not proof of the guest hardware's coverage or clear-value behavior. The
-// render loop below currently emits a full-scissor clear before the draw; that approximation
-// differs from per-fragment value substitution and is under investigation in #2790.
-// Blue Prince's per-light shadow loop instead issues a fullscreen rect with DEPTH_CLEAR_ENABLE set
-// and DB_DEPTH_CONTROL fully disabled immediately BEFORE sampling the plane its shadow casters
-// rendered — treating that as a clear/write destroyed the shadow map it is about to consume and
-// banded every light (#1287). The guest's own draw order proves the writes-disabled shape must be
-// depth-inert. CONFIDENCE: MED (write-path gating; the exercised title shapes are covered).
-constexpr bool depth_clear_effective(bool clear_enabled, bool test_enabled, bool write_enabled,
-                                     uint32_t compare_op) {
-    return clear_enabled && test_enabled && write_enabled && compare_op != VK_COMPARE_OP_NEVER;
-}
+using prosper::gpu::depth_clear_effective;
+using prosper::gpu::stencil_clear_effective;
 
 constexpr bool persistent_ds_pass_may_write_depth(bool clear_enabled, bool test_enabled,
                                                   bool write_enabled, uint32_t compare_op) {
     (void)clear_enabled;   // an effective clear already satisfies the write-path clause below
     return test_enabled && write_enabled && compare_op != VK_COMPARE_OP_NEVER;
-}
-
-// STENCIL_CLEAR_ENABLE is the stencil twin of the rule above (#1355): the bit substitutes the
-// VALUE of stencil writes and only acts through the enabled stencil write path — STENCIL_ENABLE
-// plus a nonzero write mask (driver stencil-clear draws program enable+ALWAYS+REPLACE+full mask).
-// Op-level analysis (a KEEP-everywhere draw writes nothing) is deliberately omitted: requiring
-// only enable+mask errs toward honoring clears, the safe direction for real guest clear shapes.
-// CONFIDENCE: MED (write-path gating by analogy with the #1352 title evidence; no title observed
-// exercising the writes-disabled stencil shape).
-constexpr bool stencil_clear_effective(bool clear_enabled, bool stencil_enabled,
-                                       uint32_t write_mask_front, uint32_t write_mask_back) {
-    return clear_enabled && stencil_enabled && ((write_mask_front | write_mask_back) != 0u);
 }
 
 inline void note_persistent_ds_depth_write(PersistentDsImage& image, bool use_depth,
@@ -6209,14 +6191,6 @@ inline std::atomic<uint64_t>& backend_geom_probe_undeclared_count() {
 
 // One per PROSPER_DRAW_ISO re-render pass (the kill=-1 baseline plus one per killed draw).
 inline std::atomic<uint64_t>& backend_draw_iso_pass_count() {
-    static std::atomic<uint64_t> count{0};
-    return count;
-}
-
-// Counts diagnostic depth-clear state actually selected for a draw. The dedicated CTest arms
-// each probe before process start and requires this to advance, so a clean Vulkan validation run
-// cannot silently pass without recording the new path.
-inline std::atomic<uint64_t>& backend_depth_clear_probe_armed_count() {
     static std::atomic<uint64_t> count{0};
     return count;
 }
@@ -8153,29 +8127,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // A DEPTH_CLEAR_ENABLE bit only acts through the enabled depth-write path (see
     // depth_clear_effective) — the writes-disabled Blue Prince light-loop shape is depth-inert and
     // must not force a depth attachment, pick the clear value, or clear in-pass (#1287).
-    // Investigation-only control for #2790. Mode 1 limits attachment clears to ALWAYS draws;
-    // mode 2 additionally prevents those draws from overwriting the clear with their interpolated
-    // depth. Mode 3 instead writes the clear value through the draw's actual fragment coverage by
-    // collapsing its dynamic depth range. Mode 4 narrows mode 3 to a clear-shaped depth-only
-    // late-Z strip without a shader Z export, to test the state split observed in a Sonic stage
-    // bundle. Mode 5 suppresses the ordinary write of ALWAYS clear draws like mode 2, but keeps
-    // the default full-scissor clear on every draw admitted by the default gate (the missing 2x2
-    // control).
-    // None of these modes establishes the hardware clear predicate.
-    static const int sonic_clear_probe = [] {
-        const char* value = std::getenv("PROSPER_DIAG_CLEAR_OVERWRITE");
-        return value && value[0] >= '1' && value[0] <= '5' && value[1] == '\0'
-            ? value[0] - '0' : 0;
-    }();
     const auto effective_depth_clear = [](const prosper::gpu::ResolvedPipelineState* ps) {
-        const bool probe_admits = sonic_clear_probe == 0 || sonic_clear_probe == 5 ||
-            (ps->depth_compare_op == VK_COMPARE_OP_ALWAYS &&
-             (sonic_clear_probe != 4 ||
-              ((ps->db_shader_control & 0x31u) == 0u && ps->color_write_mask == 0u &&
-               ps->color1_write_mask == 0u && ps->topology == 4u)));
-        return depth_clear_effective(ps->depth_clear_enable, ps->depth_test_enable,
-                                     ps->depth_write_enable, ps->depth_compare_op) &&
-               probe_admits;
+        return prosper::gpu::draw_clears_depth(*ps);
     };
     for (const auto& d : draws) {
         if (!d.ps) continue;
@@ -10845,6 +10798,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         VkViewport vp{0, 0, (float)W, (float)H, 0, 1}; VkRect2D sc{{0, 0}, {W, H}};
         if (ps && ps->has_viewport)
             vp = {ps->viewport_x, ps->viewport_y, ps->viewport_w, ps->viewport_h, ps->min_depth, ps->max_depth};
+        if (ps && effective_depth_clear(ps))
+            vp.minDepth = vp.maxDepth = prosper::gpu::drawn_depth_clear(*ps);
         v.viewport = vp;
         VkPipelineViewportStateCreateInfo vpst{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vpst.viewportCount = 1; vpst.pViewports = &vp; vpst.scissorCount = 1; vpst.pScissors = &sc;
@@ -10978,10 +10933,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             dss.depthTestEnable  = VK_TRUE;
             dss.depthWriteEnable = ps->depth_write_enable ? VK_TRUE : VK_FALSE;
             dss.depthCompareOp   = (VkCompareOp)ps->depth_compare_op;
-            if ((sonic_clear_probe == 2 || sonic_clear_probe == 5) &&
-                ps->depth_compare_op == VK_COMPARE_OP_ALWAYS && effective_depth_clear(ps)) {
-                dss.depthWriteEnable = VK_FALSE;
-            }
             // UE4 repeats its reverse-Z depth prepass in a separately translated base-pass shader.
             // A one-ULP position difference between those shaders makes exact EQUAL reject the whole
             // base pass, although the guest hardware accepts the pair. Preserve occlusion by relaxing
@@ -11024,16 +10975,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 }
                 s.compareMask = ps->stencil_compare_mask[fb];
                 s.writeMask   = ps->stencil_write_mask[fb];
-                // AMD splits the stencil reference: STENCILTESTVAL is the COMPARE reference, but a REPLACE
-                // op writes STENCILOPVAL. Vulkan has one `reference` for both. When this draw REPLACEs
-                // (its whole purpose is to WRITE a mask value, and its compare is typically ALWAYS so the
-                // compare-ref is irrelevant), use STENCILOPVAL so the mask is written with the value the
-                // game intended — else a mask-write with TESTVAL=0/OPVAL=1 writes 0 and every later
-                // test==1 draw is wrongly culled (PPSA02664's whole UI vanished; #270).
-                const uint32_t REPLACE = 2;   // VK_STENCIL_OP_REPLACE
-                bool does_replace = (ps->stencil_pass_op[fb] == REPLACE || ps->stencil_fail_op[fb] == REPLACE ||
-                                     ps->stencil_depth_fail_op[fb] == REPLACE);
-                s.reference   = does_replace ? ps->stencil_op_val[fb] : ps->stencil_ref[fb];
+                const bool does_replace = prosper::gpu::stencil_face_replaces(*ps, fb);
+                s.reference = prosper::gpu::stencil_face_reference(*ps, fb);
                 if (does_replace && s.compareOp == VK_COMPARE_OP_ALWAYS)
                     if (const char* v = PROSPER_ENV_VALUE("PROSPER_STENCIL_REPLACE"))
                         s.reference = static_cast<uint32_t>(strtoul(v, nullptr, 0)) & 0xFFu;
@@ -13843,11 +13786,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // one it is isolating. The validation layer says so directly, VUID-vkCmdDraw-None-07831 and
     // -07832, but no ctest exercised the path so nothing ever saw it. One recorder, both loops.
     //
-    // WHAT IS STILL DIFFERENT, because a diagnostic described as fixed is one nobody re-checks: the
-    // isolation loop does NOT replay the per-draw vkCmdClearAttachments depth/stencil clear a few
-    // lines below. A submit whose draws carry a guest depth or stencil clear is therefore still
-    // isolated against different depth contents from the pass it is naming a culprit in. Dynamic
-    // state was the part the layer could see; this part it cannot, and it is not fixed here.
     auto record_stencil_dynamic_state = [](VkCommandBuffer command, const DV& v) {
         vkCmdSetStencilCompareMask(command, VK_STENCIL_FACE_FRONT_BIT,
                                    v.stencil_front.compareMask);
@@ -13883,15 +13821,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             vkCmdSetPrimitiveRestartEnable(command, v.primitive_restart);
         }
     };
-    auto record_draw_dynamic_state = [&](VkCommandBuffer command, const DV& v,
-                                         const prosper::gpu::ResolvedPipelineState* ps) {
-        VkViewport viewport = v.viewport;
-        if ((sonic_clear_probe == 3 || sonic_clear_probe == 4) && ps && effective_depth_clear(ps)) {
-            viewport.minDepth = ps->depth_clear_value;
-            viewport.maxDepth = ps->depth_clear_value;
-            backend_depth_clear_probe_armed_count().fetch_add(1);
-        }
-        vkCmdSetViewport(command, 0, 1, &viewport);
+    auto record_draw_dynamic_state = [&](VkCommandBuffer command, const DV& v) {
+        vkCmdSetViewport(command, 0, 1, &v.viewport);
         vkCmdSetScissor(command, 0, 1, &v.scissor);
         vkCmdSetLineWidth(command, v.line_width);
         vkCmdSetDepthBias(command, v.depth_bias_constant, v.depth_bias_clamp,
@@ -13904,34 +13835,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     for (size_t di = 0; di < dv.size(); di++) {
         auto& v = dv[di];
-        const auto* ps = draws[di].ps;
-        // Failed whole-draw emulation may not execute unconditional DS clears before v.ok.
-        // Admitted first-recipe replays have all DS tests/writes/clears disabled independently.
-        if (fragment_draw_batch && fragment_draw_batch->attachment_guard(di) && !v.ok) continue;
-        if (use_ds && ps &&
-            (effective_depth_clear(ps) ||
-             stencil_clear_effective(ps->stencil_clear_enable, ps->stencil_enable,
-                                     ps->stencil_write_mask[0], ps->stencil_write_mask[1]))) {
-            VkClearAttachment dsc{};
-            if (effective_depth_clear(ps) &&
-                (sonic_clear_probe <= 2 || sonic_clear_probe == 5))
-                dsc.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
-            if (stencil_clear_effective(ps->stencil_clear_enable, ps->stencil_enable,
-                                        ps->stencil_write_mask[0], ps->stencil_write_mask[1]) &&
-                format_has_stencil)
-                dsc.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
-            dsc.clearValue.depthStencil = {ps->depth_clear_value, ps->stencil_clear_value};
-            VkClearRect rect{v.scissor, 0, 1};
-            // A fully clipped draw legitimately has a zero-area dynamic scissor, but Vulkan requires
-            // vkCmdClearAttachments rectangles to have non-zero width and height (VUID 02682/02683).
-            const bool clear_recorded = dsc.aspectMask && rect.rect.extent.width &&
-                                        rect.rect.extent.height;
-            if (clear_recorded)
-                vkCmdClearAttachments(cmd, 1, &dsc, 1, &rect);
-            if (clear_recorded && sonic_clear_probe == 1 &&
-                (dsc.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT))
-                backend_depth_clear_probe_armed_count().fetch_add(1);
-        }
         // NOT a census site. Every setup-loop drop `continue`s before `v.ok` is set, so those
         // draws arrive here too and counting them would double-count each one -- once under its
         // real reason and once as pipeline-creation, which would then absorb every other reason's
@@ -13945,11 +13848,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             ds_ctx.occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.pipe);
-        record_draw_dynamic_state(cmd, v, ps);
-        if ((sonic_clear_probe == 2 || sonic_clear_probe == 5) && ps && effective_depth_clear(ps) &&
-            ps->depth_compare_op == VK_COMPARE_OP_ALWAYS && ps->depth_write_enable &&
-            !v.depth_write)
-            backend_depth_clear_probe_armed_count().fetch_add(1);
+        record_draw_dynamic_state(cmd, v);
         push_invocation_stride(cmd, v.layout, v.invocation_stride);
         if (v.use_desc) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
         const bool geom_here = geom_active && di == geom_item;
@@ -15109,7 +15008,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 vkCmdBeginRenderPass(c2, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
                 for (size_t di = 0; di < dv.size(); di++) { auto& v = dv[di]; if (!v.ok) continue; if ((int)di == kk) continue;
                     vkCmdBindPipeline(c2, VK_PIPELINE_BIND_POINT_GRAPHICS, v.pipe);
-                    record_draw_dynamic_state(c2, v, draws[di].ps);   // #3248: same state as the pass being isolated
+                    record_draw_dynamic_state(c2,
+                                              v);   // #3248: same state as the pass being isolated
                     push_invocation_stride(c2, v.layout, v.invocation_stride);
                     if (v.use_desc) vkCmdBindDescriptorSets(c2, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
                     if (v.mesh_draw) ctx.cmd_draw_mesh_tasks(

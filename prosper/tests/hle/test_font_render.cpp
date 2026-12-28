@@ -290,6 +290,11 @@ int main() {
     CHECK(std::fabs(rd_f32(0x30) - m[4]) < 0.01f && std::fabs(rd_f32(0x30) - 51.2f) < 0.5f,
           "the result reports the glyph's advance at +0x30 (#3791)");
 
+    // The image's bearings, not its place in the surface: this call's pen puts every glyph at (0,0),
+    // and Metaphor hangs a glyph `baseline - y` below the top of its line (eboot+0x100144d).
+    CHECK(bearing_y > 0.0f && rd_f32(0x28) == bearing_x && rd_f32(0x2c) == bearing_y,
+          "the result reports the glyph's bearings at +0x28/+0x2c");
+
     // Whitespace draws nothing and must still move the pen. The test font maps only 'A'; every
     // other code falls to glyph 0, which is EMPTY and carries its own 800-unit advance -- exactly
     // the shape of a space. An implementation that sets the advance only after rasterizing leaves
@@ -307,13 +312,6 @@ int main() {
         CHECK(std::fabs(adv_ws - 51.2f) < 0.5f,
               "an empty glyph still reports its advance, so a space moves the pen (#3791)");
     }
-    // The poison compare is not redundant with the magnitude compare, and mutation testing is how
-    // that was found: 0xafafafaf reinterpreted as a float32 is -3.196e-10, which sails through any
-    // "close to zero" test. An untouched buffer therefore PASSES a placement assertion written the
-    // obvious way -- the exact shape of assertion-true-mechanism-never-ran. Check the bits too.
-    CHECK((uint32_t)rd_i32(0x28) != 0xafafafafu && (uint32_t)rd_i32(0x2c) != 0xafafafafu &&
-              std::fabs(rd_f32(0x28)) < 0.6f && std::fabs(rd_f32(0x2c)) < 0.6f,
-          "Metaphor's pen arithmetic lands the glyph at the surface origin");
 
     // ...and it must have actually drawn something, in the right place.
     size_t covered = 0, first_row = SIZE_MAX, first_col = SIZE_MAX;

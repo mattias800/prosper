@@ -53,6 +53,11 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // v[4:7], [v0, v18, v19], ..." — coords follow the offset, matching image_sample_b's
     // modifier-first vaddr convention). DOLL's FXAA/upsample pass PS (#294).
     is_gather_lz_o = (in.opcode == 0x57);
+    // image_gather4_c_lz = 0x4f and image_gather4_c_lz_o = 0x5f: four depth comparisons, one per
+    // texel of the footprint. The reference follows the offset and precedes the coordinates (ISA
+    // 8.2.5). Demon's Souls filters its cascaded shadow maps with the offset form.
+    is_gather_c_lz = in.opcode == 0x4f;
+    is_gather_c_lz_o = in.opcode == 0x5f;
     // image_sample_lz_o = 0x37 (LOD-0 sample with the _o packed-offset FIRST vaddr — llvm-mc
     // gfx1010 round-trip on live DOLL FXAA bytes: 0xf0dc0808/0xf0dc080a "image_sample_lz_o";
     // the offset-adjust folds into the normalized coords, see image_sample_lz_offset_2d).
@@ -85,13 +90,15 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // image_sample_c (0x28) / image_sample_o (0x30) on a one-level 2D texture (#4808):
     // mimg_single_level_implicit_form in rdna2_alu_support.hpp has the contract.
     is_sample_c = in.opcode == 0x28 && mimg_single_level_implicit_form(in, *res);
-    is_sample_o = in.opcode == 0x30 && mimg_single_level_implicit_form(in, *res);
+    is_sample_o =
+        rdna2_mimg_sample_opcode(in.opcode) == 0x30 && mimg_single_level_implicit_form(in, *res);
     // Float32 graphics arrays admit only the forms that a test covers for that representation. Every
     // other format takes all forms, and each passes the guest's layer on.
     if (array_contract.graphics_declared_array && res->format == DataFormat::Float32 &&
         in.mimg_dim == 5u &&
         (in.mimg_a16 || (!is_load && !is_sample && !is_sample_l && !is_sample_lz &&
-                         !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_lz_o))) {
+                         !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_lz_o &&
+                         !is_gather_c_lz && !is_gather_c_lz_o))) {
         return refuse_here();
     }
     // Only full-width coordinates and results are admitted here. Cache/status and
@@ -115,7 +122,8 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
                 array_contract.resource_arrayed ? "IS" : "is NOT");
     if ((!is_sample && !is_load && !is_sample_l && !is_sample_lz && !is_sample_b &&
          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_l && !is_gather_lz_o &&
-         !is_sample_lz_o && !is_sample_d && !is_sample_c && !is_sample_o) ||
+         !is_gather_c_lz && !is_gather_c_lz_o && !is_sample_lz_o && !is_sample_d && !is_sample_c &&
+         !is_sample_o) ||
         (!dim2d && !dim3d && !dimcube && !dim_msaa)) {
         return refuse_here();
     }
@@ -329,7 +337,8 @@ bool ImageCaseRoutes::sampled() {
     const auto routed = dimcube                           ? sample_cube(out)
                         : dim3d                           ? sample_volume(out)
                         : (is_sample_c_lz || is_sample_c) ? sample_compare(out)
-                        : (is_gather_lz || is_gather || is_gather_l || is_gather_lz_o)
+                        : (is_gather_lz || is_gather || is_gather_l || is_gather_lz_o ||
+                           is_gather_c_lz || is_gather_c_lz_o)
                             ? gather(out)
                             : sample_planar(out);
     if (routed) return *routed;

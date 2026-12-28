@@ -103,6 +103,9 @@ PROSPER_IME_SCRIPT=@scripts/title/reach-menu.ime screenshot <app0>
 The route emits one KEY_DOWN at the start of a window and one KEY_UP after it, without repeating the
 key while held. It is separate from `PROSPER_PAD_SCRIPT` because an IME-only title never polls the pad.
 
+A title that opens the system's text-entry dialog (`sceImeDialogInit`) stops there until somebody types.
+`PROSPER_IME_DIALOG_TEXT=<text>` answers every such dialog of a `prosper-app` run at once.
+
 ## Design
 
 ### 1. Frame/pad-read-anchored, file-loadable scripts (core) - implemented

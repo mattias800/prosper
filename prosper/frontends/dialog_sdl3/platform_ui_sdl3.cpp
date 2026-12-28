@@ -4,6 +4,7 @@
 // it leaves RUNNING, so Open shows the modal (blocking the guest's dialog thread — intended for a
 // modal), records the result, and reports FINISHED; the next poll returns it.
 #include "dialog_sdl3.hpp"
+#include "diagnostics/env_cache.hpp"
 #include "dialog_helpers.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/platform_ui.hpp"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -37,6 +39,12 @@ int show_box(uint32_t sdl_flags, const char* title, const char* msg, const MsgBu
 // Run a modal text-entry window (MAIN thread only). Returns endStatus (0=OK, 1=CANCELED) and, on OK,
 // writes the entered text (UTF-16) into the request's guest input buffer (bounded by max_text_length).
 int run_ime_modal(const ImeRequest& req) {
+    // A scripted run has nobody to type: PROSPER_IME_DIALOG_TEXT is the answer to every dialog.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once; nothing changes the environment.
+    if (const char* scripted = PROSPER_ENV_VALUE("PROSPER_IME_DIALOG_TEXT")) {
+        write_ime_text(req.input_buffer, req.max_text_length, scripted);
+        return 0;
+    }
     SDL_Window* win = nullptr; SDL_Renderer* ren = nullptr;
     const char* wtitle = req.title.empty() ? "prosper - text entry" : req.title.c_str();
     if (!SDL_CreateWindowAndRenderer(wtitle, 560, 150, 0, &win, &ren)) {

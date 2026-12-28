@@ -298,7 +298,9 @@ struct InteractiveGrabRequest {
 // has a completed producer in this bundle. Other callers keep the guest-present boundary.
 enum class InteractiveGrabClosure : uint8_t { GuestPresent, PresentedGpuProducer };
 struct InteractiveGrabProducerLimits {
-    uint32_t wait_ms = 30'000;
+    // Long enough for a frame that waits for a level's shaders to compile: Sonic Frontiers took
+    // 38 seconds for nine frames when its first stage started.
+    uint32_t wait_ms = 120'000;
     uint32_t extra_submits = 256;
     uint32_t extra_presents = 240;
 };

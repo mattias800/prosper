@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "../tools/gpu_replay/compute_recompile.hpp"
+#include "fixtures/scalar_load_buffers.hpp"
 #include "fixtures/test_data.h"
 
 #include <algorithm>
@@ -269,6 +270,7 @@ void test_emitter_integration(const Shape& shape, const std::vector<uint32_t>& e
                               const Fixture& fixture) {
     ShaderResourceTable compile_table = fixture.table;
     assign_convention_bindings(compile_table, 2u);
+    prosper::test::bind_remaining_scalar_loads(compile_table, exact);
     const std::vector<uint32_t> spirv = recompile_compute(
         exact.data(), exact.size(), &compile_table, fixture.config,
         {RecompileDiagnosticStage::Compute, 0u});
@@ -350,6 +352,7 @@ void test_capture_roundtrip(const Shape& shape, const std::vector<uint32_t>& exa
                             const IndirectBufferRelocationInfo& live_info) {
     ShaderResourceTable capture_table = fixture.table;
     assign_convention_bindings(capture_table, 2u);
+    prosper::test::bind_remaining_scalar_loads(capture_table, exact);
     const std::vector<uint32_t> spirv = recompile_compute(
         exact.data(), exact.size(), &capture_table, fixture.config,
         {RecompileDiagnosticStage::Compute, 0u});

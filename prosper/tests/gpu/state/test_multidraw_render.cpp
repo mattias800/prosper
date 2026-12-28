@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -853,12 +854,24 @@ TEST(MultidrawRender, Contract) {
         const uint8_t* fc = center(rejected);
         CHECK(fc && fc[1] < 0x80, "new guest DS identity starts cleared and rejects EQUAL-2");
 
-        ResolvedPipelineState cleared = reader;
+        // The guest's clear draw replaces with 0xff and leaves DB_STENCIL_CLEAR at 0: the clear value
+        // is what reaches the surface.
+        ResolvedPipelineState cleared = writer;
+        cleared.stencil_op_val[0] = cleared.stencil_op_val[1] = 0xff;
         cleared.stencil_clear_enable = true;
         cleared.stencil_clear_value = 0;
+        ResolvedPipelineState zero_reader = reader;
+        zero_reader.stencil_ref[0] = zero_reader.stencil_ref[1] = 0;
         prosper::test::BackendDraw c = r; c.ps = &cleared;
-        std::vector<uint8_t> after_clear = prosper::test::render_draws_rgba({c}, W, H, nullptr, nullptr, true);
+        prosper::test::BackendDraw z = r;
+        z.ps = &zero_reader;
+        std::vector<uint8_t> after_clear =
+            prosper::test::render_draws_rgba({c, r}, W, H, nullptr, nullptr, true);
         const uint8_t* cc = center(after_clear);
+        std::vector<uint8_t> zeroed =
+            prosper::test::render_draws_rgba({z}, W, H, nullptr, nullptr, true);
+        const uint8_t* zc = center(zeroed);
+        CHECK(zc && zc[1] > 0xC0, "a stencil clear writes DB_STENCIL_CLEAR, not the replace value");
         CHECK(cc && cc[1] < 0x80, "explicit guest stencil clear executes in order before the draw");
     }
 
@@ -894,6 +907,52 @@ TEST(MultidrawRender, Contract) {
         const uint8_t* c = center(initialized);
         CHECK(c && c[1] > 0xC0 && c[0] < 0x40,
               "stencil-only initialization does not poison a later reverse-Z depth plane");
+    }
+
+    // A depth clear is a rectangle whose own depth means nothing: the samples it covers get
+    // DB_DEPTH_CLEAR and the others keep theirs. AGC's clear draws at 0.5 under a clear value of 0, and
+    // taking the 0.5 made Sonic Frontiers' whole reverse-Z world fail its depth test.
+    {
+        const std::vector<uint32_t> half_vs = ref_vs_with_depth(vs, 0x3f000000u);   // 0.5f
+        const std::vector<uint32_t> quarter_vs = ref_vs_with_depth(vs, 0x3e800000u);   // 0.25f
+        ResolvedPipelineState base = opaque;
+        base.depth_test_enable = true;
+        base.depth_read_base = base.depth_write_base = 0x99990000;
+
+        ResolvedPipelineState fill = base;   // 0.5 everywhere
+        fill.color_write_mask = 0;
+        fill.depth_write_enable = true;
+        fill.depth_compare_op = 7;   // ALWAYS
+
+        ResolvedPipelineState clear = fill;   // 0 in the left half
+        clear.depth_clear_enable = clear.has_depth_clear = true;
+        clear.depth_clear_value = 0.0f;
+        clear.has_viewport = true;
+        clear.viewport_w = static_cast<float>(W) / 2.0f;
+        clear.viewport_h = static_cast<float>(H);
+
+        ResolvedPipelineState reader = base;
+        reader.depth_compare_op = 6;   // GEQUAL
+
+        prosper::test::BackendDraw f;
+        f.vs = half_vs;
+        f.fs = red;
+        f.ps = &fill;
+        f.vcount = 3;
+        prosper::test::BackendDraw c = f;
+        c.ps = &clear;
+        prosper::test::BackendDraw g;
+        g.vs = quarter_vs;
+        g.fs = green;
+        g.ps = &reader;
+        g.vcount = 3;
+        const std::vector<uint8_t> px =
+            prosper::test::render_draws_rgba({f, c, g}, W, H, nullptr, nullptr, true);
+        const auto green_at = [&](uint32_t x) {
+            return !px.empty() && px[(static_cast<size_t>(H / 4) * W + x) * 4 + 1] > 0xC0;
+        };
+        CHECK(green_at(W / 8), "a depth clear writes DB_DEPTH_CLEAR, not the rectangle's depth");
+        CHECK(!green_at(W - W / 8), "a depth clear leaves the samples outside its rectangle alone");
     }
 
     // Programming DB_DEPTH_CLEAR only updates clear state; it does not clear a depth allocation until
@@ -1143,4 +1202,19 @@ TEST(MultidrawRender, Contract) {
     }
 
     EXPECT_EQ(fails, 0);
+}
+
+TEST(DepthClearDraw, AnUnwrittenClearRegisterIsZeroAndTheValueFitsAViewport) {
+    prosper::gpu::ResolvedPipelineState state;
+    state.has_depth_clear = false;
+    state.depth_clear_value = 1.0f;   // the guess for a surface used for the first time
+    EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 0.0f);
+    state.has_depth_clear = true;
+    EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 1.0f);
+    state.depth_clear_value = 0.25f;
+    EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 0.25f);
+    state.depth_clear_value = 7.0f;
+    EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 1.0f);
+    state.depth_clear_value = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 0.0f);
 }

@@ -33,10 +33,15 @@ struct Attempt {
     }
 };
 thread_local Attempt* current = nullptr;
+thread_local uint64_t contract_epoch = 0;
 struct Scope {
     Attempt state;
     Attempt* previous = std::exchange(current, &state);
-    ~Scope() { current = previous; }
+    Scope() { ++contract_epoch; }
+    ~Scope() {
+        current = previous;
+        ++contract_epoch;
+    }
 };
 } // namespace
 
@@ -62,6 +67,10 @@ bool defer_dispatcher_retry() {
     return true;
 }
 
+uint64_t memory_contract_epoch() {
+    return contract_epoch;
+}
+
 bool assume_memory_contract(uint32_t pc) {
     if (!current) return false;
     current->assumed.insert(pc);
@@ -76,6 +85,7 @@ void settle_memory_contract(uint32_t pc, bool holds) {
 
 namespace {
 void forget_memory_contracts() {
+    ++contract_epoch;
     if (!current) return;
     current->assumed.clear();
     current->contracts.clear();

@@ -707,6 +707,9 @@ VS tap it needs no separate capture — the output BMP is the readout. Point `--
 `PROSPER_FS_TAP=DRAW:PC`. gpu_replay re-recompiles only that draw's FS (needs a v36+ capsule with the raw FS
 stream); the rest of the frame renders normally, so read the tapped draw's region.
 
+Red, green and blue are the tapped register and the two after it. Alpha is always 1, so a draw that
+blends by source alpha shows the value itself and not a mix with what was there.
+
 Precision: the value goes through the colour attachment, so it inherits that target's format — values in [0,1]
 (UVs, colours, factors, alpha) show directly; larger values clamp (8-bit targets) — read them as colour, not
 exact floats. It confirmed GTA V #1163 draw 6 samples the correct artwork texture (so the colour path is fine;

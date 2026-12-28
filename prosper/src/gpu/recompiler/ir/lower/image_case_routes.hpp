@@ -29,6 +29,7 @@ struct ImageCaseRoutes : LoweringContext {
     bool is_sample_lz = false, is_sample_b = false, is_gather_lz = false, is_gather = false;
     bool is_gather_l = false;
     bool is_sample_c_lz = false, is_gather_lz_o = false, is_sample_lz_o = false;
+    bool is_gather_c_lz = false, is_gather_c_lz_o = false;
     bool is_sample_d = false, is_sample_c = false, is_sample_o = false;
     bool dim3d = false, dim_msaa = false, dimcube = false;
     uint32_t dynamic_mip_vgpr = 0, materialized_mip_levels = 0;
@@ -39,6 +40,10 @@ struct ImageCaseRoutes : LoweringContext {
     static constexpr uint32_t SQ_DIM_2D_ARRAY = 5u;   // (x, y, layer) -- #2265
 
     bool lower();
+    // The instruction once `res` is known; `for_this_pc`: by its pc, not by its registers.
+    bool lower_resolved(bool for_this_pc);
+    // An instruction whose texture the program picks from a table. Nullopt: it does not.
+    std::optional<bool> chosen_texture(ImageResourceRequirement requirement);
 
     uint32_t vread(int r);
     int cvg(uint32_t k) { return mimg_address_vgpr(rs, in, k); }

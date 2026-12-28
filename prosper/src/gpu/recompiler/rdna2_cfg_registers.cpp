@@ -52,7 +52,7 @@ void loop_written_regs(const std::vector<Rdna2Inst>& ins, uint32_t lo, uint32_t 
                 if (in.opcode == 0x02)
                     sregs.insert(in.dst.value);        // v_readfirstlane -> SGPR
                 else if (in.opcode == kVop1OpcodeMovreldB32)   // v_movreld: any observable
-                    for (int reg = in.dst.value; reg <= shader_max_vgpr(ins); ++reg)
+                    for (int reg = in.dst.value, last = shader_max_vgpr(ins); reg <= last; ++reg)
                         vregs.insert(reg);   // VDST+M0 target
                 else
                     vregs.insert(in.dst.value);

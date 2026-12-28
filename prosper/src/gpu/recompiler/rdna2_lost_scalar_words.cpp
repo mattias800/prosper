@@ -1,6 +1,7 @@
 #include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 
 #include "gpu/recompiler/rdna2_native_launch.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/spirv_operand_roles.hpp"
 
@@ -343,7 +344,7 @@ void take_from_masks(SpirvCompute& b, std::vector<uint32_t> markers) {
         copy_to(word.at);
         values[kFirstMarker + marker] =
             word.reg == kLostScc ? b.native_wave_any(word.mask)
-                                 : b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
+                                 : b.native_wave_ballot_half(word.mask, word.high ? 1 : 0);
         moves.emplace_back(word.at, b.code.size() - b.function_var_insert - copied);
     }
     copy_to(before.size());
@@ -391,9 +392,21 @@ bool all_lanes_vote(const SpirvCompute& b) {
            (b.wave_size != 64 || saved_mask_physical_launch_matches_original(b));
 }
 
-// Whether the lane mask of VCC is the register's bits, all of them.
-bool vcc_mask_is_word(const SpirvCompute& b, const RegState& rs, int reg) {
-    return rs.vcc && (reg == 106 || (reg == 107 && b.wave_size == 64)) && all_lanes_vote(b);
+// The lane mask whose bits are the register `reg`, all of them, or 0. `high`: its upper half is.
+uint32_t mask_of_word(const SpirvCompute& b, const RegState& rs, int reg, bool& high) {
+    if (!all_lanes_vote(b)) return 0;
+    if (reg == 106 || reg == 107) {
+        high = reg == 107;
+        return high && b.wave_size != 64 ? 0 : rs.vcc;
+    }
+    if (!mask_gives_words(b)) return 0;
+    for (const int half : {0, 1}) {
+        const auto saved = rs.sreg_bool.find(reg - half);
+        if (saved == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(reg - half)) continue;
+        high = half == 1;
+        return saved->second;
+    }
+    return 0;
 }
 }   // namespace
 
@@ -406,8 +419,10 @@ uint32_t lost_scalar_marker(SpirvCompute& b, int reg) {
 }
 
 uint32_t lost_scalar_edge_marker(SpirvCompute& b, const RegState& rs, int reg) {
-    if (!vcc_mask_is_word(b, rs, reg)) return lost_scalar_marker(b, reg);
-    return new_marker(b, {reg, rs.vcc, b.code.size() - b.function_var_insert});
+    bool high = false;
+    const uint32_t mask = mask_of_word(b, rs, reg, high);
+    if (!mask) return lost_scalar_marker(b, reg);
+    return new_marker(b, {reg, mask, b.code.size() - b.function_var_insert, high});
 }
 
 uint32_t lost_scc_marker(SpirvCompute& b, uint32_t mask) {

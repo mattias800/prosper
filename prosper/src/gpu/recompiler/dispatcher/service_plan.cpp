@@ -12,7 +12,9 @@
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/sopp_cfg.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace prosper::gpu::dispatcher {
@@ -101,6 +103,7 @@ private:
     void split_service(size_t i);
     bool lane_shuffles(size_t i);
     void dpp_rows(size_t i);
+    bool compare_result_reaches(size_t i) const;
     void portable_masks(size_t i);
     bool readlanes(size_t i);
     bool synchronized_lds(size_t i);
@@ -197,10 +200,34 @@ void ServiceDiscovery::dpp_rows(size_t i) {
     }
 }
 
+// VCC at ins[i] is what a compare a few instructions back left there, on every way. A compare clears
+// the bit of each lane outside EXEC, so lanes nobody launched have none in it either.
+bool ServiceDiscovery::compare_result_reaches(size_t i) const {
+    for (size_t at = i; at > 0 && !services.start_set.contains(ins[at].pc); --at) {
+        const auto& earlier = ins[at - 1];
+        if (earlier.fmt == Rdna2Format::SOPP && sopp_is_branch(earlier)) return false;
+        if (earlier.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(earlier.opcode) &&
+            earlier.dst.value == 106)
+            return std::ranges::none_of(ins, [&](const Rdna2Inst& jump) {   // from further down
+                return jump.fmt == Rdna2Format::SOPP && sopp_is_branch(jump) &&
+                       branch_target(jump) > earlier.pc && branch_target(jump) <= ins[i].pc;
+            });
+        bool writes_vcc = false;
+        for_each_scalar_write(earlier, [&](int base, uint32_t width) {
+            writes_vcc |= base <= 107 && base + static_cast<int>(width) > 106;
+        });
+        if (writes_vcc) return false;
+    }
+    return false;
+}
+
 void ServiceDiscovery::portable_masks(size_t i) {
     const auto& in = ins[i];
     if (packet_raw_masks.contains(in.pc)) split_service(i);
-    if (recognize.portable_mask_ffbh_candidate(in)) {
+    const bool vcc_half_move =
+        recognize.portable_vcc_half_move_candidate(in) && compare_result_reaches(i);
+    services.vcc_half_moves |= vcc_half_move;
+    if (vcc_half_move || recognize.portable_mask_ffbh_candidate(in)) {
         services.portable_mask_ffbh_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_mask_ffbh_event_for_pc.size() + 1));
         services.portable_mask_ffbh_dsts.insert(in.dst.value);

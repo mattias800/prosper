@@ -83,6 +83,7 @@ bool arbitrary_read_form(const Rdna2Inst& in) {
                 case 0x38:   // ds_read2st64_b32
                 case 0x76:   // ds_read_b64
                 case 0x77:   // ds_read2_b64
+                case 0x78:   // ds_read2st64_b64
                 case 0xfe:   // ds_read_b96
                 case 0xff: return true;   // ds_read_b128
                 default: return false;

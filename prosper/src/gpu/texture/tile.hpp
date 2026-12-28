@@ -310,6 +310,11 @@ TiledVolumeTailLayout tiled_volume_tail_layout(uint32_t width, uint32_t height, 
 bool detile_volume_tail_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
                               uint32_t height, uint32_t depth, uint32_t tile_mode,
                               uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y);
+// The way back. Bytes of the shared block outside this level keep their values. False, with nothing
+// written, when the level does not fit the block or `dst` is shorter than it.
+bool tile_volume_tail_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, uint32_t width,
+                            uint32_t height, uint32_t depth, uint32_t tile_mode,
+                            uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y);
 
 // One level of a standard-swizzled 3D mip chain (SW_4KB_S, SW_64KB_S). GFX10 cuts the volume into
 // slabs one block deep. EVERY slab holds a whole chain: the shared tail block first, then the

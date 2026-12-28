@@ -343,3 +343,50 @@ TEST(LostScalarWords, AJoinInALoopThatLanesLeaveKeepsTheLostNumber) {
                 0x5587000600ull, 32, 32);
     EXPECT_NE(why.find("lost-scalar-word s42"), std::string::npos) << why;
 }
+
+// Two arms: one leaves a number in s[42:43], the other a compare's mask, whose dword nothing kept.
+// The join reads s42 as a number, so the edge from the second arm must hand over the mask's bits.
+// The loop with two ways out at the start leaves the program to the CFG dispatcher, where each arm
+// is a case of its own. (The structured routes refuse such a join by name.)
+TEST(LostScalarWords, AMaskAndANumberMeetWhereNobodyReadsThem) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    const auto table = fixture::table();
+    auto config = fixture::config();
+    config.native_subgroup_size = 64;
+    uint64_t address = 0x5587000700ull;
+    for (const bool mask : {false, true}) {
+        const std::vector<uint32_t> code = {0x7e040280u,
+                                            0x7c020100u,
+                                            0xbf860001u,
+                                            0x7e040281u,
+                                            0x7d840100u,
+                                            0xbf870001u,
+                                            0xbf82fffdu,
+                                            0x7e060280u,
+                                            0x7d880099u,   // v3 = 0; vcc = 25 > lane
+                                            mask ? 0xbe940390u : 0xbe940380u,   // s20 = 16 or 0
+                                            0xbf069014u,
+                                            0xbf850003u,   // if (s20 != 16)
+                                            0xbeaa0387u,
+                                            0xbeab0380u,
+                                            0xbf820001u,   // s[42:43] = 7
+                                            0xbeaa046au,   // else s[42:43] = vcc
+                                            0xbf840001u,   // if (scc) skip
+                                            0xbf800000u,
+                                            0xbeaa0383u,   // s42 = 3
+                                            0x7e06022au,
+                                            0xe0702000u,
+                                            0x80020300u,
+                                            0xbf810000u};
+        ++address;
+        const auto spirv = recompile_compute(code.data(), code.size(), &table, config,
+                                             {RecompileDiagnosticStage::Compute, address});
+        ASSERT_FALSE(spirv.empty()) << mask << ": " << last_terminal_reject_reason(address);
+        bpermute_oracle::Interpreter machine(spirv);
+        machine.native_subgroup_width = 64;
+        machine.supplied_push_constants = config.user_sgprs;
+        const auto got = machine.run(64, std::vector<uint32_t>(64, 0xdeadbeefu));
+        ASSERT_TRUE(machine.error.empty()) << machine.error;
+        for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(got[lane], 3u) << "lane " << lane;
+    }
+}

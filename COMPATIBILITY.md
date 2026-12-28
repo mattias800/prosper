@@ -32,7 +32,7 @@ Last updated: 2026-10-12
 | *GRIS* | `PPSA09804` | Unity / IL2CPP | ✅ Opening gameplay | [#1869](https://github.com/mattias800/prosper/issues/1869) |
 | *Space Adventure Cobra — The Awakening* | `PPSA17337` | Unity / IL2CPP | 🚧 Tutorial combat on the reviewed revision. The black-frame regression is **fixed**: the route that produced one uniformly black frame now produces 26 of 26 pixel-distinct composited frames. The `cobra-gameplay` guard is **still red** on structure alone, and on 2026-09-05 the scene drew **without its HUD and with a seam in the sky** ([#2899](https://github.com/mattias800/prosper/issues/2899)). **2026-10-05:** most of the in-game 3D had since been dropped by two recompiler defects and renders again at full resolution — ship, characters, terrain and deck, and the health bar is drawn ([#4508](https://github.com/mattias800/prosper/issues/4508), [#4519](https://github.com/mattias800/prosper/issues/4519)). The guard stays red: at its render scale (4) the sky and lighting come out black ([#4525](https://github.com/mattias800/prosper/issues/4525)) | [#1870](https://github.com/mattias800/prosper/issues/1870) |
 | *Sonic Origins* | `PPSA05325` | Hedgehog Engine | 🚧 4K title screen on a one-button route; a default launch stops at the game's own auto-save notice, which waits for Cross | [#1871](https://github.com/mattias800/prosper/issues/1871) |
-| *Sonic Frontiers* | `PPSA03831` | Hedgehog Engine 2 (Needle) | 🚧 Full 4K opening sequence, title screen and main menu; a route reaches Cyber Space gameplay and the world now renders — 84% of the frame is lit with a correct HUD — but a saturated band dominates the middle of it, so the scene is not yet recognisable | [#1891](https://github.com/mattias800/prosper/issues/1891) |
+| *Sonic Frontiers* | `PPSA03831` | Hedgehog Engine 2 (Needle) | 🚧 Full 4K opening sequence, title screen and main menu; a route reaches Cyber Space gameplay, and the stage renders in full colour with Sonic, shadows and HUD | [#1891](https://github.com/mattias800/prosper/issues/1891) |
 | *Sonic Racing: CrossWorlds* | `PPSA08804` | Unreal Engine 5 | 🔬 4K title screen and menus with a pad route; needs input to advance past the logos | [#1895](https://github.com/mattias800/prosper/issues/1895) |
 | *Terminator 2D: NO FATE* | `PPSA25872` | Unity / IL2CPP | ✅ Main menu and attract-mode gameplay | [#1872](https://github.com/mattias800/prosper/issues/1872) |
 | *Blue Prince* | `PPSA25009` | Unity | 🚧 Manor entrance-hall gameplay | [#1808](https://github.com/mattias800/prosper/issues/1808) |
@@ -114,8 +114,8 @@ unmeasured title is never mistaken for a failing one; newly tracked titles start
 
 | Where the title stops | Titles |
 | --- | --- |
-| **Gameplay reached**, with the scene rendering (rung 3 or better) | 32 |
-| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 21 |
+| **Gameplay reached**, with the scene rendering (rung 3 or better) | 33 |
+| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 20 |
 | **Below a title screen** — logo or splash only (rung 1) | 7 |
 | **Boots, but no frame with content** (rung 0) | 15 |
 | **Not yet booted** — tracked, no run attempted yet | 0 |
@@ -155,9 +155,9 @@ folding it into rung 0 would have been wrong in both directions.
 **Rung 3 requires the gameplay scene to actually render, not merely to be reached.** The bar is
 deliberately loose — a scene a person would recognise as the game — so *degraded* still counts:
 *Syberia: Remastered*'s composite is degraded and *The House of the Dead 2*'s world carries severe
-defects, and both are rung 3. **Absent does not count.** *Sonic Frontiers* reaches the game loop in
-the guest with a correct HUD over a world that never draws, so it is **rung 2**, and its milestone
-text says what it reached. It has genuinely got further than a title stuck at a menu — the text
+defects, and both are rung 3. **Absent does not count.** *Sonic Frontiers* reached the game loop with
+a correct HUD over a missing world for four months and stayed at rung 2 until 2026-12-27, when its
+stage first rendered. Such a title has got further than one stuck at a menu — the milestone text
 carries that, not the number.
 
 *Grand Theft Auto V* was the second title in this paragraph until 2026-08-26, when #2996 made its
@@ -168,16 +168,16 @@ worked. **A rung claim outside the title's own status doc is the copy most likel
 
 ### Where the titles accumulate
 
-The 18 titles at rung 2 — a title screen or menu, or gameplay reached without a rendered world — by
+The 17 titles at rung 2 — a title screen or menu, or gameplay reached without a rendered world — by
 the engine recorded in the table:
 
 | Engine | Titles |
 | --- | --- |
 | Unreal Engine — 11 × UE4, 1 × UE5, 1 unversioned | 13 |
-| Hedgehog Engine, Hedgehog Engine 2, Custom (Ancient), ASOBI — one each | 4 |
+| Hedgehog Engine, Custom (Ancient), ASOBI — one each | 3 |
 | Atlus GFD — *Metaphor: ReFantazio* title menu | 1 |
 
-**Unreal dominates this group, and it no longer accounts for all of it.** Thirteen of the 18 rung-2
+**Unreal dominates this group, and it no longer accounts for all of it.** Thirteen of the 17 rung-2
 rows are Unreal, against 19 Unreal rows in the table overall — the other six are one at gameplay
 (*Dragon Quest VII Reimagined*, whose world renders), two at rung 1 (*Little Nightmares II* and
 *Beast of Reincarnation*) and three at rung 0 (*The Lord of the Rings: Gollum*, *The First Berserker:
@@ -186,8 +186,7 @@ is not true in either direction: one has passed it and five have not reached it.
 
 The distribution on the other side is the mirror image: the titles at gameplay are overwhelmingly
 Unity-family, now including *Outer Wilds*' routed wooded first-person scene. The rung-2 titles are
-thirteen Unreal titles plus *Sonic Origins*, *Earthion*, *Astro Bot*, *Metaphor: ReFantazio*, and the
-one that reaches the game loop without a recognizable world, *Sonic Frontiers*.
+thirteen Unreal titles plus *Sonic Origins*, *Earthion*, *Astro Bot*, and *Metaphor: ReFantazio*.
 
 **This is an observation about where titles accumulate, not a claim that the thirteen Unreal titles
 share one root cause** — and this is no longer merely an untested hypothesis in either direction.
@@ -320,6 +319,7 @@ See [`prosper/docs/games/GRIS_SONIC_COBRA_BRINGUP.md`](prosper/docs/games/GRIS_S
 
 ## Sonic Frontiers — `PPSA03831`
 
+<p align="center"><img src="assets/screenshots/sonic-frontiers-cyberspace-gameplay-20261227.webp" alt="Sonic Frontiers — first Cyber Space stage"></p>
 <p align="center"><img src="assets/screenshots/sonic-frontiers-title-screen.webp" alt="Sonic Frontiers — title screen"></p>
 <p align="center"><img src="assets/screenshots/sonic-frontiers-main-menu.webp" alt="Sonic Frontiers — main menu"></p>
 <p align="center"><img src="assets/screenshots/sonic-frontiers-sega-logo.webp" alt="Sonic Frontiers — SEGA logo"></p>
@@ -347,19 +347,9 @@ An input route now takes the title past the menu into gameplay:
 clears the twelve-page boot notice queue that a no-input arm sits behind forever, moves the
 main-menu cursor from "Extras" to "New Game", and reaches `GameModeStage` on the Cyber Space stage
 `w6d01` — one hundred streamed terrain sectors, the stage HUD, Cyber Space BGM, and a stage clock
-that runs. **The world behind that HUD now renders, and is spoiled by one defect rather than absent.**
-Measured 2026-09-20 against a PS5 oracle of the same moment: 84% of the frame is lit and the HUD,
-ring counter and stage clock are correct, but 42% of the pixels are clipped to white in a saturated
-band across the middle, where the oracle clips **none** and never exceeds p90 luminance 179. The
-band enters at exactly one submit in the post-process chain. The older reading — "sixteen of
-thirty-two compute programs never execute" — is superseded: a live routed run now reports **zero**
-compute skips ([#3717](https://github.com/mattias800/prosper/pull/3717),
-[#3726](https://github.com/mattias800/prosper/pull/3726),
-[#3740](https://github.com/mattias800/prosper/pull/3740)), and admitting those programs left the
-frame byte-identical, which is what removed them from the suspect list
-([#2790](https://github.com/mattias800/prosper/issues/2790)). It stays at rung 2 because the bar is
-a scene a person would recognise as the game and this one is not yet, degraded though that bar
-deliberately is. That is the frontier for this title,
+that runs. Since 2026-12-27 the stage behind that HUD renders in full colour. The game's depth clears
+stored the wrong value, so its world failed its own depth test. A comparison with PS5 pictures and
+play beyond the start of the stage are still to do,
 and the Needle stack is shared with *Sonic Origins* and *Sonic Racing: CrossWorlds*. See
 [`docs/games/SONIC_FRONTIERS_STATUS.md`](prosper/docs/games/SONIC_FRONTIERS_STATUS.md) and the
 [tracker](https://github.com/mattias800/prosper/issues/1891).

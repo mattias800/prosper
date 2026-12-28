@@ -20,6 +20,12 @@ namespace prosper::gpu {
 // The output class of a colour target whose format is the VkFormat value `vk_format`.
 FragmentOutputClass color_format_output_class(uint32_t vk_format);
 
+// How the draw uses a stencil value its pixel shader exports.
+StencilExport stencil_export_use(const ResolvedPipelineState& pipeline);
+
+// The backend says whether it enabled VK_EXT_shader_stencil_export.
+void publish_stencil_export_support(bool supported);
+
 FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipeline);
 
 }   // namespace prosper::gpu

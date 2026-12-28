@@ -53,11 +53,13 @@ bool LdsStoreService::publish(DispatchEmission& e, RegState& state, const Rdna2I
         const uint32_t byte_address = b.ibin(Op_IAdd, b.ibin(Op_IAdd, base, b.uconst(in.literal)),
                                              b.ibin(Op_ShiftLeftLogical, tid, b.uconst(2)));
         append_write(b.ibin(Op_ShiftRightLogical, byte_address, b.uconst(2)), in.src[1].value);
-    } else if (in.opcode == 0x0e || in.opcode == 0x4e) {
+    } else if (in.opcode == 0x0e || in.opcode == 0x0f || in.opcode == 0x4e || in.opcode == 0x4f) {
+        // Two addresses; the st64 forms (0x0f, 0x4f) count their offsets in 64 elements.
         const uint32_t base = b.ibin(Op_ShiftRightLogical, vread(in.src[0].value), b.uconst(2));
-        const uint32_t width = in.opcode == 0x4e ? 2u : 1u;
-        const uint32_t offset0 = (in.literal & 0xffu) * width;
-        const uint32_t offset1 = ((in.literal >> 8u) & 0xffu) * width;
+        const uint32_t width = in.opcode >= 0x4e ? 2u : 1u;
+        const uint32_t stride = in.opcode == 0x0f || in.opcode == 0x4f ? width * 64u : width;
+        const uint32_t offset0 = (in.literal & 0xffu) * stride;
+        const uint32_t offset1 = ((in.literal >> 8u) & 0xffu) * stride;
         const uint32_t idx0 = offset0 ? b.ibin(Op_IAdd, base, b.uconst(offset0)) : base;
         const uint32_t idx1 = offset1 ? b.ibin(Op_IAdd, base, b.uconst(offset1)) : base;
         for (uint32_t word = 0; word < width; ++word)

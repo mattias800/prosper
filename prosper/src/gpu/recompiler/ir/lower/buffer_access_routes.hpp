@@ -45,7 +45,7 @@ struct BufferAccessInputs {
     bool packed_10_11_11;
     bool is_snorm;
     bool dst_sel_routed;
-    bool one_record_16bit_tail;
+    bool one_record_tail;
     bool raw_signed;
     const uint32_t (&dst_sel)[4];
     BufferAccessDisposition buf_op;

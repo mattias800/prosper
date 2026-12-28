@@ -423,6 +423,7 @@ struct ShaderCompileKeyHash {
         hash = hash_mix(hash, key.fragment_export_formats.compressed_formats);
         hash = hash_mix(hash, key.fragment_export_formats.uint_outputs);
         hash = hash_mix(hash, key.fragment_export_formats.sint_outputs);
+        hash = hash_mix(hash, uint64_t(key.fragment_export_formats.stencil));
         hash = hash_mix(hash, key.has_pcrel_dispatch);
         if (key.has_pcrel_dispatch) hash = hash_mix(hash, key.pcrel_dispatch_target);
         hash = hash_mix(hash, key.has_compute_config);
@@ -654,11 +655,6 @@ struct DecodedShader {
                : width == LaunchWidth::Wave32 ? raw_wave_wide_data_load_pcs_wave32
                                               : raw_wave_wide_data_load_pcs;
     }
-    const std::vector<uint32_t>& nested_numeric_loads(LaunchWidth width) const {
-        return runs_wave64(width)             ? raw_nested_numeric_load_pcs_wave64
-               : width == LaunchWidth::Wave32 ? raw_nested_numeric_load_pcs_wave32
-                                              : raw_nested_numeric_load_pcs;
-    }
     bool requires_owned_waves(LaunchWidth width) const { return !wave_wide_loads(width).empty(); }
     FoldControlPlan control_plan;
     FoldControlPlan shader_constant_control_plan;
@@ -677,6 +673,7 @@ struct DecodedShader {
     std::vector<Rdna2Inst> instructions;
     std::vector<Rdna2Inst> shader_constant_instructions;
     // Code-byte-only proof, computed on the full decoded stream before fold compaction.
+    std::vector<uint32_t> raw_data_load_pcs;
     std::vector<uint32_t> raw_x2_data_load_pcs;
     std::vector<uint32_t> raw_immediate_wide_data_load_pcs;
     std::vector<uint32_t> raw_register_wide_data_load_pcs;
@@ -686,9 +683,6 @@ struct DecodedShader {
     std::vector<RawNestedWideChain> owned_nested_wide_chains;
     std::vector<RawNestedWideChain> owned_raw_x2_chains;
     RawSnapshotWritePlan owned_raw_x2_write_plan;
-    std::vector<uint32_t> raw_nested_numeric_load_pcs;
-    std::vector<uint32_t> raw_nested_numeric_load_pcs_wave64;   // for a launch 64 lanes wide
-    std::vector<uint32_t> raw_nested_numeric_load_pcs_wave32;
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order

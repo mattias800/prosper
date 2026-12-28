@@ -15,6 +15,7 @@
 //                                      Kiwami's NGG VS builds its GS_ALLOC_REQ M0 from exactly those
 //                                      two fields). CONFIDENCE: MED
 //   ngg-abi-read-s3-gs-wave-id         a launch s3 read whose demanded bits include [23:16]
+//                                      that can show in what the program does with the result
 //   ngg-abi-read-s4-s5                 off-chip LDS base / scratch offset
 //   ngg-abi-read-s6-s7                 the GS program address (only the link may use it)
 //   ngg-abi-read-undefined-sgpr        any other SGPR (s8+user_sgprs.. included) read before written

@@ -106,7 +106,7 @@ TEST(AgcDcb, Contract) {
     auto setcx_direct = Hle::lookup("LHFXRrlTPD8"); // sceAgcDcbSetCxRegisterDirect
     auto setsh_direct = Hle::lookup("pFLArOT53+w"); // sceAgcDcbSetShRegisterDirect
     auto setuc_direct = Hle::lookup("w4-d0n60hdo"); // sceAgcDcbSetUcRegisterDirect
-    auto type2 = Hle::lookup("qj7QZpgr9Uw"); // one-dword TYPE-2 filler
+    auto type2 = Hle::lookup("qj7QZpgr9Uw");   // context state: one word
     auto interpolants = Hle::lookup("dbOlWdppb4o"); // Gen5 interpolant mapping
     CHECK(reset && setcx && p_add && p_addr && p_dma_src &&
           setcx_direct && setsh_direct && setuc_direct && type2 && interpolants,
@@ -130,10 +130,11 @@ TEST(AgcDcb, Contract) {
     CHECK(buffer[1] == 0, "ResetQueue wrote cmd[1]=0");
     CHECK(dcb.cursor_up == buffer + 2, "ResetQueue advanced the cursor by 2 dwords");
 
-    // This NID is the one legal one-dword PM4 builder: a TYPE-2 filler cannot use a TYPE-3 header.
+    // A one-word packet cannot use a TYPE-3 header. test_context_state.cpp covers the operations.
     uint32_t* type2_before = dcb.cursor_up;
     uint64_t type2_result = type2(D, 0, 0, 0, 0, 0);
-    CHECK(type2_result == (uint64_t)(uintptr_t)type2_before && *type2_before == 0x80000000u,
+    CHECK(type2_result == (uint64_t)(uintptr_t)type2_before &&
+              *type2_before == gpu::context_state_word(0),
           "TYPE-2 filler writes its one-dword native PM4 packet");
     CHECK(dcb.cursor_up == type2_before + 1, "TYPE-2 filler advances the cursor by one dword");
 

@@ -67,8 +67,9 @@ std::optional<bool> SmemCaseRoutes::resolved(uint32_t n) {
     // proved that its minimum unsigned offset begins beyond the effective scalar bound. The
     // result is therefore exact zero without declaring or touching a dummy storage binding.
     // Check this before SOFFSET tracking: even an unknown runtime offset cannot reduce it.
+    // An s_load of one or two words has such a marker when its pointer is null.
     const ShaderResource* zero_record_sbuffer =
-        rt && in.opcode >= 0x8u ? rt->by_fetch_pc(in.pc) : nullptr;
+        rt && (in.opcode >= 0x8u || in.opcode <= 0x1u) ? rt->by_fetch_pc(in.pc) : nullptr;
     if (zero_record_sbuffer && is_zero_record_raw_buffer(*zero_record_sbuffer)) {
         for (uint32_t k = 0; k < n; ++k) {
             rs.sreg[in.dst.value + static_cast<int>(k)] = b.uconst(0);

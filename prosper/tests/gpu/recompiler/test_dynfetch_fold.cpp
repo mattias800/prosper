@@ -36,6 +36,7 @@
 #define PROSPER_CLOSE close
 #endif
 #include <cstdlib>
+#include <span>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -62,6 +63,31 @@ static size_t count_spirv_opcode(const std::vector<uint32_t>& words, uint16_t op
     }
     return count;
 }
+
+namespace {
+// What the fold found out beyond the words of the program's own pointer loads, each of which has a
+// buffer at its PC.
+std::vector<SrtUse> derived(std::vector<SrtUse> uses, std::span<const uint32_t> code) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(code.data(), code.size(), program);
+    const std::vector<uint32_t> loads = rdna2_raw_data_loads(program);
+    std::erase_if(uses, [&](const SrtUse& use) {
+        return use.kind == 1 && std::binary_search(loads.begin(), loads.end(), use.use_pc);
+    });
+    return uses;
+}
+std::vector<ShaderResource> derived(const ShaderResourceTable& table,
+                                    std::span<const uint32_t> code) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(code.data(), code.size(), program);
+    const std::vector<uint32_t> loads = rdna2_raw_data_loads(program);
+    std::vector<ShaderResource> rest = table.resources;
+    std::erase_if(rest, [&](const ShaderResource& resource) {
+        return std::binary_search(loads.begin(), loads.end(), resource.fetch_pc);
+    });
+    return rest;
+}
+}   // namespace
 
 int main() {
     printf("== test_dynfetch_fold ==\n");
@@ -822,8 +848,9 @@ int main() {
           "a plain buffer load before the consumer preserves a split T#'s proof");
     const uint32_t split_prior_bufstore[] = {
         split_t8[0], split_t8[1], split_t8[2], split_t8[3],
-        0xE0782000u, 0x80020008u, // buffer_store (MUBUF op 0x1e): may alias the backing
-        0xF0200108u, 0x00020009u, // image_store through s[8:15] at pc 6
+        0xE0782000u, 0x80020008u,   // buffer_store (MUBUF op 0x1e): may alias the backing
+        0xF0200108u, 0x00020009u,   // image_store through s[8:15] at pc 6
+        0xF4800000u, 0xFA000000u,   // s_dcache_inv: scalar loads may see the store
         0xBF810000u,
     };
     const auto prior_bufstore_uses = split_uses(split_prior_bufstore, std::size(split_prior_bufstore));
@@ -831,8 +858,9 @@ int main() {
           "a buffer store before the consumer still revokes a split T#'s proof");
     const uint32_t split_prior_imgstore[] = {
         split_t8[0], split_t8[1], split_t8[2], split_t8[3],
-        0xF0200108u, 0x00020009u, // image_store at pc 4: may alias the descriptor backing
-        0xF0200108u, 0x00020009u, // image_store at pc 6 through the same T#
+        0xF0200108u, 0x00020009u,   // image_store at pc 4: may alias the descriptor backing
+        0xF0200108u, 0x00020009u,   // image_store at pc 6 through the same T#
+        0xF4800000u, 0xFA000000u,   // s_dcache_inv: scalar loads may see the store
         0xBF810000u,
     };
     const auto prior_imgstore_uses = split_uses(split_prior_imgstore, std::size(split_prior_imgstore));
@@ -942,6 +970,7 @@ int main() {
         ngg_loaded_wide_vsharp, std::size(ngg_loaded_wide_vsharp), nullptr, 0, 8,
         &ngg_wide_uses, UINT32_MAX, nullptr, ngg_wide_system_sgprs,
         std::size(ngg_wide_system_sgprs));
+    ngg_wide_uses = derived(ngg_wide_uses, ngg_loaded_wide_vsharp);
     CHECK(ngg_wide_uses.size() == 1 && ngg_wide_uses[0].use_pc == 2 &&
               ngg_wide_uses[0].key == 0xFFFFFFFFu &&
               decode_buffer_descriptor(ngg_wide_uses[0].v4.data()).base == ngg_vertex_base,
@@ -970,6 +999,7 @@ int main() {
         ngg_loaded_wide_texture, std::size(ngg_loaded_wide_texture), nullptr, 0, 8,
         &ngg_wide_texture_uses, UINT32_MAX, nullptr, ngg_mixed_system_sgprs,
         std::size(ngg_mixed_system_sgprs));
+    ngg_wide_texture_uses = derived(ngg_wide_texture_uses, ngg_loaded_wide_texture);
     CHECK(ngg_wide_texture_uses.size() == 1 &&
               ngg_wide_texture_uses[0].kind == 0 &&
               ngg_wide_texture_uses[0].use_pc == 2 &&
@@ -994,6 +1024,7 @@ int main() {
     resolve_dynamic_fetch(
         branched_x16_use, std::size(branched_x16_use), ngg_mixed_system_sgprs,
         std::size(ngg_mixed_system_sgprs), 0, &branched_x16_uses);
+    branched_x16_uses = derived(branched_x16_uses, branched_x16_use);
     CHECK(branched_x16_uses.size() == 1 && branched_x16_uses[0].use_pc == 4 &&
               std::equal(branched_x16_uses[0].t8.begin(), branched_x16_uses[0].t8.end(),
                          std::begin(ngg_mixed_stage_data)),
@@ -1009,6 +1040,7 @@ int main() {
     resolve_dynamic_fetch(
         skipped_x16_load, std::size(skipped_x16_load), ngg_mixed_system_sgprs,
         std::size(ngg_mixed_system_sgprs), 0, &skipped_x16_uses);
+    skipped_x16_uses = derived(skipped_x16_uses, skipped_x16_load);
     CHECK(skipped_x16_uses.empty(),
           "a branch that bypasses an x16 load cannot publish its linear-fold snapshot");
 
@@ -1023,6 +1055,7 @@ int main() {
     resolve_dynamic_fetch(
         patched_branch_x16, std::size(patched_branch_x16), ngg_mixed_system_sgprs,
         std::size(ngg_mixed_system_sgprs), 0, &patched_branch_uses);
+    patched_branch_uses = derived(patched_branch_uses, patched_branch_x16);
     CHECK(patched_branch_uses.empty(),
           "branch-dependent descriptor patch cannot borrow unmodified x16 provenance");
 
@@ -1040,6 +1073,7 @@ int main() {
         ngg_patched_wide_texture, std::size(ngg_patched_wide_texture), nullptr, 0, 8,
         &ngg_patched_texture_uses, UINT32_MAX, nullptr, ngg_mixed_system_sgprs,
         std::size(ngg_mixed_system_sgprs));
+    ngg_patched_texture_uses = derived(ngg_patched_texture_uses, ngg_patched_wide_texture);
     CHECK(ngg_patched_texture_uses.size() == 1 &&
               ngg_patched_texture_uses[0].kind == 0 &&
               ngg_patched_texture_uses[0].use_pc == 3 &&
@@ -1313,6 +1347,7 @@ int main() {
     resolve_dynamic_fetch(guarded_null_bvh.data(), guarded_null_bvh.size(),
                           null_bvh_seed.data(), null_bvh_seed.size(), 0,
                           &guarded_null_uses);
+    guarded_null_uses = derived(guarded_null_uses, guarded_null_bvh);
     CHECK(guarded_null_uses.size() == 1 && guarded_null_uses[0].kind == 3 &&
               guarded_null_uses[0].use_pc == 17,
           "mapped null BVH root plus dominating EXEC guard publishes an exact-pc null use");
@@ -1320,9 +1355,9 @@ int main() {
     add_compute_buffer_resources(guarded_null_table, guarded_null_bvh.data(),
                                  guarded_null_bvh.size(), null_bvh_seed.data(),
                                  null_bvh_seed.size());
-    CHECK(guarded_null_table.resources.size() == 1 &&
-              is_proven_null_bvh(guarded_null_table.resources[0]) &&
-              guarded_null_table.resources[0].fetch_pc == 17,
+    const auto guarded_null_derived = derived(guarded_null_table, guarded_null_bvh);
+    CHECK(guarded_null_derived.size() == 1 && is_proven_null_bvh(guarded_null_derived[0]) &&
+              guarded_null_derived[0].fetch_pc == 17,
           "proven null BVH materializes as a bounded capture-stable marker");
 
     guarded_null_bvh[1] = 0xBF800000u;       // remove the EXECZ region proof
@@ -1330,7 +1365,7 @@ int main() {
     resolve_dynamic_fetch(guarded_null_bvh.data(), guarded_null_bvh.size(),
                           null_bvh_seed.data(), null_bvh_seed.size(), 0,
                           &unguarded_null_uses);
-    CHECK(unguarded_null_uses.empty(),
+    CHECK(derived(unguarded_null_uses, guarded_null_bvh).empty(),
           "mapped null BVH root without a dominating EXEC guard remains fail-visible");
 
     // A straight-line compiler sequence can compute a branch condition exclusively from shader
@@ -2006,6 +2041,7 @@ int main() {
     resolve_dynamic_fetch(astro_bvh_builder, std::size(astro_bvh_builder),
                           astro_builder_seed.data(), astro_builder_seed.size(), 0,
                           &astro_builder_uses);
+    astro_builder_uses = derived(astro_builder_uses, astro_bvh_builder);
     const DecodedBvhDescriptor built_bvh = astro_builder_uses.size() == 1
         ? decode_bvh_descriptor(astro_builder_uses[0].bvh4.data())
         : DecodedBvhDescriptor{};
@@ -2057,6 +2093,7 @@ int main() {
     resolve_dynamic_fetch(gta_bvh_pc1180.data(), gta_bvh_pc1180.size(),
                           gta_pc1180_seed.data(), gta_pc1180_seed.size(), 0,
                           &gta_pc1180_uses);
+    gta_pc1180_uses = derived(gta_pc1180_uses, gta_bvh_pc1180);
     CHECK(gta_pc1180_uses.size() == 1 && gta_pc1180_uses[0].kind == 2 &&
               gta_pc1180_uses[0].use_pc == 1180u &&
               decode_bvh_descriptor(gta_pc1180_uses[0].bvh4.data()).sort_enabled,
@@ -2065,6 +2102,7 @@ int main() {
     add_compute_buffer_resources(gta_pc1180_table, gta_bvh_pc1180.data(),
                                  gta_bvh_pc1180.size(), gta_pc1180_seed.data(),
                                  gta_pc1180_seed.size());
+    gta_pc1180_table.resources = derived(gta_pc1180_table, gta_bvh_pc1180);
     CHECK(gta_pc1180_table.resources.size() == 1 &&
               gta_pc1180_table.resources[0].fetch_pc == 1180u &&
               gta_pc1180_table.resources[0].gpu_addr == astro_bvh_base &&
@@ -2081,6 +2119,7 @@ int main() {
     resolve_dynamic_fetch(gta_unproven_pc1180.data(), gta_unproven_pc1180.size(),
                           gta_unproven_pc1180_seed.data(), gta_unproven_pc1180_seed.size(), 0,
                           &gta_unproven_pc1180_uses);
+    gta_unproven_pc1180_uses = derived(gta_unproven_pc1180_uses, gta_unproven_pc1180);
     CHECK(gta_unproven_pc1180_uses.empty(),
           "GTA pc1180 rejects byte-identical descriptor values from an unproven pointer origin");
     ShaderResourceTable gta_unproven_pc1180_table;
@@ -2088,6 +2127,7 @@ int main() {
                                  gta_unproven_pc1180.size(),
                                  gta_unproven_pc1180_seed.data(),
                                  gta_unproven_pc1180_seed.size());
+    gta_unproven_pc1180_table.resources = derived(gta_unproven_pc1180_table, gta_unproven_pc1180);
     CHECK(gta_unproven_pc1180_table.resources.empty(),
           "GTA pc1180 cannot materialize an ALU-modified historical x16 snapshot");
 
@@ -2112,6 +2152,7 @@ int main() {
     resolve_dynamic_fetch(gta_null_pc1180.data(), gta_null_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_pc1180_uses);
+    gta_null_pc1180_uses = derived(gta_null_pc1180_uses, gta_null_pc1180);
     CHECK(gta_null_pc1180_uses.size() == 1 && gta_null_pc1180_uses[0].kind == 3 &&
               gta_null_pc1180_uses[0].use_pc == 1180u,
           "GTA pc1180 publishes its guarded x16-header null BVH use");
@@ -2119,6 +2160,7 @@ int main() {
     add_compute_buffer_resources(gta_null_pc1180_table, gta_null_pc1180.data(),
                                  gta_null_pc1180.size(), gta_null_pc1180_seed.data(),
                                  gta_null_pc1180_seed.size());
+    gta_null_pc1180_table.resources = derived(gta_null_pc1180_table, gta_null_pc1180);
     CHECK(gta_null_pc1180_table.resources.size() == 1 &&
               gta_null_pc1180_table.resources[0].fetch_pc == 1180u &&
               is_proven_null_bvh(gta_null_pc1180_table.resources[0]),
@@ -2130,6 +2172,7 @@ int main() {
     resolve_dynamic_fetch(gta_null_offset_pc1180.data(), gta_null_offset_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_offset_pc1180_uses);
+    gta_null_offset_pc1180_uses = derived(gta_null_offset_pc1180_uses, gta_null_offset_pc1180);
     CHECK(gta_null_offset_pc1180_uses.empty(),
           "GTA pc1180 does not seed null provenance from a shifted x16 header load");
 
@@ -2139,6 +2182,8 @@ int main() {
     resolve_dynamic_fetch(gta_null_unproven_pc1180.data(), gta_null_unproven_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_unproven_pc1180_uses);
+    gta_null_unproven_pc1180_uses =
+        derived(gta_null_unproven_pc1180_uses, gta_null_unproven_pc1180);
     CHECK(gta_null_unproven_pc1180_uses.empty(),
           "GTA pc1180 rejects byte-identical nulls from an unproven qword");
 
@@ -2152,6 +2197,7 @@ int main() {
     resolve_dynamic_fetch(gta_null_spliced_pc1180.data(), gta_null_spliced_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_spliced_pc1180_uses);
+    gta_null_spliced_pc1180_uses = derived(gta_null_spliced_pc1180_uses, gta_null_spliced_pc1180);
     CHECK(gta_null_spliced_pc1180_uses.empty(),
           "GTA pc1180 rejects a 64-bit pair spliced from distinct header qwords");
 
@@ -2169,6 +2215,8 @@ int main() {
                           gta_null_skipped_load_seed.data(),
                           gta_null_skipped_load_seed.size(), 0,
                           &gta_null_skipped_load_pc1180_uses);
+    gta_null_skipped_load_pc1180_uses =
+        derived(gta_null_skipped_load_pc1180_uses, gta_null_skipped_load_pc1180);
     CHECK(gta_null_skipped_load_pc1180_uses.empty(),
           "GTA pc1180 rejects null provenance whose x16 seed does not dominate the use");
 
@@ -2178,6 +2226,8 @@ int main() {
     resolve_dynamic_fetch(gta_null_indirect_pc1180.data(), gta_null_indirect_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_indirect_pc1180_uses);
+    gta_null_indirect_pc1180_uses =
+        derived(gta_null_indirect_pc1180_uses, gta_null_indirect_pc1180);
     CHECK(gta_null_indirect_pc1180_uses.empty(),
           "GTA pc1180 rejects a null proof in a program with indirect control flow");
 
@@ -2188,6 +2238,8 @@ int main() {
                           gta_null_unguarded_pc1180.size(),
                           gta_null_pc1180_seed.data(), gta_null_pc1180_seed.size(), 0,
                           &gta_null_unguarded_pc1180_uses);
+    gta_null_unguarded_pc1180_uses =
+        derived(gta_null_unguarded_pc1180_uses, gta_null_unguarded_pc1180);
     CHECK(gta_null_unguarded_pc1180_uses.empty(),
           "GTA pc1180 keeps an unguarded x16-header null BVH fail-visible");
 
@@ -2220,6 +2272,7 @@ int main() {
     resolve_dynamic_fetch(gta_bvh_pc313.data(), gta_bvh_pc313.size(),
                           gta_pc313_seed.data(), gta_pc313_seed.size(), 0,
                           &gta_pc313_uses);
+    gta_pc313_uses = derived(gta_pc313_uses, gta_bvh_pc313);
     CHECK(gta_pc313_uses.size() == 1 && gta_pc313_uses[0].kind == 2 &&
               gta_pc313_uses[0].use_pc == 313u &&
               decode_bvh_descriptor(gta_pc313_uses[0].bvh4.data()).sort_enabled,
@@ -2231,6 +2284,7 @@ int main() {
     resolve_dynamic_fetch(gta_unproven_pc313.data(), gta_unproven_pc313.size(),
                           gta_pc313_seed.data(), gta_pc313_seed.size(), 0,
                           &gta_unproven_pc313_uses);
+    gta_unproven_pc313_uses = derived(gta_unproven_pc313_uses, gta_unproven_pc313);
     CHECK(gta_unproven_pc313_uses.empty(),
           "GTA pc313 rejects byte-identical descriptor values from an unproven pointer origin");
 
@@ -2416,18 +2470,16 @@ int main() {
           "an otherwise-compacted v_cmpx invalidates the predicated all-lanes zero proof");
 
     const uint32_t predicated_zero_move[] = {
-        0x7da40100u,                         // v_cmpx_eq_u32 v0,v0 (EXEC is now untracked)
-        0x7e040207u,                         // predicated v_mov_b32 v2, s7
-        0xf0043108u, 0x00050000u,
-        0xbf810000u,
+        0x7da40100u,   // v_cmpx_eq_u32 v0,v0
+        0x7e040207u,   // predicated v_mov_b32 v2, s7
+        0xf0043108u, 0x00050000u, 0xbf810000u,
     };
     std::vector<SrtUse> predicated_zero_move_uses;
     resolve_dynamic_fetch(predicated_zero_move, std::size(predicated_zero_move),
                           zero_mip_seed, std::size(zero_mip_seed), 0,
                           &predicated_zero_move_uses);
-    CHECK(predicated_zero_move_uses.size() == 1 &&
-              !predicated_zero_move_uses[0].proven_zero_mip,
-          "a v_mov after an untracked EXEC mutation cannot manufacture an all-lanes zero proof");
+    CHECK(predicated_zero_move_uses.size() == 1 && predicated_zero_move_uses[0].proven_zero_mip,
+          "the lanes that load are the ones the v_mov wrote: EXEC does not change between them");
 
     const uint32_t valu_overwrites_zero_mip[] = {
         0x7e040207u,                         // v_mov_b32 v2, s7
@@ -3910,10 +3962,13 @@ int main() {
     optional_config.local_x = kGtaOptionalBufferLocalSize;
     optional_config.local_y = optional_config.local_z = 1u;
     ShaderResourceTable optional_table_resources;
-    const std::vector<SrtUse> optional_uses = add_compute_buffer_resources(
-        optional_table_resources, optional_null_raw.data(), optional_null_raw.size(),
-        optional_user_sgprs.data(), optional_user_sgprs.size(),
-        kGtaOptionalBufferLocalSize, optional_records, kGtaOptionalBufferTgidSgpr);
+    const std::vector<SrtUse> optional_uses =
+        derived(add_compute_buffer_resources(
+                    optional_table_resources, optional_null_raw.data(), optional_null_raw.size(),
+                    optional_user_sgprs.data(), optional_user_sgprs.size(),
+                    kGtaOptionalBufferLocalSize, optional_records, kGtaOptionalBufferTgidSgpr),
+                optional_null_raw);
+    const auto optional_derived = derived(optional_table_resources, optional_null_raw);
     assign_convention_bindings(optional_table_resources, 2);
     const std::vector<uint32_t> optional_spirv = recompile_compute(
         optional_null_raw.data(), optional_null_raw.size(), &optional_table_resources,
@@ -3922,9 +3977,9 @@ int main() {
         optional_spirv, &optional_table_resources, 0, SpirvShaderStage::Compute, false);
     CHECK(optional_uses.size() == 1 && optional_uses[0].use_pc == 10u &&
               optional_uses[0].optional_null_raw_load && !optional_uses[0].zero_record_raw &&
-              optional_table_resources.resources.size() == 1 &&
-              is_optional_null_raw_load_buffer(optional_table_resources.resources[0]) &&
-              !is_zero_record_raw_buffer(optional_table_resources.resources[0]) &&
+              optional_derived.size() == 1 &&
+              is_optional_null_raw_load_buffer(optional_derived[0]) &&
+              !is_zero_record_raw_buffer(optional_derived[0]) &&
               optional_table_resources.by_fetch_pc(10u) && !optional_spirv.empty() &&
               optional_report.ok() && optional_report.descriptors.empty(),
           "mapped optional +0x58 entry lowers the exact linear RAW dword load to zero");
@@ -3956,10 +4011,11 @@ int main() {
         });
     CHECK(std::none_of(optional_branch_uses.begin(), optional_branch_uses.end(),
                        [](const SrtUse& use) { return use.optional_null_raw_load; }) &&
-              optional_branch_resources.resources.empty() && !optional_branch_has_marker &&
-              recompile_compute(optional_null_raw_branch.data(),
-                                optional_null_raw_branch.size(),
-                                &optional_branch_resources, optional_config).empty(),
+              derived(optional_branch_resources, optional_null_raw_branch).empty() &&
+              !optional_branch_has_marker &&
+              recompile_compute(optional_null_raw_branch.data(), optional_null_raw_branch.size(),
+                                &optional_branch_resources, optional_config)
+                  .empty(),
           "conditional branch across count/config keeps the optional chain fail-visible");
 
     // The sibling 0x413cf5400 terminal reaches the same table convention through an in-place
@@ -4423,24 +4479,8 @@ int main() {
                           gta_zero_record_pc47_wrong_dst.size(),
                           &gta_zero_record_pc47_wrong_dst_table,
                           gta_zero_record_compile_config);
-    const DescriptorValidationReport gta_zero_record_pc47_wrong_dst_report =
-        validate_spirv_descriptor_interface(
-            gta_zero_record_pc47_wrong_dst_spirv,
-            &gta_zero_record_pc47_wrong_dst_table, 0,
-            SpirvShaderStage::Compute, false);
-    const size_t gta_zero_record_pc47_wrong_dst_issues = std::count_if(
-        gta_zero_record_pc47_wrong_dst_report.issues.begin(),
-        gta_zero_record_pc47_wrong_dst_report.issues.end(),
-        [](const DescriptorValidationIssue& issue) {
-            return issue.code == DescriptorIssueCode::UndersizedBuffer &&
-                issue.binding == 2u && issue.required_bytes == 88u &&
-                issue.available_bytes == 32u;
-        });
-    CHECK(!gta_zero_record_pc47_wrong_dst_spirv.empty() &&
-              !gta_zero_record_pc47_wrong_dst_report.ok() &&
-              gta_zero_record_pc47_wrong_dst_report.issues.size() == 1u &&
-              gta_zero_record_pc47_wrong_dst_issues == 1u,
-          "same-site pc47 SDATA mutation restores the exact accidental binding-2 read");
+    CHECK(gta_zero_record_pc47_wrong_dst_spirv.empty(),
+          "a pc47 load whose words nobody uses as a descriptor does not borrow pc27's buffer");
 
     ShaderResourceTable gta_zero_record_compile_ne_table =
         gta_zero_record_compile_resources();
@@ -4466,8 +4506,8 @@ int main() {
             kGtaOptionalBufferTgidSgpr);
         const bool no_optional_use = std::none_of(uses.begin(), uses.end(),
             [](const SrtUse& use) { return use.optional_null_raw_load; });
-        return no_optional_use && resources.resources.empty() &&
-            recompile_compute(code.data(), code.size(), &resources, optional_config).empty();
+        return no_optional_use && derived(resources, code).empty() &&
+               recompile_compute(code.data(), code.size(), &resources, optional_config).empty();
     };
 
     std::array<uint32_t, 13> optional_wrong_srsrc = optional_null_raw;
@@ -4523,20 +4563,23 @@ int main() {
     optional_table[kGtaOptionalBufferPointerOffset / 4u + 1u] =
         static_cast<uint32_t>(optional_payload_addr >> 32);
     ShaderResourceTable initialized_optional_table;
-    const std::vector<SrtUse> initialized_optional_uses = add_compute_buffer_resources(
-        initialized_optional_table, optional_null_raw.data(), optional_null_raw.size(),
-        optional_user_sgprs.data(), optional_user_sgprs.size(),
-        kGtaOptionalBufferLocalSize, optional_records, kGtaOptionalBufferTgidSgpr);
+    const std::vector<SrtUse> initialized_optional_uses =
+        derived(add_compute_buffer_resources(
+                    initialized_optional_table, optional_null_raw.data(), optional_null_raw.size(),
+                    optional_user_sgprs.data(), optional_user_sgprs.size(),
+                    kGtaOptionalBufferLocalSize, optional_records, kGtaOptionalBufferTgidSgpr),
+                optional_null_raw);
+    const auto initialized_derived = derived(initialized_optional_table, optional_null_raw);
     assign_convention_bindings(initialized_optional_table, 2);
     const std::vector<uint32_t> initialized_optional_spirv = recompile_compute(
         optional_null_raw.data(), optional_null_raw.size(), &initialized_optional_table,
         optional_config);
     CHECK(initialized_optional_uses.size() == 1 &&
               !initialized_optional_uses[0].optional_null_raw_load &&
-              initialized_optional_table.resources.size() == 1 &&
-              initialized_optional_table.resources[0].gpu_addr == optional_payload_addr &&
-              initialized_optional_table.resources[0].size == optional_payload.size() * 4u &&
-              !is_optional_null_raw_load_buffer(initialized_optional_table.resources[0]) &&
+              initialized_derived.size() == 1 &&
+              initialized_derived[0].gpu_addr == optional_payload_addr &&
+              initialized_derived[0].size == optional_payload.size() * 4u &&
+              !is_optional_null_raw_load_buffer(initialized_derived[0]) &&
               !initialized_optional_spirv.empty(),
           "initialized +0x58 entry materializes and recompiles its ordinary mapped buffer");
     // GTA V 0x413cf9a00's null-output dispatch rebuilds a one-record V# at s[0:3], then places its
@@ -6817,9 +6860,13 @@ int main() {
     add_compute_buffer_resources(raw_vcc_stale_table, raw_vcc_stale_mask,
                                  std::size(raw_vcc_stale_mask), raw_vcc_seed,
                                  std::size(raw_vcc_seed));
+    // The words are published for the reads that take them as numbers. The select that wants a mask
+    // finds none: the load ended it.
     CHECK(rdna2_proven_raw_x2_data_loads(raw_vcc_stale_decoded).empty() &&
-              !raw_vcc_stale_table.by_fetch_pc(1),
-          "an implicit VCC-mask read before replacement refuses raw scalar backing");
+              recompile_compute(raw_vcc_stale_mask, std::size(raw_vcc_stale_mask),
+                                &raw_vcc_stale_table, {})
+                  .empty(),
+          "a program that reads loaded VCC words as a mask is refused");
     const uint32_t raw_vcc_one_half[] = {
         0xf4041a80u, 0xfa000008u,
         0x7e000c6au,                 // only VCC_LO is observed

@@ -16,20 +16,14 @@ namespace prosper::gpu::ir {
 // NOLINTBEGIN(concurrency-mt-unsafe): the existing cached diagnostic choice retains its timing.
 bool ImageStorageRoutes::lower() {
     const bool is_ld = in.opcode == 0x00;
-    const bool is_zero_mip_st = in.opcode == 0x09;
-    const bool is_st = in.opcode == 0x08 || is_zero_mip_st;
-    // The backend exposes one materialized mip, but that alone is not permission to
-    // discard a guest operand. IMAGE_STORE_MIP is admitted only for the exact captured
-    // 2D packet whose mip VGPR was proven zero at this use and whose descriptor declares
-    // one uncompressed base level. The live dmask-f packet is exact to the captured
-    // fmt60 Uint8x4 resource; other formats and dynamic/nonzero/general or DCC-backed
-    // forms remain fail-visible.
-    if (is_zero_mip_st &&
-        (!rdna2_mimg_zero_mip_shape(in) || !res->proven_zero_mip || res->img_dim != SQ_DIM_2D ||
-         res->sample_count != 1u || res->declared_mip_levels != 1u || res->in_mip_tail ||
-         res->compression_enabled ||
-         (in.mimg_dmask == 0xfu &&
-          (res->format != DataFormat::Uint8 || res->num_components != 4u)))) {
+    const bool is_mip_st = in.opcode == 0x09;
+    const bool is_st = in.opcode == 0x08 || is_mip_st;
+    // IMAGE_STORE_MIP is an IMAGE_STORE to the level its last address names. The front half proves
+    // that level constant at this use and publishes the resource as that one level, which is what
+    // proven_zero_mip says here; without the proof the level cannot be dropped.
+    if (is_mip_st &&
+        (!rdna2_mimg_zero_mip_shape(in) || !res->proven_zero_mip || res->sample_count != 1u ||
+         res->declared_mip_levels != 1u || (res->compression_enabled && !b.is_compute))) {
         return refuse_here();
     }
     // Opcodes verified with llvm-mc; add/positive-control matches the guest's own word0 (#2275).

@@ -1123,6 +1123,12 @@ static void export_format_tests() {
         CHECK(bytes != wire &&
               decode_fragment_compile_case(bytes).export_formats == x.export_formats);
     }
+    // The stencil export's meaning comes last, and only when the draw has one (schema 13).
+    auto stencil = c;
+    stencil.export_formats.stencil = StencilExport::OpValue;
+    const auto stencil_wire = encode_fragment_compile_case(stencil);
+    CHECK(stencil_wire[8] == 13);
+    CHECK(decode_fragment_compile_case(stencil_wire).export_formats == stencil.export_formats);
     // A schema-5 file predates the input; its compiler built what {} builds, so it stays complete.
     // Relabelling a schema-6 case whose input was NOT {} cannot pass for one: its SOURCE differs.
     const auto v5 = decode_fragment_compile_case(encode_v5(legacy));

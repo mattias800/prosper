@@ -158,6 +158,16 @@ bool ServiceRecognizers::portable_mask_ffbh_candidate(const Rdna2Inst& in) const
            in.src[0].kind == OperandKind::SGPR && !in.has_sdwa && !in.has_dpp;
 }
 
+// The same for a half of VCC that a compare left and V_MOV_B32 copies to a register of the lanes
+// (Demon's Souls 0x4048a21600: 32 threads vote in a wave of 64, the word is their answer).
+bool ServiceRecognizers::portable_vcc_half_move_candidate(const Rdna2Inst& in) const {
+    return b.is_compute && !b.is_fragment_packet() && b.has_workgroup_execution() &&
+           b.wave_size == 64 && !b.native_subgroup_size && !initial_active &&
+           in.fmt == Rdna2Format::VOP1 && in.opcode == 0x01 &&
+           in.src[0].kind == OperandKind::Special &&
+           (in.src[0].value == 106 || in.src[0].value == 107) && !in.has_sdwa && !in.has_dpp;
+}
+
 bool ServiceRecognizers::portable_mask_reduction_candidate(const Rdna2Inst& in) const {
     return b.has_workgroup_execution() && b.wave_size == 64 && !b.native_subgroup_size &&
            !initial_active && b.local_count >= 64 && b.local_count % 64 == 0 &&

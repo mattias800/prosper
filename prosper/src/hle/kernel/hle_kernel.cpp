@@ -12,6 +12,7 @@
 #include "diagnostics/native_host_wait.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
+#include "host/platform/host_work_stack.hpp"   // guest_stack_pointer for the suspend handlers
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
 #include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
@@ -3892,11 +3893,14 @@ void exc_deliver(int type, void* uc_) {
     WQ(0x28, g[REG_R8]);  WQ(0x30, g[REG_R9]);  WQ(0x38, g[REG_RAX]); WQ(0x40, g[REG_RBX]);
     WQ(0x48, g[REG_RBP]); WQ(0x50, g[REG_R10]); WQ(0x58, g[REG_R11]); WQ(0x60, g[REG_R12]);
     WQ(0x68, g[REG_R13]); WQ(0x70, g[REG_R14]); WQ(0x78, g[REG_R15]);
-    WQ(0xA0, g[REG_RIP]); WQ(0xB8, g[REG_RSP]);
+    const uint64_t guest_sp = host::guest_stack_pointer(static_cast<uint64_t>(g[REG_RSP]));
+    WQ(0xA0, g[REG_RIP]);
+    WQ(0xB8, guest_sp);
     // The Sony exception context carries the thread's stack pointer at offset 0xf8; the GC's
     // suspend handler copies context[0xf8] into the thread's GC-table entry as the sp it scans
-    // from (GC_push_all_stacks aborts "sp not set!" if it's 0). Populate it with the real rsp.
-    WQ(0xF8, g[REG_RSP]);
+    // from (GC_push_all_stacks aborts "sp not set!" if it's 0). Populate it with the real rsp, or with the guest's when host
+    // work runs on a stack of its own.
+    WQ(0xF8, guest_sp);
     // Run the guest handler on this (the target) thread: handler(type, &mcontext). It captures
     // the registers, acks via SuspendSemaphore, and blocks on ResumeSemaphore until resumed.
     // Log via raw SYS_write, NOT glibc write(): this handler keeps the GUEST %fs (to run the guest GC
@@ -4311,7 +4315,10 @@ void prosper_win_exc_delivery(WinExcDelivery* delivery) {
     WQ(0x28, saved->R8);  WQ(0x30, saved->R9);  WQ(0x38, saved->Rax); WQ(0x40, saved->Rbx);
     WQ(0x48, saved->Rbp); WQ(0x50, saved->R10); WQ(0x58, saved->R11); WQ(0x60, saved->R12);
     WQ(0x68, saved->R13); WQ(0x70, saved->R14); WQ(0x78, saved->R15);
-    WQ(0xA0, saved->Rip); WQ(0xB8, saved->Rsp); WQ(0xF8, saved->Rsp);
+    const uint64_t guest_sp = host::guest_stack_pointer(saved->Rsp);
+    WQ(0xA0, saved->Rip);
+    WQ(0xB8, guest_sp);
+    WQ(0xF8, guest_sp);
 
     win_exc_trace(WinExcTraceKind::Enter, 0, GetCurrentThreadId(), saved->Rip, saved->Rsp);
     win_exc_log("[exc] handler ENTER on Windows target\n");
@@ -4865,7 +4872,10 @@ void dispatch_pending_guest_exception() {
     WQ(0x38, captured.Rax); WQ(0x40, captured.Rbx); WQ(0x48, captured.Rbp);
     WQ(0x50, captured.R10); WQ(0x58, captured.R11); WQ(0x60, captured.R12);
     WQ(0x68, captured.R13); WQ(0x70, captured.R14); WQ(0x78, captured.R15);
-    WQ(0xA0, captured.Rip); WQ(0xB8, captured.Rsp); WQ(0xF8, captured.Rsp);
+    const uint64_t guest_sp = host::guest_stack_pointer(captured.Rsp);
+    WQ(0xA0, captured.Rip);
+    WQ(0xB8, guest_sp);
+    WQ(0xF8, guest_sp);
 
     win_exc_trace(WinExcTraceKind::CoopEnter, self, GetCurrentThreadId(),
                   captured.Rip, captured.Rsp);

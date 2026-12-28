@@ -28,6 +28,7 @@ inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
     result.declared_arrayed =
         result.resource_arrayed && !(result.graphics_declared_array && in.mimg_dim == 1u);
     const bool gather = in.opcode == 0x47u || in.opcode == 0x40u || in.opcode == 0x57u;
+    const bool compare_gather = in.opcode == 0x4fu || in.opcode == 0x5fu;
     // CONFIDENCE: HIGH — DIM5 gather consumes [u,v,layer] (after an optional spatial offset).
     // The retained compute invocation supplies a dynamic float layer on a Float16 T#. Compute
     // owns full reflection-selected array views, including one-layer arrays; graphics upload
@@ -43,7 +44,10 @@ inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
         in.mimg_dim == 5u && gather &&
         ((result.graphics_declared_array && resource.format == DataFormat::Float32) ||
          compute_float_array);
-    result.gather_has_layer = in.mimg_dim == 5u && gather && result.declared_arrayed;
+    // As image_sample_c_lz, whose bindings these share: a compute program's array is always one.
+    result.declared_arrayed |= compute && compare_gather && in.mimg_dim == 5u;
+    result.gather_has_layer =
+        in.mimg_dim == 5u && (gather || compare_gather) && result.declared_arrayed;
     return result;
 }
 } // namespace prosper::gpu

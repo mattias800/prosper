@@ -10,6 +10,7 @@
 // Vulkan (see docs/gpu/AGC_IMPL_PLAN.md). Registered by raw NID (AGC lib is undocumented).
 #include "hle/dispatch/dispatch.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
+#include "host/platform/host_work_stack.hpp"
 #include "hle/kernel/hle_kernel_time.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/pm4/command_processor.hpp"
@@ -613,15 +614,27 @@ HLE(agc_dcb_pop_marker) {  // (buf)
     cmd[1] = 0;
     return (uint64_t)(uintptr_t)cmd;
 }
-// A TYPE-2 filler is the one valid single-dword PM4 packet. Gen5 callers use this when only one
-// alignment dword is available; it cannot go through begin_packet because TYPE-3 lengths start at 2.
-HLE(agc_dcb_type2_nop) {  // (buf)
+// qj7QZpgr9Uw (buf, op) — save, restore or reset the context registers. The symbol's name is unknown.
+// It was read as an alignment filler, which dropped the operation: AGC's "Decompress Htile" and
+// "Eliminate Fast Clear" helpers open with op 3 and end with op 2, and their viewport, depth range and
+// DB_RENDER_CONTROL then stayed in force for every draw after them.
+// The operations are the CMD field of the hardware's CLEAR_STATE packet, which its sibling
+// sceAgcDcbContextStateOp builds from the same argument on a console
+// (tests/data/console_oracle/agcbuild.golden.tsv). CONFIDENCE: HIGH for the pairing (the guest passes
+// 1 or 3 before and 2 after), MED for the packet's size.
+HLE(agc_dcb_context_state) {
     auto* dcb = reinterpret_cast<AgcDcb*>(static_cast<uintptr_t>(a0));
     if (!dcb) return 0;
     g_dcb_diag_r = kDcbDiagRaw; g_dcb_diag_op = 0;       // #1756: not routed through begin_packet
     uint32_t* cmd = dcb->allocate_dw(1);
     if (!cmd) return 0;
-    *cmd = 0x80000000u;
+    const auto op = static_cast<uint32_t>(a1);
+    constexpr auto kLast = static_cast<uint32_t>(gpu::ContextStateOp::PushAndClear);
+    static std::atomic<bool> told{false};
+    if (op > kLast && !told.exchange(true))
+        (void)std::fprintf(stderr, "[agc] context state operation 0x%x is unknown and ignored\n",
+                           op);
+    *cmd = op > kLast ? 0x80000000u : gpu::context_state_word(op);
     return reinterpret_cast<uint64_t>(cmd);
 }
 
@@ -2894,16 +2907,18 @@ bool poll_parked_submits() {
     auto& scheduler = submit_scheduler();
     if (!scheduler.parked()) return false;
     const uint64_t before = g_submit_count;
-    scheduler.poll(submit_progress_ms());
+    host::with_host_work_stack([&] {
+        scheduler.poll(submit_progress_ms());
+        return true;
+    });
     g_submits_parked.store(scheduler.parked(), std::memory_order_release);
     return g_submit_count != before;
 }
 }   // namespace
 
-static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buffer_count,
-                                   const char* who, uint64_t queue_id = 0,
-                                   bool explicit_lengths = true,
-                                   bool require_complete_pm4 = false) {
+static uint64_t submit_dcb_buffers_here(const gpu::CommandBuffer* buffers, size_t buffer_count,
+                                        const char* who, uint64_t queue_id, bool explicit_lengths,
+                                        bool require_complete_pm4) {
     FoldLedgerScope ledger(who);   // #1226 (arc7): entry stamp BEFORE the lock, like call_stamp
     const SubmitCallStamp call_stamp = stamp_submit_call();   // BEFORE the lock: see the note above
     // unique_lock rather than lock_guard only so the SUBMIT_STALL_OUTSIDE discriminator can release
@@ -2943,6 +2958,17 @@ static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buf
     // #1226 discriminator: same sleep, same thread, mutex released first. Inert unless armed.
     if (submit_stall_outside()) { lk.unlock(); submit_stall_sleep(); }
     return 0;
+}
+
+// Executing a submission needs far more stack than the guest thread making it may have.
+static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buffer_count,
+                                   const char* who, uint64_t queue_id = 0,
+                                   bool explicit_lengths = true,
+                                   bool require_complete_pm4 = false) {
+    return host::with_host_work_stack([&] {
+        return submit_dcb_buffers_here(buffers, buffer_count, who, queue_id, explicit_lengths,
+                                       require_complete_pm4);
+    });
 }
 
 static uint64_t submit_dcb_stream(const uint32_t* addr, uint32_t dw_num, const char* who,
@@ -3178,7 +3204,8 @@ HLE(agc_driver_submit_acb) {  // sceAgcDriverSubmitAcb(queue, const AcbPacket*, 
     if (!gpu::guest_readable(stream, (size_t)stream_bytes))
         return reject("stream-unreadable", stream, count64);
     uint32_t header = 0; memcpy(&header, (const void*)(uintptr_t)stream, sizeof header);
-    if ((header & 0xc0000000u) != 0xc0000000u && header != 0x80000000u)
+    if ((header & 0xc0000000u) != 0xc0000000u && header != 0x80000000u &&
+        !gpu::is_context_state_word(header))
         return reject("stream-header", stream, count64, header);
     // The queue is a 32-bit argument: the library compares only `edi` (`cmp edi,0x58` at 0x2820
     // and 0x4830, the entries of SubmitAcb and SubmitMultiAcbs in the project's
@@ -4058,7 +4085,7 @@ void register_agc_hle() {
     RN("+kSrjIVxKFE", agc_dcb_push_marker);
     RN("QhCbS4X9Rl8", agc_dcb_push_marker);  // sceAgcDcbSetMarker (same native marker packet)
     RN("H7uZqCoNuWk", agc_dcb_pop_marker);
-    RN("qj7QZpgr9Uw", agc_dcb_type2_nop);
+    RN("qj7QZpgr9Uw", agc_dcb_context_state);
     RN("tSBxhAPyytQ", agc_dcb_set_num_instances);
     RN("MWiElSNE8j8", agc_dcb_wait_safe_for_rendering);
     RN("LHFXRrlTPD8", agc_dcb_set_cx_register_direct);

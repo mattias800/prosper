@@ -241,12 +241,20 @@ TEST(CfgSpilledMaskHalves, TheRebuiltMaskReplacesAStaleVcc) {
 }
 
 namespace {
-std::vector<uint32_t> run_native(const std::vector<uint32_t>& spv) {
+std::vector<uint32_t> run_with_subgroup(const std::vector<uint32_t>& spv, uint32_t lanes) {
     std::vector<uint32_t> out;
     prosper::test::run_compute(spv, std::vector<float>(kLanes, 0.0f), kLanes, kLanes, {},
                                std::vector<uint32_t>(kLanes, 0xdeadbeefu), &out, kLanes, nullptr,
-                               nullptr, nullptr, 64u);
+                               nullptr, nullptr, lanes);
     return out;
+}
+std::vector<uint32_t> run_native(const std::vector<uint32_t>& spv) {
+    return run_with_subgroup(spv, 64u);
+}
+// A module for a device without 64-lane subgroups, run on 32-lane ones where the device has them.
+std::vector<uint32_t> run_portable(const std::vector<uint32_t>& spv) {
+    const bool has_32 = prosper::test::default_compute_required_subgroup_supported(32u, kLanes);
+    return run_with_subgroup(spv, has_32 ? 32u : 0u);
 }
 }   // namespace
 
@@ -282,10 +290,11 @@ TEST(CfgSpilledMaskHalves, HalvesThatAreNotOneProvenPairRestoreExecFromTheirWord
                                                 : 0u; }},
     };
     for (const Case& c : cases) ASSERT_FALSE(c.spv.empty()) << c.name;
-    // A regression pin only: the portable dispatcher refuses this program for its own reasons, so
-    // it stays refused even with the rule's native-Wave64 gate removed (measured).
-    EXPECT_TRUE(compile(kReassembled, /*native_subgroup_size*/ 0).empty())
-        << "without an exact native Wave64 subgroup the program stays refused";
+    // Without a native Wave64 subgroup the dispatcher joins the reloaded halves again (#5706).
+    const auto portable = run_portable(compile(kReassembled, /*native_subgroup_size*/ 0));
+    ASSERT_EQ(portable.size(), kLanes);
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(portable[lane], spilled_mask(lane)) << "portable, lane " << lane;
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     for (const Case& c : cases) {
@@ -347,8 +356,14 @@ TEST(CfgSpilledMaskHalves, AReloadedHalfWithoutTheOriginalLaunchStaysRefused) {
     // physical launch there is no such word, and the program stays refused at that reload.
     EXPECT_TRUE(compile(kHighHalfReadAsData, 64, true, false, 0x50610014u).empty());
     EXPECT_TRUE(compile(kVopcHalvesIntoLogical, 64, true, false, 0x50610015u).empty());
-    EXPECT_TRUE(compile(kVopcHalvesIntoLogical, /*native_subgroup_size*/ 0).empty())
-        << "without an exact native Wave64 subgroup there is no exact ballot";
+}
+
+// Two reloaded halves are one mask again without a native Wave64 subgroup as well (#5706).
+TEST(CfgSpilledMaskHalves, ReloadedHalvesFeedAB64LogicalWithoutAWave64Subgroup) {
+    const auto out = run_portable(compile(kVopcHalvesIntoLogical, /*native_subgroup_size*/ 0));
+    ASSERT_EQ(out.size(), kLanes);
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(out[lane], lane < 40 ? 100u : 0u) << "lane " << lane;
 }
 
 TEST(CfgSpilledMaskHalves, SwappedReloadedHalvesAreNotTheSpilledMask) {

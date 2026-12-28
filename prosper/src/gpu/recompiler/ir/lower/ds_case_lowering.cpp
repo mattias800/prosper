@@ -132,8 +132,9 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
          in.opcode != 0x12 && in.opcode != 0x13 && in.opcode != 0x20 && in.opcode != 0x2d &&
          in.opcode != 0x0d && in.opcode != 0x0e && in.opcode != 0x0f && in.opcode != 0x38 &&
          in.opcode != 0x36 && in.opcode != 0x37 && in.opcode != 0x3d && in.opcode != 0x3e &&
-         in.opcode != 0x4d && in.opcode != 0x4e && in.opcode != 0x76 && in.opcode != 0x77 &&
-         in.opcode != 0xde && in.opcode != 0xdf && in.opcode != 0xfe && in.opcode != 0xff)) {
+         in.opcode != 0x4d && in.opcode != 0x4e && in.opcode != 0x4f && in.opcode != 0x76 &&
+         in.opcode != 0x77 && in.opcode != 0x78 && in.opcode != 0xde && in.opcode != 0xdf &&
+         in.opcode != 0xfe && in.opcode != 0xff)) {
         ok = false;
         return true;
     }
@@ -211,7 +212,16 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
             b.lds_store(idx1, vread(in.src[2].value), rs.exec_narrowed, rs.exec, atomicize_store);
         return true;
     }
-    if (in.opcode == 0x4e) {   // ds_write2_b64: two VGPR pairs at offset0/offset1
+    // The 64-bit pairs count their offsets in 8 bytes, or in 64 of those for the st64 forms (RDNA2
+    // ISA 70648 12.13). Demon's Souls' instance culling writes a pair with ds_write2st64_b64.
+    if (in.opcode == 0x4f || in.opcode == 0x78) {
+        const uint32_t last = std::max(in.literal & 0xFFu, (in.literal >> 8) & 0xFFu);
+        if (!lds_const_index_in_range(last * 128u + 1u)) {
+            ok = false;
+            return true;
+        }
+    }
+    if (in.opcode == 0x4e || in.opcode == 0x4f) {   // two VGPR pairs at offset0/offset1
         const auto address_pair = ir::lower_ds_write2_b64_address(b, in, std::cref(vread));
         const uint32_t idx0 = address_pair.first, idx1 = address_pair.second;
         b.lds_store(idx0, vread(in.src[1].value), rs.exec_narrowed, rs.exec, atomicize_store);
@@ -235,7 +245,7 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
     // that it ran. It was that adding any condition to the reachable block (a wave-size
     // check, an encoding refinement) would have silently handed 0x0e to a copy with the
     // #1473 defect still in it, and the tests would have kept passing. Deleted (#1473).
-    if (in.opcode == 0x77) {   // ds_read2_b64: two pairs at scaled offsets
+    if (in.opcode == 0x77 || in.opcode == 0x78) {   // ds_read2(st64)_b64: two pairs
         const auto indices = ir::lower_ds_read2_b64_address(b, in, std::cref(vread));
         for (int k = 0; k < 4; ++k) {
             const uint32_t old = vreg_old(b, rs, in.dst.value + k);

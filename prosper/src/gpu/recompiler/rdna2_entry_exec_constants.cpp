@@ -56,7 +56,8 @@ bool exec_word(const Operand& source) {
 bool known_control(const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::SOPP) return true;
     return in.opcode == 0 || in.is_end || sopp_opcode_is_direct_branch(in.opcode) ||
-           in.opcode == kSoppOpcodeBarrier || in.opcode == 0x0c || in.opcode == 0x20;
+           in.opcode == kSoppOpcodeBarrier || in.opcode == 0x0c || in.opcode == 0x20 ||
+           in.opcode == 0x23;
 }
 }   // namespace
 

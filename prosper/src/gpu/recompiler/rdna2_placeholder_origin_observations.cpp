@@ -24,6 +24,7 @@ void relative_words(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& 
     if ((relative != Rdna2M0Relative::Source && relative != Rdna2M0Relative::Both) || !in.n_src ||
         in.src[0].kind != OperandKind::VGPR)
         return;
+    ++observations.revision;
     if (b.allocated_vgprs && in.fmt == Rdna2Format::VOP1 && in.opcode == 0x43 &&
         (!sreg_word_may_be_fabricated(rs, 124) || sreg_word_blanket_only(rs, 124))) {
         const auto sources = relative_vgpr_sources(b, rs, in);
@@ -63,6 +64,7 @@ void note_placeholder_resources(const SpirvCompute& b, const RegState& rs, const
     const auto* p = program(b, rs);
     if (p && p->observations && !p->observations->native_entry_checked) {
         p->observations->native_entry_checked = true;
+        ++p->observations->revision;
         // This observes the existing complete-entry theorem, never publishes mask storage.
         // A pixel shader's entry EXEC is the coverage its shell begins with.
         if (native_compute_has_complete_entry(b) || (b.is_fragment && !b.is_fragment_packet()))
@@ -74,13 +76,16 @@ void note_placeholder_resources(const SpirvCompute& b, const RegState& rs, const
          in.fmt != Rdna2Format::MTBUF))
         return;
     const bool genuine = arbitrary_read_resource_genuine(rs, in);
+    ++p->observations->revision;
     auto [at, inserted] = p->observations->genuine_resources.emplace(in.pc, genuine);
     if (!inserted) at->second = at->second && genuine;
 }
 
 void note_placeholder_native_input(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
     const auto* p = program(b, rs);
-    if (p && p->observations) p->observations->native_inputs.insert(in.pc);
+    if (!p || !p->observations) return;
+    ++p->observations->revision;
+    p->observations->native_inputs.insert(in.pc);
 }
 
 void note_placeholder_image_addresses(const RegState& rs, const Rdna2Inst& in) {
@@ -88,6 +93,7 @@ void note_placeholder_image_addresses(const RegState& rs, const Rdna2Inst& in) {
     if (!p || !p->observations || in.fmt != Rdna2Format::MIMG || rs.mimg_sources.pc != in.pc ||
         !rs.mimg_sources.enabled || rs.mimg_sources.words.empty())
         return;
+    ++p->observations->revision;
     auto& words = p->observations->image_addresses[in.pc];
     words.insert(rs.mimg_sources.words.begin(), rs.mimg_sources.words.end());
 }

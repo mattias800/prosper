@@ -181,6 +181,7 @@
     // shader's exported value, matching the hardware's shader-Z path). Silently DROPPING the
     // target-8 export left occlusion to interpolated Z — wrong for any depth-writing shader.
     uint32_t v_fragdepth = 0;
+    uint32_t v_fragstencil = 0;
     void export_depth(uint32_t z_bits);
 
     // Fragment sample-coverage export (EXP target 8 / VSRC2). Vulkan exposes this as the first
@@ -188,6 +189,8 @@
     uint32_t v_sample_mask = 0;
     uint32_t t_sample_mask = 0;
     void export_sample_mask(uint32_t mask_bits);
+    // FragStencilRefEXT: the stencil reference of this pixel, for the test and for REPLACE.
+    void export_stencil(uint32_t value);
 
     // --- Vertex-shader shell: draw inputs + gl_Position (member 0 of a gl_PerVertex Block). ---
     uint32_t v_vid = 0, v_iid = 0, v_pos = 0, t_ptr_out_v4f = 0;

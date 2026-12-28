@@ -116,11 +116,12 @@ std::vector<uint32_t> loop_after_use(std::initializer_list<uint32_t> body) {
 
 // pc 0-7 loads and copies; pc 8-9 an image op on an unrelated descriptor s[40:47]; pc 10 consumer.
 std::vector<uint32_t> image_op_before_use(uint32_t opcode) {
+    // S_DCACHE_INV after the use: the program may see its own stores through scalar loads.
     std::vector<uint32_t> c{kLoadX8, kLoadX8Off, kLoadX4, kLoadX4Off};
     copies(c);
     c.push_back(0xF0000000u | ((opcode & 0x7Fu) << 18) | (0xFu << 8) | ((opcode >> 7) & 1u));
     c.push_back(0x000A0400u);
-    c.insert(c.end(), {kImageLoad0, kImageLoad1, kEnd});
+    c.insert(c.end(), {kImageLoad0, kImageLoad1, 0xF4800000u, 0xFA000000u, kEnd});
     return c;
 }
 

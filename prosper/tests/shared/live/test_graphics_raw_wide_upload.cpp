@@ -79,8 +79,7 @@ static Program& register_program(bool vertex, Load load, bool wide8, uint32_t wr
         p.load_pc = static_cast<uint32_t>(code.size());
         code.insert(code.end(), {(wide8 ? 0xf40c0014u : 0xf4080014u) |
                                  (nested_destination << 6u), 0xfa000010u});
-        // Keep a real ordinary numeric observer even when the negative destination spans VCC.
-        const uint32_t observed = std::min(nested_destination + (wide8 ? 7u : 3u), 105u);
+        const uint32_t observed = nested_destination + (wide8 ? 7u : 3u);   // s105, or VCC_HI
         code.push_back((vertex ? 0x7e0e0200u : 0x7e000200u) | observed);
     }
     if (load == Load::RuntimeSelector)
@@ -701,12 +700,11 @@ static void run_nested_cases(const Program& plain_vs, const Program& plain_ps,
             const bool bounded_made = realize_draw_item(bounded_state, &bounded_state.draws[0],
                 3u, 64u, false, bounded_draw, nullptr, true, nullptr, &complete);
             if (straddles_vcc) {
-                const auto blocked = build_stage_table(bounded_state,
-                    reinterpret_cast<uint64_t>(boundary.code.data()), !vertex, 3u, 0u, &complete);
-                check(rdna2_owned_nested_wide_chains(bounded_instructions).empty() &&
-                      !bounded_made && blocked && blocked->resources.empty() &&
-                      blocked->owned_host_data.empty() && (!cpu_only || authority_calls == 0u), arm,
-                      "x4/x8 straddling VCC refuses production realization before observing guest bytes");
+                // No snapshot is owned; the load reads the memory behind its pointer and its last word
+                // arrives in VCC.
+                check(rdna2_owned_nested_wide_chains(bounded_instructions).empty() && bounded_made,
+                      arm, "x4/x8 straddling VCC realizes without an owned snapshot");
+                if (bounded_made) observe_pixels(bounded_draw, vertex, 0.25f, arm);
             } else {
                 const auto bounded_table = vertex ? bounded_draw.vrt : bounded_draw.prt;
                 const auto* bounded_parent = bounded_table ?
@@ -931,13 +929,15 @@ static void run_nested_cases(const Program& plain_vs, const Program& plain_ps,
             auto writing = state_for(vertex ? writer : plain_vs, vertex ? plain_ps : writer,
                                      guest + 0x1000u, 0u, guest + 0x4000u);
             authority_calls = 0;
-            const auto blocked = build_stage_table(writing, reinterpret_cast<uint64_t>(writer.code.data()),
-                !vertex, 3u, 0u, &complete);
-            check(blocked && blocked->resources.empty() && blocked->owned_host_data.empty() &&
-                  (!cpu_only || authority_calls == 0u) &&
-                  !realize_draw_item(writing, &writing.draws[0], 3u, 64u, false, refused,
-                                    nullptr, true, nullptr, &complete), arm,
-                  "a writer before or after the hop refuses before raw folding/ownership despite valid mappings");
+            const auto stage =
+                build_stage_table(writing, reinterpret_cast<uint64_t>(writer.code.data()), !vertex,
+                                  3u, 0u, &complete);
+            check(stage && stage->owned_host_data.empty() &&
+                      std::none_of(stage->resources.begin(), stage->resources.end(),
+                                   [](const ShaderResource& resource) {
+                                       return resource.raw_register_snapshot;
+                                   }),
+                  arm, "a writer before or after the hop leaves the loads without a snapshot");
         }
         {
             GraphicsNestedWideReader unsafe(rdna2_owned_nested_wide_chains(instructions), &complete);
@@ -1372,9 +1372,13 @@ int main(int argc, char** argv) {
                               guest, reinterpret_cast<uint64_t>(selector), metadata);
             const auto original_table = build_stage_table(state,
                 reinterpret_cast<uint64_t>(refused.code.data()), !vertex, 3u);
+            const auto* window =
+                original_table ? original_table->by_fetch_pc(refused.load_pc) : nullptr;
             check(original_table && !original_table->resources.empty() &&
-                  !original_table->by_fetch_pc(refused.load_pc), arm,
-                  "runtime-selector negative has a legitimate nonempty stage table without raw backing");
+                      (!window || !window->raw_register_snapshot),
+                  arm,
+                  "runtime-selector negative has a legitimate nonempty stage table without a "
+                  "snapshot");
             const auto reason = vertex ? Perf::DropReason::ShaderRecompileVertex
                                        : Perf::DropReason::ShaderRecompileFragment;
             const uint64_t before = Perf::ledger().drop_reasons[static_cast<size_t>(reason)].load();

@@ -223,6 +223,9 @@ struct RegState {
     // chases an SRT pointer to reach the table the real V#/T#/S# lives in. Admitted by a
     // whole-stream use proof (proven_smem_pointer_loads); load PCs, not SRT keys.
     std::unordered_set<uint32_t> smem_pointer_loads;
+    // Scalar loads whose base registers still hold what the launch put there, by PC. Two loads with
+    // the same value read the same memory (rdna2_launch_base_loads).
+    std::unordered_map<uint32_t, int> smem_launch_bases;
     // Raw x2 loads with direct scalar observations. Their exact-PC resource must not turn an
     // unrelated unresolved scalar load into a binding-2 fallback success.
     std::unordered_set<uint32_t> smem_raw_x2_data_loads;

@@ -33,8 +33,6 @@ What does not render correctly yet:
 
 - **Movies render as horizontal stripes with upside-down subtitles** (#3801). That covers the opening
   movie and the title screen's own background movie layer. The UI over them is correct.
-- Text glyphs sit on a slightly uneven baseline. They are legible, and the vertical placement fields
-  of the same result block are the first place to look.
 
 That is a different place from where it was earlier on 2026-08-23, when the primary thread died of
 a divide-by-zero five seconds in and all 24 samples were one retained black frame. The section

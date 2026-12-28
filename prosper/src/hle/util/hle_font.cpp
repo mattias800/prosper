@@ -307,8 +307,13 @@ FontFace* face(void* handle) {
 //   +0x10 -> the glyph cache entry's row STRIDE. It has to be the surface's pitch: the engine
 //            later blits with `src + col + stride*row` straight out of the surface buffer
 //            (eboot+0x1001a5b..0x1001a63), so any other value walks the wrong rows.
-//   +0x28/+0x2c -> floats, truncated to int by the caller, recording WHERE in the surface the
-//            glyph landed.
+//   +0x28/+0x2c -> the drawn image's horizontal BEARINGS, as floats: how far right of the pen its
+//            left edge is, and how far above the baseline its top edge. The caller stores
+//            `[font+0x40] - y` as the glyph's offset from the top of the line (eboot+0x100144d;
+//            [font+0x40] is the layout's baseline), and a line's extent ends at
+//            `max(x, 0) + width - advance` (eboot+0x100060e). prosper used to report the place in
+//            the surface, which this caller makes (0,0) for every glyph, so all glyphs of a line
+//            hung from their top edges. CONFIDENCE: HIGH.
 //   +0x30 -> the glyph's horizontal ADVANCE, a float, truncated to int exactly as the placement
 //            pair above is and stored into the engine's own glyph record at [glyph+0x34]
 //            (eboot+0x1001432..0x100143f). #2956 recorded this field as consumed-but-underived and
@@ -330,8 +335,8 @@ struct RenderResult {
     uint32_t reserved0[4];   // +0x00
     int32_t  pitch;          // +0x10
     uint32_t reserved1[5];   // +0x14
-    float    x;              // +0x28
-    float    y;              // +0x2c
+    float bearing_x;   // +0x28
+    float bearing_y;   // +0x2c
     float    h_advance;      // +0x30  horizontal advance; the caller's pen step. See above.
     uint32_t reserved3;      // +0x34
     int32_t  width;          // +0x38
@@ -339,7 +344,7 @@ struct RenderResult {
 };
 static_assert(sizeof(RenderResult) == 0x40);
 static_assert(offsetof(RenderResult, pitch)  == 0x10);
-static_assert(offsetof(RenderResult, x)      == 0x28);
+static_assert(offsetof(RenderResult, bearing_x) == 0x28);
 static_assert(offsetof(RenderResult, h_advance) == 0x30);
 static_assert(offsetof(RenderResult, width)  == 0x38);
 static_assert(offsetof(RenderResult, height) == 0x3c);
@@ -981,7 +986,11 @@ int32_t render_glyph(void* handle, uint32_t code, RenderSurface* surface,
     GlyphMetrics advance_source{};
     if (!(f->data && real_metrics(f, code, &advance_source))) fill_metrics(handle, &advance_source);
     if (metrics) *metrics = advance_source;
-    if (result) result->h_advance = advance_source.h_advance;
+    if (result) {
+        result->h_advance = advance_source.h_advance;
+        result->bearing_x = advance_source.h_bearing_x;
+        result->bearing_y = advance_source.h_bearing_y;
+    }
     // No font behind this face: there is nothing to rasterize and nothing to pretend. The report
     // says zero pixels were drawn, which is true, and the caller's own fallback handles it.
     if (!f->data) return 0;
@@ -1015,8 +1024,6 @@ int32_t render_glyph(void* handle, uint32_t code, RenderSurface* surface,
     blit_glyph(surface, bitmap.data(), gw, gh, (int)std::lround(left), (int)std::lround(top),
                &dw, &dh);
     if (result) {
-        result->x = (float)left;
-        result->y = (float)top;
         result->width = dw;
         result->height = dh;
     }

@@ -96,6 +96,19 @@ enum class RegClass { Cx, Sh, Uc };
 // A decoded command. `kind` names the semantic operation; the union-ish fields carry its operands.
 // `header`/`op`/`r`/`len`/`payload` always describe the raw packet (payload = the len-1 dwords after
 // the header), so unknown packets are still walkable and inspectable.
+// What the hardware's CLEAR_STATE packet can do to the context registers (its CMD field).
+enum class ContextStateOp : uint8_t { Clear = 0, Push = 1, Pop = 2, PushAndClear = 3 };
+// The guest reserves room for its commands by the size of what the builder returns, and this one has
+// always been one word here. Only a type-2 packet is one word long, so the operation travels in the
+// bits the hardware ignores there. A plain filler is 0x80000000.
+constexpr uint32_t kContextStateWord = 0x80c50000u;
+constexpr uint32_t context_state_word(uint32_t op) {
+    return kContextStateWord | (op & 0xffu);
+}
+constexpr bool is_context_state_word(uint32_t word) {
+    return (word & 0xffffff00u) == kContextStateWord;
+}
+
 struct Pm4Command {
     enum class Kind {
         DrawReset,
@@ -128,7 +141,9 @@ struct Pm4Command {
         DmaData,
         Unknown,
         CondIndirectBuffer,   // appended after Unknown so no existing value moves
+        ContextState,   // context_state_word: save, restore or reset the context registers
     } kind = Kind::Unknown;
+    uint32_t context_state_op = 0;   // ContextState: a ContextStateOp
 
     uint64_t stream_order = 0;          // assigned before apply and retained by deferred effects
     // #1226 diagnostic: which driver submit entry point folded this command (0=unknown, 1=SubmitDcb,

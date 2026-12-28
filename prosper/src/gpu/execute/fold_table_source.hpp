@@ -1,0 +1,43 @@
+// A table of descriptors of which a scalar load takes one, at an offset only the GPU knows.
+#pragma once
+#include "gpu/recompiler/rdna2_decode.hpp"
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace prosper::gpu {
+struct DecodedBufferDescriptor;
+
+struct FoldTableSource {
+    uint32_t load_pc = 0xFFFFFFFFu;
+    uint64_t base = 0;
+    uint32_t stride = 0;
+    uint32_t records = 0;
+    uint32_t element_offset = 0;   // byte offset of the V# inside each table record
+    bool textures = false;   // T#s: `base` is the first one, and `records` may be a guess
+    bool counted = true;   // `records` is the guest's own bound
+};
+// A V# table that the four-dword load `ins[at]` reads through the bounded buffer `outer`.
+std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,
+                                                 const DecodedBufferDescriptor& outer);
+// A T# table that the eight-dword load `ins[at]` reads, through `outer` or else from the raw
+// pointer `base`, which bounds nothing.
+std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins, size_t at,
+                                                  uint64_t base,
+                                                  const DecodedBufferDescriptor* outer);
+
+using TextureWords = std::array<uint32_t, 8>;
+// The elements that hold a texture. Reads as `read` does: nullopt where nothing is mapped. A table
+// without a bound ends at the first words that are no T#. `what` tells a log line what was found.
+std::vector<std::pair<uint32_t, TextureWords>>
+read_texture_table(const FoldTableSource& table,
+                   const std::function<std::optional<TextureWords>(uint64_t)>& read,
+                   std::string* what);
+// Says once for each program and image instruction what its texture table held.
+void note_texture_table(uint64_t program, uint32_t pc, const std::string& what);
+}   // namespace prosper::gpu

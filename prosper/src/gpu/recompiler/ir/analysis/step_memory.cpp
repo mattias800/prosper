@@ -74,13 +74,12 @@ uint32_t image_address_count(const Rdna2Inst& in, const Rdna2MemoryEffects& row)
     }
     if (in.opcode == 0x60u)   // IMAGE_GET_LOD: the coordinates of a 2D sample
         return in.mimg_dim == 1u && !mimg_get_lod_has_address_controls(in) ? 2u : 0u;
-    if (!row.image_derivatives || row.image_g16 || in.mimg_nsa || in.len_dwords != 2u) return 0;
-    // CONFIDENCE: HIGH -- a derivative sample's operands (ISA 70648 Table 43) are offset, bias,
-    // compare, two gradients per spatial dimension, the coordinates and the LOD clamp.
-    static constexpr uint32_t kSpatial[3] = {1u, 2u, 3u};   // 1D, 2D, 3D
-    if (in.mimg_dim > 2u) return 0;
-    return row.image_offset + row.image_bias + row.image_compare + 3u * kSpatial[in.mimg_dim] +
-           row.image_tail;
+    if (in.opcode < 0x68u || in.opcode > 0x6fu) return 0;
+    // CONFIDENCE: HIGH -- IMAGE_SAMPLE_CD and its forms take the operands of IMAGE_SAMPLE_D and its
+    // forms (ISA 70648 Table 43): 0x68-0x6f are {_O}{_C}{_CL} of the coarse sample.
+    Rdna2Inst fine = in;
+    fine.opcode = 0x22u | (in.opcode & 1u) | (in.opcode & 2u) << 2 | (in.opcode & 4u) << 2;
+    return rdna2_mimg_read_address_count(fine);
 }
 
 }   // namespace

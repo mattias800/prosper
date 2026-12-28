@@ -77,13 +77,16 @@ std::array<uint32_t, 8> load_t8() {
     return {0x421abe00u, 0xc1400000u, 0x0021c03bu, 0x90900004u, 0, 0x00700000u, 0, 0};
 }
 
+constexpr uint32_t kNop = 0xBF800000u;
+
 // pc0      s_cbranch_execz +0           (makes the program branchy, so the CFG proof owns the load)
 // pc1-2    s_load_dwordx16 s[4:19], s[2:3], 0
 // pc3      s_waitcnt
 // pc4-5    image_store ... s[4:11]      (the earlier writer)
 // pc6-7    image_load  ... s[12:19]     (the consumer)
-// pc8      s_endpgm
-std::vector<uint32_t> program() {
+// pc8-9    s_dcache_inv                 (the program may read its own stores; optional)
+// pc10     s_endpgm
+std::vector<uint32_t> program(uint32_t refresh = 0xF4800000u) {
     // clang-format off: one line per instruction, matching the pc table above
     return {
         0xBF880000u,
@@ -91,20 +94,21 @@ std::vector<uint32_t> program() {
         0xBF8CC07Fu,
         0xF0200108u, 0x00010604u,
         0xF0000208u, 0x00030704u,
+        refresh, refresh == kNop ? kNop : 0xFA000000u,
         0xBF810000u,
     };
     // clang-format on
 }
 
 std::vector<SrtUse> uses_for(const std::array<uint32_t, 8>& first,
-                             const std::array<uint32_t, 8>& second) {
+                             const std::array<uint32_t, 8>& second,
+                             const std::vector<uint32_t>& code = program()) {
     std::copy(first.begin(), first.end(), g_table);
     std::copy(second.begin(), second.end(), g_table + 8);
     const uint64_t base = reinterpret_cast<uint64_t>(g_table);
     const uint32_t seed[4] = {0u, 0u, static_cast<uint32_t>(base),
                               static_cast<uint32_t>(base >> 32u)};
     std::vector<SrtUse> result;
-    const auto code = program();
     resolve_dynamic_fetch(code.data(), code.size(), seed, 4, 0, &result);
     return result;
 }
@@ -126,6 +130,17 @@ TEST(SplitT8ImageWriteExtent, StoreToImageOverlappingTableRefused) {
     const uint64_t table = reinterpret_cast<uint64_t>(g_table);
     EXPECT_FALSE(has_use(uses_for(store_t8(table & ~0xffull), load_t8()), 6u))
         << "a store that can reach the descriptor bytes must still revoke the proof";
+}
+
+TEST(SplitT8ImageWriteExtent, ScalarLoadsDoNotSeeStoresWithoutAnInvalidate) {
+    const uint64_t table = reinterpret_cast<uint64_t>(g_table);
+    const auto writer = store_t8(table & ~0xffull);
+    EXPECT_TRUE(has_use(uses_for(writer, load_t8(), program(kNop)), 6u))
+        << "the scalar cache holds what was there before the dispatch";
+    auto past_the_cache = program(kNop);
+    past_the_cache[1] |= 1u << 16;   // s_load_dwordx16 glc
+    EXPECT_FALSE(has_use(uses_for(writer, load_t8(), past_the_cache), 6u))
+        << "a GLC load reads past that cache";
 }
 
 TEST(SplitT8ImageWriteExtent, ExtentIsASupersetOfTheSurface) {
@@ -340,6 +355,7 @@ TEST(SplitT8ImageWriteExtent, ThreeConsecutiveStoresAfterDominatingLoads) {
         0xF0200F08u, 0x00030005u,
         0xF0200F08u, 0x00050005u,
         0xF0200F08u, 0x00070005u,
+        0xF4800000u, 0xFA000000u,   // s_dcache_inv
         0xBF810000u,
     };
     // clang-format on

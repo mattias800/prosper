@@ -107,6 +107,20 @@ TEST(IrWordFactsTransfer, ACrossLaneReadNeedsEveryLane) {
         // A permute through arbitrary lanes is a function of arbitrary values.
         EXPECT_EQ(then(words, A)[v3], words[0] >> 26 == 0x36 ? H : A) << std::hex << words[0];
     }
+    // BOUND_CTRL reads zero from a lane that is off: only active lanes count, and all are written.
+    const Words bounded[] = {v_mov_next_lane(3, 1, true),
+                             {v_mov(3, 250), 0xFF092801u},   // DPP row_ror:8
+                             {v_mov(3, 250), 0xFF096401u},   // DPP row_xmask:4
+                             {v_mov(3, 250), 0xFF091101u},   // DPP row_shr:1
+                             {0xD7771003u, 0x00241101u},   // v_permlane16
+                             {0xD7781003u, 0x00241101u}};   // v_permlanex16
+    for (const Words& words : bounded) {
+        EXPECT_EQ(then(words, H)[v3], D) << std::hex << words.back();
+        Words all = words;
+        EXPECT_EQ(run(all, inputs({{vgpr_word(1), D}}))[v3], D) << std::hex << words.back();
+    }
+    // FETCH_INACTIVE reads the lane that is off.
+    EXPECT_EQ(then({0xD7781803u, 0x00241101u}, H)[v3], H);
     EXPECT_EQ(then({0xD7600008u, 0x00010101u}, H)[s8], H);   // v_readlane s8, v1, 0
     EXPECT_EQ(then({v_readfirstlane(8, 1)}, H)[s8], D);
 }

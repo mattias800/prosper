@@ -54,6 +54,7 @@ struct FragmentCompileCase {
     // diagnostic physical-register observations never become a past compiler argument.
     // Schema 10 appends system_inputs.single_sample; an older record leaves it unproved.
     // Schema 12 appends system_inputs.barycentrics; an older compiler had none to offer.
+    // Schema 13 appends export_formats.stencil; an older compiler refused every stencil export.
     FragmentInterpolationLayout interpolation{};
     bool wave32 = false;
     FragmentFloatMode float_mode{}; // actual producing key authority; unavailable is never inferred

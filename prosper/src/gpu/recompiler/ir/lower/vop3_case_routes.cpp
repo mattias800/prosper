@@ -30,6 +30,7 @@
 #include "gpu/recompiler/ir/lower/vop3_minmax_float_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_ldexp_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_mask_lowering.hpp"
+#include "gpu/recompiler/ir/lower/vop3_pack_byte_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_pack_norm_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_half_integer_lowering.hpp"
 #include "gpu/recompiler/ir/ops/vector_mask_count.hpp"
@@ -62,6 +63,7 @@ void Vop3CaseRoutes::lower() {
     } else if (ir::lower_vop3_minmax_float(b, rs, in, ok, allow_wave, std::cref(fv),
                                            std::cref(fresult))) {
     } else if (ir::lower_vop3_pack_norm(b, rs, in, ok, allow_wave, std::cref(fv))) {
+    } else if (ir::lower_vop3_pack_byte(b, rs, in, ok, std::cref(fv))) {
     } else if (ir::lower_vop3_pack_saturate(b, rs, in, ok, allow_wave)) {
     } else if (ir::lower_vop3_ldexp(b, rs, in, ok, allow_wave, std::cref(fv), std::cref(fresult))) {
     } else if (ir::lower_vop3_cube_axis(b, rs, in, ok, allow_wave, std::cref(fv),

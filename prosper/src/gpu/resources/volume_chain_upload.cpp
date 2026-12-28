@@ -56,6 +56,16 @@ bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
                          bytes_per_texel);
 }
 
+bool tile_volume_source(uint8_t* dst, size_t dst_bytes, const uint8_t* src, const ShaderResource& r,
+                        uint32_t bytes_per_texel) {
+    if (r.in_mip_tail)
+        return tile_volume_tail_level(dst, dst_bytes, src, r.width, r.height, r.depth, r.tile_mode,
+                                      bytes_per_texel, r.mip_tail_x, r.mip_tail_y);
+    if (interleaved_level_zero(r, bytes_per_texel).supported) return false;
+    return tile_volume(dst, dst_bytes, src, r.width, r.height, r.depth, r.tile_mode,
+                       bytes_per_texel);
+}
+
 bool mip_chain_plan_is_volume(const MipChainPlan& plan) {
     if (!plan.valid || plan.levels.empty()) return false;
     if (plan.levels.size() != plan.level_count) return false;

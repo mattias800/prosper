@@ -28,6 +28,7 @@ uint32_t vector_provenance_source_span(const Rdna2Inst& in, uint32_t source) {
         case 0x38:
         case 0x76:
         case 0x77:
+        case 0x78:
         case 0xfe:
         case 0xff: return source == 0 ? 1 : 0;
         case kDsOpcodeBpermuteB32:
@@ -59,9 +60,10 @@ uint32_t vector_provenance_source_span(const Rdna2Inst& in, uint32_t source) {
         case 0x0e:
         case 0x0f:
         case 0x4e:
+        case 0x4f:
             if (source == 0) return 1;
             if (source == 2 && (in.literal & 0xffu) == ((in.literal >> 8) & 0xffu)) return 0;
-            return in.opcode == 0x4e ? 2 : 1;
+            return in.opcode == 0x4e || in.opcode == 0x4f ? 2 : 1;
         default: return rdna2_vgpr_source_span(in, source);
     }
 }

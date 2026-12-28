@@ -189,13 +189,19 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
     // coordinates. cvg preserves both consecutive and NSA address layouts. The
     // gather's signed spatial offset must not translate or normalize that layer.
     ir::ImageOperandCoordinateNormalizer coord{b, ok, normalize_sampler_coordinates};
+    const bool compares = is_gather_c_lz || is_gather_c_lz_o;
+    // The compare function comes with the sampler. Without it there is nothing to compare with.
+    if (compares && (uint_texture || !res->depth_compare || dm != 1u)) { return refuse_here(); }
+    const bool has_offset = is_gather_lz_o || is_gather_c_lz_o;
+    const uint32_t first = (has_offset ? 1u : 0u) + (compares ? 1u : 0u);
     const uint32_t layer =
-        ir::lower_image_gather_layer(b, array_contract.gather_has_layer, is_gather_lz_o,
+        ir::lower_image_gather_layer(b, array_contract.gather_has_layer, first + 2u,
                                      [&](uint32_t slot) { return vread(cvg(slot)); });
-    if (is_gather_lz_o)   // vaddr order: [packed offset, u, v, optional layer]
-        b.image_gather_offset_2d(res->binding, coord(vread(cvg(1)), res->width),
-                                 coord(vread(cvg(2)), res->height), comp, vread(cvg(0)), out,
-                                 layer);
+    // The address is [packed offset] [reference] u, v [layer].
+    if (has_offset)
+        b.image_gather_offset_2d(res->binding, coord(vread(cvg(first)), res->width),
+                                 coord(vread(cvg(first + 1u)), res->height), comp, vread(cvg(0)),
+                                 out, layer);
     else if (is_gather_l) {   // vaddr order: [u, v, lod]
         const GatherLodTerms terms = gather_lod_terms(*res);
         if (terms.blends_levels) {
@@ -206,8 +212,13 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
         b.image_gather_lod_2d(res->binding, coord(vread(cvg(0)), res->width),
                               coord(vread(cvg(1)), res->height), vread(cvg(2)), terms, comp, out);
     } else
-        b.image_gather_2d(res->binding, coord(vread(cvg(0)), res->width),
-                          coord(vread(cvg(1)), res->height), comp, out, layer);
+        b.image_gather_2d(res->binding, coord(vread(cvg(first)), res->width),
+                          coord(vread(cvg(first + 1u)), res->height), comp, out, layer);
+    if (compares) {
+        const uint32_t reference = vread(cvg(first - 1u));
+        for (uint32_t& texel : out)
+            texel = b.image_dref_compare_bits(b.bcf(texel), reference, res->depth_compare_func);
+    }
     int vd = in.dst.value;
     if (in.mimg_d16) {
         if (!d16_float_resource) { return refuse_here(); }

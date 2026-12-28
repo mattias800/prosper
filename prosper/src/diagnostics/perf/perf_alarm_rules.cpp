@@ -531,11 +531,12 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
             a.breakdown = ranked(w.dispatch_skips, kDispatchSkipNames, kDispatchSkipCount);
             a.detail = format("flips=%llu reasons=%s", (unsigned long long)w.flips,
                               top_entries(a.breakdown).c_str());
-            a.hint = "compute dispatches prosper wanted to run did not run, so their outputs are "
-                     "stale or zero (a LUT, exposure, a light list): the frame can look faster AND "
-                     "render wrong; next: the once-per-program [compute] skip lines name the "
-                     "program, PROSPER_COMPUTE_PROGRAM_CENSUS=1 gives executed/skipped per program, "
-                     "PROSPER_COMPUTE_DESCRIPTOR_DETAIL=1 for descriptor-contract; cf. #2481";
+            a.hint =
+                "compute dispatches prosper wanted to run did not run, so their outputs are "
+                "stale or zero (a LUT, exposure, a light list): the frame can look faster AND "
+                "render wrong; next: the once-per-program [compute] skip lines name the "
+                "program, PROSPER_COMPUTE_PROGRAM_CENSUS=1 gives executed/skipped per program, "
+                "the [compute-descriptor] lines for descriptor-contract; cf. #2481";
             out.push_back(std::move(a));
         }
     }

@@ -489,11 +489,11 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     constexpr uint32_t kMrtzStencil = 1u << 1;
     constexpr uint32_t kMrtzSampleMask = 1u << 2;
     constexpr uint32_t kMrtzAlpha = 1u << 3;
-    constexpr uint32_t kUnsupportedMrtz = kMrtzStencil | kMrtzAlpha;
     uint32_t color_mask = 0;
     bool has_null_export = false;
     bool has_depth_export = false;
     bool has_sample_mask_export = false;
+    bool has_stencil_export = false;
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (in.fmt != Rdna2Format::EXP) continue;
@@ -501,13 +501,15 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         else if (in.exp_target == 8 && !in.exp_compr) {
             has_depth_export |= (in.exp_en & kMrtzDepth) != 0;
             has_sample_mask_export |= (in.exp_en & kMrtzSampleMask) != 0;
+            has_stencil_export |= (in.exp_en & kMrtzStencil) != 0;
         }
         else if (in.exp_target == 9) has_null_export = true;
     }
     // A NULL export is a real fragment-shader terminator. Depth/stencil-only draws use it after
     // narrowing EXEC to the surviving samples, so the module intentionally has no color outputs.
     // Keep other unsupported MRT-only programs fail-visible instead of accepting every no-color PS.
-    if (!color_mask && !has_null_export && !has_depth_export && !has_sample_mask_export) {
+    if (!color_mask && !has_null_export && !has_depth_export && !has_sample_mask_export &&
+        !has_stencil_export) {
         if (pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(
                 diagnostic, "recompile-reject", "terminal",
@@ -532,6 +534,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         return {};
     }
     SpirvCompute b;
+    b.texture_tables = texture_table_uses(ins, rt, effective_wave_size == 32);
     // Specialization may have rewritten the instruction inventory. Such a stream retains its
     // ordinary lowering; it cannot inherit the original program's parameter service.
     if (parameter_base && native_parameter_base_region(*parameter_base, ins))
@@ -708,11 +711,19 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
             state.exec_narrowed = false;
         }
         // MRTZ (target 8): EN bit 0 exports depth from VSRC0 and bit 2 exports sample coverage from
-        // VSRC2. Vulkan represents those as FragDepth and SampleMask[0], respectively. Stencil
-        // reference (bit 1) needs a separate extension-backed path and remains fail-visible; COMPR
-        // MRTZ and the bit-3 alpha-to-coverage payload are likewise unmodeled.
+        // VSRC2. Vulkan represents those as FragDepth and SampleMask[0], respectively. Bit 1 is
+        // the stencil reference (StencilExport): refused on a device that cannot take one. COMPR
+        // MRTZ and the bit-3 alpha-to-coverage payload are unmodeled. No bits at all is what a
+        // program runs with an empty EXEC: the discard above is all it does.
         if (in.exp_target == 8) {
-            if (in.exp_compr || !in.exp_en || (in.exp_en & kUnsupportedMrtz)) return false;
+            if (in.exp_compr || (in.exp_en & kMrtzAlpha)) return false;
+            const bool exports_stencil =
+                (in.exp_en & kMrtzStencil) != 0 && export_formats.stencil != StencilExport::Unused;
+            if (exports_stencil && export_formats.stencil == StencilExport::Refused) {
+                log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                         "stencil-export-unavailable pc=%u", in.pc);
+                return false;
+            }
             const bool exports_depth = (in.exp_en & kMrtzDepth) != 0;
             const bool exports_sample_mask = (in.exp_en & kMrtzSampleMask) != 0;
             bool eok = true;
@@ -720,8 +731,16 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                 ? operand_bits(b, state, in, in.src[0], &eok) : 0;
             const uint32_t sample_mask = exports_sample_mask
                 ? operand_bits(b, state, in, in.src[2], &eok) : 0;
+            const uint32_t stencil =
+                exports_stencil ? operand_bits(b, state, in, in.src[1], &eok) : 0;
             if (!eok) return false;
             if (exports_depth) b.export_depth(z);
+            if (exports_stencil)
+                b.export_stencil(b.ibin(Op_BitwiseAnd,
+                                        export_formats.stencil == StencilExport::OpValue
+                                            ? b.ibin(Op_ShiftRightLogical, stencil, b.uconst(8))
+                                            : stencil,
+                                        b.uconst(0xff)));
             if (exports_sample_mask) b.export_sample_mask(sample_mask);
             return true;
         }
@@ -799,8 +818,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // mask is still fail-visible.
     const bool exported_any_color =
         std::any_of(exported.begin(), exported.end(), [](bool e) { return e; });
-    if (!exported_any_color && !has_null_export && !has_depth_export &&
-        !has_sample_mask_export) {
+    if (!exported_any_color && !has_null_export && !has_depth_export && !has_sample_mask_export &&
+        !has_stencil_export) {
         if (pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                      "emitted no fragment color pcrel-target=%u",

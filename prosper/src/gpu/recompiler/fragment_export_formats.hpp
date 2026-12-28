@@ -32,12 +32,24 @@ enum class ColorExportFormat : uint32_t {
 // uvec4 / ivec4 output rather than the vec4 every module used to declare.
 enum class FragmentOutputClass : uint8_t { Float = 0, Uint = 1, Sint = 2 };
 
+// What the stencil channel of an MRTZ export means for this draw. Its low byte is the value the
+// stencil test compares with (STENCILTESTVAL), its next byte the one REPLACE_OP writes
+// (STENCILOPVAL). CONFIDENCE: HIGH for the low byte -- Demon's Souls' ps 0x404a0f0800 exports a
+// plain 0 or 0xff; MED for the second, which no captured program uses.
+enum class StencilExport : uint8_t {
+    Refused = 0,   // not known, or this device cannot take a reference from the shader
+    Unused = 1,    // nothing in the draw reads the exported value
+    TestValue = 2,
+    OpValue = 3,
+};
+
 struct FragmentExportFormats {
     // One nibble per MRT, holding ONLY the compressed formats whose unpack differs from FP16
     // (5..8). Every other code is stored as 0, which is the FP16 / raw-bits path.
     uint32_t compressed_formats = 0;
     uint8_t uint_outputs = 0;   // bit n: MRTn's attachment is an unsigned-integer format
     uint8_t sint_outputs = 0;   // bit n: MRTn's attachment is a signed-integer format
+    StencilExport stencil = StencilExport::Refused;
 
     constexpr ColorExportFormat compressed_format(uint32_t mrt) const {
         if (mrt >= 8u) return ColorExportFormat::Fp16Abgr;
@@ -52,7 +64,7 @@ struct FragmentExportFormats {
     }
     // A module can only be keyed on a value it could have been built from.
     constexpr bool canonical() const {
-        if (uint_outputs & sint_outputs) return false;
+        if (uint_outputs & sint_outputs || stencil > StencilExport::OpValue) return false;
         for (uint32_t mrt = 0; mrt < 8u; ++mrt) {
             const uint32_t code = (compressed_formats >> (mrt * 4u)) & 0xFu;
             if (code != 0u && (code < 5u || code > 8u)) return false;

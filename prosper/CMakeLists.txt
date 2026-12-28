@@ -1158,6 +1158,14 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_split_t8_cache.cpp
     INCLUDES src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_split_t8_loaded_pointer
+    SOURCES tests/gpu/recompiler/test_split_t8_loaded_pointer.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_constant_level_stores
+    SOURCES tests/gpu/recompiler/test_constant_level_stores.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_split_t8_saveexec
     SOURCES tests/gpu/recompiler/test_split_t8_saveexec.cpp
     INCLUDES src
@@ -1244,6 +1252,11 @@ if(TARGET prosper_core)
   # std::shared_ptr counts under copies and weak_ptr::lock() on several threads at once.
   prosper_add_gtest(test_shared_count_atomics
     SOURCES tests/host/platform/test_shared_count_atomics.cpp
+    LIBRARIES prosper_core)
+
+  # Host work called from a guest thread with a small stack runs on a stack of prosper's own.
+  prosper_add_gtest(test_host_work_stack
+    SOURCES tests/host/platform/test_host_work_stack.cpp
     LIBRARIES prosper_core)
 
   # GPU submit gate (#3225): the counted region + bounded drain prosper-app runs before std::_Exit,
@@ -3329,6 +3342,10 @@ if(TARGET prosper_core)
       LIBRARIES prosper_core)
   endif()
 
+  prosper_add_gtest(test_prt_holes
+    SOURCES tests/hle/memory/test_prt_holes.cpp
+    LIBRARIES prosper_core)
+
   prosper_add_gtest(test_mprotect_unaligned
     SOURCES tests/hle/memory/test_mprotect_unaligned.cpp
     LIBRARIES prosper_core)
@@ -3773,6 +3790,16 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_direct_descriptor_copy.cpp
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_loaded_pointer_data
+    SOURCES tests/gpu/recompiler/test_loaded_pointer_data.cpp
+    INCLUDES tests tests/gpu/recompiler src
+    LIBRARIES prosper_core)
+
+  prosper_add_gtest(test_one_record_buffer
+    SOURCES tests/gpu/recompiler/test_one_record_buffer.cpp
+    INCLUDES tests tests/gpu/recompiler src
+    LIBRARIES prosper_core)
+
   prosper_add_gtest(test_smem_pointer_provenance
     SOURCES tests/gpu/recompiler/test_smem_pointer_provenance.cpp
     LIBRARIES prosper_core)
@@ -4087,6 +4114,7 @@ if(TARGET prosper_core)
           ir_vector_mad_float_execution
           ir_lower_vop3_pack_norm
           ir_vector_pack_norm_execution
+          ir_vector_pack_byte_execution
           ir_core_pack_norm
           ir_lower_vop3_div_fixup
           ir_vector_div_fixup_execution
@@ -6349,6 +6377,9 @@ endif()
     add_test(NAME exit_registry_lifetime COMMAND test_exit_registry_lifetime)
     set_tests_properties(exit_registry_lifetime PROPERTIES TIMEOUT 120)
 
+    prosper_add_gtest(test_context_state
+      SOURCES tests/gpu/pm4/test_context_state.cpp
+      LIBRARIES prosper_core)
     prosper_add_gtest(test_agc_dcb
       SOURCES tests/gpu/pm4/test_agc_dcb.cpp
       LIBRARIES prosper_core)
@@ -7022,6 +7053,11 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      prosper_add_gtest(test_stencil_export
+        SOURCES tests/render/test_stencil_export.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
       prosper_add_gtest(test_ds_layer_stride
         SOURCES tests/render/test_ds_layer_stride.cpp
         INCLUDES tests frontends
@@ -7531,6 +7567,11 @@ endif()
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
+      prosper_add_gtest(test_live_compute_volume_tail_store
+        SOURCES tests/shared/live/test_live_compute_volume_tail_store.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
       prosper_add_gtest(test_compressed_volume_borrow
         SOURCES tests/gpu/execute/test_compressed_volume_borrow.cpp
         INCLUDES tests frontends src
@@ -8020,17 +8061,8 @@ if(TARGET prosper_core AND TARGET Vulkan::Vulkan)
   set_tests_properties(render_diagnostic_paths PROPERTIES ENVIRONMENT
                        "PROSPER_GEOM_PROBE=0;PROSPER_DRAW_ISO=1;PROSPER_ISO_AT=16,16;PROSPER_FRAME_DIR=render_diagnostic_paths_frames")
 
-  # Exercise every opt-in depth-clear policy under Vulkan validation. The test asserts that
-  # the selected draw reached its path, so a clean layer log cannot be a vacuous pass.
-  foreach(clear_probe_mode IN ITEMS 1 2 3 4 5)
-    add_test(NAME render_diagnostic_paths_clear_${clear_probe_mode}
-             COMMAND test_render_diagnostic_paths ${clear_probe_mode})
-    set_tests_properties(render_diagnostic_paths_clear_${clear_probe_mode} PROPERTIES ENVIRONMENT
-                         "PROSPER_GEOM_PROBE=0;PROSPER_DRAW_ISO=1;PROSPER_ISO_AT=16,16;PROSPER_FRAME_DIR=render_diagnostic_paths_frames_${clear_probe_mode};PROSPER_DIAG_CLEAR_OVERWRITE=${clear_probe_mode}")
-  endforeach()
-
   # The real original-PS collector rejects XFB, so its private-plane diagnostic needs an
-  # independent process without GEOM_PROBE/ISO. Keep all six original diagnostic arms intact.
+  # independent process without GEOM_PROBE/ISO.
   add_test(NAME render_diagnostic_paths_fragment_planes
            COMMAND test_render_diagnostic_paths --fragment-planes)
   set_tests_properties(render_diagnostic_paths_fragment_planes PROPERTIES ENVIRONMENT
@@ -8769,7 +8801,13 @@ if((PROSPER_AUDIO_SDL3 OR PROSPER_PAD_SDL3 OR PROSPER_APP) AND TARGET prosper_co
       set(SDL_WAYLAND OFF CACHE BOOL "" FORCE)
       set(SDL_X11     OFF CACHE BOOL "" FORCE)
     endif()
-    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+    # The on-screen keyboard and the saved-data dialog draw with an SDL renderer; without it a title
+    # that asks for a name reads every attempt as cancelled.
+    if(PROSPER_APP)
+      set(SDL_RENDER ON CACHE BOOL "" FORCE)
+    else()
+      set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+    endif()
     set(SDL_GPU OFF CACHE BOOL "" FORCE)
     set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
     set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
@@ -9331,6 +9369,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_compute_quad_or_exec
     SOURCES tests/gpu/execute/test_compute_quad_or.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_texture_table_exec
+    SOURCES tests/gpu/execute/test_texture_table_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
