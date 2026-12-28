@@ -282,6 +282,7 @@ inline std::atomic<uint64_t>& tail_levels_sampled_in_place() {
 template <typename Usable>
 inline RttCache::iterator
 tail_level_target(RttCache& cache, const prosper::gpu::ShaderResource& texture, Usable&& usable) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): launch-environment read; no concurrent edits.
     if (PROSPER_ENV_ON("PROSPER_NO_TAIL_LEVEL_SAMPLING")) return cache.end();
     if (!texture.in_mip_tail || texture.host_data ||
         texture.cls != prosper::gpu::ResourceClass::Texture || texture.img_dim != 1u ||
