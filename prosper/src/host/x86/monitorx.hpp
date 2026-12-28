@@ -4,7 +4,7 @@
 
 // AMD MONITORX / MWAITX: "watch this cache line" and "sleep until it is written, an interrupt
 // arrives or a timer runs out". PS5 guest code is compiled for Zen 2 and uses them in short locks
-// (Wwise's sound engine does, in every title that ships it). Intel processors raise #UD.
+// (Wwise's sound engine does, in the titles that showed this). Intel processors raise #UD.
 //
 // The wait may end for any reason, so a program must check its condition again afterwards (AMD64
 // Architecture Programmer's Manual, Volume 3, publication 24594: MWAITX). Doing nothing is
