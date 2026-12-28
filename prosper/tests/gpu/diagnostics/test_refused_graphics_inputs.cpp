@@ -840,6 +840,17 @@ TEST(RefusedGraphicsInputs, WriterReservesItsOwnTemporaryAndReportsInstallFailur
     for (const auto& entry : fs::directory_iterator(root))
         EXPECT_EQ(entry.path().filename().string().find(".partial-"), std::string::npos);
 }
+// Windows allows 260 characters. A file that fits must not fail for a longer temporary beside it.
+TEST(RefusedGraphicsInputs, ALongFileNameNeedsNoLongerTemporary) {
+    const auto root = fs::absolute(fresh("refused_long"));
+    const auto inputs = produce(ShaderProgramStage::Vertex, vertex());
+    ASSERT_TRUE(inputs.graphics);
+    const size_t used = root.string().size() + 1 + std::string_view(".inputs").size();
+    if (used > 210) GTEST_SKIP() << "the scratch directory leaves no room";
+    const auto path = root / (std::string(250 - used, 'x') + ".inputs");
+    EXPECT_TRUE(write_refused_graphics_inputs(path, "vs", *inputs.graphics));
+    EXPECT_NO_THROW(read_refused_shader_inputs(path));
+}
 TEST(RefusedGraphicsInputs, OversizeOriginalAllocationIsOmittedBeforeOwnershipCopy) {
     ShaderResourceTable table;
     auto bytes = std::make_shared<std::vector<uint8_t>>(kCompileCaseMaxPayloadBytes + 1, 0x42);
