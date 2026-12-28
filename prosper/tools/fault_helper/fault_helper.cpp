@@ -11,6 +11,8 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
 #include <utility>
@@ -19,6 +21,17 @@
 namespace {
 
 using namespace prosper::host::off_stack_fault;
+
+// To the error output of the program it watches. Only when that program is about to end.
+template <class... Args>
+void say(const char* format, Args... args) {
+    char line[512];
+    const int length = std::snprintf(line, sizeof line, format, args...);
+    DWORD written = 0;
+    if (length > 0)
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), line,
+                  std::min<DWORD>(static_cast<DWORD>(length), sizeof line - 1), &written, nullptr);
+}
 
 struct Thread {
     HANDLE handle = nullptr;
@@ -40,11 +53,15 @@ public:
         DebugSetProcessKillOnExit(FALSE);
         for (;;) {
             DEBUG_EVENT event{};
-            if (!WaitForDebugEvent(&event, INFINITE)) return 1;
+            if (!WaitForDebugEvent(&event, INFINITE)) {
+                say("[fault-helper] ERROR: no more events, error %lu\n", GetLastError());
+                return 1;
+            }
             DWORD answer = DBG_CONTINUE;
             switch (event.dwDebugEventCode) {
                 case CREATE_PROCESS_DEBUG_EVENT:
                     process_ = event.u.CreateProcessInfo.hProcess;
+                    note_image(event.u.CreateProcessInfo.lpBaseOfImage);
                     threads_[event.dwThreadId].handle = event.u.CreateProcessInfo.hThread;
                     if (event.u.CreateProcessInfo.hFile)
                         CloseHandle(event.u.CreateProcessInfo.hFile);
@@ -57,15 +74,25 @@ public:
                     if (event.u.LoadDll.hFile) CloseHandle(event.u.LoadDll.hFile);
                     break;
                 case EXCEPTION_DEBUG_EVENT:
-                    if (!event.u.Exception.dwFirstChance) return unhandled(event);
+                    if (!event.u.Exception.dwFirstChance) {
+                        report(event);
+                        return unhandled(event);
+                    }
                     // It leaves too little stack to come back to, so go before anybody has seen it.
-                    if (event.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_STACK_OVERFLOW)
+                    if (event.u.Exception.ExceptionRecord.ExceptionCode ==
+                        EXCEPTION_STACK_OVERFLOW) {
+                        report(event);
                         return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
+                    }
                     answer = on_exception(event);
                     if (answer != DBG_CONTINUE)
                         shared_->other.fetch_add(1, std::memory_order_relaxed);
                     break;
                 case EXIT_PROCESS_DEBUG_EVENT:
+                    // An NTSTATUS error: Windows ended it, and may have told nobody.
+                    if (event.u.ExitProcess.dwExitCode >= 0xc0000000)
+                        say("[fault-helper] the program was ended with code 0x%08lx\n",
+                            event.u.ExitProcess.dwExitCode);
                     ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
                     return 0;
                 default: break;
@@ -75,6 +102,47 @@ public:
     }
 
 private:
+    void note_image(void* base) {
+        image_ = reinterpret_cast<uintptr_t>(base);
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        if (ReadProcessMemory(process_, base, &dos, sizeof dos, nullptr) &&
+            ReadProcessMemory(process_, static_cast<const char*>(base) + dos.e_lfanew, &nt,
+                              sizeof nt, nullptr))
+            image_bytes_ = nt.OptionalHeader.SizeOfImage;
+    }
+
+    // What the program dies of. A guest thread's stack may be out of reach for Windows' own report,
+    // and then the program is simply gone. The offsets are candidates for return addresses.
+    void report(const DEBUG_EVENT& event) {
+        const EXCEPTION_RECORD& record = event.u.Exception.ExceptionRecord;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL;
+        const HANDLE thread = threads_[event.dwThreadId].handle;
+        if (thread) GetThreadContext(thread, &context);
+        const bool access = record.NumberParameters >= 2;
+        say("[fault-helper] nobody handled exception 0x%08lx in thread %lu: rip=0x%llx rsp=0x%llx "
+            "parameters=0x%llx,0x%llx image=0x%llx\n",
+            record.ExceptionCode, event.dwThreadId,
+            reinterpret_cast<unsigned long long>(record.ExceptionAddress),
+            static_cast<unsigned long long>(context.Rsp),
+            static_cast<unsigned long long>(access ? record.ExceptionInformation[0] : 0),
+            static_cast<unsigned long long>(access ? record.ExceptionInformation[1] : 0),
+            static_cast<unsigned long long>(image_));
+        constexpr uint64_t kWords = 512;
+        uint64_t stack[kWords] = {};
+        SIZE_T read = 0;
+        ReadProcessMemory(process_, reinterpret_cast<const void*>(context.Rsp), stack, sizeof stack,
+                          &read);
+        for (uint64_t i = 0, said = 0; i < read / sizeof stack[0] && said < 32; ++i)
+            if (stack[i] - image_ < image_bytes_) {
+                say("[fault-helper]   rsp+0x%llx: image+0x%llx\n",
+                    static_cast<unsigned long long>(i * sizeof stack[0]),
+                    static_cast<unsigned long long>(stack[i] - image_));
+                ++said;
+            }
+    }
+
     void forget(DWORD id) {
         const auto thread = threads_.find(id);
         if (thread == threads_.end()) return;
@@ -201,6 +269,7 @@ private:
     DWORD pid_;
     Shared* shared_;
     HANDLE process_ = nullptr;
+    uint64_t image_ = 0, image_bytes_ = 0;   // the program's own file in its memory
     bool attached_ = false;
     std::unordered_map<DWORD, Thread> threads_;
     std::vector<uint32_t> free_;

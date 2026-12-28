@@ -284,6 +284,23 @@ TEST_F(OffStackFaultsDeathTest, AnUncaughtCppExceptionTerminates) {
         testing::ExitedWithCode(8), "terminate");
 }
 
+// Windows cannot call any handler on a stack that is not there, so the program ends without a word of
+// its own. The helper is the only one that can say why.
+TEST_F(OffStackFaultsDeathTest, ACrashWithoutAUsableStackIsStillNamed) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            SetUnhandledExceptionFilter(report);
+            __asm__ volatile("movl $0x10000, %%esp\n\t"
+                             "movl $1, (%%rax)"
+                             :
+                             : "a"(uintptr_t{16})
+                             : "memory");
+        },
+        testing::ExitedWithCode(static_cast<int>(EXCEPTION_ACCESS_VIOLATION)),
+        "nobody handled exception 0xc0000005");
+}
+
 // Last: what is left when the helper dies is the ordinary route, not a stopped process.
 TEST_F(OffStackFaults, WithoutItsHelperTheProcessGoesOn) {
     cover();

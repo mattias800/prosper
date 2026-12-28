@@ -57,7 +57,7 @@ std::wstring helper_path() {
            L"prosper-fault-helper.exe";
 }
 
-// The helper inherits one handle, the shared memory, and nothing else.
+// The helper inherits the shared memory and the error output, and nothing else.
 bool launch(HANDLE shared) {
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
@@ -66,17 +66,28 @@ bool launch(HANDLE shared) {
     startup.StartupInfo.cb = sizeof startup;
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
     if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes)) return false;
+    HANDLE inherited[2] = {shared, nullptr};
+    HANDLE& errors = inherited[1];
+    const HANDLE self = GetCurrentProcess(), own_errors = GetStdHandle(STD_ERROR_HANDLE);
+    if (!own_errors || own_errors == INVALID_HANDLE_VALUE ||
+        !DuplicateHandle(self, own_errors, self, &errors, 0, TRUE, DUPLICATE_SAME_ACCESS))
+        errors = nullptr;
+    if (errors) {
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdError = errors;
+    }
     const std::wstring path = helper_path();
     std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" " +
                            std::to_wstring(reinterpret_cast<uintptr_t>(shared));
     PROCESS_INFORMATION started{};
     const bool ok =
         UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                  &shared, sizeof shared, nullptr, nullptr) &&
+                                  inherited, (errors ? 2 : 1) * sizeof(HANDLE), nullptr, nullptr) &&
         CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE,
                        EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS,
                        nullptr, nullptr, &startup.StartupInfo, &started);
     DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if (errors) CloseHandle(errors);
     if (!ok) return false;
     CloseHandle(started.hThread);
     g_helper = started.hProcess;
