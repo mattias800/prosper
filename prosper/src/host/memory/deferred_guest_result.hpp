@@ -58,11 +58,12 @@ struct DeferredGuestResult {
 // The memory behind direct memory (hidden_pages.hpp says what the handle is) and its size. A guest physical address below the size is an offset
 // into it. The write watch gives other guest memory a made-up physical address above it; results
 // there have no second way in and are written back at once.
-void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size);
+void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size, uint64_t first = 0);
 // The same handle, its size and which backing of this process it is.
 struct DirectMemoryBacking {
     BackingHandle fd = kNoBacking;
-    uint64_t bytes = 0, serial = 0;
+    uint64_t bytes = 0, serial = 0;   // physical [first, bytes) is backed
+    uint64_t first = 0;
 };
 DirectMemoryBacking direct_memory_backing();
 bool deferred_guest_results_enabled();

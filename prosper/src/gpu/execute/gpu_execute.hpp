@@ -1612,7 +1612,9 @@ struct SharedVulkanContext {
     bool storage_image_read_without_format = false;
     bool storage_image_write_without_format = false;
     bool texture_compression_bc = false;   // textureCompressionBC, enabled
-    bool guest_memory_import = false;   // guest_memory_import_extensions, enabled
+    // guest_memory_import_extensions are enabled, and shaders bind guest memory where it is.
+    bool guest_memory_import = false;
+    bool guest_memory_copies = false;   // enabled, but across a bus: for copies only
     // VkPhysicalDeviceImageRobustnessFeatures::robustImageAccess, ENABLED on the published device
     // (#3531). Same contract as every other field here: it reports what device creation requested,
     // never what the physical device merely supports. A recompiled storage-image kernel reads out of

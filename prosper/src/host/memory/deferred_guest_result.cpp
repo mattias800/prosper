@@ -75,7 +75,7 @@ struct State {
     InKernel in_kernel[kMaxInKernel];
     uint32_t in_kernel_count = 0, in_kernel_overflow = 0;
     Page pages[kMaxBackingPages];   // by physical page; costs memory only where it is touched
-    uint64_t backing_bytes = 0, budget = kDefaultBudget, next_version = 1, hidden_pages = 0;
+    uint64_t backing_first = 0, backing_bytes = 0, budget = kDefaultBudget, next_version = 1, hidden_pages = 0;
     BackingHandle backing = kNoBacking;
     uint64_t backing_serial = 0;
     DeferredGuestResultStats stats;
@@ -455,7 +455,7 @@ void enforce_budget(uint64_t newest) {
 
 }   // namespace
 
-void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size) {
+void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size, uint64_t first) {
     const uint64_t pages = backing != kNoBacking ? size / kPage : 0;
     if (pages > kMaxBackingPages)
         std::fprintf(stderr,
@@ -472,12 +472,13 @@ void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size) {
     ++s.backing_serial;
     views_changed();
     s.backing_bytes = usable ? pages * kPage : 0;
+    s.backing_first = usable ? first : 0;
 }
 
 DirectMemoryBacking direct_memory_backing() {
     const Locked locked;
     const State& s = state();
-    return {s.backing, s.backing_bytes, s.backing_serial};
+    return {s.backing, s.backing_bytes, s.backing_serial, s.backing_first};
 }
 
 bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys) {

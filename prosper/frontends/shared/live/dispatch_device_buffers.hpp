@@ -69,7 +69,8 @@ struct CachedDeviceCopy {
 
 // One binding: in, what the dispatch has; out, what the shader is given.
 struct DispatchDeviceBinding {
-    VkBuffer host = VK_NULL_HANDLE;
+    VkBuffer host = VK_NULL_HANDLE;   // a buffer of prosper's, or a window of guest memory
+    bool guest = false;   // the latter: what is copied there has arrived
     VkDeviceSize offset = 0, bytes = 0;   // the window the shader sees
     VkDeviceSize host_bytes = 0;   // all of `host`
     CachedDeviceCopy* cached = nullptr;   // null: not in the buffer cache
@@ -131,8 +132,10 @@ public:
             const VkBufferCopy fill{binding.offset, binding.shader_offset, binding.bytes};
             fills_.push_back({binding.host, shared.buffer, fill});
             if (binding.writable)
-                returns_.push_back(
-                    {shared.buffer, binding.host, {fill.dstOffset, fill.srcOffset, fill.size}});
+                returns_.push_back({shared.buffer,
+                                    binding.host,
+                                    {fill.dstOffset, fill.srcOffset, fill.size},
+                                    binding.guest});
         }
         for (const DispatchDeviceBinding& binding : bindings)
             if (binding.host && binding.shader_buffer == binding.host)
@@ -207,8 +210,11 @@ public:
                 command, host, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }
 
-    // A result has to reach the host buffer, so somebody has to wait for the dispatch.
-    bool has_results() const { return !returns_.empty() || !compared_.empty(); }
+    // The CPU has to take a result from a host buffer, so it has to wait for the dispatch.
+    bool has_results() const {
+        return !compared_.empty() || std::any_of(returns_.begin(), returns_.end(),
+                                                 [](const Copy& copy) { return !copy.to_guest; });
+    }
     // The dispatch has completed, or was submitted and everything after it is ordered behind it.
     // Without this call no lasting copy is trusted.
     void completed() {
@@ -219,6 +225,7 @@ private:
     struct Copy {
         VkBuffer from, to;
         VkBufferCopy region;
+        bool to_guest = false;
     };
 
     // Through this binding or another window of the same cached buffer.
@@ -293,9 +300,11 @@ void plan_device_buffers(Context& ctx, Buffers& buffers, bool discrete,
     std::vector<DispatchDeviceBinding> bindings(buffers.size());
     for (size_t i = 0; i < buffers.size(); ++i) {
         const auto& buffer = buffers[i];
-        // Guest memory bound in place has to be seen as it changes.
-        if (buffer.alias_of != SIZE_MAX || buffer.in_place) continue;
+        // Guest memory that shaders bind has to be seen as it changes.
+        if (buffer.alias_of != SIZE_MAX || (buffer.in_place && !ctx.guest_memory.copies_only()))
+            continue;
         auto& binding = bindings[i];
+        binding.guest = buffer.in_place;
         binding.host = buffer.buffer;
         binding.offset = buffer.buffer_offset;
         binding.bytes = binding.host_bytes = buffer.bytes;

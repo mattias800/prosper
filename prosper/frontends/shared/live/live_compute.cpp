@@ -3385,7 +3385,9 @@ struct VulkanComputeContext : DispatchObjects {
                 shared.storage_image_write_without_format);
             storage_image_device_adopted = true;
             bc_formats.probe(physical, shared.texture_compression_bc);
-            guest_memory.init(physical, device, shared.guest_memory_import);
+            guest_memory.init(physical, device,
+                              shared.guest_memory_import || shared.guest_memory_copies,
+                              prosper::gpu::GuestMemoryUse::InShadersOrCopies);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);
@@ -7838,6 +7840,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],
                                  buffer_resources[k], reads_all_memory);
         drop_overwritten_windows(in_place);
+        if (ctx.guest_memory.copies_only() && !reads_all_memory) {
+            const auto awaited = [](uint64_t addr, uint64_t bytes) {
+                return prosper::host::pending_gpu_write(addr, bytes) != 0;
+            };
+            prosper::frontend::keep_windows_worth_copying(in_place, awaited);
+        }
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere = nullptr;
         for (size_t k = 0; k < in_place.size() && reads_all_memory && !stores_elsewhere; ++k)

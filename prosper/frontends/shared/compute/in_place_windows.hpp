@@ -67,17 +67,18 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
     return binding;
 }
 
+inline bool windows_overlap(const InPlaceBinding& a, const InPlaceBinding& b) {
+    return (a.addr < b.addr + b.bytes && b.addr < a.addr + a.bytes) ||
+           prosper::guest_memory_topology_relation(a.addr, a.bytes, b.addr, b.bytes) ==
+               prosper::GuestMemoryTopologyRelation::Overlap;
+}
+
 // An output that works on a copy writes its whole range back when the dispatch is done, with the
 // bytes from before the dispatch wherever the shader stored nothing. An output that overlaps it must
 // not be in the guest's memory by then: it gives up its window and is copied back in order too.
 inline void drop_overwritten_windows(std::vector<InPlaceBinding>& bindings) {
     const auto same = [](const InPlaceBinding& a, const InPlaceBinding& b) {
         return a.addr == b.addr && a.bytes == b.bytes;
-    };
-    const auto overlap = [](const InPlaceBinding& a, const InPlaceBinding& b) {
-        return (a.addr < b.addr + b.bytes && b.addr < a.addr + a.bytes) ||
-               prosper::guest_memory_topology_relation(a.addr, a.bytes, b.addr, b.bytes) ==
-                   prosper::GuestMemoryTopologyRelation::Overlap;
     };
     // Bindings of one range share one buffer, so one of them writing makes all of them outputs.
     std::vector<InPlaceBinding> outputs;   // few, where all of guest memory can be bound
@@ -90,12 +91,39 @@ inline void drop_overwritten_windows(std::vector<InPlaceBinding>& bindings) {
         for (const InPlaceBinding& copied : bindings) {
             if (!copied.writable || copied.window || !copied.addr || !copied.bytes) continue;
             for (InPlaceBinding& other : bindings)
-                if (other.writable && other.window && overlap(copied, other)) {
+                if (other.writable && other.window && windows_overlap(copied, other)) {
                     other.window = {};
                     other.why_copied = "it overlaps an output that is a copy";
                     again = true;
                 }
         }
+    }
+}
+
+// Where windows are only for copies, the GPU copies a range to its own memory for the shader and, if it
+// is an output, all of it back. That saves the CPU a wait and two copies for an output, and a wait for
+// an input that an earlier dispatch is still writing; `awaited` tells which those are. Any other input
+// keeps to the buffer cache, which knows when nothing changed and nothing has to be copied.
+//
+// Two outputs that overlap without being the same would each bring back stale bytes of the other.
+template <class Awaited>
+void keep_windows_worth_copying(std::vector<InPlaceBinding>& bindings, Awaited&& awaited) {
+    constexpr uint64_t kLargest = uint64_t{32} << 20;   // as for copies from host buffers
+    for (InPlaceBinding& binding : bindings) {
+        if (!binding.window) continue;
+        const bool clash = binding.writable &&
+                           std::ranges::any_of(bindings, [&](const InPlaceBinding& other) {
+                               return other.writable && other.addr && other.bytes &&
+                                      (other.addr != binding.addr || other.bytes != binding.bytes) &&
+                                      windows_overlap(binding, other);
+                           });
+        if (clash || binding.bytes > kLargest)
+            binding.why_copied = clash ? "it overlaps another output" : "it is large";
+        else if (binding.writable || awaited(binding.addr, binding.bytes))
+            continue;
+        else
+            binding.why_copied = "it is an input that no dispatch writes";
+        binding.window = {};
     }
 }
 
