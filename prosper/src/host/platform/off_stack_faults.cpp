@@ -31,6 +31,17 @@ HANDLE g_helper = nullptr;
 std::atomic<bool> g_running{false};
 std::atomic<uint64_t> g_declined{0};
 
+// Would the access succeed now? Another thread may have opened the page since the fault.
+bool access_allowed(const OffStackFault& fault) {
+    MEMORY_BASIC_INFORMATION at{};
+    constexpr DWORD kWritable =
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    constexpr DWORD kReadable = kWritable | PAGE_READONLY | PAGE_EXECUTE_READ;
+    return VirtualQuery(reinterpret_cast<const void*>(fault.address), &at, sizeof at) &&
+           at.State == MEM_COMMIT && !(at.Protect & PAGE_GUARD) &&
+           (at.Protect & (fault.write ? kWritable : kReadable));
+}
+
 bool extended_state_fits() {
     unsigned a = 0, b = 0, c = 0, d = 0;
     return __get_cpuid(1, &a, &b, &c, &d) && (c & bit_OSXSAVE) &&
@@ -82,12 +93,21 @@ extern "C" void prosper_off_stack_fault(const Record* record) {
     // The thread may be between a failed call and the look at its error.
     const DWORD last_error = GetLastError();
     const int saved_errno = errno;
-    const bool handled = g_handler(fault);
+    // Repeating it on the word of VirtualQuery is for once: the next time it goes on.
+    static Shared::Declined repeated[kSlots];
+    Shared::Declined& last = repeated[record->slot];
+    bool handled = g_handler(fault);
+    if (handled) {
+        last = {};
+    } else if ((last.rip != fault.rip || last.address != fault.address) && access_allowed(fault)) {
+        last = {fault.rip, fault.address};
+        handled = true;
+    }
     errno = saved_errno;
     SetLastError(last_error);
     if (handled) return;
     g_declined.fetch_add(1, std::memory_order_relaxed);
-    g_shared->declined[record->slot].store(1, std::memory_order_release);
+    g_shared->declined[record->slot] = {fault.rip, fault.address};
 }
 __asm__(R"(
     .text
@@ -173,10 +193,13 @@ const char* start(OffStackFaultHandler handler) {
     g_running.store(true, std::memory_order_release);
     diagnostics::register_census(nullptr, [] {
         // Each of these stopped the whole process for 30 to 120 us.
-        std::fprintf(stderr, "[fault-helper] handled=%llu declined=%llu other-exceptions=%llu\n",
-                     static_cast<unsigned long long>(g_shared->delivered.load()),
-                     static_cast<unsigned long long>(g_declined.load()),
-                     static_cast<unsigned long long>(g_shared->other.load()));
+        std::fprintf(
+            stderr,
+            "[fault-helper] handled=%llu declined=%llu undelivered=%llu other-exceptions=%llu\n",
+            static_cast<unsigned long long>(g_shared->delivered.load()),
+            static_cast<unsigned long long>(g_declined.load()),
+            static_cast<unsigned long long>(g_shared->undelivered.load()),
+            static_cast<unsigned long long>(g_shared->other.load()));
         return true;
     });
     return nullptr;
@@ -199,9 +222,11 @@ bool start_off_stack_faults(OffStackFaultHandler handler) {
 
 bool off_stack_faults_running() {
     if (!g_running.load(std::memory_order_acquire)) return false;
-    if (WaitForSingleObject(g_helper, 0) == WAIT_TIMEOUT) return true;
+    const bool gone = WaitForSingleObject(g_helper, 0) != WAIT_TIMEOUT;
+    if (!gone && !g_shared->undelivered.load(std::memory_order_relaxed)) return true;
     if (g_running.exchange(false))
-        std::fprintf(stderr, "[fault-helper] ERROR: the helper process went away\n");
+        std::fprintf(stderr, "[fault-helper] ERROR: %s. Guest pages are no longer tracked\n",
+                     gone ? "the helper process went away" : "a fault could not be moved");
     return false;
 }
 

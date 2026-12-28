@@ -5152,6 +5152,7 @@ endif()
     if(WIN32)
       prosper_add_gtest(test_guest_write_watch_windows
         SOURCES tests/host/memory/test_guest_write_watch_windows.cpp
+        INCLUDES tests
         LIBRARIES prosper_core)
     else()
       add_executable(test_guest_write_watch tests/host/memory/test_guest_write_watch.cpp)

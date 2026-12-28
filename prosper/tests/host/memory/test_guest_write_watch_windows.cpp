@@ -1,6 +1,10 @@
 // The write watch on Windows: the shared tracker over real section views, with its faults handled
 // through the fault helper. What the tracker itself does is tested on Linux (test_guest_write_watch,
 // _index); here it is the page protection, the fault route and the calls Windows treats differently.
+#include "fixtures/test_scratch.h"
+#include "gpu/execute/gpu_execute.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "hle/dispatch/nid.hpp"
 #include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "host/platform/off_stack_faults.hpp"
@@ -16,6 +20,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <fstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -38,6 +44,11 @@ protected:
             return fault.write && guest_write_watch_handle_fault(fault.address);
         }));
         guest_write_watch_set_fault_onstack(true);
+    }
+    static uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0) {
+        prosper::register_builtin_hle();
+        const prosper::HleFn fn = prosper::Hle::lookup(prosper::nid_hash(name));
+        return fn ? fn(a, b, c, 0, 0, 0) : ~uint64_t{0};
     }
     void SetUp() override {
         section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0,
@@ -141,23 +152,54 @@ TEST_F(WriteWatchWindows, AReadOnlyMappingStaysReadOnly) {
     EXPECT_EQ(protection_of(views_[1]), DWORD{PAGE_READWRITE});
 }
 
-TEST_F(WriteWatchWindows, AnnouncedKernelStoresSucceedAndAreSeen) {
-    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 4 * kPage);
-    guest_write_watch_notify_host_write(address(views_[0]), 4 * kPage);
-    EXPECT_EQ(protection_of(views_[0]), DWORD{PAGE_READWRITE});
+// The kernel answers an error for a closed page instead of raising a fault anybody could handle.
+TEST_F(WriteWatchWindows, FileReadsIntoWatchedPagesArriveAndAreSeen) {
+    const std::string text(3 * kPage, 'x');
+    std::ofstream(prosper_test::test_scratch_file("watched.bin"), std::ios::binary) << text;
+    prosper::set_app0_root(prosper_test::test_scratch_dir().string());
+    const uint64_t fd = call("open", address("/app0/watched.bin"));
+    ASSERT_LT(fd, 1000u);
+    struct {
+        void* base;
+        uint64_t bytes;
+    } parts[2] = {{views_[0], kPage}, {views_[0] + 4 * kPage, kPage}};
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 8 * kPage);
+    EXPECT_EQ(call("readv", fd, address(parts), 2), 2 * kPage);
+    EXPECT_EQ(views_[1][5 * kPage - 1], 'x');
     EXPECT_EQ(watch.query(), Query::Dirty);
+    ASSERT_TRUE(watch.rearm());
+    EXPECT_EQ(call("read", fd, address(views_[0] + 6 * kPage), kPage), kPage);
+    EXPECT_EQ(views_[1][7 * kPage - 1], 'x');
+    EXPECT_EQ(watch.query(), Query::Dirty);
+    call("close", fd);
 }
 
-// WriteProcessMemory would open an executable page, store and close it: a change nobody sees.
+TEST_F(WriteWatchWindows, AClosedPageIsStillWritableToTheGuest) {
+    using prosper::gpu::guest_writable;
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]) + kPage, kPage);
+    ASSERT_EQ(protection_of(views_[0] + kPage), DWORD{PAGE_READONLY});
+    EXPECT_TRUE(guest_writable(address(views_[0]) + kPage, 8));
+    EXPECT_TRUE(guest_writable(address(views_[0]), kSize));
+    // sceAmprCommandBufferWriteAddress: a lost store leaves the guest waiting for good.
+    const prosper::HleFn write_address = prosper::Hle::lookup("j0+3uJMxYJY");
+    ASSERT_NE(write_address, nullptr);
+    write_address(0, address(views_[0]) + kPage + 8, 0x1234, 0, 0, 0);
+    EXPECT_EQ(*static_cast<volatile uint64_t*>(static_cast<void*>(views_[1] + kPage + 8)), 0x1234u);
+    EXPECT_EQ(watch.query(), Query::Dirty);
+    protect(views_[0], PAGE_READONLY, kRead);
+    EXPECT_FALSE(guest_writable(address(views_[0]) + kPage, 8));
+}
+
+// WriteProcessMemory would open an executable page, store and close it: a change nobody sees. The
+// system call under it fails on a closed page, so guest_write_exact has to announce itself.
 TEST_F(WriteWatchWindows, AProcessCopyNeverPassesTheWatchUnseen) {
     for (uint8_t* view : views_) protect(view, PAGE_EXECUTE_READWRITE, kAll);
     GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), kPage);
     ASSERT_EQ(protection_of(views_[0]), DWORD{PAGE_EXECUTE_READ});
     const uint64_t value = 0x1234;
-    const bool copied = guest_write_exact(address(views_[0]), &value, sizeof value);
-    const bool changed = *static_cast<volatile uint64_t*>(static_cast<void*>(views_[0])) == value;
-    EXPECT_EQ(copied, changed);
-    EXPECT_EQ(watch.query(), changed ? Query::Dirty : Query::Unchanged);
+    EXPECT_TRUE(guest_write_exact(address(views_[0]), &value, sizeof value));
+    EXPECT_EQ(*static_cast<volatile uint64_t*>(static_cast<void*>(views_[0])), value);
+    EXPECT_EQ(watch.query(), Query::Dirty);
 }
 
 TEST_F(WriteWatchWindows, ThreadsStoringWhileTheWatchIsRenewedLoseNothing) {
@@ -183,6 +225,30 @@ TEST_F(WriteWatchWindows, ThreadsStoringWhileTheWatchIsRenewedLoseNothing) {
     stop = true;
     for (auto& writer : writers) writer.join();
     RecordProperty("unchanged_rounds", unchanged);
+}
+
+// Last: it is for good. Without the helper every closed page is a crash waiting for its store.
+TEST_F(WriteWatchWindows, WhenTheHelperDiesEveryPageOpens) {
+    AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* info) -> LONG {   // as exec_image_win.cpp
+        const EXCEPTION_RECORD& record = *info->ExceptionRecord;
+        if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+            !guest_write_watch_handle_fault(record.ExceptionInformation[1]))
+            return EXCEPTION_CONTINUE_SEARCH;
+        if (!off_stack_faults_running()) guest_write_watch_stop_closing_pages();
+        return EXCEPTION_CONTINUE_EXECUTION;
+    });
+    GuestWriteWatch first = GuestWriteWatch::create(address(views_[0]), kPage);
+    GuestWriteWatch second = GuestWriteWatch::create(address(views_[0]) + 8 * kPage, kPage);
+    ASSERT_TRUE(static_cast<bool>(first) && static_cast<bool>(second));
+    ASSERT_TRUE(stop_off_stack_fault_helper_for_test());
+    views_[0][0] = 1;
+    EXPECT_EQ(protection_of(views_[0] + 8 * kPage), DWORD{PAGE_READWRITE});
+    EXPECT_EQ(second.query(), Query::Dirty);
+    EXPECT_FALSE(second.rearm());
+    EXPECT_FALSE(static_cast<bool>(GuestWriteWatch::create(address(views_[0]), kPage)));
+    EXPECT_EQ(protection_of(views_[0]), DWORD{PAGE_READWRITE});
+    // A fault that was already under way when the pages opened.
+    EXPECT_TRUE(guest_write_watch_handle_fault(address(views_[0]) + 8 * kPage));
 }
 
 }   // namespace

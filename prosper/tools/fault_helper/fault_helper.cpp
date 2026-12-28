@@ -13,6 +13,7 @@
 
 #include <cstdlib>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -56,8 +57,10 @@ public:
                     if (event.u.LoadDll.hFile) CloseHandle(event.u.LoadDll.hFile);
                     break;
                 case EXCEPTION_DEBUG_EVENT:
-                    if (!event.u.Exception.dwFirstChance && is_fault(event))
-                        return let_it_crash(event);
+                    if (!event.u.Exception.dwFirstChance) return let_it_crash(event, DBG_CONTINUE);
+                    // It leaves too little stack to come back to, so go before anybody has seen it.
+                    if (event.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_STACK_OVERFLOW)
+                        return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
                     answer = on_exception(event);
                     if (answer != DBG_CONTINUE)
                         shared_->other.fetch_add(1, std::memory_order_relaxed);
@@ -72,23 +75,11 @@ public:
     }
 
 private:
-    static bool is_fault(const DEBUG_EVENT& event) {
-        switch (event.u.Exception.ExceptionRecord.ExceptionCode) {
-            case EXCEPTION_ACCESS_VIOLATION:
-            case EXCEPTION_ILLEGAL_INSTRUCTION:
-            case EXCEPTION_IN_PAGE_ERROR:
-            case EXCEPTION_PRIV_INSTRUCTION:
-            case EXCEPTION_DATATYPE_MISALIGNMENT:
-            case EXCEPTION_INT_DIVIDE_BY_ZERO: return true;
-            default: return false;
-        }
-    }
-
     void forget(DWORD id) {
         const auto thread = threads_.find(id);
         if (thread == threads_.end()) return;
         if (thread->second.slot != kSlots) {
-            shared_->declined[thread->second.slot].store(0, std::memory_order_relaxed);
+            shared_->declined[thread->second.slot] = {};
             free_.push_back(thread->second.slot);
         }
         threads_.erase(thread);
@@ -108,8 +99,7 @@ private:
             case EXCEPTION_INVALID_HANDLE:
             case kThreadName: return DBG_CONTINUE;
             case EXCEPTION_ACCESS_VIOLATION:
-                if (event.u.Exception.dwFirstChance && record.NumberParameters >= 2 &&
-                    record.ExceptionInformation[0] <= 1 &&
+                if (record.NumberParameters >= 2 && record.ExceptionInformation[0] <= 1 &&
                     deliver(event.dwThreadId, record.ExceptionInformation[1],
                             record.ExceptionInformation[0] == 1))
                     return DBG_CONTINUE;
@@ -123,41 +113,46 @@ private:
             address >= shared_->end.load(std::memory_order_acquire))
             return false;
         Thread& thread = threads_[id];
-        if (!thread.handle) return false;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL;
+        if (!thread.handle || !GetThreadContext(thread.handle, &context)) return undelivered();
+        if (context.Rsp - shared_->stacks < kSlots * kStackBytes) return false;   // in the handler
         if (thread.slot == kSlots) {
-            if (free_.empty()) return false;
+            if (free_.empty()) return undelivered();
             const uint64_t base = shared_->stacks + free_.back() * kStackBytes;
             // The lowest page stays closed: an overflow faults instead of reaching a neighbour.
             if (!VirtualAllocEx(process_, reinterpret_cast<void*>(base + 0x1000),
                                 kStackBytes - 0x1000, MEM_COMMIT, PAGE_READWRITE))
-                return false;
+                return undelivered();
             thread.slot = free_.back();
             free_.pop_back();
         }
-        if (shared_->declined[thread.slot].exchange(0, std::memory_order_acquire)) return false;
-        CONTEXT context{};
-        context.ContextFlags = CONTEXT_CONTROL;
-        if (!GetThreadContext(thread.handle, &context)) return false;
-        if (context.Rsp - shared_->stacks < kSlots * kStackBytes) return false;   // in the handler
+        const Shared::Declined declined = std::exchange(shared_->declined[thread.slot], {});
+        if (declined.rip == context.Rip && declined.address == address) return false;
         const uint64_t top = shared_->stacks + (thread.slot + 1) * kStackBytes - sizeof(Record);
         const Record record{context.Rip,   context.SegCs, context.EFlags, context.Rsp,
                             context.SegSs, address,       write ? 1u : 0, thread.slot};
         if (!WriteProcessMemory(process_, reinterpret_cast<void*>(top), &record, sizeof record,
                                 nullptr))
-            return false;
+            return undelivered();
         context.Rsp = top;
         context.Rip = shared_->thunk;
-        if (!SetThreadContext(thread.handle, &context)) return false;
+        if (!SetThreadContext(thread.handle, &context)) return undelivered();
         shared_->delivered.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
-    // Nobody handled this fault. Windows skips the program's own crash report while a debugger is
+    bool undelivered() {
+        shared_->undelivered.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    // Nobody handled this exception. Windows skips the program's own crash report while a debugger is
     // attached, so leave first and let the instruction fault again.
-    int let_it_crash(const DEBUG_EVENT& event) {
+    int let_it_crash(const DEBUG_EVENT& event, DWORD answer) {
         const HANDLE thread = threads_[event.dwThreadId].handle;
         if (thread) SuspendThread(thread);
-        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, answer);
         const HANDLE again = OpenThread(THREAD_SUSPEND_RESUME, FALSE, event.dwThreadId);
         DebugActiveProcessStop(pid_);
         if (again) ResumeThread(again);

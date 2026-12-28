@@ -26,7 +26,8 @@ using OffStackFaultHandler = bool (*)(const OffStackFault& fault);
 // Starts the helper once per process; later calls answer what the first one did. False where the
 // helper is missing, PROSPER_NO_FAULT_HELPER is set, or a debugger is attached already.
 bool start_off_stack_faults(OffStackFaultHandler handler);
-// Still true? A helper that went away cannot come back; faults then reach the ordinary handlers.
+// Still true? Not when the helper went away or a fault could not be moved. That is for good: such
+// faults reach the ordinary handlers, with the damage described above.
 bool off_stack_faults_running();
 // Faults in [begin, end) are ours. Ranges grow into one: covering more than needed is harmless.
 void cover_off_stack_faults(uint64_t begin, uint64_t end);

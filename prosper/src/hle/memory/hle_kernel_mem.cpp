@@ -7787,23 +7787,15 @@ HLE(k_ampr_measure_write_address) {
 }
 
 // APR command-buffer WriteAddress (NID j0+3uJMxYJY) — the completion-notification write (#1149).
+namespace gpu {
+bool guest_writable(uint64_t addr, uint32_t bytes);   // core, always linked: see hle_ult.cpp
+}
 // Windows sibling of the POSIX handler above (full contract documented there): write `value` (a2)
-// verbatim to `*address` (a1). Fault-safe via VirtualQuery — an uncommitted / non-writable / partially
-// mapped target is skipped rather than faulting the emulator (mirrors windows_prepare_guest_write).
+// verbatim to `*address` (a1). An uncommitted, read-only or partially mapped target is skipped.
 HLE(k_ampr_write_address) {   // j0+3uJMxYJY (cb, address, value, flags)
     (void)a0; (void)a3;
     ampr_arglog("j0+3uJMxYJY(WriteAddress)", a0, a1, a2, a3, a4, a5);
-    if (a1) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        constexpr DWORD kWritable = PAGE_READWRITE | PAGE_WRITECOPY |
-                                    PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &mbi, sizeof(mbi)) &&
-            mbi.State == MEM_COMMIT && (mbi.Protect & kWritable) &&
-            static_cast<uintptr_t>(a1) + sizeof(uint64_t) <=
-                reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
-            *reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(a1)) = a2;
-        }
-    }
+    if (gpu::guest_writable(a1, sizeof(uint64_t))) memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &a2, sizeof(uint64_t));
     return 0;
 }
 

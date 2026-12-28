@@ -2729,7 +2729,8 @@ bool guest_writable(uint64_t a, uint32_t n) {
     const uint64_t end = a + n;
     if (guest_writable_cache_hit(a, end)) return true;   // #2387
     return host::settled_permission([&] {
-        return host::hidden_guest_range_allows(a, n, /*write=*/true) || host_writable(a, end);
+        return host::hidden_guest_range_allows(a, n, /*write=*/true) || host_writable(a, end) ||
+               host::guest_write_watch_guest_may_write(a, n);
     });
 }
 

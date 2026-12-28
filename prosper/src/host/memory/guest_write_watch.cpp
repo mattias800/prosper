@@ -257,6 +257,7 @@ struct WatchState {
     // Reused by mark_pages_changed_locked. Always used under `mutex`, never retained across a call.
     std::vector<uint64_t> mark_scratch;
     std::atomic<bool> fault_onstack{false};                               // red-zone-safe gate
+    std::atomic<bool> closing_stopped{false};   // see guest_write_watch_stop_closing_pages
     // Lock-free ownership gate for SIGTRAP coexistence. Most TRAP_TRACE deliveries belong to other
     // debugger/profiler machinery; they must not touch (or wait for) the dmem state mutex unless this
     // exact thread owns the diagnostic's one-instruction step.
@@ -502,6 +503,7 @@ std::vector<ProtectionRun> protection_runs(const WatchState& w,
 // a complete pass succeeds; rollback itself can fail and is not proof that all aliases are restored.
 template <typename Page>
 bool set_pages_armed(WatchState& w, const std::vector<Page>& pages, bool arm) {
+    if (arm && w.closing_stopped.load(std::memory_order_relaxed)) return false;
     if (arm && w.trace.status == GuestDmemWriteTraceStatus::Stepping &&
         std::any_of(pages.begin(), pages.end(), [&](const auto& entry) {
             const WatchedPage* page = page_pointer(entry);
@@ -897,7 +899,8 @@ bool trace_collect_pages_locked(WatchState& w) {
 void trace_maybe_arm_locked(WatchState& w) {
     DmemTraceState& trace = w.trace;
     if (trace.status != GuestDmemWriteTraceStatus::WaitingMapping) return;
-    if (!w.fault_onstack.load(std::memory_order_acquire)) {
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed)) {
         trace_invalidate_locked(w, GuestDmemWriteTraceInvalidReason::NoAlternateSignalStack);
         return;
     }
@@ -1032,7 +1035,11 @@ GuestWriteWatch GuestWriteWatch::create(uint64_t addr, uint64_t size) {
     WatchState& w = state();
     // Red-zone safety: a write fault runs the SIGSEGV handler; without SA_ONSTACK the kernel writes the
     // signal frame into the faulting store's red zone. Refuse until exec_image_linux confirms onstack.
-    if (!w.fault_onstack.load(std::memory_order_acquire)) { bump(stats().create_no_mapping); return {}; }
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed)) {
+        bump(stats().create_no_mapping);
+        return {};
+    }
 
     const uint64_t begin = addr & ~(kPage - 1);
     const uint64_t raw_end = addr + size;
@@ -1255,8 +1262,6 @@ bool GuestWriteWatch::rearm() {
     std::lock_guard lock(w.mutex);
     auto found = w.registrations.find(id_);
     if (found == w.registrations.end() || !found->second.mapping_valid) return false;
-    // Faults stopped being safe since create(): on Windows the fault helper went away.
-    if (!w.fault_onstack.load(std::memory_order_acquire)) return false;
     // Nothing covered has changed since the last complete verification, so every page is already
     // armed at the generation this registration recorded: protection_runs would build a run list
     // only to issue no syscall, and the resync would assign each page its own value back. Measured
@@ -1795,7 +1800,9 @@ bool trace_rebase_enabled() {
 bool trace_rebase_locked(WatchState& w, uint64_t caller_begin, uint64_t caller_end) {
     DmemTraceState& trace = w.trace;
     if (!trace.rebase_pending) return false;
-    if (!w.fault_onstack.load(std::memory_order_acquire)) return false;
+    if (!w.fault_onstack.load(std::memory_order_acquire) ||
+        w.closing_stopped.load(std::memory_order_relaxed))
+        return false;
     // B1: never re-arm while a host write is IN FLIGHT. The notification contract is "notify, then
     // write", and the write does not happen under this mutex -- so "the write that is notifying now
     // does not overlap" is not the same as "no overlapping write is running". The vectored read path
@@ -2194,10 +2201,7 @@ bool guest_write_watch_desynchronize_for_test(uint64_t addr) {
     return true;
 }
 
-void guest_write_watch_invalidate_all() {
-    bring_all_guest_results_home();
-    WatchState& w = state();
-    std::lock_guard lock(w.mutex);
+static void open_all_pages_locked(WatchState& w) {
     std::vector<WatchedPage*> all;
     all.reserve(w.pages_by_phys.size());
     for (auto& [phys, page] : w.pages_by_phys) { (void)phys; all.push_back(page.get()); }
@@ -2207,6 +2211,38 @@ void guest_write_watch_invalidate_all() {
     // it before this returns, because the clear only happens in rearm() under this same lock. A second
     // walk of `hit` would be one more pass over ~2,500 pages per notification for no state change.
     for (WatchedPage* page : all) page->generation++;
+}
+
+void guest_write_watch_invalidate_all() {
+    bring_all_guest_results_home();
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    open_all_pages_locked(w);
+}
+
+void guest_write_watch_stop_closing_pages() {
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    if (w.closing_stopped.exchange(true)) return;
+    trace_invalidate_locked(w, GuestDmemWriteTraceInvalidReason::NoAlternateSignalStack);
+    open_all_pages_locked(w);
+}
+
+bool guest_write_watch_guest_may_write(uint64_t addr, uint64_t bytes) {
+    WatchState& w = state();
+    if (!addr || !bytes || addr > UINT64_MAX - bytes ||
+        !w.fault_onstack.load(std::memory_order_acquire))
+        return false;
+    const uint64_t end = addr + bytes;
+    const std::lock_guard lock(w.mutex);
+    while (addr < end) {
+        const auto mapping = std::find_if(w.aliases.begin(), w.aliases.end(), [&](const auto& a) {
+            return addr >= a.addr && addr - a.addr < a.size && cpu_writable(a.prot);
+        });
+        if (mapping == w.aliases.end()) return false;
+        addr = mapping->addr + mapping->size;
+    }
+    return true;
 }
 
 // Unified page-fault path for the production dirty bit and the opt-in dmem provenance overlay. The

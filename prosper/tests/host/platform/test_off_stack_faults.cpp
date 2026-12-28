@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <thread>
 #include <vector>
@@ -68,7 +69,7 @@ constexpr size_t kPage = 0x1000, kPages = 256;
 
 struct Seen {
     std::atomic<uint64_t> handled{0}, ordinary{0}, reads{0}, writes{0};
-    std::atomic<bool> decline{false};
+    std::atomic<bool> decline{false}, open_and_decline{false};
 } g_seen;
 uint8_t* g_pages = nullptr;
 
@@ -83,7 +84,8 @@ bool on_fault(const OffStackFault& fault) {
     // The registers a handler may change: the thunk has to put them back.
     __asm__ volatile("vpxor %%ymm4, %%ymm4, %%ymm4; vpxor %%ymm5, %%ymm5, %%ymm5" ::
                          : "xmm4", "xmm5");
-    if (g_seen.decline || !ours(fault.address)) return false;
+    if (g_seen.open_and_decline) open_page(fault.address);
+    if (g_seen.open_and_decline || g_seen.decline || !ours(fault.address)) return false;
     (fault.write ? g_seen.writes : g_seen.reads)++;
     g_seen.handled++;
     open_page(fault.address);
@@ -117,7 +119,7 @@ protected:
     }
     void SetUp() override {
         g_seen.handled = g_seen.ordinary = g_seen.reads = g_seen.writes = 0;
-        g_seen.decline = false;
+        g_seen.decline = g_seen.open_and_decline = false;
     }
 };
 
@@ -155,6 +157,20 @@ TEST_F(OffStackFaults, ADeclinedFaultReachesTheOrdinaryHandlersOnce) {
     EXPECT_EQ(g_seen.ordinary, 1u);
 }
 
+// Another thread opened the page before the handler looked: nobody claims the fault, and the access
+// succeeds. The next fault of the thread must not pay for it with its red zone.
+TEST_F(OffStackFaults, ADeclinedFaultThatCuredItselfLeavesNothingBehind) {
+    cover();
+    for (size_t round = 0; round < 4; ++round) {
+        g_seen.open_and_decline = true;
+        EXPECT_EQ(fault_on(1), 0u);
+        g_seen.open_and_decline = false;
+        EXPECT_EQ(fault_on(round % 2 ? 1 : 2), 0u);
+    }
+    EXPECT_EQ(g_seen.ordinary, 0u);
+    EXPECT_EQ(g_seen.handled, 4u);
+}
+
 TEST_F(OffStackFaults, ThreadsFaultTogetherAndComeAndGo) {
     cover();
     std::atomic<uint64_t> damaged{0};
@@ -186,6 +202,11 @@ LONG WINAPI report(EXCEPTION_POINTERS*) {
     std::fputs("own crash report\n", stderr);
     std::_Exit(7);
 }
+int overflow_stack(int depth) {   // NOLINT(misc-no-recursion): the point of it
+    volatile char block[4096];
+    block[depth % 4096] = static_cast<char>(depth);
+    return overflow_stack(depth + 1) + block[0];
+}
 using OffStackFaultsDeathTest = OffStackFaults;
 TEST_F(OffStackFaultsDeathTest, ACrashStillWritesItsOwnReport) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -195,6 +216,29 @@ TEST_F(OffStackFaultsDeathTest, ACrashStillWritesItsOwnReport) {
             *reinterpret_cast<volatile int*>(uintptr_t{16}) = 1;
         },
         testing::ExitedWithCode(7), "own crash report");
+}
+TEST_F(OffStackFaultsDeathTest, SoDoesAStackOverflow) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            SetUnhandledExceptionFilter(report);
+            ULONG spare = 0x10000;
+            SetThreadStackGuarantee(&spare);
+            overflow_stack(1);
+        },
+        testing::ExitedWithCode(7), "own crash report");
+}
+TEST_F(OffStackFaultsDeathTest, AnUncaughtCppExceptionTerminates) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            std::set_terminate([] {
+                std::fputs("terminate\n", stderr);
+                std::_Exit(8);
+            });
+            std::thread([] { throw 1; }).join();
+        },
+        testing::ExitedWithCode(8), "terminate");
 }
 
 // Last: what is left when the helper dies is the ordinary route, not a stopped process.

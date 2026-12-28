@@ -1056,11 +1056,10 @@ namespace {
             if (try_emulate_null_read(c, a, (ULONG)ep->ExceptionRecord->ExceptionInformation[0]))
                 return EXCEPTION_CONTINUE_EXECUTION;
             // Normally off_stack_fault has seen it. Here the stack is already written to, so when the
-            // helper is gone no further page may be closed.
+            // helper is gone or failed, no page may be left closed for the next one.
             if (ep->ExceptionRecord->ExceptionInformation[0] == 1 &&
                 host::guest_write_watch_handle_fault(a)) {
-                if (!host::off_stack_faults_running())
-                    host::guest_write_watch_set_fault_onstack(false);
+                if (!host::off_stack_faults_running()) host::guest_write_watch_stop_closing_pages();
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             // Direct-memory views are allowed below the historical 64 GiB GPU-VA window. Astro's

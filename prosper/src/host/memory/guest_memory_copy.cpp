@@ -2,6 +2,7 @@
 #include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/gpu_result_read_census.hpp"
+#include "host/memory/guest_write_watch.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -155,9 +156,12 @@ bool guest_write_exact(uint64_t dst, const void* src, size_t bytes) {
     if (src == nullptr || wraps(dst, bytes)) return false;
     ErrnoGuard keep;
     const auto* in = static_cast<const uint8_t*>(src);
-    return copy_while_progress(dst, bytes, [&](uint64_t a, size_t off, size_t n) {
-               return raw_write(a, in + off, n);
-           }) == bytes;
+    guest_write_watch_notify_host_write(dst, bytes);
+    const bool complete = copy_while_progress(dst, bytes, [&](uint64_t a, size_t off, size_t n) {
+                              return raw_write(a, in + off, n);
+                          }) == bytes;
+    guest_write_watch_notify_host_write_done(dst, bytes);
+    return complete;
 }
 
 }  // namespace prosper::host

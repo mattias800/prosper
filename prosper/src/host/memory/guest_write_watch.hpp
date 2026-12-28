@@ -417,5 +417,11 @@ void guest_dmem_write_trace_unlock_state_for_test();
 // default-on handler has SA_ONSTACK; a diagnostic opt-out makes `create` refuse to arm so callers
 // retain the exact byte-comparison fallback. No-op on other platforms.
 void guest_write_watch_set_fault_onstack(bool on_altstack);
+// The other way round, during a run: opens every closed page and closes none again. Watches answer
+// Dirty and can neither be made nor renewed. Faults already under way are still answered.
+void guest_write_watch_stop_closing_pages();
+// Whether all of [addr, addr+bytes) is direct memory the guest may write. The operating system says
+// no for a page that is only closed to see the next store; a store by this process still goes through.
+bool guest_write_watch_guest_may_write(uint64_t addr, uint64_t bytes);
 
 } // namespace prosper::host

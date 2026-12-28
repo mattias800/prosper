@@ -21,8 +21,14 @@ struct Shared {
     std::atomic<uint64_t> begin{UINT64_MAX}, end{0};   // the covered range
     std::atomic<uint64_t> delivered{0};
     std::atomic<uint64_t> other{0};   // faults and other exceptions that were not ours
-    // The handler declined: hand the slot's next fault to the ordinary handlers.
-    std::atomic<uint32_t> declined[kSlots] = {};
+    // Covered faults that could not be moved off their stack, for want of a handler stack mostly.
+    std::atomic<uint64_t> undelivered{0};
+    // The fault the slot's handler declined. When it comes back it goes to the ordinary handlers.
+    // Any other fault means that the instruction got through meanwhile. Written by the thread
+    // itself, read while the process is stopped.
+    struct Declined {
+        uint64_t rip = 0, address = 0;
+    } declined[kSlots];
 };
 
 // At the top of a handler stack. The first five words are what IRETQ pops.
