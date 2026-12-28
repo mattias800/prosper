@@ -8925,8 +8925,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         const uint32_t replay_native_storage_format_support =
             config.native_storage_format_support;
         config.packed_r11_storage = !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_PACKED_R11_STORAGE");
-        // ADR 0006: the request carries the switch-type choices; the environment is read here, by the
-        // caller, not inside the recompiler.
+        // ADR 0006: the request carries the switch-type choices; the environment is read here, once
+        // per submit, not inside the recompiler.
         config.choices = diag::once_per_submit([] { return compiler_choices_from_environment(); });
         config.choices.set(CompilerChoice::Float32Rte, float32_rte_admitted());
         config.choices.set(CompilerChoice::FloatModeSupport, published_float_mode_support());
