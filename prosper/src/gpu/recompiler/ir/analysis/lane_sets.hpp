@@ -5,6 +5,9 @@
 // makes every law of the lattice a law of a tree. Two things add parents to a few sets, s_wqm and a
 // flag kept in a VGPR (lane_flags.hpp); a meet may then be none where a common parent is known,
 // which only leaves something unproved.
+//
+// Nested branches that each write a word cover the lanes of several sets, no one of which holds the
+// others. Such a union has a name of its own: a short list of sets, none within another.
 #pragma once
 
 #include "gpu/recompiler/ir/analysis/word_fact.hpp"
@@ -44,6 +47,10 @@ public:
     // The lanes of `old` and `exec`, or a subset of them that is at least `exec`. Recognizes the
     // second arm of a partition: exec = whole & ~part with part within old covers whole.
     LaneSet unite(LaneSet old, LaneSet exec) const;
+    // The lanes of `set` that still have a name at the entry of `block` (valid_at_entry).
+    LaneSet named_at(LaneSet set, uint32_t block) const;
+    // The sets a union is made of; any other set alone.
+    std::vector<LaneSet> members(LaneSet set) const;
     // Every known {whole, part} with exec and part together covering whole, part within whole or, at
     // a loop that narrows its own mask, part the lanes that left it.
     struct Partition {
@@ -81,11 +88,16 @@ public:
     bool enables_every_lane(LaneSet set) const { return set < full_.size() && full_[set]; }
     Validity validity(const WordFact& fact, LaneSet exec) const;
     // The lane of this number is in `set` whenever the wave has one (known_lanes.hpp).
-    bool holds_lane(LaneSet set, int lane) const {
-        return set == kAllLanes || (set < known_.size() && (known_[set].on >> lane & 1));
-    }
+    bool holds_lane(LaneSet set, int lane) const;
 
 private:
+    static constexpr LaneSet kFirstUnion = 1u << 30;
+    static constexpr size_t kMaxMembers = 6;
+    bool is_union(LaneSet set) const {
+        return set >= kFirstUnion && set - kFirstUnion < unions_.size();
+    }
+    // The name of the union of `sets`: the widest alone where it holds the others.
+    LaneSet name_union(std::vector<LaneSet> sets) const;
     void find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                    const cfg::ExecValues& values, uint32_t wave_size, bool entry_full);
     void find_inverted(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
@@ -113,6 +125,9 @@ private:
     std::vector<uint32_t> block_;   // per ExecValue id: the defining block
     std::map<uint32_t, std::vector<LoopLeft>>
         left_loops_;   // by header; the sets are named past the values
+    // Named as the facts need them. Sorted, no member within another, each list once.
+    mutable std::vector<std::vector<LaneSet>> unions_;
+    mutable std::map<std::vector<LaneSet>, LaneSet> union_names_;
     std::vector<uint32_t> dom_in_, dom_out_;   // per block: dominator-tree interval
 };
 

@@ -163,6 +163,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
 
 SavedB64MaskSnapshot snapshot_saved_b64_masks(const RegState& rs, const Rdna2Inst& in) {
     SavedB64MaskSnapshot snapshot;
+    snapshot.vcc = rs.vcc;
     snapshot.source_marks = scalar_source_marks(rs, in);
     snapshot.condition_marks = scalar_condition_source_marks(rs, in);
     // The widest write form is deliberate: this set only FILTERS what record_scalar_write may

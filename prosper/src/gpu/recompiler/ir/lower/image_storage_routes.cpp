@@ -92,7 +92,9 @@ bool ImageStorageRoutes::lower() {
     // load/store siblings had already been generalised over the layer while the atomic
     // had not. `res->depth` is the layer COUNT for an arrayed view, so it is required to
     // be exactly 1 only in the non-arrayed case.
-    const bool atomic_2d_array = in.mimg_dim == SQ_DIM_2D_ARRAY && arrayed && !ms;
+    // A volume is indexed the same way, slice by slice; only the compute backend stages one.
+    const bool atomic_layered = (in.mimg_dim == SQ_DIM_2D_ARRAY && arrayed && !ms) ||
+                                (in.mimg_dim == SQ_DIM_3D && res->img_dim == 2u && b.is_compute);
     // #2265: the RESOURCE half is now shader_resource_supports_atomic_image_buffer,
     // shared with the descriptor validator and the backend materialization. Those three
     // had drifted -- #2272 widened this gate over the array layer and left the other
@@ -102,10 +104,11 @@ bool ImageStorageRoutes::lower() {
     // A 64-bit texel is one operand: VDATA holds its low word and the next VGPR its high word. Unreal's
     // Nanite rasterizes into such an image with IMAGE_ATOMIC_UMAX, depth in the high word.
     const bool wide_atomic = is_atomic && shader_resource_atomic_texel_bytes(*res) == 8;
-    if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_2d_array) || ms || in.len_dwords < 2 ||
+    if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
                       in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic ? 3u : 1u) ||
                       (wide_atomic && !(b.is_compute && b.storage_buffer_int64_atomics)) ||
                       arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
+                      (res->img_dim == SQ_DIM_3D) != (in.mimg_dim == SQ_DIM_3D) ||
                       // Only the compute backend marks the metadata uncompressed afterwards.
                       (res->compression_enabled && !b.is_compute) ||
                       !shader_resource_supports_atomic_image_buffer(*res))) {
@@ -217,7 +220,7 @@ bool ImageStorageRoutes::lower() {
         const uint16_t atomic_op = spirv_atomic;
         uint32_t result;
         if (wide_atomic) {
-            const uint32_t layers = !arrayed ? 0u : res->depth ? res->depth : 1u;
+            const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
             const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
@@ -247,7 +250,7 @@ bool ImageStorageRoutes::lower() {
             // this case) and `compiled.depth`/`img_dim` under `storage_image`, and
             // `ShaderResourceCompileKey` has a defaulted member-wise `operator==`. Check
             // that still holds before baking a fourth quantity in here.
-            const uint32_t layers = !arrayed ? 0u : res->depth ? res->depth : 1u;
+            const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
             const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;

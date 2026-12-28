@@ -35,19 +35,18 @@ keeps the switch.
 | one group: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
 | one unit per cross-lane service | `services/` |
 | the trip-bound diagnostic | `trip_bound` |
-| `DispatchValidity` answered by the validity analysis | `validity_source`, `guest_validity`, `region_facts`, `region_entry` |
-| the step 9 shadow check: plan facts against the validity analysis; nothing in emission reads it | `shadow/` |
+| `DispatchValidity`, answered by the validity analysis (`ir/analysis`) | `guest_validity`, `region_facts`, `region_entry` |
 
-**The plan is the only input to emission.** `plan_facts` is the part step 9 of
-`docs/architecture/IR_CONTROL_FLOW_PLAN.md` replaces. `emit_alu` reads some of its per-pc proofs off
+**The plan is the only input to emission.** `emit_alu` reads some of its per-pc proofs off
 the builder, so `plan_facts` copies those there, in one place and also after a refusal: the structured emitter may still take the region and reads the mask-half entries. A few emissions still happen between plan steps, because their order
 is part of the module: the merged-NGG entry VCC, and the declaration of the Workgroup scratch array.
 
 **Tags and validity are two types** (`dispatch_facts.hpp`). `DispatchTags` says where a value is, and
 only the dispatcher can know that. `DispatchValidity` says whether the value is genuine, and is the
 one place `load_state`, the services and the storage plan ask. A consumer that needs a value checks
-both. The solvers mix the two while they run (`Wave64BlockFacts`, `Wave32DispatchWords`), and
-`plan_facts` publishes them apart, so a consumer never sees a solver's state.
+both. Two solvers find the tags (`Wave64MaskFlow`, `analyze_wave32_dispatch_words`); where they need to know
+whether a word is genuine they ask `GuestWordValidity`. `GuestValidity` implements that over
+`ir/analysis` and publishes the block entries from the same facts. A vertex program has neither.
 
 **One form per mask at a block entry.** A Wave64 mask pair is a Bool per lane or two dwords, and
 `Wave64MaskFlow` refuses a read of a pair whose paths disagree. A compute program refused by every
@@ -80,16 +79,11 @@ asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_e
 **A tag the analysis cannot replace:** `mask_pairs` and `ambiguous_pairs` say which Function variable
 (Bool or uint) holds a pair. For the analysis two plain words are a mask as well, so a pair that is
 a mask on one path and data on the other is Defined, and so are the words of a VCC that was written
-as data but kept as a Bool. A switch-over must keep the tag, or the reload picks one path's variable
+as data but kept as a Bool. Without the tag the reload would pick one path's variable
 for both. `scalar_scc` is a tag for the same reason: a fragment's `s_and_b32` into VCC_LO may store
 a wave vote in the SCC variable, whatever its sources are.
 
-**Two implementations of `DispatchValidity`.** The validity analysis answers (plan step 9). The
-solvers run for the tags alone, and ask `GuestWordValidity` where they need to know whether a word is
-genuine; `GuestValidity` publishes the block entries from the same facts. The relay marks the solvers
-used to carry beside their tags remain behind `ValiditySourceScope(ValiditySource::Plan)`, for the
-census that compares the two (`shader_inspect --dispatch-validity=analysis` prints both) and as the
-fallback of a region the analysis cannot take. These rules hold:
+**Rules that keep tags and validity together:**
 
 - A value is used only when its tag and its validity both allow it. A word that the guest defined
   and no variable holds is refused where a case reads it as a dword (`RegState::lost_scalars` and
@@ -116,12 +110,7 @@ fallback of a region the analysis cannot take. These rules hold:
 - The address `s_getpc_b64` gives names a guest table. Only the instructions of the table's own read
   may form it again (`PcrelTables::address_pcs`); any other write there ends it.
 
-Inside one switch case the emitter's own marks answer, under either source.
-
-`shader_inspect --cfg-dispatch-facts` prints the comparison for one program, a case per reader.
-`effect=admits` and `effect=refuses` are the ones a switch-over would feel; `gap` names what the
-analysis answers conservatively (a lane chosen at run time, half a mask, `ds_read_addtid`). A case without a gap needs an
-explanation before the switch-over. A region the plan refused is not compared.
+Inside one switch case the emitter's own marks answer.
 
 **A service has a fixed shape**: `declare` (Function variables), `initialize`, `reset` at the top of
 every iteration, `publish` in the case that selected it, and `emit_phase` after the switch, where

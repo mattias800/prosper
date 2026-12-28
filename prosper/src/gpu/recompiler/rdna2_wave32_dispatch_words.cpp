@@ -5,9 +5,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_guest_word_validity.hpp"
-#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
-#include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -36,16 +34,15 @@ bool native_wave32_vote_launch(const SpirvCompute& b) {
 } // namespace
 Wave32DispatchWords::Wave32DispatchWords(std::size_t count)
     : masks(count), ambiguous(count), pairs(count), ambiguous_pairs(count), scalar_words(count),
-      marks(count), active_data(count), reachable(count, false), scalar_scc(count, false),
-      data_slots(count), mask_slots(count), untyped_reloads(count) {}
+      reachable(count, false), scalar_scc(count, false), data_slots(count), mask_slots(count),
+      untyped_reloads(count) {}
 bool analyze_wave32_dispatch_words(
     const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
     const std::vector<uint32_t>& starts, const std::vector<std::vector<uint32_t>>& successors,
     const std::set<int>& direct_descriptor_sregs, Wave32DispatchWords& words,
     std::set<int>& static_mask_keys, std::unordered_set<uint32_t>& proven_pair_compares,
     const std::function<std::array<int, 2>(const Rdna2Inst&)>& pair_compare_sources,
-    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase,
-    const GuestWordValidity* guest) {
+    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, const GuestWordValidity* guest) {
     auto& b32_mask_in = words.masks;
     auto& b32_mask_ambiguous_in = words.ambiguous;
     auto& b64_mask_in = words.pairs;
@@ -57,13 +54,6 @@ bool analyze_wave32_dispatch_words(
     const int max_vgpr = shader_max_vgpr(ins);
     const bool track_words = (b.is_compute || b.is_fragment) && b.wave_size == 32;
     const bool complete_native_vote_launch = native_wave32_vote_launch(b);
-    // READFIRST outside an exact common-phase service remains an approximate scalar route.
-    // Decline only this new DATA recovery; no ordinary admission or old mask fact is changed.
-    const bool approximate_readfirst = std::any_of(ins.begin(), ins.end(), [](const auto& in) {
-        return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
-    });
-    words.tracks_active_data =
-        !guest && tracks_wave32_active_data(b) && !barrier_half_phase && !approximate_readfirst;
     if (b.allow_b32_masks && !starts.empty()) {
         b32_mask_in.front().insert(initial.sreg_bool_b32.begin(), initial.sreg_bool_b32.end());
         for (const auto& mask : initial.sreg_bool) {
@@ -77,18 +67,6 @@ bool analyze_wave32_dispatch_words(
         // ordinary scalar data in the VCC words, so it deliberately does not seed the mask domain.
         if (initial.vcc) b32_mask_in.front().insert(106);
         if (track_words) {
-            seed_native_logical_entry_marks(words.marks.front(), initial);
-            words.marks.front().addtid_is_spill_slot = !b.is_compute;
-            if (words.tracks_active_data)
-                for (int reg = 0; reg < 3; ++reg) {
-                    const auto input = initial.vreg.find(reg);
-                    // Only actual compute local-ID Inputs published by this shell, not a
-                    // register map's default storage or a guessed launch profile.
-                    if (input != initial.vreg.end() && b.localid_comp[reg] &&
-                        input->second == b.localid_comp[reg] &&
-                        !words.marks.front().relayed_vectors.contains(reg))
-                        words.active_data.front().current.insert(reg);
-                }
             for (const auto& value : initial.sreg) words.scalar_words.front().insert(value.first);
             for (const auto& value : initial.sreg_input)
                 words.scalar_words.front().insert(value.first);
@@ -127,8 +105,6 @@ bool analyze_wave32_dispatch_words(
             std::set<int> b64_masks = b64_mask_in[block];
             std::set<int> b64_ambiguous = b64_mask_ambiguous_in[block];
             auto scalar_words = words.scalar_words[block];
-            auto marks = words.marks[block];
-            auto active_data = words.active_data[block];
             SpillWords spills{words.data_slots[block], words.mask_slots[block],
                               words.untyped_reloads[block]};
             bool scalar_scc = words.scalar_scc[block];
@@ -139,9 +115,7 @@ bool analyze_wave32_dispatch_words(
 
                 // Snapshot actual consumed word domains before an overlapping destination write.
                 std::set<int> source_words;
-                SpilledVectorSourceMarks source;
                 bool definite_scc = false;
-                bool genuine_active_sources = false;
                 if (track_words) {
                     source_words = scalar_words;
                     source_words.insert(masks.begin(), masks.end());
@@ -149,34 +123,13 @@ bool analyze_wave32_dispatch_words(
                         source_words.insert(pair);
                         source_words.insert(pair + 1);
                     }
-                    definite_scc =
-                        scalar_scc && (guest ? guest->defined(in, kRelayedScc)
-                                             : !marks.relayed_words.contains(kRelayedScc));
-                    if (guest && scalar_read_not_kept(in,
-                                                      {.scalar_words = source_words,
-                                                       .pair_masks = b64_masks,
-                                                       .scc = scalar_scc},
-                                                      *guest, 32) >= 0) {
+                    definite_scc = scalar_scc && guest->defined(in, kSccOperand);
+                    if (scalar_read_not_kept(in,
+                                             {.scalar_words = source_words,
+                                              .pair_masks = b64_masks,
+                                              .scc = scalar_scc},
+                                             *guest, 32) >= 0)
                         return dispatcher::reject_cfg(b, in.pc, "defined-word-not-kept");
-                    }
-                    if (!guest)
-                        source =
-                            spilled_vector_source_marks(marks, in, {}, source_words, definite_scc,
-                                                        32, b.indirect_pointer_proof);
-                    if (words.tracks_active_data) {
-                        ActiveVectorWords view;
-                        view.current = active_data.current;
-                        auto numeric = scalar_words;
-                        for (int mask : masks) numeric.erase(mask);
-                        for (int mask : b64_masks) {
-                            numeric.erase(mask);
-                            numeric.erase(mask + 1);
-                        }
-                        for (int descriptor : direct_descriptor_sregs) numeric.erase(descriptor);
-                        genuine_active_sources = active_vector_sources_defined(
-                            view, in, marks.relayed_vectors, masks, numeric, marks.relayed_words,
-                            definite_scc);
-                    }
                     if (in.fmt == Rdna2Format::SOPP && (in.opcode == 4 || in.opcode == 5)) {
                         if (definite_scc)
                             words.scalar_scc_branches.insert(in.pc);
@@ -381,14 +334,6 @@ bool analyze_wave32_dispatch_words(
                     std::vector<int> vector_writes;
                     for_each_possible_vector_write(in, max_vgpr,
                                                    [&](int reg) { vector_writes.push_back(reg); });
-                    if (words.tracks_active_data) {
-                        const int mask_write = b32_write_reg >= 0 ? b32_write_reg : b64_write_reg;
-                        advance_wave32_active_data(active_data, in, scalar_writes, vector_writes,
-                                                   mask_write, genuine_active_sources);
-                    }
-                    if (!guest)
-                        advance_defined_slots(marks, in, {}, source_words, scalar_writes,
-                                              vector_writes, source, definite_scc, 32);
                     const auto is_data = [&](int reg) {
                         const auto pair = [&](const std::set<int>& pairs) {
                             return pairs.contains(reg) || pairs.contains(reg - 1);
@@ -427,10 +372,7 @@ bool analyze_wave32_dispatch_words(
                         // The existing MAY marks and CFG MUST meet still reject tainted/one-arm data.
                         const bool compute_vote = complete_native_vote_launch && writes_b32_mask &&
                                                   native_mask_scc_vote_pcs.contains(in.pc);
-                        scalar_scc =
-                            !source.scalar_relay && (!mask_result || fragment_vote || compute_vote);
-                    } else if (!scalar_instruction_preserves_scc(in)) {
-                        scalar_scc = scalar_scc && !source.scalar_relay;
+                        scalar_scc = !mask_result || fragment_vote || compute_vote;
                     }
                 }
             }
@@ -438,8 +380,6 @@ bool analyze_wave32_dispatch_words(
             for (uint32_t successor : successors[block]) {
                 if (!b32_mask_reachable[successor]) {
                     words.scalar_words[successor] = scalar_words;
-                    words.marks[successor] = marks;
-                    words.active_data[successor] = active_data;
                     words.scalar_scc[successor] = scalar_scc;
                     words.data_slots[successor] = spills.data_slots;
                     words.mask_slots[successor] = spills.mask_slots;
@@ -477,27 +417,19 @@ bool analyze_wave32_dispatch_words(
                     auto joined_words = words.scalar_words[successor];
                     std::erase_if(joined_words,
                                   [&](int reg) { return !scalar_words.contains(reg); });
-                    auto joined_active = words.active_data[successor];
-                    meet_wave32_active_data(joined_active, active_data);
-                    auto joined_marks = words.marks[successor];
-                    meet_spilled_mask_halves(joined_marks, marks);
                     const bool joined_scc = words.scalar_scc[successor] && scalar_scc;
                     const SpillWords before{words.data_slots[successor],
                                             words.mask_slots[successor],
                                             words.untyped_reloads[successor]};
                     SpillWords joined_spills = before;
                     joined_spills.meet(spills);
-                    if (joined_active != words.active_data[successor] ||
-                        joined_words != words.scalar_words[successor] ||
-                        joined_marks != words.marks[successor] ||
+                    if (joined_words != words.scalar_words[successor] ||
                         joined_scc != words.scalar_scc[successor] || joined_spills != before ||
                         joined_masks != b32_mask_in[successor] ||
                         joined_ambiguous != b32_mask_ambiguous_in[successor] ||
                         joined_b64_masks != b64_mask_in[successor] ||
                         joined_b64_ambiguous != b64_mask_ambiguous_in[successor]) {
                         words.scalar_words[successor] = std::move(joined_words);
-                        words.marks[successor] = std::move(joined_marks);
-                        words.active_data[successor] = std::move(joined_active);
                         words.scalar_scc[successor] = joined_scc;
                         words.data_slots[successor] = std::move(joined_spills.data_slots);
                         words.mask_slots[successor] = std::move(joined_spills.mask_slots);

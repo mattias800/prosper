@@ -17,7 +17,6 @@ public:
     bool present() const { return !events_.empty(); }
     const char* rejection() const { return rejection_; }
     bool contains(uint32_t pc) const { return events_.contains(pc); }
-    void split(std::set<uint32_t>& starts, const std::vector<Rdna2Inst>&) const;
     void begin(SpirvCompute&, uint32_t ptr_bool, uint32_t ptr_u32);
     void reset(SpirvCompute&) const;
     bool publish(SpirvCompute&, RegState&, const Rdna2Inst&) const;

@@ -12,7 +12,6 @@
 #include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
-#include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 
 #include <cstdint>
 #include <map>
@@ -77,7 +76,7 @@ struct DispatchTags {
 // What is known about the values at one block's entry. A word that is not `missing` is one the
 // guest program wrote, or that hardware loaded at launch, on every path to the block.
 struct EntryValidity {
-    std::set<int> missing_scalars;   // SGPRs, and SCC as kRelayedScc
+    std::set<int> missing_scalars;   // SGPRs, and SCC as kSccOperand
     // SGPRs the guest defined and no variable holds. A case that has not written one reads zero.
     std::set<int> lost_scalars;
     std::set<int> missing_vectors;
@@ -122,21 +121,17 @@ struct PcValidity {
 };
 
 // The one place emission, the services and the storage plan ask whether a value is genuine. It is
-// plain data, so whoever answers (plan_facts) can be replaced without touching a consumer.
+// plain data, which GuestValidity fills.
 struct DispatchValidity {
-    // No answers at all for a stage or wave width that is not solved. An unreached block of a
-    // solved region has no proven value.
+    // False for a vertex program: no answers at all. An unreached block of a solved region has no
+    // proven value.
     bool tracked = false;
-    bool tracks_exec_vectors = false;
     std::vector<std::optional<EntryValidity>> in;
     PcValidity at_pc;
     // EntryValidity::exec_vectors after an instruction, by pc.
     std::map<uint32_t, std::set<int>> exec_vectors_after;
     // EntryValidity::exec_scalars that an instruction wrote, by pc.
     std::map<uint32_t, std::set<int>> exec_scalars_after;
-    // What the next phase of a native barrier program starts from.
-    std::optional<SpilledMaskHalves> barrier_handoff;
-    bool from_analysis = false;   // GuestValidity filled this
     // The constant that M0 holds at every ADDTID access of the program, where there is one. M0 may
     // hold something else between them.
     std::optional<uint32_t> addtid_m0;

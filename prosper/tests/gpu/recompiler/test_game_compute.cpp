@@ -3007,6 +3007,34 @@ int main() {
                                [](uint32_t value) { return value == 0x77777777u; }),
                   "every destination texel was actually written by the dispatch");
         }
+
+        // The same program over a texture that declares only its base level: level one does not
+        // exist, and the request clamps to level zero (Silent Hill 2 pixel program 0x4600e61600).
+        ShaderResourceTable single_rt = chain_rt;
+        for (ShaderResource& resource : single_rt.resources) {
+            if (resource.binding != 4) continue;
+            resource.declared_mip_levels = 1u;
+            resource.mip_chain_max_level = 0u;
+        }
+        const std::vector<uint32_t> single_spirv =
+            recompile_valu(dynamic_mip_program, std::size(dynamic_mip_program), 1, 0, &single_rt);
+        CHECK(!single_spirv.empty(), "a runtime mip of a one-level texture recompiles");
+        if (!single_spirv.empty()) {
+            std::ranges::fill(chain_dst, 0x77777777u);
+            ComputeItem item;
+            item.spirv = single_spirv;
+            item.resources = std::make_shared<ShaderResourceTable>(single_rt);
+            item.launch.threads_x = W;
+            item.launch.local_x = 64;
+            item.launch.groups_x = 1;
+            item.launch.local_y = item.launch.local_z = 1;
+            item.launch.groups_y = item.launch.groups_z = 1;
+            item.code_addr = 0x2005714100ull;
+            CHECK(prosper::frontend::execute_live_compute_items({item}),
+                  "live backend executes a runtime mip of a one-level texture");
+            CHECK(std::equal(chain_dst.begin(), chain_dst.end(), chain_level0_linear.begin()),
+                  "a runtime mip of a one-level texture returns its base level");
+        }
     }
 
     // #3134: the SAME dynamic-mip lowering reached through the NSA address encoding. Stray's

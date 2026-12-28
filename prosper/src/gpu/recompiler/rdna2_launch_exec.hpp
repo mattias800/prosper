@@ -15,6 +15,7 @@ namespace prosper::gpu {
 // The pcs of the exports that run under the launch mask on every way to them: the EXEC of the first
 // instruction, or an NGG program's own `s_lshr_b64 exec, -1, n`, which enables its n vertices.
 // Copies through scalar pairs and VCC are followed.
-std::unordered_set<uint32_t> exports_under_launch_exec(std::span<const Rdna2Inst> ins);
+std::unordered_set<uint32_t> exports_under_launch_exec(std::span<const Rdna2Inst> ins,
+                                                       uint32_t wave_size);
 
 }   // namespace prosper::gpu

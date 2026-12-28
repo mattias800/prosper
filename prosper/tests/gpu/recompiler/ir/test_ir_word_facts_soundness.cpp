@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -90,6 +91,10 @@ struct Wave {
     uint32_t count = 0, lane = 0;
     Validity count_validity = H, lane_validity = H;
     Validity scc = D;
+    std::optional<bool> scc_set;   // its value where a mask operation wrote it
+    void set_scc_of(const Mask& mask) { scc = mask.validity, scc_set = mask.lanes != 0; }
+    void set_scc(Validity validity) { scc = validity, scc_set.reset(); }
+    bool take_scc(bool guess) const { return scc_set.value_or(guess); }
     std::map<uint32_t, Dword> lds;   // by address; a dword not in it was never written
     uint32_t m0 = 0;
     Validity m0_validity = H;
@@ -334,7 +339,7 @@ Op random_pair_op(Rng& rng) {
                 Dword& word = w.vcc[half];
                 word = {w.scratch.data(), 0, 0, static_cast<uint32_t>(r()) & kFull, true};
                 if (word.validity != D) word.half = static_cast<int>(half) + 1, word.id = ++w.masks;
-                w.scc = word.validity;
+                w.set_scc(word.validity);
             };
     }
     return op;
@@ -350,7 +355,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.word = sop1(0x08, kExec, kExec);
             op.run = [=](Wave& w, Rng&) {
                 w.exec = make_mask(w, ~w.exec.lanes & kFull, w.exec.validity);
-                w.scc = w.exec.validity;
+                w.set_scc_of(w.exec);
             };
             break;
         case 0:
@@ -368,7 +373,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
                 w.saved[s] = halves(make_mask(w, w.exec.lanes, w.exec.validity));
                 w.exec = make_mask(w, w.exec.lanes & w.vcc[0].lanes,
                                    combine(w.exec.validity, pair_mask(w.vcc).validity));
-                w.scc = w.exec.validity;
+                w.set_scc_of(w.exec);
             };
             break;
         case 4:
@@ -378,7 +383,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
                 const Mask saved = pair_mask(w.saved[s]);
                 w.exec = make_mask(w, saved.lanes & ~w.exec.lanes,
                                    combine(w.exec.validity, saved.validity));
-                w.scc = w.exec.validity;
+                w.set_scc_of(w.exec);
             };
             break;
         case 6:
@@ -387,7 +392,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
                 const Mask saved = pair_mask(w.saved[s]);
                 w.exec = make_mask(w, saved.lanes | w.exec.lanes,
                                    combine(w.exec.validity, saved.validity));
-                w.scc = w.exec.validity;
+                w.set_scc_of(w.exec);
             };
             break;
         case 7:
@@ -409,9 +414,11 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.word = keep ? s_and_64(reg, reg, kVcc) : s_andn2_64(reg, reg, kVcc);
             op.run = [=](Wave& w, Rng&) {
                 const Mask old = pair_mask(w.saved[s]);
-                w.scc = combine(old.validity, pair_mask(w.vcc).validity);
-                w.saved[s] = halves(
-                    make_mask(w, old.lanes & (keep ? w.vcc[0].lanes : ~w.vcc[0].lanes), w.scc));
+                const Mask left =
+                    make_mask(w, old.lanes & (keep ? w.vcc[0].lanes : ~w.vcc[0].lanes),
+                              combine(old.validity, pair_mask(w.vcc).validity));
+                w.set_scc_of(left);
+                w.saved[s] = halves(left);
             };
             break;
         }
@@ -419,8 +426,10 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.word = s_or_64(reg, reg, kVcc);
             op.run = [=](Wave& w, Rng&) {
                 const Mask old = pair_mask(w.saved[s]);
-                w.scc = combine(old.validity, pair_mask(w.vcc).validity);
-                w.saved[s] = halves(make_mask(w, old.lanes | w.vcc[0].lanes, w.scc));
+                const Mask both = make_mask(w, old.lanes | w.vcc[0].lanes,
+                                            combine(old.validity, pair_mask(w.vcc).validity));
+                w.set_scc_of(both);
+                w.saved[s] = halves(both);
             };
             break;
         case 9:
@@ -429,7 +438,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             const uint32_t zero = 128, x = exec_first ? kExec : zero, y = exec_first ? zero : kExec;
             op.word = s_cselect_64(reg, x, y);
             op.run = [=](Wave& w, Rng& r) {
-                const bool scc = r() % 2 == 0;
+                const bool scc = w.take_scc(r() % 2 == 0);
                 w.saved[s] = halves(make_mask(w, scc == exec_first ? w.exec.lanes : 0u,
                                               combine(w.scc, w.exec.validity)));
             };
@@ -556,7 +565,8 @@ Op random_op(Rng& rng, Spills spills) {
         case 0: return branch(kExecz, [](const Wave& w, Rng&) { return !w.exec.lanes; });
         case 1: return branch(kExecnz, [](const Wave& w, Rng&) { return w.exec.lanes != 0; });
         case 2: return branch(kVccnz, [](const Wave& w, Rng&) { return w.vcc[0].lanes != 0; });
-        case 3: return branch(kScc0, [](const Wave&, Rng& r) { return r() % 2 == 0; });
+        case 3:
+            return branch(kScc0, [](const Wave& w, Rng& r) { return !w.take_scc(r() % 2 != 0); });
         case 4: return branch(kBranch, [](const Wave&, Rng&) { return true; });
         case 5:
         case 6:
@@ -585,7 +595,7 @@ Op mask_step(uint32_t op, uint32_t d, uint32_t a, uint32_t b = 0) {
             const Mask other = read(w, b);
             value = make_mask(w, value.lanes & (op == kAnd ? other.lanes : ~other.lanes),
                               join(value.validity, other.validity));
-            w.scc = value.validity;
+            w.set_scc_of(value);
         }
         if (d == kExec)
             w.exec = value;
@@ -626,8 +636,9 @@ std::vector<Op> narrowing_loop(Rng& rng, size_t& back) {
     step(random_vector_op(rng, vgpr(), vgpr(), vgpr()));
     step(mask_step(0, kExec, mostly(mask)));
     if (rng() % 2) step(random_mask_op(rng, vgpr(), vgpr(), vgpr()));
-    ops.push_back(rng() % 2 ? branch(kExecnz, [](const Wave& w, Rng&) { return w.exec.lanes != 0; })
-                            : branch(kScc0, [](const Wave&, Rng& r) { return r() % 4 != 0; }));
+    ops.push_back(
+        rng() % 2 ? branch(kExecnz, [](const Wave& w, Rng&) { return w.exec.lanes != 0; })
+                  : branch(kScc0, [](const Wave& w, Rng& r) { return !w.take_scc(r() % 4 == 0); }));
     return ops;
 }
 
@@ -715,7 +726,7 @@ std::vector<Op> one_lane_acts(Rng& rng, Spills spills) {
             [=](Wave& w, Rng&) {
                 w.exec = make_mask(w, alone ? bits & kFull : w.exec.lanes & bits,
                                    alone ? D : w.exec.validity);
-                if (!alone) w.scc = w.exec.validity;
+                if (!alone) w.set_scc_of(w.exec);
             });
     };
     const bool scan = rng() % 2, first = rng() % 2;
@@ -736,7 +747,8 @@ std::vector<Op> one_lane_acts(Rng& rng, Spills spills) {
         });
         run(sop2(rng() % 2 ? 0x01 : 0x03, kLaneSgpr, 128 + 63, kCountSgpr), [](Wave& w, Rng&) {
             w.lane = (63u - w.count) & 63u;
-            w.lane_validity = w.scc = w.count_validity;
+            w.lane_validity = w.count_validity;
+            w.set_scc(w.count_validity);
         });
     } else {
         fixed(bits);
@@ -772,12 +784,53 @@ std::vector<Op> one_lane_acts(Rng& rng, Spills spills) {
     return ops;
 }
 
+// if (a) { x = .. } else if (b) { x = .. } else { x = .. }, with either arm split again and any
+// branch around an arm left out. Sometimes a step is missing, so that some lanes keep the old word.
+void nested_arms(Rng& rng, uint32_t depth, int target, std::vector<Op>& ops) {
+    constexpr uint32_t kAnd = 0x0f, kAndn2 = 0x15;
+    const auto step = [&](const Op& op) {
+        if (rng() % 24) ops.push_back(op);
+        if (rng() % 16 == 0) ops.push_back(random_op(rng, Spills::None));
+    };
+    const auto vgpr = [&] { return static_cast<int>(rng() % kVgprs); };
+    const auto arm = [&] {
+        size_t skip = 0;
+        const bool skipped = rng() % 2;
+        if (skipped) {
+            skip = ops.size();
+            ops.push_back(branch(kExecz, [](const Wave& w, Rng&) { return !w.exec.lanes; }));
+        }
+        if (depth + 1 < kSaved && rng() % 2) {
+            nested_arms(rng, depth + 1, target, ops);
+        } else {
+            Op write;
+            write.word = v_mov(target, 128);
+            write.run = [=](Wave& w, Rng&) { write_lanes(w, target, [](int) { return D; }); };
+            step(write);
+        }
+        if (skipped) ops[skip].target = static_cast<int>(ops.size());
+    };
+    const uint32_t mask = 2 * depth;
+    step(mask_step(0, mask, kExec));
+    Op compared;
+    const int a = vgpr(), b = vgpr();
+    compared.word = v_cmp(v(a), b);
+    compared.run = [=](Wave& w, Rng& r) { w.vcc = halves(compare(w, a, b, r)); };
+    step(compared);
+    step(mask_step(kAnd, kExec, kExec, kVcc));
+    arm();
+    step(mask_step(kAndn2, kExec, mask, kExec));
+    arm();
+    if (rng() % 8) ops.push_back(mask_step(0, kExec, mask));
+}
+
 struct Tally {
     size_t scanned = 0;   // s8, read from a lane that a scan found, known while EXEC is not empty
     size_t one_lane = 0;   // a lane slot known where the VGPR is not
     size_t facts = 0, confined = 0, exact = 0, slots = 0, dwords = 0, pairs = 0, lds = 0, left = 0;
     size_t narrowed = 0;   // left, of a loop that narrows its own mask
     size_t in_mask = 0;   // known in a mask that differs between the ways into a block
+    size_t united = 0;   // known in several sets, no one of which has all those lanes
     size_t halves = 0, chosen = 0;   // one half known alone; known only under an Arbitrary EXEC
 };
 
@@ -788,7 +841,7 @@ struct Case {
     std::unique_ptr<Program> program;
 };
 
-enum class Shape : uint8_t { Random, NarrowingLoop, LoopWithExits, OneLaneActs };
+enum class Shape : uint8_t { Random, NarrowingLoop, LoopWithExits, OneLaneActs, NestedArms };
 
 Case random_case(Rng& rng, size_t length, Spills spills, Shape shape) {
     Case out;
@@ -798,6 +851,9 @@ Case random_case(Rng& rng, size_t length, Spills spills, Shape shape) {
         out.ops.back().target = static_cast<int>(back);
     } else if (shape == Shape::LoopWithExits) {
         out.ops = loop_with_exits(rng);
+    } else if (shape == Shape::NestedArms) {
+        nested_arms(rng, 0, static_cast<int>(rng() % kVgprs), out.ops);
+        out.ops.push_back(mask_step(0x0f, kExec, kExec, kVcc));
     } else if (shape == Shape::OneLaneActs) {
         out.ops = one_lane_acts(rng, spills);
     }
@@ -841,6 +897,11 @@ std::string listing(const Case& c) {
 uint32_t lanes_of(const Case& c, const Wave& w, LaneSet set) {
     if (set == kNoLanes) return 0;
     if (set == kAllLanes) return kFull;
+    if (const auto members = c.program->lanes().members(set); members.size() > 1) {
+        uint32_t lanes = 0;
+        for (const LaneSet member : members) lanes |= lanes_of(c, w, member);
+        return lanes;
+    }
     if (set >= c.program->values.values.size()) {   // the lanes that left a loop
         const LaneSets::Partition split = c.program->lanes().partitions(set).front();
         return lanes_of(c, w, split.whole) & ~lanes_of(c, w, split.part);
@@ -906,7 +967,11 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
         tally.confined += fact.defined_in != kAllLanes && fact.defined_in != kNoLanes;
         tally.exact += fact.defined_in == kAllLanes;
         const LaneSet set = fact.defined_in;
-        if (set != kAllLanes && set != kNoLanes && set >= c.program->values.values.size()) {
+        if (const auto members = facts.lanes().members(set); members.size() > 1)
+            tally.united += std::ranges::none_of(members, [&](LaneSet member) {
+                return lanes_of(c, w, member) == lanes_of(c, w, set);
+            });
+        else if (set != kAllLanes && set != kNoLanes && set >= c.program->values.values.size()) {
             const bool some = lanes_of(c, w, set) != 0;
             tally.left += some;
             for (uint32_t header = 0; some && header < c.program->cfg.blocks.size(); ++header)
@@ -1061,6 +1126,11 @@ TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
 TEST(IrWordFactsSoundness, LanesThatLeftALoopThatNarrowsItsOwnMask) {
     const Tally tally = run_programs(20260104, 40000, Spills::None, Shape::NarrowingLoop);
     EXPECT_GT(tally.narrowed, 400u);
+}
+
+TEST(IrWordFactsSoundness, ArmsWithinArmsThatEachWriteTheWord) {
+    const Tally tally = run_programs(20260106, 40000, Spills::None, Shape::NestedArms);
+    EXPECT_GT(tally.united, 1000u) << "words known in several sets at once";
 }
 
 TEST(IrWordFactsSoundness, LanesALoopStillHasInItsOwnMaskAtEveryWayOut) {

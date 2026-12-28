@@ -25,6 +25,7 @@ re-derive these without contradictory new evidence.
 
 | Hypothesis | Verdict and evidence | Source |
 |---|---|---|
+| The title screen is too bright because of the final colour step (exposure, grading table, bloom, lens dirt) | **Falsified (2026-12-27).** From an F9 bundle: exposure 0.0619 is the value the game's own fixed EV asks for, the grading table is an ordinary filmic curve, and bloom plus dirt add about 0.03. The scene colour is already too bright when it enters that step | #1790 |
 | The published screenshot caught an unfinished slide-in animation | **Falsified.** The panel settles at t=183 s and holds byte-identical for the next 57 s (`crc32=453d400c`, 107,936 distinct colours). | #1619 |
 | A scissor or viewport clips draws to the left of the frame | **Falsified.** Every realized draw's `viewport=` and `scissor=` covers its **full** target (1920x1080, or the 2048² / 1024² / 512² shadow-atlas extents). | #1619 |
 | The menu is a flat 2D screen with nothing to draw on the right | **Falsified.** The frame is 472 draws + 81 dispatches with 2048² shadow cascades, 512² spot shadows, `R11G11B10F` HDR targets and a 960x540→15x8 bloom pyramid. It renders a real lit interior. | #1619 |

@@ -110,7 +110,7 @@ struct ShaderResourceCompileKey {
     uint32_t depth = 0;
     uint32_t img_dim = 0;
     uint32_t sample_count = 1;
-    uint32_t declared_mip_levels = 1;   // 1, or 2 for any more: set_mip_shape
+    uint32_t declared_mip_levels = 1;   // set_mip_shape
     // #3048: how many levels the compute backend materializes for this resource. The emitted module
     // bakes it in (the IMAGE_LOAD_MIP LOD clamp is a literal), so two descriptors that differ only
     // in their allocation-wide mip placement must not share a compiled module.
@@ -178,12 +178,14 @@ struct ShaderResourceCompileKey {
     // every other class, so their modules stay shared.
     uint32_t emitted_dst_sel = 0;
 
-    // The compiler asks whether an image has one level, never how many it has: the two numbers it
-    // does use, materialized_mip_levels and gather_lod, are here by themselves. Of a sampled image
-    // it asks about the mip tail only where there is one level. A new use of either field in
+    // The compiler asks whether an image has one level, not how many it has, unless the program
+    // issues IMAGE_LOAD_MIP: a draw clamps the level to the last one the image declares. The other
+    // numbers it uses, materialized_mip_levels and gather_lod, are here by themselves. Of a sampled
+    // image it asks about the mip tail only where there is one level. A new use of either field in
     // src/gpu/recompiler has to be reflected here.
-    void set_mip_shape(const ShaderResource& image) {
-        declared_mip_levels = std::min(image.declared_mip_levels, 2u);
+    void set_mip_shape(const ShaderResource& image, bool loads_at_mip) {
+        declared_mip_levels =
+            loads_at_mip ? image.declared_mip_levels : std::min(image.declared_mip_levels, 2u);
         in_mip_tail = image.in_mip_tail &&
                       (image.cls == ResourceClass::StorageImage || image.declared_mip_levels <= 1u);
     }
@@ -194,10 +196,12 @@ struct ShaderResourceCompileKey {
 // reads, never a guest address or content byte. `code` is the program the resources belong to
 // (instruction-scoped snapshots are validated against it). make_shader_compile_key and the
 // merged-NGG stage cache (ngg_live_draw.cpp, #3135 P5) both build their keys with it.
-void append_shader_resource_compile_keys(ShaderProgramStage stage,
-                                         const ShaderResourceTable& resources,
-                                         const std::shared_ptr<const std::vector<uint32_t>>& code,
-                                         std::vector<ShaderResourceCompileKey>& out);
+// `main` is the second program of a chained vertex shader; `code` is its prolog then.
+void append_shader_resource_compile_keys(
+    ShaderProgramStage stage, const ShaderResourceTable& resources,
+    const std::shared_ptr<const std::vector<uint32_t>>& code,
+    std::vector<ShaderResourceCompileKey>& out,
+    const std::shared_ptr<const std::vector<uint32_t>>& main = {});
 
 // The DST_SEL word a resource contributes to its compile key: packed selectors for the classes whose
 // emitted SPIR-V reads them (storage-image stores, MUBUF format fetches), and 0 for every other
@@ -689,6 +693,7 @@ struct DecodedShader {
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
+    bool loads_at_mip = false;   // issues IMAGE_LOAD_MIP
     bool terminated = false;
     uint64_t bytes = 0;
 };

@@ -361,12 +361,10 @@ roots and MEMORY; no EXEC ancestry or global scalar authority is added.
   stay unsupplied and the program is refused where it needs one. `rdna2_launch_word_lanes` decides
   whether a lane can still hold such a word when it is read; a program refused without a word that it
   only keeps is compiled once more with it (`recompile_fragment`).
-- `rdna2_active_vector_words` — the Wave64 CFG MUST set, for a compute module (owned fragment packets
-  included) or a native fragment wave, of vector words genuine in every lane of
-  the CURRENT EXEC. The dispatcher re-anchors those words to the reloaded EXEC at every case entry, so this,
-  not the emitter's per-block marks, is what carries a word's EXEC confinement across a block edge (#5173).
-  A writer joins the set only when `active_vector_sources_defined` proves its inputs; an EXEC write that is
-  not a proved narrowing clears it.
+- `rdna2_active_vector_words` — puts the dispatcher's proof that a vector word is genuine in every
+  lane of the CURRENT EXEC (`EntryValidity::exec_vectors`, from the validity analysis) on the marks of
+  a register file, at every case entry (#5173). Also the numbers of the slots `ds_write_addtid_b32`
+  spills to.
 - `rdna2_vector_word_marks` — emitter provenance for current vector generations. Complete arithmetic and buffer reads
   retains separate active-EXEC and inactive old-generation obligations; a scoped read does not
   authenticate the whole word, an expanded EXEC or memory initialization. A word written over an old

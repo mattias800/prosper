@@ -822,6 +822,9 @@ route, settings and observed checkpoint; a run with opt-in `PROSPER_NULL_PAGE=1`
 by that setting. No new runtime result or rung change is claimed here.
 
 ## Ruled out — eliminated, do not re-run these
+- **Pale sea and grey clouds on the title screen (2026-12-27): not wrong shader values and not the fog
+  constants.** The draws ran with context registers an earlier pass had left behind. The game asks AGC to
+  save, reset and restore them (NID `qj7QZpgr9Uw`), and prosper ignored the call. Fixed by #5714.
 - **Black sky and sea on the NVIDIA title screen (2026-12-27): the refused fog program was the cause, and
   these were not it.** Same route and machine each time.
   - *The dropped draws* (the light-loop fragment programs, #5604). Forcing all of them on without the fog

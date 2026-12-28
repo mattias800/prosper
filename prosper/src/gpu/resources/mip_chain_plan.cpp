@@ -50,8 +50,7 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
         case DataFormat::Unorm16:
         case DataFormat::Uint8:
             return components == 1 || components == 2 || components == 4;
-        case DataFormat::Unorm8:
-            return components == 2 || components == 4 || (volume_chain && components == 1);
+        case DataFormat::Unorm8: return components == 1 || components == 2 || components == 4;
         case DataFormat::Float10_11_11: return !volume_chain && components == 3;
         case DataFormat::Unorm2_10_10_10:
         case DataFormat::Uint2_10_10_10: return !volume_chain && components == 4;
@@ -78,6 +77,9 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
                               resource.mip_chain_base_level == 0u;
     if (!sampled_mip_chain_format_supported(resource.format, components, volume_chain)) return {};
     if (resource.depth_compare) return {};
+    // One or two sRGB bytes per texel have no image format here; they are converted to four.
+    if (resource.format == DataFormat::Unorm8 && resource.srgb && components < 4u && !volume_chain)
+        return {};
     const uint32_t packed_bytes = packed_image_texel_bytes(resource.format);
     const uint32_t texel_bytes =
         packed_bytes ? packed_bytes : data_format_bytes(resource.format) * components;

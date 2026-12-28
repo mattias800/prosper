@@ -276,8 +276,6 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         write_vgprs(first + static_cast<int>(whole), width - whole, WriteRule::LanePartial, true);
         auto lost = WordWrite::Lost::No;
         if (options_.unruled_results && old_model_has_no_rule(in)) lost = WordWrite::Lost::Narrowed;
-        if (options_.image_address_not_listed && in.fmt == Rdna2Format::MIMG)
-            lost = WordWrite::Lost::NarrowedFromAll;
         for (size_t i = before; i < program_.writes.size(); ++i) program_.writes[i].lost = lost;
     }
     if (status >= 0) write_vgprs(status, 1, WriteRule::LaneComplete, true);

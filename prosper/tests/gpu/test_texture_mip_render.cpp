@@ -385,4 +385,12 @@ TEST(TextureMipRender, ALoadedLevelIsTheOneTheRendererDrew) {
     EXPECT_EQ(load(2, 1), (Colour{255, 255}));
     EXPECT_EQ(load(2, 0), (Colour{0, 255}));
     EXPECT_EQ(load(9, 0), (Colour{0, 255})) << "past the last declared level";
+
+    // A block-compressed chain has no plan for compute. A draw uploads one, and asks the image.
+    ShaderResource& blocks = table.resources.front();
+    blocks.format = DataFormat::Bc1;
+    blocks.num_components = 4;
+    ASSERT_EQ(prosper::gpu::shader_resource_compute_mip_chain_levels(blocks), 1u);
+    EXPECT_EQ(load(0, 1), (Colour{255, 0}));
+    EXPECT_EQ(load(1, 2), (Colour{255, 255}));
 }

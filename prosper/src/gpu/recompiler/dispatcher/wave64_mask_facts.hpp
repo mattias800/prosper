@@ -3,6 +3,7 @@
 #pragma once
 
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 
 #include <set>
 #include <vector>
@@ -28,7 +29,6 @@ struct Wave64BlockFacts {
     // Which saved-mask half each spill slot and reloaded SGPR holds (rdna2_spilled_mask_halves),
     // so `s_mov_b64 dst, s[N:N+1]` over both reloaded halves of one mask stays a mask. Tracked only
     // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
-    // It also carries the relay marks, which are the validity half of this solver.
     SpilledMaskHalves halves;
     bool operator==(const Wave64BlockFacts&) const = default;
 };
@@ -39,8 +39,8 @@ struct Wave64Solution {
 };
 
 // Fills `solution` and the per-pc parts of the plan's tags and validity. False: refused, and the
-// reason is logged. With `guest` it answers what the relay marks in Wave64BlockFacts::halves
-// answer otherwise, and those are not computed.
+// reason is logged. `guest` answers whether a word is genuine; null for a vertex program, which this
+// does not solve.
 bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,

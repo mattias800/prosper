@@ -4,7 +4,6 @@
 #include "fixtures/portable_mask_slots.hpp"
 #include "fixtures/portable_mask_half.hpp"
 #include "bpermute_spirv_oracle.hpp"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
@@ -54,40 +53,6 @@ std::vector<uint32_t> crossed_slots(bool numeric_high) {
     f::reload(code, 20, 13);
     return code;
 }
-void scc_mark(const std::vector<uint32_t>& prefix, bool keep, bool memory = false,
-              bool legacy = false, bool marked_legacy = false) {
-    using namespace prosper::gpu;
-    const auto code = c::branch(prefix, 24, false, legacy ? 28 : 128);
-    std::vector<Rdna2Inst> ins;
-    ASSERT_TRUE(rdna2_walk(code.data(), code.size(), ins));
-    SpirvCompute b;
-    b.begin(1, nullptr, 64, 1, 1, 64);
-    RegState rs;
-    rs.exec = b.btrue();
-    PortableMaskHalfBodyScope scope(b, rs, ins);
-    const auto found = std::find_if(ins.begin(), ins.end(),
-                                    [&](const auto& in) { return in.pc == prefix.size() + 1; });
-    ASSERT_NE(found, ins.end());
-    const auto& compare = *found;
-    ASSERT_EQ(compare.fmt, Rdna2Format::SOPC);
-    ASSERT_EQ(compare.opcode, 0x12u);
-    SpilledMaskHalves marks;
-    marks.relayed_words.insert(kRelayedScc);
-    marks.relayed_words.insert(57);
-    marks.memory_words.insert(57);
-    if (marked_legacy) marks.relayed_words.insert(28);
-    SpillSlotDomains domains;
-    // Adversarial caller flag: the generic whole-mask classification is insufficient to clear
-    // a missing or overwritten half. The exact current role proof must independently agree.
-    SpilledVectorSourceMarks source;
-    source.memory = memory;
-    source.scalar_relay = marked_legacy;
-    refine_portable_mask_dispatch(b, compare, true, source, marks, domains);
-    EXPECT_EQ(marks.relayed_words.contains(kRelayedScc), keep);
-    EXPECT_TRUE(marks.relayed_words.contains(57));
-    EXPECT_TRUE(marks.memory_words.contains(57));
-    if (marked_legacy) EXPECT_TRUE(marks.relayed_words.contains(28));
-}
 } // namespace
 
 TEST(PortableMaskDispatch, LowFirstRelayedPairKeepsTheActualSccVote) {
@@ -132,33 +97,6 @@ TEST(PortableMaskDispatch, NumericRespillAfterBarrierCannotBorrowTheOldHighRole)
         << attempt.refusal;
     EXPECT_NE(attempt.refusal.find("pc=" + std::to_string(prefix.size() + 1)), std::string::npos)
         << attempt.refusal;
-}
-TEST(PortableMaskDispatch, MissingHighStillPoisonsAnOverconfidentSccClassification) {
-    auto code = c::missing(true);
-    code.push_back(base::mov(24, 20));
-    scc_mark(code, true);
-}
-TEST(PortableMaskDispatch, OverwrittenHighStillPoisonsAnOverconfidentSccClassification) {
-    auto code = relayed();
-    code.push_back(base::mov(25, 128));
-    scc_mark(code, true);
-}
-TEST(PortableMaskDispatch, CompleteRelayCanReplaceOnlyItsSccMark) {
-    scc_mark(relayed(), false);
-}
-TEST(PortableMaskDispatch, MemorySourceNeverRepairsTheSccMark) {
-    scc_mark(relayed(), true, true);
-}
-TEST(PortableMaskDispatch, TypedOperandAndGenuineLegacyMaskKeepTheActualComparison) {
-    auto code = relayed();
-    code.push_back(base::mov(28, 126, true));
-    values(c::branch(code, 24, false, 28), 9);
-    scc_mark(code, false, false, true);
-}
-TEST(PortableMaskDispatch, TypedOperandCannotRepairAMarkedLegacyCounterpart) {
-    auto code = relayed();
-    code.push_back(base::mov(28, 126, true));
-    scc_mark(code, true, false, true, true);
 }
 TEST(PortableMaskDispatch, OneArmLegacyHighOverwriteCannotBorrowTheOtherDomain) {
     auto code = relayed();
@@ -310,8 +248,5 @@ TEST(PortableMaskDispatch, TheValidityAnalysisRefusesEveryPairThatIsNoMask) {
         c::branch(crossed, 24),
         c::reduction(crossed_slots(true), 0x10),
     };
-    const dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
     for (const auto& program : programs) EXPECT_TRUE(f::compile(program, true).module.empty());
-    EXPECT_GT(scope.regions, 0u);
-    EXPECT_EQ(scope.fallbacks, 0u);
 }

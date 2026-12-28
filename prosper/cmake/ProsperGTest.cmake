@@ -26,6 +26,21 @@ function(_prosper_gtest_bracket out value)
   set(${out} "[${eq}[${value}]${eq}]" PARENT_SCOPE)
 endfunction()
 
+# Tests of what a translation route refuses, over small programs that never use the result. A refused
+# program is translated again without its unused scalar work (unused_scalars.hpp), which accepts them, so
+# these targets turn that retry off (translate_as_written.cpp). Tests of production behaviour do not belong here.
+set(PROSPER_ROUTE_REFUSAL_TESTS
+    test_arbitrary_placeholder test_entry_m0_dispatcher test_fragment_loop_vcc_scratch
+    test_fragment_parked_masks test_gap_opcode_refusals test_guarded_store_launch
+    test_ir_cfg_dispatch_blocks test_lost_scalar_words test_native_barrier_mask_halves
+    test_native_cndmask_demand test_native_execution_launch test_native_logical_words
+    test_native_pixel_parameter test_native_saved_vcc_copy_demand
+    test_native_structural_launch test_partial_vcc_word
+    test_portable_mask_slots test_relative_bank_source
+    test_saved_mask_implicit_reads test_scalar_ff1_b32 test_smem_pointer_provenance
+    test_vcc_half_scalar_storage test_vector_scalar_provenance test_vintrp_scalar_liveness
+    test_wave32_vcc_mask_lifetime test_wave32_word_provenance)
+
 function(prosper_add_gtest target)
   cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDES;LIBRARIES;LABELS;PROPERTIES;ENVIRONMENT" ${ARGN})
   # PROPERTIES is re-read with PARSE_ARGV, which keeps a quoted list ("A;B") as ONE element. The
@@ -33,6 +48,9 @@ function(prosper_add_gtest target)
   # several name/value pairs (#4682). The other keywords keep the plain form: they are word lists,
   # so flattening is what they mean.
   cmake_parse_arguments(PARSE_ARGV 1 PROP "" "" "SOURCES;INCLUDES;LIBRARIES;LABELS;PROPERTIES;ENVIRONMENT")
+  if(target IN_LIST PROSPER_ROUTE_REFUSAL_TESTS)
+    list(APPEND ARG_SOURCES tests/fixtures/translate_as_written.cpp)
+  endif()
   add_executable(${target} ${ARG_SOURCES})
   if(ARG_INCLUDES)
     target_include_directories(${target} PRIVATE ${ARG_INCLUDES})

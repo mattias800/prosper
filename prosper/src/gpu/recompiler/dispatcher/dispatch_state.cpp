@@ -2,9 +2,11 @@
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/fragment_packet_mask_requirements.hpp"
+#include "gpu/recompiler/rdna2_guest_word_validity.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
@@ -147,7 +149,7 @@ void CaseReload::withdraw_entry_m0() {
     // #3133's token, narrowed to the saves that can actually REACH this block entry.
     //
     // The TERMINAL call (`dispatch_ == kTerminalState`) deliberately does not narrow. `end_pc` is
-    // inserted into `start_set` by the service plan, so its block lookup always succeeds and a `block_for_pc`
+    // a block of its own in the guest CFG, so its block lookup always succeeds and a `block_for_pc`
     // fallback here would be dead code -- but the terminal case is not entered only from that
     // block's CFG predecessors: waves reach it through `s_trap` and `proven_exit_target` edges
     // this walk does not model. Use the whole-stream set there, which is #3133's behaviour and
@@ -348,7 +350,7 @@ void CaseReload::load_addtid_slots() {
 }
 
 void CaseReload::restore_active_words() {
-    if (!e.plan.validity.tracks_exec_vectors || dispatch_ == kTerminalState || !known_) return;
+    if (dispatch_ == kTerminalState || !known_) return;
     restore_active_vector_words(known_->exec_vectors, state);
     for (const int reg : known_->exec_scalars) scope_scalar_to_exec(state, reg);
 }
@@ -408,7 +410,7 @@ void mark_missing_words(const EntryValidity& entry, RegState& state) {
     state.vector_full_exec = entry.exec_full;
     state.lost_scalars = entry.lost_scalars;
     for (int word : entry.missing_scalars)
-        if (word == kRelayedScc)
+        if (word == kSccOperand)
             state.scc_merge_placeholder = true;
         else
             state.sreg_merge_placeholder.insert(word);
@@ -479,8 +481,14 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
     const auto dword = [&](int word) -> std::optional<uint32_t> {
         if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
         const auto launch = state.sreg_input.find(word);
-        if (launch == state.sreg_input.end() || stored.writes.contains(word)) return std::nullopt;
-        return launch->second;
+        if (stored.writes.contains(word)) return std::nullopt;
+        if (launch != state.sreg_input.end()) return launch->second;
+        // The flow counts a register that was never loaded as a word. Without a variable nothing
+        // reads it as one: it is the zero that stands for it (Wave64MaskFlow::seed_unloaded_words).
+        if (arbitrary_placeholder_retry_active() && stored.came_in(word) &&
+            !e.vars.sgprs.contains(word))
+            return b.uconst(0);
+        return std::nullopt;
     };
     // A pair or word without a variable is named nowhere in the region.
     for (const int base : masks) {
@@ -515,8 +523,10 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (value) b.store_function(e.vars.sgprs.at(word), value);
         // save_state marked a word whose value is lost, and nothing changed one the case never had.
         else if (!stored.came_in(word) && !stored.writes.contains(word) &&
-                 !scalar_word_lost(state, word))
+                 !scalar_word_lost(state, word)) {
+            if (state.sreg_merge_placeholder.contains(word)) doubt_unwritten_word();
             return refuse("mask-form-unavailable");
+        }
     }
     return true;
 }

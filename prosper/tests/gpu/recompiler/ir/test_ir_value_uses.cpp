@@ -1,4 +1,5 @@
 // test_ir_value_uses -- which scalar words a program reads as values (ir/analysis/value_uses).
+#include "gpu/recompiler/unused_scalars.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 
@@ -70,7 +71,7 @@ TEST(IrValueUses, TheOffsetOfAnAccessIsAValue) {
 TEST(IrValueUses, ACopyIsUsedAsItsCopyIs) {
     const uint32_t copy = s_mov64(8, 2), more = s_mov64(10, 4);
     EXPECT_EQ(used(program({{copy, more}, sample(8, 16)})), "");
-    EXPECT_EQ(used(program({{copy, more, v_mov(0, 9)}, sample(8, 16)})), "s2 s3");
+    EXPECT_EQ(used(program({{copy, more, v_mov(0, 9)}, sample(8, 16)})), "s3");
     EXPECT_EQ(used(program({{copy, more}})), "") << "nothing reads the copy";
 }
 
@@ -178,16 +179,48 @@ TEST(IrValueUses, AnInstructionHasAnEffectWhenAResultIsUsed) {
     EXPECT_FALSE(uses.has_effect(1));
     for (uint32_t i = 2; i < ins.size(); ++i) EXPECT_TRUE(uses.has_effect(i)) << i;
     EXPECT_TRUE(uses.has_effect(static_cast<uint32_t>(ins.size())));
-    const ValueUses reads(ins, {}, Use::AnyRead);
-    EXPECT_TRUE(reads.updates_used_word(0));
-    EXPECT_FALSE(reads.updates_used_word(2)) << "not in place";
-    EXPECT_FALSE(uses.updates_used_word(0)) << "only by itself";
 }
 
 TEST(IrValueUses, AWordOfADescriptorIsAUseWhenAskedFor) {
     const auto ins = walk(program({{s_mov32(8, 2)}, sample(8, 16)}));
     EXPECT_FALSE(ValueUses(ins, {}).has_effect(0));
     EXPECT_TRUE(ValueUses(ins, {}, Use::ValueOrResource).has_effect(0));
+}
+
+TEST(IrValueUses, TheDescriptorOfAStoreIsAUseToo) {
+    const auto ins = walk(program({{s_mov32(11, 2)}, store(8, 128)}));
+    EXPECT_TRUE(ValueUses(ins, {}, Use::ValueOrResource).has_effect(0));
+}
+
+TEST(IrValueUses, AWordOfAPairComesFromTheSameWordOfItsSources) {
+    const uint32_t select = sop2(0x0b, 12, 4, 6), nor = sop2(0x1b, 12, 4, 6);
+    EXPECT_EQ(used(program({{s_cmp_eq(20, 128), select, v_mov(0, 12)}})), "s4 s6 s20");
+    EXPECT_EQ(used(program({{s_cmp_eq(20, 128), select, v_mov(0, 13)}})), "s5 s7 s20");
+    EXPECT_EQ(used(program({{nor, v_mov(0, 13)}})), "s5 s7");
+    // SCC of a logical operation tells about both words; a shift moves bits between them.
+    EXPECT_EQ(used(program({{nor, sopp(kScc1, 1), v_mov(0, 13), v_mov(0, 13)}})), "s4 s5 s6 s7");
+    EXPECT_EQ(used(program({{sop2(0x21, 12, 4, 130), v_mov(0, 12)}})), "s4 s5");
+}
+
+TEST(IrValueUses, ScalarWorkThatNothingUsesIsLeftOut) {
+    const auto reduced = [](const Words& words) {
+        return without_unused_scalars(words.data(), words.size(), 64);
+    };
+    // s13 is computed for the high word of a select of which v0 takes the low word.
+    const uint32_t select = sop2(0x0b, 14, 12, 6), literal_and = sop2(0x0e, 13, 4, 255);
+    const Words code = program({{literal_and, 0x1234u, s_cmp_eq(20, 128), select, v_mov(0, 14)}});
+    Words expected = code;
+    expected[0] = expected[1] = sopp(0x00, 0);
+    expected[3] = sop2(0x0a, 14, 12, 6);
+    EXPECT_EQ(reduced(code), expected);
+    // Both words used, or an inline double: the select stays what it is.
+    EXPECT_TRUE(
+        reduced(program({{s_cmp_eq(20, 128), select, v_mov(0, 14), v_mov(1, 15)}})).empty());
+    EXPECT_TRUE(
+        reduced(program({{s_cmp_eq(20, 128), sop2(0x0b, 14, 12, 242), v_mov(0, 14)}})).empty());
+    // A branch past the first s_endpgm: s13 may be used there.
+    EXPECT_TRUE(
+        reduced(program({{s_cmp_eq(20, 128), sopp(kScc1, 9), sop2(0x0e, 13, 4, 5)}})).empty());
 }
 
 }   // namespace

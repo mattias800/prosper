@@ -628,7 +628,8 @@ TEST(ComputeMipChainSources, ASampledLevelOfAChainThatIsNotBuiltIsReported) {
     g.texel_bytes = 1;
     g.level_texels.clear();
     for (uint32_t level = 0; level < kLevels; ++level)
-        g.level_texels.push_back({static_cast<uint8_t>(51 * level)});
+        g.level_texels.push_back({static_cast<uint8_t>(40 * level)});
+    g.srgb = true;   // one sRGB byte is converted to four, so it has no chain
     testing::internal::CaptureStderr();
     EXPECT_FALSE(read_levels(Chain(g), Read::Sample).empty());
     const std::string log = testing::internal::GetCapturedStderr();
@@ -667,14 +668,16 @@ TEST(ComputeMipChainSources, ACaptureHoldsTheRenderedLevelsOfAChain) {
     EXPECT_EQ(file.rtt_seeds[0].guest_addr, rendered);
 }
 
-// The one-word formats are uploaded as the guest's own texels too, so they have the same chain.
+// The one-word formats and single bytes are uploaded as the guest's own texels too, so they have the
+// same chain.
 namespace {
 struct PackedChain {
     const char* name;
     DataFormat format;
     uint32_t components;
-    uint32_t (*word)(uint32_t level);   // red alone, in the low bits of all three formats
+    uint32_t (*word)(uint32_t level);   // red alone, in the low bits of every format
     float (*red)(uint32_t level);
+    uint32_t bytes = 4;
 };
 const PackedChain kPackedChains[] = {
     // Five exponent bits above six of mantissa: 0.25, 0.5, 1, 2, ...
@@ -685,17 +688,19 @@ const PackedChain kPackedChains[] = {
     {"RGB10A2 UINT", DataFormat::Uint2_10_10_10, 4,
      [](uint32_t level) { return 100 * (level + 1); },
      [](uint32_t level) { return std::bit_cast<float>(100 * (level + 1)); }},
+    {"R8", DataFormat::Unorm8, 1, [](uint32_t level) { return 40 * level; },
+     [](uint32_t level) { return static_cast<float>(40 * level) / 255.0f; }, 1},
 };
 
 cases::Geometry packed_geometry(const PackedChain& packed, Read read) {
     cases::Geometry g = geometry(packed.components, 256, read, 0);
     g.format = packed.format;
-    g.texel_bytes = 4;
+    g.texel_bytes = packed.bytes;
     g.level_texels.clear();
     for (uint32_t level = 0; level < kLevels; ++level) {
         const uint32_t word = packed.word(level);
-        g.level_texels.emplace_back(4);
-        std::memcpy(g.level_texels.back().data(), &word, 4);
+        g.level_texels.emplace_back(packed.bytes);
+        std::memcpy(g.level_texels.back().data(), &word, packed.bytes);
     }
     return g;
 }

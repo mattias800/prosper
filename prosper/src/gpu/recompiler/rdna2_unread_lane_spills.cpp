@@ -43,7 +43,8 @@ std::unordered_set<uint32_t> lane_writes_in_left_loops(std::span<const Rdna2Inst
         if (!left) continue;
         for (const Rdna2Inst& in : ins)
             if (within(in, back) && is_lane_access(in, 0x361) &&
-                whole_lane_vgprs.contains(in.dst.value) && in.src[1].kind == OperandKind::InlineInt)
+                (in.src[1].kind != OperandKind::InlineInt ||
+                 whole_lane_vgprs.contains(in.dst.value)))
                 pcs.insert(in.pc);
     }
     return pcs;

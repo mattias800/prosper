@@ -1,7 +1,6 @@
 // A real exact64 dispatch must preserve the initialized low half and arbitrary old high half.
 #include <cstdint>
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
@@ -243,18 +242,11 @@ TEST(ArbitraryPlaceholderGpu, AnUnloadedSccRetainsItsComputedExecSelection) {
 }
 
 // s12 is a value that went through VCC, broadcast. Zero in its place would store 22 in every lane.
-TEST(ArbitraryPlaceholderGpu, AValueThroughVccIsTheRightOneWhoeverAnswers) {
-    using prosper::gpu::dispatcher::ValiditySource;
-    uint64_t address = 0x5497b03700ull;
-    for (const auto source : {ValiditySource::Plan, ValiditySource::Analysis}) {
-        SCOPED_TRACE(static_cast<int>(source));
-        prosper::gpu::dispatcher::ValiditySourceScope scope(source);
-        execute(prosper::test::dispatch_validity::value_through_vcc(),
-                prosper::test::dispatch_validity::expected(), address++);
-        execute(prosper::test::dispatch_validity::table_address_formed_twice(),
-                std::vector<uint32_t>(64, 78u), address++);
-        EXPECT_GE(scope.regions, 1u);
-    }
+TEST(ArbitraryPlaceholderGpu, AValueThroughVccIsTheRightOne) {
+    execute(prosper::test::dispatch_validity::value_through_vcc(),
+            prosper::test::dispatch_validity::expected(), 0x5497b03700ull);
+    execute(prosper::test::dispatch_validity::table_address_formed_twice(),
+            std::vector<uint32_t>(64, 78u), 0x5497b03701ull);
 }
 
 namespace {

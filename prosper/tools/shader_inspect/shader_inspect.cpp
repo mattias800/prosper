@@ -11,7 +11,6 @@
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
-#include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 #include "gpu/recompiler/ir/cfg/region_shadow.hpp"
 #include "gpu/recompiler/ir/cfg/state_placement.hpp"
@@ -20,10 +19,8 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "cfg_services_report.hpp"
-#include "dispatch_facts_report.hpp"
 #include "dispatch_form_report.hpp"
 #include "float_mode_report.hpp"
-#include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
 #include "readfirst_report.hpp"
 #include "user_data_report.hpp"
@@ -290,8 +287,8 @@ size_t assume_live_supplies(RefusedGraphicsInputs& graphics) {
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
                            bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
-                           bool assume_barycentrics, bool missing_reads, bool analysis_validity,
-                           bool supply_user_data, bool supply_live) {
+                           bool assume_barycentrics, bool missing_reads, bool supply_user_data,
+                           bool supply_live) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -425,10 +422,6 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                 : live_compiled            ? "ok"
                                            : "rejected",
                 live_compiled ? "" : printable(inputs.live_reject).c_str());
-    if (analysis_validity) prosper::tools::print_dispatch_validity(words, inputs);
-    // From here on the replay is the one with the validity that was asked for.
-    std::optional<prosper::gpu::dispatcher::ValiditySourceScope> validity;
-    if (analysis_validity) validity.emplace(prosper::gpu::dispatcher::ValiditySource::Analysis);
     const RefusedShaderReplay replay = [&] {
         const MissingRegisterReadCapture reads;
         auto result = replay_refused_shader_inputs(words, inputs, true);
@@ -438,7 +431,6 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     // The word-fact census is about the replay: without the table a program has no launch state.
     std::optional<prosper::gpu::ir::cfg::ExecCensusSuspend> census_pause;
     if (prosper::gpu::ir::analysis::WordFactCensus::active()) census_pause.emplace();
-    const prosper::gpu::dispatcher::shadow::DispatchFactCensus::Suspend dispatch_facts_pause;
     // --dispatch-form and --readfirst are not about these.
     const prosper::gpu::ReadfirstCapture fallback_sites;
     const prosper::gpu::dispatcher::RegionFormCapture fallback_forms;
@@ -513,24 +505,6 @@ struct PlacementCensusPrinter {
         std::printf("cfg-placement-end sites=%zu equal=%zu differs=%zu absent=%zu\n",
                     census.sites().size(), counts[0], counts[1], counts[2]);
         std::fflush(stdout);
-    }
-};
-
-// --cfg-dispatch-blocks: one line per CFG dispatcher region the recompile below builds, saying
-// whether its blocks and successors equal build_guest_cfg's (dispatch_blocks.hpp), then a sentinel.
-// Printed when main returns, whichever mode produced the recompile.
-struct DispatchBlocksReport {
-    prosper::gpu::ir::cfg::DispatchBlocksCapture capture;
-    ~DispatchBlocksReport() {
-        for (const auto& record : capture.records()) {
-            std::printf("cfg-dispatch-blocks entry=%u verdict=%s blocks=%zu cfg-blocks=%zu "
-                        "services=%zu",
-                        record.entry_pc, record.adopted ? "equal" : "differ", record.blocks,
-                        record.cfg_blocks, record.services);
-            if (!record.adopted) std::printf(" difference=\"%s\"", record.difference.c_str());
-            std::printf("\n");
-        }
-        std::printf("cfg-dispatch-blocks-end regions=%zu\n", capture.records().size());
     }
 };
 
@@ -672,14 +646,11 @@ int main(int argc, char** argv) {
     bool synthetic_table = false;
     bool cfg_regions = false;
     bool cfg_placement = false;
-    bool cfg_dispatch_blocks = false;
     bool cfg_exec_values = false;
     bool cfg_word_facts = false;
-    bool cfg_dispatch_facts = false;
     bool missing_reads = false;
     bool supply_user_data = false;
     bool supply_live = false;
-    bool analysis_validity = false;
     bool dispatch_form = false;
     bool readfirst = false;
     bool float_mode = false;
@@ -713,14 +684,10 @@ int main(int argc, char** argv) {
             cfg_regions = true;
         } else if (arg == "--cfg-placement") {
             cfg_placement = true;
-        } else if (arg == "--cfg-dispatch-blocks") {
-            cfg_dispatch_blocks = true;
         } else if (arg == "--cfg-exec-values") {
             cfg_exec_values = true;
         } else if (arg == "--cfg-word-facts") {
             cfg_word_facts = true;
-        } else if (arg == "--cfg-dispatch-facts") {
-            cfg_dispatch_facts = true;
         } else if (arg == "--dispatch-form") {
             dispatch_form = true;
         } else if (arg == "--readfirst") {
@@ -733,8 +700,6 @@ int main(int argc, char** argv) {
             supply_user_data = true;
         } else if (arg == "--supply-live") {
             supply_live = true;
-        } else if (arg == "--dispatch-validity=analysis") {
-            analysis_validity = true;
         } else if (arg == "--why-word") {
             if (!add_word_question(i + 1 < argc ? argv[++i] : "")) bad_usage = true;
         } else if (arg == "--why-lost") {
@@ -780,16 +745,14 @@ int main(int argc, char** argv) {
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
         ((assume_front_face || assume_one_sample || assume_float_mode || assume_barycentrics ||
-          missing_reads || analysis_validity || float_mode || supply_user_data || supply_live) &&
+          missing_reads || float_mode || supply_user_data || supply_live) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
         (cfg_placement && ((stage.empty() && inputs_path.empty()) || mimg_sites || skippable_mimg ||
                            wave_reasons || raw_wide_proof || cfg_regions)) ||
-        (cfg_dispatch_blocks && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_exec_values && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_word_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
-        (cfg_dispatch_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         ((dispatch_form || readfirst) && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
@@ -816,22 +779,17 @@ int main(int argc, char** argv) {
                      "       %s ... --cfg-placement (with --stage, --synthetic-table or "
                      "--inputs)\n",
                      argv[0]);
-        std::fprintf(stderr,
-                     "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-form to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --readfirst to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       %s <stage_*.bin> --inputs <stage_*.inputs> --float-mode\n",
                      argv[0]);
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
-        std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
         std::fprintf(stderr,
                      "       add --why-word PC:vN|PC:sN to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --why-lost to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-word-facts to a --stage or --inputs recompile\n");
-        std::fprintf(stderr,
-                     "       add --cfg-dispatch-facts to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-services to a --stage or --inputs recompile\n");
         std::fprintf(
             stderr,
@@ -889,11 +847,6 @@ int main(int argc, char** argv) {
             "IR state placement compared with the emitter's own (equal, differs with the\n"
             "registers, or absent when the region tree has no such region), then a\n"
             "`cfg-placement-end` summary (IR_CONTROL_FLOW_PLAN step 6).\n"
-            "--cfg-dispatch-blocks adds, after a --stage or --inputs recompile, one\n"
-            "`cfg-dispatch-blocks` line per CFG dispatcher region it built: `equal` when the\n"
-            "dispatcher's blocks and successors equal build_guest_cfg's service split\n"
-            "(IR_CONTROL_FLOW_PLAN step 5), else `differ` with the first difference. A\n"
-            "`cfg-dispatch-blocks-end regions=N` sentinel follows.\n"
             "--cfg-services adds an observation-only step-11 census of typed service nodes\n"
             "at CFG block ends against the dispatcher's separate service-tail selections.\n"
             "It reports pc/kind/group/order differences, partial regions and per-kind counts.\n"
@@ -916,10 +869,6 @@ int main(int argc, char** argv) {
             "register word's validity, answered again by the analysis in ir/analysis. One\n"
             "`case=` line per difference with its reason or origin, the analysis' cost per\n"
             "program, and a `cfg-word-facts-end` summary.\n"
-            "--cfg-dispatch-facts compares the facts the CFG dispatcher plans with (per block\n"
-            "entry and per pc) with the same analysis, solved over the dispatcher's own blocks:\n"
-            "one `case=` line per reader that would get a different answer, one line per region,\n"
-            "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
             "--dispatch-form says, for each CFG dispatcher region the recompile built, whether it\n"
             "became structured control flow or a loop around a switch, and why (the same modes).\n"
             "--float-mode prints ONLY one `float-mode` line: the launch FLOAT_MODE, IEEE_MODE and\n"
@@ -931,9 +880,6 @@ int main(int argc, char** argv) {
             "--missing-reads lists each guest register the replayed module reads as zero because\n"
             "prosper holds no value for it: its cause (never-loaded, launch-unsupplied,\n"
             "launch-unknown, lost-write) and what the recorded launch registers put there.\n"
-            "--dispatch-validity=analysis replays with the validity of the CFG dispatcher's\n"
-            "registers answered by ir/analysis instead of the dispatcher's own marks, and prints\n"
-            "the verdict, the cost and the missing reads of both (IR_CONTROL_FLOW_PLAN step 9).\n"
             "\n"
             "--synthetic-table (vertex/fragment only) fabricates one descriptor per use so the\n"
             "recompile runs past descriptor resolution. It is a COMPILE PROBE: a pass shows only\n"
@@ -993,14 +939,10 @@ int main(int argc, char** argv) {
 
     std::vector<uint32_t> words(bytes.size() / sizeof(uint32_t));
     std::memcpy(words.data(), bytes.data(), bytes.size());
-    std::optional<DispatchBlocksReport> dispatch_blocks_report;
-    if (cfg_dispatch_blocks) dispatch_blocks_report.emplace();
     std::optional<ExecValuesReport> exec_values_report;
     if (cfg_exec_values) exec_values_report.emplace();
     std::optional<WordFactsReport> word_facts_report;
     if (cfg_word_facts) word_facts_report.emplace();
-    std::optional<prosper::tools::DispatchFactsReport> dispatch_facts_report;
-    if (cfg_dispatch_facts) dispatch_facts_report.emplace();
     if (trace_words) prosper::gpu::set_vector_word_trace(stderr);
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();
@@ -1020,8 +962,7 @@ int main(int argc, char** argv) {
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
                                       assume_one_sample, assume_float_mode, assume_barycentrics,
-                                      missing_reads, analysis_validity, supply_user_data,
-                                      supply_live);
+                                      missing_reads, supply_user_data, supply_live);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);

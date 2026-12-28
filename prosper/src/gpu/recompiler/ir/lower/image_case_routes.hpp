@@ -31,7 +31,7 @@ struct ImageCaseRoutes : LoweringContext {
     bool is_sample_c_lz = false, is_gather_lz_o = false, is_sample_lz_o = false;
     bool is_gather_c_lz = false, is_gather_c_lz_o = false;
     bool is_sample_d = false, is_sample_c = false, is_sample_o = false;
-    bool dim3d = false, dim_msaa = false, dimcube = false;
+    bool dim3d = false, dim_msaa = false, dimcube = false, single_sample_fetch = false;
     uint32_t dynamic_mip_vgpr = 0, materialized_mip_levels = 0;
     bool dynamic_mip_load = false, msaa_array_fetch = false, normalize_sampler_coordinates = false;
 
@@ -55,6 +55,7 @@ struct ImageCaseRoutes : LoweringContext {
     std::optional<bool> classify_sampled_operation();
     std::optional<bool> resolve_mip_operand();
     std::optional<bool> admit_address_form();
+    bool msaa_address_form() const;
     std::optional<bool> sample_cube(uint32_t (&out)[4]);
     std::optional<bool> sample_volume(uint32_t (&out)[4]);
     std::optional<bool> sample_compare(uint32_t (&out)[4]);

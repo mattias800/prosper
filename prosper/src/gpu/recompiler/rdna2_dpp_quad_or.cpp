@@ -21,14 +21,6 @@ bool ComputeDppQuadOrService::prepare(SpirvCompute& b, const RegState& entry,
     }
     return true;
 }
-void ComputeDppQuadOrService::split(std::set<uint32_t>& starts,
-                                    const std::vector<Rdna2Inst>& ins) const {
-    for (const auto& in : ins)
-        if (contains(in.pc)) {
-            starts.insert(in.pc);
-            starts.insert(in.pc + in.len_dwords);
-        }
-}
 void ComputeDppQuadOrService::begin(SpirvCompute& b, uint32_t ptr_bool, uint32_t ptr_u32) {
     if (!present()) return;
     for (size_t i = 0; i < vars_.size(); ++i)

@@ -41,8 +41,6 @@ struct WordFactAblations {
     bool as_good_as_exec = false;
     // The lanes s_not_b64 exec, exec enables have nothing to do with those it disables.
     bool inverted_exec_unknown = false;
-    // What an image read loads under a narrowed EXEC, at an address that is Defined in every lane.
-    bool image_address_not_listed = false;
     bool lane_flags_unread = false;   // a bool in a VGPR says nothing about which lanes ran what
     bool one_sided = false;   // a fact cannot say "arbitrary outside the lanes it is defined in"
     bool operator==(const WordFactAblations&) const = default;

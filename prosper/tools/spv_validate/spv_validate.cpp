@@ -319,6 +319,9 @@ static const std::vector<KnownGap> kKnownGaps = {};
 // deliberate entry here can exempt one, and it has to say why.
 struct NotAnEmitter { const char* name; const char* why; };
 static const NotAnEmitter kNotEmitters[] = {
+    {"without_unused_scalars",
+     "a rewrite of guest words (gpu/recompiler/unused_scalars.hpp); it returns RDNA2 code, which "
+     "the recompile_* entries translate"},
     {"emit_spirv",
      "the recompiler IR's emitter (gpu/recompiler/ir/emit): returns the result ids of one IR "
      "block's instructions appended to the caller's SpirvCompute; it assembles no module, and the "

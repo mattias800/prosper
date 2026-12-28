@@ -38,6 +38,13 @@ uint32_t SpirvCompute::logical_not(uint32_t value) {
         return result;
     }
 
+    uint32_t SpirvCompute::mask_high_half(uint32_t mask) {
+        const uint32_t half = id();
+        put(code, Op_CopyObject, {t_bool, half, mask});
+        mask_high_halves.emplace(half, mask);
+        return half;
+    }
+
 void SpirvCompute::discard_unless(uint32_t alive) {
         uint32_t killL = id(), mergeL = id();
         put(code, Op_SelectionMerge, {mergeL, 0});

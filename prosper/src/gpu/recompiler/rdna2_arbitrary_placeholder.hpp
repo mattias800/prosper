@@ -21,6 +21,8 @@ void append_unproved_loop_reads(PlaceholderRoots&, const SpirvCompute&, uint32_t
                                 const std::vector<int>& words);
 bool arbitrary_placeholder_attempt_active();
 bool arbitrary_placeholder_retry_active();
+// A refusal for a word that no path wrote: the retry, which gives such words a value, may pass it.
+void doubt_unwritten_word();
 // A refused compute program can go through the block dispatcher, whose module can be many times
 // slower. Should it wait, because reading an unloaded word may let the structured form through? Asked
 // only where that detour is next; true ends this pass without a module. The program comes back with

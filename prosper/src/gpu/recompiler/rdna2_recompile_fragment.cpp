@@ -1,3 +1,4 @@
+#include "gpu/recompiler/unused_scalars.hpp"
 #include "gpu/recompiler/fragment_mask_skips.hpp"
 #include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
@@ -845,11 +846,12 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
     bool arms_disagree_on_a_mask = false;
+    std::span<const uint32_t> program(code, dwords);
     const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches) {
-        return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
-                                       interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
-                                       float_transport, float_flags, export_formats, launch,
-                                       barycentric_lanes, branches, &arms_disagree_on_a_mask);
+        return recompile_fragment_impl(
+            program.data(), program.size(), rt, system_inputs, pcrel_dispatch_target, interpolation,
+            wave32 ? 32u : 64u, diagnostic, float_mode, float_transport, float_flags,
+            export_formats, launch, barycentric_lanes, branches, &arms_disagree_on_a_mask);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         RecompileDiagnosticAttempt observed;
@@ -880,6 +882,16 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         if (module.empty() && arms_disagree_on_a_mask &&
             retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
             return module;
+        if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
+            const auto useful = without_unused_scalars(code, dwords, wave32 ? 32u : 64u);
+            if (!useful.empty()) {
+                const auto original = std::exchange(program, useful);
+                const bool compiled = retry("without-unused-scalars",
+                                            InterpolationWordUse::Observed, BranchRoute::Usual);
+                program = original;
+                if (compiled) return module;
+            }
+        }
         observed.commit();
         return module;
     });

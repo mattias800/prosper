@@ -1,4 +1,5 @@
 // ngg_subgroup_shell.cpp -- see ngg_subgroup_shell.hpp.
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -141,7 +142,6 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     const uint32_t local = lanes * config.waves;
     const uint32_t block_words = layout.block_words(config.waves, lanes);
 
-    const bool original_has_waterfall = !waterfall_branches(ins).empty();
     SpirvCompute b;
     b.vertex_float_mode = config.float_mode;
     b.diagnostic = diagnostic;
@@ -157,7 +157,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     // service is the Wave64 one.
     b.allow_b32_masks = lanes == 32u;
     b.portable_readfirstlane_shader =
-        lanes == 64u && !config.native_wave64 && !original_has_waterfall;
+        lanes == 64u && !config.native_wave64 && reads_the_waves_first_lane(ins);
     {
         std::vector<uint32_t> marker;
         char text[96];

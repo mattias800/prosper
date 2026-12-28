@@ -857,8 +857,9 @@ constexpr bool shader_resource_uses_native_2d_storage_image(const ShaderResource
 // add their own INSTRUCTION-side conditions (dmask, unorm, length); this answers only the question
 // that every site was answering separately and differently.
 //
-// `depth` is the layer COUNT for an arrayed view, so it is pinned to 1 only in the non-arrayed case;
-// dim 5 is SQ 2D_ARRAY. A layered resource additionally requires the caller to stage every layer --
+// `depth` is the layer COUNT for an arrayed view and the slice count of a volume, so it is pinned to 1
+// only for a plain 2D one; dim 5 is SQ 2D_ARRAY, dim 2 a volume of one level (Unreal's Lumen marks
+// voxels with IMAGE_ATOMIC_OR). A layered resource additionally requires the caller to stage every layer --
 // see shader_resource_atomic_image_layers below, and note that the slice stride is NOT
 // width*height*bpe for a tiled surface.
 // A compressed image is written as plain texels and its metadata marked uncompressed, which is known
@@ -870,8 +871,9 @@ constexpr bool shader_resource_has_one_dcc_plane(const ShaderResource& resource)
 constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource& resource) {
     return resource.cls == ResourceClass::StorageImage && resource.format == DataFormat::Uint32 &&
            resource.num_components <= 2u &&
-           (resource.img_dim == 1u ? resource.depth == 1u
-                                   : (resource.img_dim == 5u && resource.depth >= 1u)) &&
+           (resource.img_dim == 1u   ? resource.depth == 1u
+            : resource.img_dim == 2u ? resource.depth >= 1u && resource.declared_mip_levels <= 1u
+                                     : resource.img_dim == 5u && resource.depth >= 1u) &&
            !resource.depth_compare && !resource.in_mip_tail &&
            (!resource.compression_enabled || shader_resource_has_one_dcc_plane(resource)) &&
            resource.width && resource.height;
@@ -882,10 +884,11 @@ constexpr uint32_t shader_resource_atomic_texel_bytes(const ShaderResource& reso
     return resource.num_components == 2u ? 8u : 4u;
 }
 
-// Layer count to stage for such a resource: an arrayed view carries `depth` layers, a plain 2D one
-// carries exactly one regardless of what `depth` happens to hold.
+// Layer count to stage for such a resource: an arrayed view and a volume carry `depth` layers, a plain
+// 2D one carries exactly one regardless of what `depth` happens to hold.
 constexpr uint32_t shader_resource_atomic_image_layers(const ShaderResource& resource) {
-    return resource.img_dim == 5u ? (resource.depth ? resource.depth : 1u) : 1u;
+    const bool layered = resource.img_dim == 5u || resource.img_dim == 2u;
+    return layered && resource.depth ? resource.depth : 1u;
 }
 
 // A null BVH is represented by a bounded host-owned marker. The front-half creates this only after

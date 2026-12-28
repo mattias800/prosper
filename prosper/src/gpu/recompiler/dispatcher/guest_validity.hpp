@@ -1,8 +1,7 @@
-// guest_validity.hpp -- DispatchValidity answered by the validity analysis (plan step 9): the
-// second implementation, beside the relay marks of the plan's own solvers.
+// guest_validity.hpp -- DispatchValidity answered by the validity analysis (plan step 9).
 //
-// The tags still come from those solvers, run without their marks. They ask `defined` where they
-// asked a mark, and the block entries are published from the same facts.
+// The tags come from the plan's own solvers, which ask `defined` whether a word is genuine. The block
+// entries are published from the same facts.
 #pragma once
 
 #include "gpu/recompiler/dispatcher/region_facts.hpp"
@@ -22,14 +21,13 @@ class GuestValidity final : public GuestWordValidity {
 public:
     GuestValidity(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                   const DispatchPlan& plan);
-    bool solved() const { return region_.facts != nullptr; }
 
     bool defined(const Rdna2Inst& in, int word) const override;
     // Fills validity.in and exec_vectors_after. The tags of `plan` are complete by then.
     void publish(DispatchPlan& plan) const;
 
 private:
-    using Scalars = std::bitset<256>;   // by scalar register number; SCC is kRelayedScc
+    using Scalars = std::bitset<256>;   // by scalar register number; SCC is kSccOperand
     void replay_block(uint32_t block);
     EntryValidity entry(uint32_t block, const BlockTags& tags,
                         const DispatchRegisters& registers) const;

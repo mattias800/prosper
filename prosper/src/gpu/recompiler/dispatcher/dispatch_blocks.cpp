@@ -1,25 +1,33 @@
 // dispatch_blocks.cpp -- the dispatcher's basic blocks: starts, edges and register effects.
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
-#include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
+#include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
-#include <algorithm>
+#include <utility>
 
 namespace prosper::gpu::dispatcher {
 
 DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request,
                            const DispatchShape& shape, const ServicePlan& services,
-                           const ServiceRecognizers& recognize,
                            const DispatchRegisters& registers) {
     const auto& ins = request.ins;
     DispatchBlocks blocks;
-    blocks.starts.assign(services.start_set.begin(), services.start_set.end());
-    if (blocks.starts.empty() || blocks.starts.front() != ins.front().pc) return {};
+    // A branch into the middle of an instruction has no edge here. Hardware decodes the dwords from
+    // there on, which is another program, so the case that branches is refused ("branch-target").
+    blocks.cfg =
+        ir::cfg::build_guest_cfg(ins, {.split_at_services = true,
+                                       .services = &services.service_pcs,
+                                       .linearized = shape.graphics ? &request.safe : nullptr,
+                                       .boundaries = &services.lockstep_pcs});
+    ir::cfg::exec_census_program(blocks.cfg, ins, true);
+    auto [starts, successors] = ir::cfg::dispatch_blocks(blocks.cfg);
+    blocks.starts = std::move(starts);
+    blocks.successors = std::move(successors);
     for (uint32_t i = 0; i < blocks.starts.size(); ++i) blocks.block_for_pc[blocks.starts[i]] = i;
 
     // The dispatcher reloads scalar values from Function variables, so map membership cannot say
@@ -31,7 +39,6 @@ DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request
     blocks.scalar_writes.resize(blocks.starts.size());
     blocks.vector_writes.resize(blocks.starts.size());
     blocks.vector_reads.resize(blocks.starts.size());
-    blocks.successors.resize(blocks.starts.size());
     for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
         const uint32_t lo = blocks.starts[block];
         const uint32_t hi =
@@ -79,36 +86,8 @@ DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request
                 blocks.scalar_writes[block].insert(in.dst.value);
         }
 
-        const Rdna2Inst* terminator = nullptr;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
-            if (recognize.cfg_terminator(in)) {
-                terminator = &in;
-                break;
-            }
-        }
-        auto add_successor = [&](uint32_t pc) {
-            auto next = blocks.block_for_pc.find(pc);
-            if (pc <= shape.end_pc && next != blocks.block_for_pc.end() &&
-                std::find(blocks.successors[block].begin(), blocks.successors[block].end(),
-                          next->second) == blocks.successors[block].end())
-                blocks.successors[block].push_back(next->second);
-        };
-        if (!terminator) {
-            add_successor(hi);
-        } else if (!terminator->is_end && terminator->opcode != 0x12) {
-            add_successor(branch_target(*terminator));
-            if (terminator->opcode != 0x02) add_successor(terminator->pc + terminator->len_dwords);
-        }
         if (reads_dynamic_vector_range) blocks.vector_reads[block] = registers.vregs;
     }
-    ir::cfg::SplitPolicy split_policy;
-    split_policy.split_at_services = true;
-    split_policy.services = &services.service_pcs;
-    split_policy.linearized = shape.graphics ? &request.safe : nullptr;
-    split_policy.boundaries = &services.lockstep_pcs;
-    // Identical by the guard, so block_for_pc and the vectors above stay valid.
-    ir::cfg::adopt_guest_cfg_blocks(ins, split_policy, blocks.starts, blocks.successors);
     return blocks;
 }
 

@@ -57,6 +57,7 @@ struct Geometry {
     uint32_t components = 1;
     // The texel that fills each level, in the guest's own encoding. Empty: as described above.
     std::vector<std::vector<uint8_t>> level_texels = {};
+    bool srgb = false;
 };
 // The #5429 shape: level zero of a 64x64 R32 Sw64KbRX chain already sits in the shared tail.
 inline const Geometry kAllTail64R32{};
@@ -125,6 +126,7 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     t.sgpr_base = 16;
     t.img_dim = 1;
     t.format = g.format;
+    t.srgb = g.srgb;
     t.num_components = g.components;
     t.width = view.width;
     t.height = view.height;

@@ -5,7 +5,6 @@
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
-#include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +20,7 @@ struct SpirvCompute;
 struct RegState;
 struct ShaderResourceTable;
 using PhysicalMaskHalfSlots = std::map<std::pair<int, int>, uint32_t>;
+using SpillSlots = std::set<std::pair<int, int>>;   // (VGPR, lane)
 
 class NativeBarrierHalfProof {
     friend bool emit_body(SpirvCompute&, RegState&, const std::vector<Rdna2Inst>&,
@@ -36,7 +36,6 @@ class NativeBarrierHalfProof {
     std::set<uint32_t> participant_pcs_;
     PhysicalMaskHalfSlots slots_;
     SpillSlotDomains domains_;
-    SpilledMaskHalves marks_;
     size_t next_phase_ = 0;
     bool valid_ = false, phase_open_ = false;
 
@@ -51,9 +50,10 @@ public:
     bool begin_phase(SpirvCompute&, const std::vector<Rdna2Inst>&, const uint32_t*, size_t,
                      uint32_t initial_active);
     void finish_phase(const std::vector<Rdna2Inst>&, const PhysicalMaskHalfSlots&,
-                      const SpilledMaskHalves&, const SpillSlotDomains&);
+                      const SpillSlots& defined, const SpillSlots& loaded, const SpillSlotDomains&);
     const PhysicalMaskHalfSlots& slots() const { return slots_; }
     const std::set<uint32_t>& participant_pcs() const { return participant_pcs_; }
-    void seed_entry(SpilledMaskHalves&, SpillSlotDomains&) const;
+    // The types of the slots the phase before left.
+    void seed_entry(SpillSlotDomains&) const;
 };
 } // namespace prosper::gpu
