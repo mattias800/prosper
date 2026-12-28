@@ -7959,6 +7959,12 @@ endif()
       # IMAGE_SAMPLE_C_LZ 2D (shadow-map compare, #1271): manual-dref lowering, end-to-end.
       # Includes a shared fixture, which resolves from the `tests` root.
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
+      # Blending of two colours of one pixel into one target (SRC1 factors), executed.
+      prosper_add_gtest(test_dual_source_blend
+        SOURCES tests/gpu/execute/test_dual_source_blend.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        LABELS gpu)
       prosper_add_gtest(test_shadow_compare_render
         SOURCES tests/gpu/test_shadow_compare_render.cpp
         INCLUDES tests frontends
@@ -8556,6 +8562,12 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   set_tests_properties(gpu_detile_storage_cpu PROPERTIES ENVIRONMENT "PROSPER_NO_GPU_DETILE_2D=1")
   add_test(NAME gpu_detile_render_cpu_2d COMMAND test_gpu_detile_render)
   set_tests_properties(gpu_detile_render_cpu_2d PROPERTIES ENVIRONMENT "PROSPER_NO_LIVE_PERSISTENT_COLOR_TARGETS=1;PROSPER_NO_GPU_DETILE_2D=1")
+  # Freed GPU-only memory is handed out again instead of being cleared by the driver every time.
+  prosper_add_gtest(test_device_memory_recycler
+    SOURCES tests/gpu/memory/test_device_memory_recycler.cpp
+    INCLUDES tests frontends
+    LIBRARIES prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu)
   prosper_add_gtest(test_broadcast_htile_clear
     SOURCES tests/gpu/execute/test_broadcast_htile_clear.cpp
     INCLUDES tests frontends

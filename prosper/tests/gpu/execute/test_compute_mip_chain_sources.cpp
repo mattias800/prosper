@@ -312,7 +312,8 @@ struct GpuTarget {
                                         : VK_FORMAT_R16G16B16A16_SFLOAT;
         info.extent = {width, width, 1};
         info.mipLevels = info.arrayLayers = 1;
-        info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                     VK_IMAGE_USAGE_SAMPLED_BIT;
         EXPECT_EQ(vkCreateImage(ctx.dev, &info, nullptr, &image), VK_SUCCESS);
         VkMemoryRequirements need{};
         vkGetImageMemoryRequirements(ctx.dev, image, &need);
@@ -628,13 +629,28 @@ TEST(ComputeMipChainSources, ASampledLevelOfAChainThatIsNotBuiltIsReported) {
     g.texel_bytes = 1;
     g.level_texels.clear();
     for (uint32_t level = 0; level < kLevels; ++level)
-        g.level_texels.push_back({static_cast<uint8_t>(40 * level)});
+        g.level_texels.push_back({static_cast<uint8_t>(200 - 40 * level)});
     g.srgb = true;   // one sRGB byte is converted to four, so it has no chain
     testing::internal::CaptureStderr();
-    EXPECT_FALSE(read_levels(Chain(g), Read::Sample).empty());
+    const std::vector<float> read = read_levels(Chain(g), Read::Sample);
+    ASSERT_FALSE(read.empty());
+    EXPECT_NEAR(read[0], 0.5776f, 0.005f) << "byte 200, decoded to linear light";
     const std::string log = testing::internal::GetCapturedStderr();
     EXPECT_NE(log.find("[compute-mip-chain] base level only: program=0x"), std::string::npos)
         << log;
+}
+
+TEST(ComputeMipChainSources, TwoSrgbBytesAreRead) {
+    for (const uint32_t channel : {0u, 1u}) {
+        cases::Geometry g = geometry(2, 256, Read::Sample, channel);
+        g.format = DataFormat::Unorm8;
+        g.texel_bytes = 2;
+        g.level_texels.assign(kLevels, {200, 100});
+        g.srgb = true;
+        const std::vector<float> read = read_levels(Chain(g), Read::Sample);
+        ASSERT_FALSE(read.empty());
+        EXPECT_NEAR(read[0], channel ? 0.1274f : 0.5776f, 0.005f);
+    }
 }
 
 // A replay reads the levels from the renderer as well, so the capture has to hold them.

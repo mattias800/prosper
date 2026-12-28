@@ -1285,8 +1285,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             destination.native_format = static_cast<uint32_t>(format);
             destination.image = target->image;
             destination.device = ctx.dev;
-            destination.layout = static_cast<uint32_t>(fresh_uninitialized
-                ? VK_IMAGE_LAYOUT_GENERAL : target->layout);
+            // A draw samples it as it finds it, without a transition of its own.
+            destination.layout = static_cast<uint32_t>(
+                fresh_uninitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : target->layout);
             destination.fresh_uninitialized = fresh_uninitialized;
             destination.transfer_dst = true; // persistent color images have TRANSFER_DST usage
             return true;

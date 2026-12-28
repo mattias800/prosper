@@ -1520,10 +1520,10 @@ struct VulkanComputeContext : DispatchObjects {
     // `allocation_status`, when given, receives the ALLOCATION's result only (VK_SUCCESS for a pool
     // hit) -- unlike `setup_status` it arms no test fault injection and ignores the mapping, so a
     // caller can tell VK_ERROR_OUT_OF_DEVICE_MEMORY apart and retry another type (#3897).
-    VkDeviceMemory allocate_memory(VkDeviceSize bytes, uint32_t memory_type,
-                                   bool persistently_map = false,
-                                   VkResult* setup_status = nullptr,
-                                   VkResult* allocation_status = nullptr) {
+    VkDeviceMemory
+    allocate_memory(VkDeviceSize bytes, uint32_t memory_type, bool persistently_map = false,
+                    VkResult* setup_status = nullptr, VkResult* allocation_status = nullptr,
+                    const std::source_location& where = std::source_location::current()) {
         if (setup_status) *setup_status = VK_SUCCESS;
         if (allocation_status) *allocation_status = VK_SUCCESS;
         if (memory_type == UINT32_MAX) {
@@ -1540,7 +1540,7 @@ struct VulkanComputeContext : DispatchObjects {
             // Counted HERE, at the one place a driver allocation really happens. The pool above
             // recycles allocations, so counting in allocate_memory's body would measure prosper's
             // churn rather than its footprint -- the opposite of the question (#3533).
-            return prosper::gpu::allocate_device_memory(device, &info, result);
+            return prosper::gpu::allocate_device_memory(device, &info, result, where);
         };
         auto map = [&](VkDeviceMemory allocation, VkDeviceSize size, void** mapping) {
             const auto injected = setup_status ? g_next_retile_mapping_for_test.exchange(
@@ -3119,8 +3119,12 @@ struct VulkanComputeContext : DispatchObjects {
         if (found == image_cache.end()) return;
         auto& cached = found->second;
         cached.result_snapshot.clear();
-        if (cached.result_buffer) vkDestroyBuffer(device, cached.result_buffer, nullptr);
-        if (cached.result_memory) release_memory(cached.result_memory);
+        // An earlier dispatch that nobody waited for may still copy its result into the baseline.
+        if (cached.result_buffer) retire_chained(true);
+        if (!completion_unproven) {   // else the GPU may use it for ever: it stays
+            if (cached.result_buffer) vkDestroyBuffer(device, cached.result_buffer, nullptr);
+            if (cached.result_memory) release_memory(cached.result_memory);
+        }
         cached.allocation_bytes -= cached.result_allocation_bytes;
         image_cache_bytes -= cached.result_allocation_bytes;
         cached.result_buffer = VK_NULL_HANDLE;
@@ -9406,7 +9410,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const uint32_t sampled_nc = sampled_components;
             const bool sampled_rgba8 = r->format == DataFormat::Unorm8 && sampled_nc == 4;
             const bool sampled_uint8 = r->format == DataFormat::Uint8 && sampled_nc == 4;
-            const bool sampled_r8 = r->format == DataFormat::Unorm8 && sampled_nc == 1;
+            // Without a two-byte sRGB image these are widened to four bytes.
+            const bool sampled_r8 = r->format == DataFormat::Unorm8 &&
+                                    (sampled_nc == 1 || (sampled_nc == 2 && r->srgb));
             const bool sampled_f16 = r->format == DataFormat::Float16 &&
                                      sampled_nc >= 1 && sampled_nc <= 4;
             const bool sampled_f32 = sampled_float32;
@@ -10965,9 +10971,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                         }
                                     }
                                 });
-                        } else {   // Float16: half -> UNORM8 + default fill
-                            sampled_float16_to_unorm8_range(
-                                sampled_source, nc, texels, upload);
+                        } else if (r->format == DataFormat::Unorm8) {   // sRGB of one or two bytes
+                            sampled_unorm8_to_rgba8_range(sampled_source, nc, texels, upload);
+                        } else if (r->format == DataFormat::Float16) {
+                            sampled_float16_to_unorm8_range(sampled_source, nc, texels, upload);
+                        } else {
+                            skip_image(r, "no conversion of this sampled format");
+                            break;
                         }
                         // Two predicates decide "is this upload a straight per-texel copy": the
                         // whitelist inside `shader_resource_compute_mip_chain_levels`, which chose

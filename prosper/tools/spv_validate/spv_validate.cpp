@@ -319,6 +319,9 @@ static const std::vector<KnownGap> kKnownGaps = {};
 // deliberate entry here can exempt one, and it has to say why.
 struct NotAnEmitter { const char* name; const char* why; };
 static const NotAnEmitter kNotEmitters[] = {
+    {"with_dual_source_output",
+     "a rewrite of one output's decorations (gpu/recompiler/spirv_dual_source.hpp); its result is "
+     "drawn with by test_dual_source_blend"},
     {"without_unused_scalars",
      "a rewrite of guest words (gpu/recompiler/unused_scalars.hpp); it returns RDNA2 code, which "
      "the recompile_* entries translate"},
