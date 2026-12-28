@@ -13154,7 +13154,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // What follows on the queue, and any reader on the host, sees everything this wrote.
         uint32_t running = 0;
         if (compare_targets.empty() && !device_indirect && !trace && !perf_gpu_timing &&
-            !device_buffers.in_use() && (!item.may_be_chained || ctx.prepare_completion_word()) &&
+            !device_buffers.has_results() &&
+            (!item.may_be_chained || ctx.prepare_completion_word()) &&
             can_be_chained(ctx, item, *owned)) {
             running = ++ctx.last_dispatch_number;
             VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER};

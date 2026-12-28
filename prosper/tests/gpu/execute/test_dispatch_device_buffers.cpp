@@ -30,6 +30,7 @@ struct NoMemory {
     DeviceMemoryBackoff device_memory_backoff{.skip = 1000};
     static VkDeviceMemory allocate_memory(VkDeviceSize, uint32_t) { return VK_NULL_HANDLE; }
     static void release_memory(VkDeviceMemory) {}
+    static void retire_chained(bool) {}
 };
 
 class DeviceBufferPlan : public ::testing::Test {
