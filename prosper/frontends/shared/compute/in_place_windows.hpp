@@ -138,11 +138,12 @@ void take_windows_worth_copying(std::vector<InPlaceBinding>& bindings, ResultHis
             continue;
         }
         // Two outputs that overlap without being the same would each bring back stale bytes of the
-        // other.
+        // other. And where one binding of a range needs a comparison, the range gets no window.
         const bool clash =
             binding.writable && std::ranges::any_of(bindings, [&](const InPlaceBinding& other) {
                 return other.writable && other.addr && other.bytes &&
-                       (other.addr != binding.addr || other.bytes != binding.bytes) &&
+                       (!other.possible || other.addr != binding.addr ||
+                        other.bytes != binding.bytes) &&
                        windows_overlap(binding, other);
             });
         if (clash)

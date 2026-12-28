@@ -173,6 +173,9 @@ TEST(InPlaceWindows, OnlyRangesWorthACopyGetAWindow) {
     EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 10 * k, 4 * k, true)}), "--");
     EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 8 * k, 4 * k, true)}), "ww");
     EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 10 * k, 4 * k, true, false)}), "--");
+    // One of the two bindings of a range has to be compared, so both keep to a copy.
+    EXPECT_EQ(taken({range(a, k, true), range(a, k, true, false)}), "--");
+    EXPECT_EQ(taken({range(a, k, true, false), range(a, k, true)}), "--");
     refused = a + 4 * k;
     EXPECT_EQ(taken({range(a + 4 * k, k, true), range(a + 5 * k, k, true)}), "-w");
 }
@@ -280,7 +283,13 @@ TEST_F(InPlaceGuestBuffers, AChainOfDispatchesPassesItsResultOn) {
 // The guest names one piece of memory by two addresses. The second dispatch must not read it through the
 // other one before the first, which nobody waits for, has stored there.
 TEST_F(InPlaceGuestBuffers, AChainMayReadThroughAnotherView) {
-    live::set_live_compute_chain_on_own_device_for_test(true);
+    struct Chaining {
+        Chaining() { live::set_live_compute_chain_on_own_device_for_test(true); }
+        ~Chaining() {
+            live::set_live_compute_chain_on_own_device_for_test(false);
+            live::retire_chained_live_compute();
+        }
+    } const chaining;
     constexpr uint64_t kLast = kTarget + 0x4000;
     for (uint32_t i = 1; i <= 50; ++i) {
         put(kSource, {i, i, i, i});
@@ -291,8 +300,6 @@ TEST_F(InPlaceGuestBuffers, AChainMayReadThroughAnotherView) {
         ASSERT_TRUE(guest_readable(reinterpret_cast<uint64_t>(at(kLast, 1)), 16)) << "waits";
         ASSERT_EQ(words_at(at(kLast, 1)), (Words{i, i, i, i}));
     }
-    live::set_live_compute_chain_on_own_device_for_test(false);
-    live::retire_chained_live_compute();
 }
 
 // The caller did not say that it can go on, so the result is there on return.
