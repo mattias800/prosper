@@ -10800,6 +10800,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         // with VK_ERROR_FEATURE_NOT_PRESENT. Force it on; harmless here because these draws don't use the
         // strip-restart sentinel index (0xFFFF/0xFFFFFFFF), and it has no effect on list topologies.
         ia.primitiveRestartEnable = VK_TRUE;
+#else
+        // The indices are 32 bits wide here and 0xffffffff in them is a strip cut (mark_strip_cuts).
+        ia.primitiveRestartEnable = ia.topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
+                                    ia.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+                                    ia.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
 #endif
         v.topology = ia.topology;
         v.primitive_restart = ia.primitiveRestartEnable;

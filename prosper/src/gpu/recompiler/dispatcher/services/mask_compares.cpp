@@ -142,12 +142,11 @@ bool SavedMaskPairService::publish(DispatchEmission& e, RegState& state, const R
         b.store_function(event_var, b.uconst(event->second));
     } else {
         const auto sources = recognize.saved_mask_pair_compare_sources(in);
-        const auto first = state.sreg_bool.find(sources[0]);
-        const auto second = state.sreg_bool.find(sources[1]);
-        if (first == state.sreg_bool.end() || second == state.sreg_bool.end())
+        const uint32_t first = saved_pair_mask(state, sources[0]);
+        const uint32_t second = saved_pair_mask(state, sources[1]);
+        if (!first || !second)
             return reject_cfg(b, in.pc, "missing-saved-mask-pair-compare-source");
-        const uint32_t mismatch =
-            b.bsel(first->second, b.logical_not(second->second), second->second);
+        const uint32_t mismatch = b.bsel(first, b.logical_not(second), second);
         if (b.native_subgroup_size) {
             const uint32_t different = b.native_wave_any(mismatch);
             if (!different) return reject_cfg(b, in.pc, "saved-mask-pair-vote");

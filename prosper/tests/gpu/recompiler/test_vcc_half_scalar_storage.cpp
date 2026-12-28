@@ -177,6 +177,28 @@ TEST(VccHalfScalarStorage, AWave32MaskInVccHiIsCounted) {
     }
 }
 
+// Marvel's Wolverine 0x11d0369e00 pc 320-359: the word counted is a number, not a mask of lanes.
+TEST(VccHalfScalarStorage, AWave32NumberIsCountedBitByBit) {
+    constexpr uint32_t kNumber = 0x000ff00fu;
+    Words expected(32);
+    for (uint32_t lane = 0; lane < 32; ++lane)
+        expected[lane] = static_cast<uint32_t>(std::popcount(kNumber & ((1u << lane) - 1u)));
+    // s_mov_b32 vcc_hi|s5, kNumber; v_cmp_gt_u32 vcc_lo, 9, v0; v_mbcnt_lo_u32_b32 v3, vcc_hi|s5, 0
+    const Words vcc_hi{0xbeeb03ffu, kNumber, 0x7d880089u, 0xd7650003u, 0x0001006bu};
+    const Words s5{0xbe8503ffu, kNumber, 0x7d880089u, 0xd7650003u, 0x00010005u};
+    uint64_t address = 0x2420000040ull;
+    for (const Words& body : {vcc_hi, s5})
+        for (const uint32_t native : {0u, 32u}) {
+            SCOPED_TRACE(testing::Message() << (&body == &s5) << native);
+            every_lane_is(loop(body), expected, address++, native, 32);
+        }
+    // One way leaves the mask of a compare there.
+    refused(loop({0x7e020294u, 0x7d8800f9u, 0x0606eb01u,   // v_cmp_gt_u32_sdwa vcc_hi, v1, v0
+                  0xbf880002u, 0xbeeb03ffu, kNumber,   // s_cbranch_execz over s_mov_b32 vcc_hi
+                  0xd7650003u, 0x0001006bu}),
+            address);
+}
+
 // The Blood of Dawnwalker 0x2b80aa3000 pc 2708-2756: a buffer word in vcc_lo, or the zero that the
 // branch around its load found there.
 TEST(VccHalfScalarStorage, AnEmptyWave32VccIsTheNumberZero) {

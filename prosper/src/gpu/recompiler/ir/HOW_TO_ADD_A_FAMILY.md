@@ -1188,7 +1188,7 @@ statements before the access, so the old emission order is unambiguous.
 | form | value |
 | --- | --- |
 | `Separate` | axis k = address slot k (2 or 3 axes) |
-| `Packed16` | x = slot0[15:0], y = slot0[31:16] (2D `image_load` A16 only; emit_alu refuses other A16) |
+| `Packed16` | x = slot0[15:0], y = slot0[31:16], z = slot1[15:0] (2D and 3D `image_load` A16 only; emit_alu refuses other A16) |
 | `normalize` (on either form) | axis k = coordinate * f32(1 / extent[k]); extent 0 gives the constant 0 and the lowering clears `ok` |
 
 `normalize` is `!is_load && normalize_sampler_coordinates`, decided in emit_alu where the old code

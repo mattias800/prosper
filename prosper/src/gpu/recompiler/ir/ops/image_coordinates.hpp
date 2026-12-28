@@ -25,14 +25,14 @@ enum class ImageCoordinateForm : uint8_t {
     // One 32-bit address VGPR per axis, in axis order (AMD 70648, "Image Instructions", the
     // VADDR layout): x, y[, z].
     Separate,
-    // A16 integer texel coordinates: x = VADDR[15:0], y = VADDR[31:16] of ONE address VGPR.
-    // Only the 2D IMAGE_LOAD form reaches here; emit_alu refuses every other A16 shape.
+    // A16 integer texel coordinates: x = VADDR[15:0], y = VADDR[31:16], and z = VADDR+1[15:0] of a
+    // 3D load. Only 2D and 3D IMAGE_LOAD reach here; emit_alu refuses every other A16 shape.
     Packed16,
 };
 
 struct ImageCoordinateShape {
     uint32_t axes = 2;                                   // 2 (2D) or 3 (3D)
-    ImageCoordinateForm form = ImageCoordinateForm::Separate;   // Packed16 needs axes == 2
+    ImageCoordinateForm form = ImageCoordinateForm::Separate;
     // S# FORCE_UNNORMALIZED on a SAMPLE: each coordinate is texel-space f32 and becomes
     // coordinate * (1 / extent). An axis whose extent is 0 has no such value; it is the constant 0
     // and the lowering refuses the instruction.

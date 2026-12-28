@@ -440,8 +440,8 @@ int main(int argc, char** argv) {
                   msaa.resource, false, true) == short_source,
               arm, "the two inputs distinguish the early shape and later copy gates");
         const auto result = build(state, {}, {msaa, buffer, image});
-        check(result.complete && result.drop_reason == DropReason::Unattributed, arm,
-              "the real MSAA refusal skips the binding without rejecting the builder result");
+        check(!result.complete && result.drop_reason == DropReason::MultisampledImage, arm,
+              "a refused MSAA image drops the draw: its shader declares the binding");
         check(state.decoded_textures.size() == 1, arm,
               "the refused MSAA source never creates a decoded entry");
         check_tail(arm, result, state);

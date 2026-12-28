@@ -1301,13 +1301,17 @@ HLE(g_vo_devcap) {
     return 0;
 }
 
+// The 8K output mode. PGA TOUR 2K25 (eboot+0x1660024) allows a buffer 7680 pixels wide if
+// sceVideoOutIsOutputSupported answers 1 for it, and 3840 otherwise. CONFIDENCE: MED (one consumer).
+constexpr uint64_t kOutputMode8k = 0xd000000aull;
+
 // sceVideoOutIsOutputSupported (Nv8c-Kb+DUM): (handle, mode/feature) -> bool. A standard main-bus
-// output supports the queried mode → 1.
+// output supports the queried mode → 1, except 8K: no display we advertise has it.
 HLE(g_vo_is_output_supported) {
     VideoOutHandleGuard handle(a0);
     if (!handle.valid()) return kVoErrorInvalidHandle;
     vo_argtrace("IsOutputSupported", a0,a1,a2,a3,a4,a5);
-    return 1;
+    return a1 == kOutputMode8k ? 0 : 1;
 }
 
 // sceVideoOutSetBufferAttribute (i6-sR91Wt-4): initialize the legacy/Gen4 BufferAttribute from

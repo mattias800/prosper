@@ -92,6 +92,17 @@ void Vop3CaseRoutes::cube_and_integer() {
         mbcnt_values();
 }
 
+namespace {
+
+// A Wave32 mask is one word, so VCC_HI may hold a number whatever VCC_LO holds.
+bool vcc_hi_is_a_number(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    return b.wave_size == 32 && in.src[0].kind == OperandKind::Special && in.src[0].value == 107 &&
+           rs.sreg.contains(107) && !rs.sreg_bool.contains(107) &&
+           !rs.sreg_merge_placeholder.contains(107);
+}
+
+}   // namespace
+
 void Vop3CaseRoutes::mbcnt_values() {
     if ((in.opcode == 0x365 || in.opcode == 0x366) && b.ngg_logical_lane &&
         in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1) {
@@ -111,7 +122,7 @@ void Vop3CaseRoutes::mbcnt_values() {
     } else if ((in.opcode == 0x365 || in.opcode == 0x366) && (b.is_compute || b.is_fragment) &&
                !(in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1) &&
                (mbcnt_has_intrinsic_numeric_source(in) ||
-                mbcnt_has_scalar_numeric_source(rs, in.src[0]))) {
+                mbcnt_has_scalar_numeric_source(rs, in.src[0]) || vcc_hi_is_a_number(b, rs, in))) {
         // A numeric source word is local DATA. Scanning peer invocations would instead
         // count their execution population (and could discard helper/inactive bits).
         // Preserve the existing all-ones lane-ID fast path below; other numeric masks

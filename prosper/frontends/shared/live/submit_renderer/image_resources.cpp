@@ -387,7 +387,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   htile_metadata_got, htile_metadata.size(), htile_first,
                                   htile_first_different, htile_dwords_different);
                       }
-                      return {ImageDisposition::Skip};
+                      return {ImageDisposition::Reject, DropReason::MultisampledImage};
                   }
 
                   // Captured backing and DCC metadata cannot use the one-range journal
@@ -462,7 +462,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                       "source=%zu/%zu bytes\n",
                                       set, r.binding, (unsigned long long)r.gpu_addr,
                                       copied, tiled.size());
-                          return {ImageDisposition::Skip};
+                          return {ImageDisposition::Reject, DropReason::MultisampledImage};
                       }
 
                       fr.tex_rgba_owner =

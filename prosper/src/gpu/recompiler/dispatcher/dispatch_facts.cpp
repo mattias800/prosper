@@ -23,6 +23,7 @@ void publish_wave32(Wave32DispatchWords words, DispatchPlan& plan) {
     auto& validity = plan.validity;
     validity.at_pc.scc_branch = std::move(words.scalar_scc_branches);
     validity.at_pc.scalar_data_writelane = std::move(words.data_writelanes);
+    validity.at_pc.mbcnt_word = std::move(words.mbcnt_words);
     for (uint32_t block = 0; block < words.reachable.size(); ++block) {
         if (!words.reachable[block]) continue;
         plan.tags.in[block] = BlockTags{.mask_pairs = std::move(words.pairs[block]),

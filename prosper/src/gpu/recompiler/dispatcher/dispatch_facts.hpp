@@ -103,6 +103,7 @@ struct PcValidity {
     std::unordered_set<uint32_t> mask_reduction;
     std::unordered_set<uint32_t> portable_wqm;   // or it is a constant or two genuine words
     std::unordered_map<uint32_t, int> mbcnt_mask_root;   // the value is the pair's root
+    std::unordered_set<uint32_t> mbcnt_word;   // Wave32: V_MBCNT whose source is a number
     // Branches whose SCC is a genuine architectural SCC on every path.
     std::unordered_set<uint32_t> scc_branch;
     // DATA at the write, including retained native words beside a Bool. Untyped READLANE cannot

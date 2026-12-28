@@ -42,7 +42,6 @@ struct Case {
     uint32_t format = 0, component = 0, wave = 32, raw_opcode = 0;
     bool typed = false, dynamic = false;
     uint32_t offset = 0;
-    bool admitted() const { return raw_opcode || !(dynamic && kFormats[format].packed); }
 };
 
 inline std::vector<Case> cases() {

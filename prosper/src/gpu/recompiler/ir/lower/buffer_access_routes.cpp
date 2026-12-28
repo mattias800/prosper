@@ -35,6 +35,7 @@ bool BufferAccessRoutes::lower() {
     bool dyn_int = false;   // integer sub-dword FORMAT component at a runtime (unaligned) byte addr
     bool dyn_norm = false;   // normalized sub-dword FORMAT component at an arbitrary byte addr
     bool base_aligned = true;
+    bool dyn_word = false;   // a whole packed dword (10_11_11, 2_10_10_10) at an arbitrary byte addr
     bool field_store = false;   // sub-dword FORMAT store whose fields never straddle a dword
     if (packed && !raw_subword) {
         if (folded_vfetch) {
@@ -76,7 +77,9 @@ bool BufferAccessRoutes::lower() {
             if (!dyn_half && !dyn_int)
                 dyn_norm = !packed_word && !is_store && norm != 0.0f &&
                            (comp_bytes == 1 || comp_bytes == 2);
-            if (!dyn_half && !dyn_int && !dyn_norm && !field_store) {
+            // Resident Evil Village 0x207bf9db00 reads 10_11_11 from a byte-addressed buffer.
+            dyn_word = packed_word && !is_store;
+            if (!dyn_half && !dyn_int && !dyn_norm && !dyn_word && !field_store) {
                 if (getenv("PROSPER_DBG"))
                     fprintf(stderr,
                             "[mubuf-unaligned] pc=%u fmt=%u off=%u offen=%d idxen=%d stride=%u\n",
@@ -352,7 +355,15 @@ bool BufferAccessRoutes::lower() {
             // ir::lower_buffer_packed_field and ir::build_buffer_store_word keep separate
             // field tables (#3600). Both must agree for a store/load round-trip; if either
             // layout changes, update both.
-            uint32_t dw = load_dword(idx);
+            uint32_t dw = 0;
+            if (dyn_word) {   // the four bytes at `addr`, which may lie in two dwords
+                const auto location = ir::lower_buffer_half_location(b, addr, 0);
+                dw = ir::lower_buffer_low_shift(b, load_dword(location.index), location.shift);
+                const uint32_t dw1 = load_dword(ir::lower_buffer_next_dword(b, location.index));
+                dw = ir::lower_buffer_half_join(b, dw, dw1, location.shift);
+            } else {
+                dw = load_dword(idx);
+            }
             value = ir::lower_buffer_packed_field(b, dw, sk, packed_10_11_11, is_uint, is_sint,
                                                   is_snorm);
         } else if (dyn_half) {

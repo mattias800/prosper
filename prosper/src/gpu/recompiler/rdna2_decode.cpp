@@ -497,6 +497,8 @@ void decode_operands(Rdna2Inst& i) {
                 // Astro title-ship PS uses the exact packet 7e0a0cf9 0000160b:
                 // v_cvt_f32_u32_sdwa v5, v11 src0_sel:BYTE_0. Destination is a full dword; the
                 // canonical UNUSED_PRESERVE value is immaterial because all 32 bits are written.
+                // The output modifiers stay set for the output stage: Resident Evil Village
+                // 0x207c14e300 has v_cvt_f32_u32_sdwa v5, v0 mul:2 src0_sel:WORD_0.
                 else if (((w >> 9) & 0xFFu) == 0x05u ||
                          ((w >> 9) & 0xFFu) == 0x06u) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
@@ -505,7 +507,6 @@ void decode_operands(Rdna2Inst& i) {
                     const bool sext = ((sd >> 19) & 1u) != 0;
                     if (dsel == 6u && (dun == 0u || dun == 2u) && s0sel <= 5u &&
                         !((sd >> 20) & 0x7u) && (signed_cvt || !sext) &&
-                        !i.clamp && !i.omod &&
                         !i.src_neg[0] && !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);

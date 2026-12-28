@@ -87,7 +87,9 @@ std::optional<bool> ImageCaseRoutes::sample_volume(uint32_t (&out)[4]) {
     // ir/ops/image_coordinates.cpp; the reader keeps the MIMG source proof per slot.
     const auto coords3 = ir::lower_image_coordinates(b, ok,
                                                      {3,
-                                                      ir::ImageCoordinateForm::Separate,
+                                                      in.mimg_a16
+                                                          ? ir::ImageCoordinateForm::Packed16
+                                                          : ir::ImageCoordinateForm::Separate,
                                                       !is_load && normalize_sampler_coordinates,
                                                       {res->width, res->height, res->depth}},
                                                      [&](uint32_t k) { return vread(cvg(k)); });

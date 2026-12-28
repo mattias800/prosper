@@ -21,6 +21,7 @@ struct Wave32DispatchWords {
     std::vector<std::set<std::pair<int, int>>> data_slots, mask_slots;
     std::vector<std::set<int>> untyped_reloads;
     std::unordered_set<uint32_t> data_writelanes;   // V_WRITELANE that stores data on every path
+    std::unordered_set<uint32_t> mbcnt_words;   // V_MBCNT whose source is a number on every path
     explicit Wave32DispatchWords(std::size_t count);
 };
 // Whether a branch on VCC leaves VCC_LO's word zero where it finds the mask empty (case_exit.cpp).

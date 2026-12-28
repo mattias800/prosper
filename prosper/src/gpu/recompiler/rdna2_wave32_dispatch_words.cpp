@@ -168,12 +168,32 @@ bool analyze_wave32_dispatch_words(
                         proven_pair_compares.erase(in.pc);
                 }
 
+                const auto is_data = [&](int reg) {
+                    const auto pair = [&](const std::set<int>& pairs) {
+                        return pairs.contains(reg) || pairs.contains(reg - 1);
+                    };
+                    return scalar_words.contains(reg) && !masks.contains(reg) &&
+                           !ambiguous.contains(reg) && !pair(b64_masks) && !pair(b64_ambiguous);
+                };
+                // V_MBCNT of a word that is a number: Marvel's Wolverine 0x11d0369e00 builds a mask
+                // with s_and_b32 vcc_hi, vcc_lo, 0xff and counts it with v_mbcnt_lo_u32_b32 vcc_hi.
+                const bool counts_word =
+                    track_words && b.is_compute && in.fmt == Rdna2Format::VOP3 &&
+                    (in.opcode == 0x365 || in.opcode == 0x366) &&
+                    (in.src[0].kind == OperandKind::SGPR ||
+                     (in.src[0].kind == OperandKind::Special && in.src[0].value == 107)) &&
+                    is_data(in.src[0].value) && guest->defined(in, in.src[0].value);
+                if (counts_word)
+                    words.mbcnt_words.insert(in.pc);
+                else
+                    words.mbcnt_words.erase(in.pc);
+
                 // The dispatcher may use a false backing value for a physical VCC lifetime that is
                 // provably dead. Do not let that implementation placeholder become observable: every
                 // instruction whose ISA encoding requires a VCC mask must see one on all incoming
                 // paths. Explicit SGPR operands remain governed by the data/mask-domain checks below.
                 const int implicit_vcc = implicit_vcc_mask_source(in);
-                if (implicit_vcc >= 0 &&
+                if (implicit_vcc >= 0 && !counts_word &&
                     (!masks.contains(implicit_vcc) || ambiguous.contains(implicit_vcc))) {
                     return dispatcher::reject_cfg(b, in.pc, "missing-wave32-vcc-mask");
                 }
@@ -353,13 +373,6 @@ bool analyze_wave32_dispatch_words(
                     std::vector<int> vector_writes;
                     for_each_possible_vector_write(in, max_vgpr,
                                                    [&](int reg) { vector_writes.push_back(reg); });
-                    const auto is_data = [&](int reg) {
-                        const auto pair = [&](const std::set<int>& pairs) {
-                            return pairs.contains(reg) || pairs.contains(reg - 1);
-                        };
-                        return scalar_words.contains(reg) && !masks.contains(reg) &&
-                               !ambiguous.contains(reg) && !pair(b64_masks) && !pair(b64_ambiguous);
-                    };
                     const auto is_mask = [&](int reg) {
                         return reg == 126 || (masks.contains(reg) && !ambiguous.contains(reg));
                     };

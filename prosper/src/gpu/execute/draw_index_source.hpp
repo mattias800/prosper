@@ -1,7 +1,9 @@
 #pragma once
+#include "gpu/execute/ngg_draw_indices.hpp"
 #include "gpu/pm4/command_processor.hpp"
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace prosper::gpu {
@@ -34,6 +36,16 @@ struct NggDrawIndexFetch {
     uint32_t vertex_range = 0;
 };
 // clang-format on
+
+// Primitive restart of an ordinary indexed draw. In a strip or a fan (Vulkan topologies 2, 4 and 5)
+// each index that equals the restart value, compared at the element width, becomes kStripCutIndex,
+// and the backend draws strips and fans with primitive restart on. Returns the largest index that
+// names a vertex. A list keeps its indices: what the hardware does with a restart index inside one is
+// not established (ngg_draw_indices.hpp).
+inline constexpr uint32_t kStripCutIndex = UINT32_MAX;
+bool topology_has_strip_cuts(uint32_t vk_topology);
+uint32_t mark_strip_cuts(std::span<uint32_t> indices, const NggIndexRestart& restart,
+                         uint32_t element_bytes);
 
 uint32_t vertex_buffer_records_unclamped(const ShaderResourceTable* table);
 DrawIndexSource resolve_draw_index_source(const GpuState& ds, const GpuState::Draw& draw,

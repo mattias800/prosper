@@ -7959,6 +7959,12 @@ endif()
       # IMAGE_SAMPLE_C_LZ 2D (shadow-map compare, #1271): manual-dref lowering, end-to-end.
       # Includes a shared fixture, which resolves from the `tests` root.
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
+      # Primitive restart in strips and fans, executed.
+      prosper_add_gtest(test_strip_cut_render
+        SOURCES tests/gpu/execute/test_strip_cut_render.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        LABELS gpu)
       # Blending of two colours of one pixel into one target (SRC1 factors), executed.
       prosper_add_gtest(test_dual_source_blend
         SOURCES tests/gpu/execute/test_dual_source_blend.cpp

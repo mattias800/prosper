@@ -5,9 +5,10 @@
 
 namespace prosper::frontend::submit_renderer {
 
-// One image binding may retain the resource, skip only that binding, or reject the draw.
+// One image binding may retain the resource or reject the draw. A binding is never left out alone:
+// the shader declares it, and a pipeline layout without it crashes the driver (MGS Peace Walker).
 // The status owns no payload: the caller keeps first-rejection accounting and resource-loop control.
-enum class ImageDisposition { Keep, Skip, Reject };
+enum class ImageDisposition { Keep, Reject };
 struct ImageResourceStatus {
     ImageDisposition disposition;
     DropReason reason = DropReason::Unattributed;
