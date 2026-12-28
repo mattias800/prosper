@@ -325,32 +325,28 @@ inline bool layer_is_in_guest_memory(const RttCache& cache, uint64_t base) {
            entry->second.written_back;
 }
 
-// How many of the layers that `texture` reads memory has as the renderer drew them.
+// How many of `layers` layers of `texture`, from `begin` on, memory has as the renderer drew them.
 inline uint32_t layers_in_guest_memory(const RttCache& cache,
-                                       const prosper::gpu::ShaderResource& texture,
+                                       const prosper::gpu::ShaderResource& texture, uint32_t begin,
                                        uint32_t layers) {
     const uint64_t first =
         texture.gpu_addr +
         (texture.in_mip_tail ? texture.mip_tail_offset : texture.layer_mip_offset_bytes);
     uint32_t current = 0;
-    for (uint32_t layer = 0; layer < layers; ++layer)
+    for (uint32_t layer = begin; layer < begin + layers; ++layer)
         current +=
             layer_is_in_guest_memory(cache, first + uint64_t{layer} * texture.layer_stride_bytes);
     return current;
 }
 
-// The layers now in memory are plain texels, so metadata that still says "cleared" from before they
-// were drawn would hide them. It says so for all of them at once.
-inline void forget_clear_before_layers(const RttCache& cache,
-                                       const prosper::gpu::ShaderResource& texture) {
-    StorageDccPlane plane;
-    if (texture.dcc_metadata_host_data || resolve_storage_dcc_plane(texture, plane) ||
-        !plane.data ||
-        !(storage_dcc_plane_is_zero_clear(plane) || storage_dcc_plane_is_colour_clear(plane)))
+// Marks `layers` layers of `texture`, whose metadata is `plane`, as plain texels when all were drawn.
+inline void forget_clear_of_drawn_layers(const RttCache& cache,
+                                         const prosper::gpu::ShaderResource& texture,
+                                         const StorageDccPlane& plane, uint32_t begin,
+                                         uint32_t layers) {
+    if (!(storage_dcc_plane_is_zero_clear(plane) || storage_dcc_plane_is_colour_clear(plane)))
         return;
-    const uint32_t layers =
-        texture.img_dim == 3u ? prosper::gpu::cube_faces(texture) : std::max(texture.depth, 1u);
-    const uint32_t drawn = layers_in_guest_memory(cache, texture, layers);
+    const uint32_t drawn = layers_in_guest_memory(cache, texture, begin, layers);
     if (drawn != layers) {
         static std::set<uint64_t> reported;
         if (reported.size() < 64u && reported.insert(texture.gpu_addr).second)
@@ -360,13 +356,33 @@ inline void forget_clear_before_layers(const RttCache& cache,
                          static_cast<unsigned long long>(texture.gpu_addr), drawn, layers);
         return;
     }
+    const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plane.data));
     // Announced first: a watch keeps the pages read-only until then.
-    prosper::host::guest_write_watch_notify_host_write(texture.metadata_addr, plane.bytes);
-    if (!prosper::gpu::guest_writable(texture.metadata_addr, static_cast<uint32_t>(plane.bytes)))
-        return;
+    prosper::host::guest_write_watch_notify_host_write(address, plane.bytes);
+    if (!prosper::gpu::guest_writable(address, static_cast<uint32_t>(plane.bytes))) return;
     std::memset(plane.data, 0xff, plane.bytes);
-    prosper::host::guest_write_watch_notify_host_write_done(texture.metadata_addr, plane.bytes);
-    prosper::gpu::note_guest_bytes_replaced(texture.metadata_addr, plane.bytes);
+    prosper::host::guest_write_watch_notify_host_write_done(address, plane.bytes);
+    prosper::gpu::note_guest_bytes_replaced(address, plane.bytes);
+}
+
+// The layers now in memory are plain texels, so metadata that still says "cleared" from before they
+// were drawn would hide them. It says so for all of them at once, or for each cube of an array.
+inline void forget_clear_before_layers(const RttCache& cache,
+                                       const prosper::gpu::ShaderResource& texture) {
+    StorageDccPlane plane;
+    if (texture.dcc_metadata_host_data || resolve_storage_dcc_plane(texture, plane) || !plane.data)
+        return;
+    const bool cube = texture.img_dim == 3u;
+    const uint32_t layers = cube ? 6u : std::max(texture.depth, 1u);
+    forget_clear_of_drawn_layers(cache, texture, plane, 0, layers);
+    if (!cube || !prosper::gpu::cube_metadata_is_by_face(texture)) return;
+    for (uint32_t face = layers; face < prosper::gpu::cube_faces(texture); face += layers) {
+        plane.data += plane.bytes;
+        if (!prosper::gpu::guest_readable(reinterpret_cast<uintptr_t>(plane.data),
+                                          static_cast<uint32_t>(plane.bytes)))
+            return;
+        forget_clear_of_drawn_layers(cache, texture, plane, face, layers);
+    }
 }
 
 // A game can draw a cube's faces as six 2D targets that say nothing of a cube. GTA V does so with its

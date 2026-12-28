@@ -181,23 +181,54 @@ void convert_level(const CubeSource& source, const MipChainLevel& level, const u
     std::memcpy(out, in, std::min(in_bytes, out_bytes));
 }
 
-// What the metadata of a compressed cube says of all its texels at once.
-enum class Metadata : uint8_t { Plain, Cleared, Other };
+using ClearColour = std::array<uint8_t, 4>;
 
-std::shared_ptr<const std::vector<uint8_t>> read_cube(const ShaderResource& cube,
-                                                      const CubeSource& source, Metadata metadata,
-                                                      const std::array<uint8_t, 4>& clear) {
+// The colour of every face that the metadata calls cleared as a whole; the others are read as plain
+// texels, as other textures are. `metadata` may end before the last face, as that of a capture does.
+std::vector<std::optional<ClearColour>> cleared_faces(const ShaderResource& cube, uint32_t faces,
+                                                      const std::vector<uint8_t>& metadata,
+                                                      size_t face_bytes) {
+    std::vector<std::optional<ClearColour>> out(faces);
+    if (!face_bytes) return out;
+    const auto clear_of = [&](size_t begin, size_t bytes) -> std::optional<ClearColour> {
+        ClearColour clear{};
+        if (begin + bytes > metadata.size() || !prosper::gpu::gfx10_dcc_fast_clear_rgba8(
+                                                   clear.data(), 1, metadata.data() + begin, bytes,
+                                                   cube.num_components, cube.alpha_is_on_msb))
+            return std::nullopt;
+        return clear;
+    };
+    if (faces == kFaces || !prosper::gpu::cube_metadata_is_by_face(cube)) {
+        std::ranges::fill(out, clear_of(0, face_bytes * faces));
+        return out;
+    }
+    for (uint32_t face = 0; face < faces; ++face)
+        out[face] = clear_of(face * face_bytes, face_bytes);
+    return out;
+}
+
+std::shared_ptr<const std::vector<uint8_t>>
+read_cube(const ShaderResource& cube, const CubeSource& source,
+          const std::vector<std::optional<ClearColour>>& cleared) {
     const CubeFormat& format = source.format;
     size_t face_bytes = 0;
     for (const MipChainLevel& level : source.plan.levels)
         face_bytes += level_bytes(level, format.block, format.image_element_bytes);
     std::vector<uint8_t> pixels(face_bytes * source.faces);
-    if (metadata == Metadata::Cleared) {
-        fill_cleared_native_texels(format.format, clear, pixels);
-        return std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
-    }
     const uint32_t block = prosper::gpu::bc_block_bytes(source.face.format) ? 4u : 1u;
     for (uint32_t face = 0; face < source.faces; ++face) {
+        if (cleared[face]) {
+            size_t out = 0;
+            for (const MipChainLevel& level : source.plan.levels) {
+                std::vector<uint8_t> texels(
+                    level_bytes(level, format.block, format.image_element_bytes));
+                fill_cleared_native_texels(format.format, *cleared[face], texels);
+                std::ranges::copy(texels, pixels.begin() +
+                                              static_cast<ptrdiff_t>(out + face * texels.size()));
+                out += texels.size() * source.faces;
+            }
+            continue;
+        }
         const std::vector<uint8_t> guest = read_face(cube, source, face);
         size_t in = 0, out = 0;
         for (const MipChainLevel& level : source.plan.levels) {
@@ -309,23 +340,14 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
     const CubeSource& source = *cached.source;
 
     std::vector<uint8_t> metadata;
-    Metadata state = Metadata::Plain;
-    std::array<uint8_t, 4> clear{};
-    if (cube.compression_enabled) {
-        metadata.resize(
-            static_cast<size_t>(prosper::gpu::gpu_capture_dcc_metadata_footprint(cube)));
-        const bool complete =
-            !metadata.empty() &&
-            copy_shader_dcc_metadata(cube, metadata.data(), metadata.size()) == metadata.size();
-        if (complete && prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                            clear.data(), 1, metadata.data(), metadata.size(), cube.num_components,
-                            cube.alpha_is_on_msb))
-            state = Metadata::Cleared;
-        else if (!complete || !prosper::gpu::every_byte_is(metadata.data(), metadata.size(), 0xff))
-            state = Metadata::Other;   // read as plain texels, as other textures are
-    }
+    size_t face_metadata_bytes = 0;
     // A block-compressed format has no metadata, and its clear texel is not one of ours.
-    if (state == Metadata::Cleared && source.format.block != 1u) state = Metadata::Other;
+    if (cube.compression_enabled && source.format.block == 1u) {
+        face_metadata_bytes =
+            static_cast<size_t>(prosper::gpu::gpu_capture_dcc_metadata_footprint(cube)) / kFaces;
+        metadata.resize(face_metadata_bytes * faces);
+        metadata.resize(copy_shader_dcc_metadata(cube, metadata.data(), metadata.size()));
+    }
 
     const bool reused = !cube.host_data && unchanged(cached, span) && cached.metadata == metadata;
     if (reused) {
@@ -338,7 +360,8 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
                     prosper::host::GuestWriteWatch::create(source.face_base, source.bytes());
             if (cached.watch && !cached.watch.rearm()) cached.watch = {};
         }
-        auto pixels = read_cube(cube, source, state, clear);
+        auto pixels =
+            read_cube(cube, source, cleared_faces(cube, faces, metadata, face_metadata_bytes));
         ++cache.stats.loads;
         // The same bytes written again need no upload.
         if (!cached.pixels || *cached.pixels != *pixels) {

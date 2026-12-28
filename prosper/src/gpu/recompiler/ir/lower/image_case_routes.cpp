@@ -246,8 +246,9 @@ std::optional<bool> ImageCaseRoutes::resinfo() {
             dim = Dim_2D;
         else { return refuse_here(); }
         if (res->cls != ResourceClass::Texture) { return refuse_here(); }
-        const bool arrayed = array_contract.declared_arrayed ||
-                             (reads_cube_image() && draw_samples_cube_array(*res));
+        const bool arrayed =
+            array_contract.declared_arrayed ||
+            (dim == Dim_Cube && reads_cube_image() && draw_samples_cube_array(*res));
         if (!b.declare_texture(res->binding, dim, uint_texture, arrayed)) { return refuse_here(); }
         uint32_t out[4];
         b.image_get_resinfo(res->binding, dim, vread(in.src[0].value), out);
