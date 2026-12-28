@@ -12385,7 +12385,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::record_bridged_image_copy(
                         ctx, compute_memory_is_discrete(), command, bi.depth_bits_image,
                         bi.depth_bits_aspect, bi.image, {r->width, r->height, 1}, staging[i],
-                        staging_bytes[i], bi.bridge);
+                        staging_bytes[i], images[i].bridge);
 
                 VkImageMemoryBarrier ready[2]{source_to_copy, target_to_copy};
                 ready[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -12471,7 +12471,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::record_bridged_image_copy(
                         ctx, compute_memory_is_discrete(), command, source_image,
                         VK_IMAGE_ASPECT_COLOR_BIT, bi.image, {r->width, r->height, 1}, staging[i],
-                        staging_bytes[i], bi.bridge);
+                        staging_bytes[i], images[i].bridge);
                     rtt_destination_census().r11_source_seed_recorded.add();
                 } else if (standalone && bi.standalone_seed_swap_rb) {
                     ctx.bgra_seed_scratch.record(command, source_image, bi.image, r->width, r->height);
