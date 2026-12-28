@@ -265,8 +265,8 @@ are documented in `FRONTEND_APP.md`; rolling `[render-window]` lines cover the l
 than averaging away the current scene. Use `PROSPER_RENDER_TIMING_DETAIL_MIN_SUBMIT=N` to defer detailed
 texture lines until the scene being profiled. Backend output also reports transient Vulkan memory-pool statistics;
 use `PROSPER_NO_MEMORY_POOL=1` for a direct allocate/free A/B run, or `PROSPER_MEMORY_POOL_MB=<MiB>` to
-override the default 512 MiB graphics budget. Compute allocations use a separate budget, 640 MiB by default and
-an eighth of the card (at most 3 GiB) on a discrete GPU, overridable with `PROSPER_COMPUTE_MEMORY_POOL_MB=<MiB>`. Graphics shader translation is cached by shader
+override the default 512 MiB graphics budget. Compute allocations use a separate budget: 640 MiB of the PC's
+memory, and on a discrete GPU also an eighth of the card (at most 3 GiB). `PROSPER_COMPUTE_MEMORY_POOL_MB=<MiB>` sets each of the two. Graphics shader translation is cached by shader
 bytes plus descriptor-interface semantics; `PROSPER_NO_SHADER_CACHE=1` disables it for comparison and
 `PROSPER_SHADER_CACHE_MB=<MiB>` overrides its 128 MiB budget. Timing windows report shader hits/misses and
 miss compilation time. Run `test_shader_recompile_cache` after changing the key or recompiler contract.

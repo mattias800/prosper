@@ -19,6 +19,7 @@
 #include "gpu/resources/device_storage_reads.hpp"   // published at device creation
 #include "color_slot_clear.h"   // what a colour slot above 1 starts from (#4624)
 #include "gpu/capture/gpu_capture.hpp"
+#include "gpu/memory/idle_memory_release.hpp"
 #include "gpu/memory/guest_memory_import_vk.hpp"
 #include "gpu/diagnostics/gpu_memory_budget_vk.hpp"  // #3533: count what we hold on each heap
 #include "gpu/diagnostics/gpu_breadcrumbs_vk.hpp"    // PROSPER_GPU_BREADCRUMBS: where did the GPU stop?
@@ -3950,7 +3951,8 @@ inline VkResult allocate_transient_render_memory_status(VkDevice device, VkDevic
         [&] { return prosper::gpu::allocate_device_memory(device, &allocation, &memory); },
         [&]() -> size_t {
             if (!render_memory_pool_enabled()) return 0;
-            const size_t released = release_idle_render_memory(device);
+            const size_t released = release_idle_render_memory(device) +
+                                    prosper::gpu::release_idle_compute_memory(device);
             if (released) {
                 static std::atomic<uint32_t> logs{0};
                 if (logs.fetch_add(1, std::memory_order_relaxed) < 16)
