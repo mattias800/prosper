@@ -48,7 +48,8 @@ protected:
     void SetUp() override {
         prosper::register_builtin_hle();
         aperture(0, 0);
-        if (!prosper::host::kCanReadReservedPages) GTEST_SKIP() << "not possible on this host yet (#5716)";
+        if (!prosper::host::kCanReadReservedPages)
+            GTEST_SKIP() << "not possible on this host yet (#5716)";
     }
     void TearDown() override {
         aperture(0, 0);

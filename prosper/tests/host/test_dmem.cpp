@@ -329,10 +329,12 @@ TEST(Dmem, Contract) {
         auto flexible_prefix_watch = host::GuestWriteWatch::create(flexible_base, 0x4000);
         auto flexible_suffix_watch = host::GuestWriteWatch::create(
             flexible_base + 0xc000, 0x4000);
-        CHECK(!flexible_prefix_watch && !flexible_suffix_watch &&
-                  flexible_prefix_watch.query() == host::GuestWriteWatchQuery::Unknown &&
-                  flexible_suffix_watch.query() == host::GuestWriteWatchQuery::Unknown,
-              "partial flexible unmap retains the safe exact-comparison fallback");
+        CHECK(flexible_prefix_watch && flexible_suffix_watch &&
+                  flexible_prefix_watch.query() == host::GuestWriteWatchQuery::Unchanged &&
+                  flexible_suffix_watch.query() == host::GuestWriteWatchQuery::Unchanged,
+              "partial flexible unmap leaves the pages beside the hole watchable");
+        CHECK(!host::GuestWriteWatch::create(flexible_base + 0x4000, 0x4000),
+              "the hole itself cannot be watched");
         uint64_t flexible_hole = flexible_base + 0x4000;
         const bool flexible_hole_mapped =
             flexible((uint64_t)(uintptr_t)&flexible_hole, 0x4000, 0x2, 0,

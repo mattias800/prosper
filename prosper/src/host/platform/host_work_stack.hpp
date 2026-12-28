@@ -32,12 +32,19 @@ bool call_on_host_work_stack(void (*run)(void*), void* context);
 // scans up to the registered base. Takes no lock and reads no thread local.
 uint64_t guest_stack_pointer(uint64_t sp);
 
+// Never inlined: merged into the caller, the work's frame would be taken from the guest's stack before
+// anything asked whether it fits there.
+template <class Work>
+[[gnu::noinline]] std::invoke_result_t<Work&> work_on_this_stack(Work& work) {
+    return work();
+}
+
 // Runs `work` where it has room and returns its result; what it throws arrives here too.
 template <class Work>
 std::invoke_result_t<Work&> with_host_work_stack(Work&& work) {
     using Result = std::invoke_result_t<Work&>;
     static_assert(std::is_trivially_copyable_v<Result> && !std::is_void_v<Result>);
-    if (guest_stack_room() >= kHostWorkRoom) return work();
+    if (guest_stack_room() >= kHostWorkRoom) return work_on_this_stack(work);
     struct Call {
         std::remove_reference_t<Work>* work;
         Result result{};
@@ -49,7 +56,7 @@ std::invoke_result_t<Work&> with_host_work_stack(Work&& work) {
             self.result = (*self.work)();
         } catch (...) { self.thrown = std::current_exception(); }
     };
-    if (!call_on_host_work_stack(run, &call)) return work();
+    if (!call_on_host_work_stack(run, &call)) return work_on_this_stack(work);
     if (call.thrown) std::rethrow_exception(call.thrown);
     return call.result;
 }

@@ -44,9 +44,9 @@ protected:
             return fault.write && guest_write_watch_handle_fault(fault.address);
         }));
         guest_write_watch_set_fault_onstack(true);
+        prosper::register_builtin_hle();
     }
     static uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0) {
-        prosper::register_builtin_hle();
         const prosper::HleFn fn = prosper::Hle::lookup(prosper::nid_hash(name));
         return fn ? fn(a, b, c, 0, 0, 0) : ~uint64_t{0};
     }
