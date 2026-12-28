@@ -23,8 +23,7 @@
 
 namespace prosper::frontend {
 
-// Declared here, DEFINED in the .cpp this header was lifted out of: other
-// translation units link against those definitions, so they must not move.
+// Defined in live_compute_storage_codec.cpp.
 uint8_t storage_pack_unorm8(uint32_t float_bits);
 uint16_t storage_pack_unorm16(uint32_t float_bits);
 uint32_t storage_unpack_float16_bits(uint16_t half_bits);

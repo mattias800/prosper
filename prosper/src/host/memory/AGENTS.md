@@ -37,6 +37,9 @@ whatever ended up mapped, without any opinion on why.
   while their guest pages are hidden. Contract and lock order: `docs/gpu/DEFERRED_GUEST_RESULTS.md`.
   Code that hands a guest buffer to a system call holds a `GuestBufferInKernel`; code that stores
   into guest memory announces it to the write watch, which also settles kept results.
+- **`gpu_completion.{hpp,cpp}`** - which dispatch the GPU has completed, for whoever has to wait for one
+  without calling Vulkan (the fault handler among them), and the guest memory that outstanding
+  dispatches write in place. The same document says who waits when.
 - **`kernel_guest_buffer.hpp`** - `KernelWritesGuestBuffer` for a system call that stores into a guest
   buffer: both owners of page protection at once.
 - **`guest_page_probe.{hpp,cpp}`** - whether the guest may read a page, asked of the operating system

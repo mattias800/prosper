@@ -18,7 +18,9 @@ namespace prosper::frontend {
 // dispatch, which is where finished results are destroyed and where every graphics span has ended.
 inline const uint8_t* kept_guest_source(uint64_t address, size_t bytes) {
     host::GuestResultView view;
-    return host::find_deferred_guest_result(address, bytes, view) ? view.bytes : nullptr;
+    if (!host::find_deferred_guest_result(address, bytes, view)) return nullptr;
+    view.wait();
+    return view.bytes;
 }
 
 // The guest's descriptor length is not a mapping length. Check the exact tracked mapping
@@ -28,6 +30,7 @@ template <typename HostReadable>
 size_t guest_source_readable_prefix(uint64_t address, size_t bytes,
                                     HostReadable&& host_readable) {
     if (!bytes || address > std::numeric_limits<uint64_t>::max() - bytes) return 0;
+    host::await_pending_gpu_writes(address, bytes);   // the caller reads what this admits
     const size_t mapped = static_cast<size_t>(
         prosper_renderer_guest_mapped_readable_prefix(address, bytes));
 #ifdef _WIN32

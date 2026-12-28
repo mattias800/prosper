@@ -161,6 +161,7 @@ public:
         for (const Copy& copy : returns_) prosper::gpu::record_host_read_barrier(command, copy.to);
     }
 
+    bool in_use() const { return !fills_.empty() || !returns_.empty() || !used_.empty(); }
     // The dispatch has completed, results included. Without this call no lasting copy is trusted.
     void completed() {
         for (CachedDeviceCopy* copy : used_) copy->current = true;

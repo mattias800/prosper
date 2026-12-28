@@ -65,6 +65,8 @@ found Vulkan.
   `gpu_detile_seed.hpp` is the other direction: what a dispatch reads leaves guest tiling on the GPU,
   without a copy where the bytes are in an earlier result's buffer or in importable guest pages.
   `PROSPER_NO_GPU_DETILE` puts that back on the CPU (and the draws' GPU detile with it).
+  `gpu_home_copies.hpp`: the GPU puts kept results into guest memory ahead of a dispatch that works
+  there; `home_copy_census.hpp` names the bindings for which the CPU still had to.
   `PROSPER_GPU_RETILE_CENSUS=1` reports, per dispatching program, how many storage images this
   admission accepted and how many it declined **for which named reason**, with one representative
   shape per reason. The admission has a dozen `continue`s; before the census, "the CPU layout path is
@@ -91,7 +93,7 @@ found Vulkan.
   (#4652). The first file is the renderer's side (which volumes it may hand out, with the same proof
   as a publication), the second the consumer's (only a writer of the whole volume, so that its own
   writeback replaces every byte the renderer claims). `PROSPER_NO_VOLUME_SEED=1` is the control arm.
-- `live_compute_storage_codec.hpp` — live compute's storage texel codec: guest storage-image texels
+- `live_compute_storage_codec.{hpp,cpp}` — live compute's storage texel codec: guest storage-image texels
   to and from the RGBA32 words a dispatch operates on, with the AVX2/F16C fast paths. Lifted out
   of `live_compute.cpp`'s anonymous namespace; only live compute includes it.
 - `folded_target_bits.{hpp,cpp}` — the guest's texels of a target the renderer folded into RGBA8, for

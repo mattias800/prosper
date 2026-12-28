@@ -3194,7 +3194,7 @@ void publish_resource_writes_before(uint64_t command_order) {
             const std::scoped_lock lk(p.mx);
             if (!p.inflight && !p.q.has_renderer_write(place)) return;
         }
-        retire_deferred_graphics();   // its draws come first and may read the bytes in place
+        retire_submitted_work();   // its draws come first and may read the bytes in place
         // Before the completion lock. No mapping changes while selection and publication use it.
         const GuestMappingLease lease;
         std::unique_lock<std::mutex> lk(p.mx);
