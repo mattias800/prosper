@@ -13,6 +13,7 @@
 #include "shared/live/volume_publisher.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -240,6 +241,37 @@ inline const char* why_memory_keeps_its_bytes(RttCache& cache, RttSurf& surface,
         }))
         return "a 3D target holds these bytes";
     return nullptr;
+}
+
+// Draws that sampled one level of a packed tail in the renderer's own image of it. For tests.
+inline std::atomic<uint64_t>& tail_levels_sampled_in_place() {
+    static std::atomic<uint64_t> count{0};
+    return count;
+}
+
+// The target that is exactly the one tail level `texture` reads, when nothing newer is in guest
+// memory; else null. Its image then serves the reader as it is. A game that builds a mip chain draws
+// each level from the one before, and the way through guest memory costs, for every level, a wait for
+// the GPU, two copies and tiling there and back on the CPU.
+inline RttCache::iterator tail_level_target(RttCache& cache,
+                                            const prosper::gpu::ShaderResource& texture) {
+    if (PROSPER_ENV_ON("PROSPER_NO_TAIL_LEVEL_SAMPLING")) return cache.end();
+    if (!texture.in_mip_tail || texture.host_data || texture.cls != prosper::gpu::ResourceClass::Texture ||
+        texture.img_dim != 1u || texture.depth > 1u || texture.sample_count > 1u ||
+        texture.declared_mip_levels > 1u)
+        return cache.end();
+    const auto entry = cache.find(texture.gpu_addr + texture.mip_tail_offset);
+    if (entry == cache.end()) return entry;
+    RttSurf& surface = entry->second;
+    const prosper::gpu::TargetGuestLayout& layout = surface.guest_layout;
+    if (!layout.in_tail || layout.block != texture.gpu_addr || layout.width != texture.width ||
+        layout.height != texture.height || layout.tile_mode != texture.tile_mode ||
+        layout.tail_x != texture.mip_tail_x || layout.tail_y != texture.mip_tail_y ||
+        layout.bytes_per_texel != guest_view_texel_bytes(texture.format, texture.num_components) ||
+        !surface.gpu_valid || !may_be_written_back(surface) ||
+        why_memory_keeps_its_bytes(cache, surface, layer_guest_bytes(layout)))
+        return cache.end();
+    return entry;
 }
 
 inline void report_layer(uint64_t base, const RttSurf& surface, const char* why_not) {

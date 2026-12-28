@@ -196,6 +196,31 @@ protected:
                     target, kTarget, kTarget, std::move(table));
     }
 
+    // Samples the middle of one level, seen as a 2D texture of its own, into `target`.
+    DrawItem level_sampling_draw(uint32_t level, uint64_t target, uint32_t size = kTarget) const {
+        auto table = std::make_shared<ShaderResourceTable>();
+        ShaderResource view = faces(level, 0, 1);
+        view.sgpr_base = 8;
+        view.img_dim = 1;
+        view.layer_stride_bytes = 0;
+        table->resources.push_back(view);
+        const uint32_t middle = std::bit_cast<uint32_t>(0.5f);
+        return draw({0x7e0002ffu, middle, 0x7e0202ffu, middle, 0xf0800f08u, 0x00820000u,
+                     0xf800000fu, 0x03020100u, 0xbf810000u},
+                    target, size, size, std::move(table));
+    }
+
+    // Draws level `level` from the level above it, as a game that builds a mip chain does.
+    DrawItem downsampling_draw(uint32_t level) const {
+        const ColorTargetState state = face_target(0, level);
+        DrawItem item = level_sampling_draw(level - 1, state.base, state.width);
+        item.color_targets[0].base = state.base;
+        item.color_targets[0].width = state.width;
+        item.color_targets[0].height = state.height;
+        item.color_targets[0].layer_layout = color_target_guest_layout(state);
+        return item;
+    }
+
     // The whole cube with its levels; `level` selects one in the shader.
     DrawItem chain_sampling_draw(uint32_t face, uint32_t level, uint64_t target) const {
         auto table = std::make_shared<ShaderResourceTable>();
@@ -325,6 +350,44 @@ TEST_F(LayerWriteback, ALaterDrawOfTheSameSubmitSamplesTheFaces) {
         ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
         expect_colour({actual[0], actual[1]}, colour_of(4, level));
     }
+}
+
+// Dragon Quest VII builds two such chains in every frame.
+TEST_F(LayerWriteback, ALevelOfTheTailIsSampledInTheRenderersOwnImage) {
+    shape_ = {.layers = 1};
+    ASSERT_TRUE(face_target(0, 2).in_mip_tail);
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    const auto actual = render_submit_items(
+        {face_draw(0, 2, {200, 100}), downsampling_draw(3), downsampling_draw(4),
+         downsampling_draw(5), level_sampling_draw(5, 0x77200000)},
+        kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {200, 100});
+    EXPECT_EQ(in_place.load(), before + 4);
+    const auto* tail = reinterpret_cast<const uint8_t*>(guest_);
+    EXPECT_TRUE(std::all_of(tail, tail + 0x10000, [](uint8_t byte) { return byte == 0xee; }))
+        << "nobody read guest memory";
+    // A reader without an image lookup still gets the bytes.
+    expect_colour(computed(0, faces(4, 0, 1), 1), {200, 100});
+}
+
+TEST_F(LayerWriteback, ATailLevelTheGpuWroteAfterTheDrawIsReadFromMemory) {
+    shape_ = {.layers = 1};
+    (void)render_submit_items({face_draw(0, 3, {200, 100})}, kSize, kSize);
+    fill_guest(0x33);
+    const auto actual = render_submit_items({level_sampling_draw(3, 0x77210000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0x33, 0x33});
+}
+
+// The other levels share the block, not the bytes.
+TEST_F(LayerWriteback, ATailLevelNobodyDrewIsReadFromMemory) {
+    shape_ = {.layers = 1};
+    const auto actual = render_submit_items(
+        {face_draw(0, 3, {200, 100}), level_sampling_draw(4, 0x77220000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0xee, 0xee});
 }
 
 TEST_F(LayerWriteback, AComputeProgramLoadsTheFaces) {

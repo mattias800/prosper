@@ -511,6 +511,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
 
                   copy_sampler_state(r, fr);
               } else {
+                  // Where the renderer files the image that serves this view: a tail level has a
+                  // target address of its own, while the view names the block all of them share.
+                  uint64_t live_image_addr = sampled_source_addr;
                   auto live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
                   static const uint32_t render_scale = [] {
                       // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read of a start setting
@@ -518,7 +521,27 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const long v = e ? std::strtol(e, nullptr, 10) : 1;
                       return v > 0 ? static_cast<uint32_t>(v) : 1u;
                   }();
-                  if (prosper::gpu::reads_several_layers_or_tail(r)) {
+                  const auto image_serves = [&](const RttSurf& surface) {
+                      return !draw_reads_guest_memory_instead(surface, *reflected_binding) &&
+                             prosper::frontend::live_rtt_serves_sampled_view(
+                                 surface, live_image_addr, tw, th, render_scale,
+                                 normalized_sampling,
+                                 prosper::gpu::data_format_bytes(r.format) * r.num_components);
+                  };
+                  const auto tail_level = rtt_on && live_gpu_targets && !fr.is_storage_image
+                      ? prosper::frontend::tail_level_target(g_rtt, r) : g_rtt.end();
+                  // Decided whole here: once the write-back is skipped, guest memory is stale.
+                  if (tail_level != g_rtt.end() && tail_level->second.w == tw &&
+                      tail_level->second.h == th &&
+                      !draw_binds_color_target(draw, tail_level->first, tw, th) &&
+                      image_serves(tail_level->second) &&
+                      prosper::test::find_persistent_color_target(
+                          tail_level->first, tw, th, tail_level->second.format)) {
+                      live_image_addr = tail_level->first;
+                      live_rtt = tail_level;
+                      prosper::frontend::tail_levels_sampled_in_place().fetch_add(
+                          1, std::memory_order_relaxed);
+                  } else if (prosper::gpu::reads_several_layers_or_tail(r)) {
                       // A decode from earlier in this callback asks the write journal from now on.
                       if (prosper::frontend::write_back_layers(g_rtt, r, producer_batch))
                           ++decode_span_ordinal;
@@ -542,7 +565,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                                sampled_source_addr, sampled_bytes,
                                                                reader, r, producer_batch))
                           return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
-                      live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
+                      live_rtt = rtt_on ? g_rtt.find(live_image_addr) : g_rtt.end();
                   }
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
@@ -550,11 +573,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool only_volume_at_address =
                   sampled_retained_volume && live_rtt->second.volume_depth != 0u;
               if (live_rtt != g_rtt.end() &&
-                  (draw_reads_guest_memory_instead(live_rtt->second, *reflected_binding) ||
-                   !prosper::frontend::live_rtt_serves_sampled_view(
-                       live_rtt->second, sampled_source_addr, tw, th, render_scale,
-                       normalized_sampling,
-                       prosper::gpu::data_format_bytes(r.format) * r.num_components)))
+                  !image_serves(live_rtt->second))
                   live_rtt = g_rtt.end();
               if (sampled_retained_volume && live_rtt == g_rtt.end() &&
                   !(only_volume_at_address &&
@@ -679,7 +698,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       tw, th, live_rtt->second.w, live_rtt->second.h, render_scale,
                       normalized_sampling) &&
                   prosper::test::find_persistent_color_target(
-                      sampled_source_addr, live_rtt->second.w, live_rtt->second.h,
+                      live_image_addr, live_rtt->second.w, live_rtt->second.h,
                       live_rtt->second.format, true,
                       sampled_volume_rtt ? r.depth : 0u) != nullptr;
               // A renderer-produced volume has no sound guest-byte substitute while only
@@ -2385,7 +2404,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // like the color-target bridge above. Keep the actual image extent in the
               // backend resource so its exact cache lookup remains unambiguous.
               if (has_gpu_live_rtt) {
-                  fr.persistent_render_target_id = sampled_source_addr;
+                  fr.persistent_render_target_id = live_image_addr;
                   fr.tw = live_rtt->second.w;
                   fr.th = live_rtt->second.h;
                   fr.td = sampled_volume_rtt ? r.depth : 1u;

@@ -6666,10 +6666,6 @@ endif()
         SOURCES tests/gpu/memory/test_memory_pool_recency.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
-      prosper_add_gtest(test_layer_writeback
-        SOURCES tests/shared/live/test_layer_writeback.cpp
-        INCLUDES frontends src tests
-        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_draw_array_textures
         SOURCES tests/shared/live/test_draw_array_textures.cpp
         INCLUDES frontends src tests
@@ -8455,6 +8451,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     SOURCES tests/gpu/execute/test_dispatch_device_buffers.cpp
     INCLUDES tests frontends
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+  prosper_add_gtest(test_layer_writeback
+    SOURCES tests/shared/live/test_layer_writeback.cpp
+    INCLUDES frontends src tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
   add_executable(test_gpu_retile tests/gpu/execute/test_gpu_retile.cpp)
   target_include_directories(test_gpu_retile PRIVATE tests frontends)
   target_link_libraries(test_gpu_retile PRIVATE prosper_live_renderer Vulkan::Vulkan)
