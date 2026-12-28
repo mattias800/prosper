@@ -2195,7 +2195,7 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
 // Answers "did THIS dispatch execute", which is what a frame-by-frame correlation between a decline
 // and a corrupted result needs.
 bool compute_dispatch_log_selected(uint64_t program) {
-    const char* spec = std::getenv("PROSPER_COMPUTE_DISPATCH_LOG");
+    const char* spec = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_DISPATCH_LOG");
     if (!spec || !*spec || !program) return false;
     for (const char* cursor = spec; cursor && *cursor;) {
         char* end = nullptr;
@@ -8881,7 +8881,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             // actually emitted is not knowable here -- translation has not run yet -- so the item's
             // token is set after it, from spirv_writes_trip_witness() on the compiled module.
             program_uses_guest_gds_for_item = uses_gds;
-            if (uses_gds || compute_trip_witness_active(code_addr)) {
+            if (uses_gds || (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_CFG_TRIP_BOUND") &&
+                             compute_trip_witness_active(code_addr))) {
                 ShaderResource gds;
                 gds.cls = ResourceClass::ConstantBuffer;
                 gds.format = DataFormat::Uint32;
@@ -9240,11 +9241,11 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // contract check then rejected the module and the dispatch was DECLINED — so the device
         // survived because the program never ran, which is indistinguishable from "the bound worked"
         // in every artifact except the one line that says `skip invalid descriptor contract`.
-        if (compute_trip_witness_active(code_addr) && table &&
-            std::none_of(table->resources.begin(), table->resources.end(),
-                         [](const ShaderResource& r) {
-                             return r.binding == kComputeInternalGdsBinding;
-                         })) {
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_CFG_TRIP_BOUND") &&
+            compute_trip_witness_active(code_addr) && table &&
+            std::none_of(
+                table->resources.begin(), table->resources.end(),
+                [](const ShaderResource& r) { return r.binding == kComputeInternalGdsBinding; })) {
             ShaderResource witness;
             witness.cls = ResourceClass::ConstantBuffer;
             witness.format = DataFormat::Uint32;

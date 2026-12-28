@@ -5,6 +5,7 @@
 #include "build_revision.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
+#include "diagnostics/env_submit.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include <string>
 #include <string_view>
@@ -368,11 +369,12 @@ uint64_t fragment_compile_case_retained_bytes(const FragmentCompileCase& c) {
     return n;
 }
 bool fragment_compile_case_recording_enabled() {
-    const char* dir = std::getenv("PROSPER_FRAGMENT_COMPILE_CASE_DIR"); return dir && *dir;
+    const char* dir = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_FRAGMENT_COMPILE_CASE_DIR");
+    return dir && *dir;
 }
 void maybe_dump_fragment_compile_case(const std::shared_ptr<const FragmentCompileCase>& producer,
                                      uint64_t lookup_address, const std::vector<uint32_t>& source) {
-    const char* dir = std::getenv("PROSPER_FRAGMENT_COMPILE_CASE_DIR");
+    const char* dir = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_FRAGMENT_COMPILE_CASE_DIR");
     if (!dir || !*dir) return;
     try {
         FragmentCompileCase missing;

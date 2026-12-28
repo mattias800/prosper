@@ -16,6 +16,7 @@
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not switch a default-ON guard off
 #include "diagnostics/env_cache.hpp"   // cached PROSPER_* gates on per-draw/per-resource paths
+#include "diagnostics/env_submit.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/pm4/pm4_trace.hpp"
 #include "gpu/pm4/register_watch.hpp"
@@ -2417,7 +2418,7 @@ static void honor_eop_write(const Pm4Command& c) {
                     c.rel_data_sel, (unsigned long long)c.rel_addr, (unsigned long long)c.rel_value);
             return;
     }
-    if (getenv("PROSPER_GFXLOG"))
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))
         fprintf(stderr, "[agc]   EOP write [0x%llx] data_sel=%u value=0x%llx\n",
                 (unsigned long long)c.rel_addr, c.rel_data_sel, (unsigned long long)c.rel_value);
     set_guest_gpu_write_origin("RELEASE_MEM");
@@ -2453,7 +2454,7 @@ static void honor_event_write(const Pm4Command& c) {
     set_guest_gpu_write_origin(nullptr);
     ring_record(c.event_addr, v, 8, 2, pkt_addr(c));
     clockfence_record(c.event_addr, pre, v, pkt_addr(c), 2);
-    if (getenv("PROSPER_GFXLOG"))
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))
         fprintf(stderr, "[agc]   EventWrite [0x%llx] event_type=%u -> clock 0x%llx\n",
                 (unsigned long long)c.event_addr, c.event_type, (unsigned long long)v);
     wake_on_label(c.event_addr);   // wake any sync_on_address futex waiter on this completion label
@@ -2599,7 +2600,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
         authoritative_source = compute_gds_backing() + c.dd_src;
     // #1124 (gated): trace every DMA that targets a specific guest region — used to find whether a
     // texture's backing is (or should be) written by a CP-DMA the fold might drop/mis-form.
-    if (const char* w = getenv("PROSPER_DMA_WATCH_DST")) {
+    if (const char* w = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_DMA_WATCH_DST")) {
         uint64_t lo = strtoull(w, nullptr, 0), hi = lo + 0x1000;
         if (c.dd_dst >= lo - 0x1000 && c.dd_dst < hi)
             fprintf(stderr, "[dma-watch] dst=0x%llx src=0x%llx bytes=%u sels=0x%x form=%d\n",
@@ -2620,7 +2621,8 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
             const uint32_t v32 = (uint32_t)c.dd_src;
             for (uint32_t i = 0; i + 4 <= c.dd_bytes; i += 4)
                 memcpy(gds + c.dd_dst + i, &v32, 4);
-            if (getenv("PROSPER_GFXLOG") || getenv("PROSPER_GDSLOG"))
+            if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
+                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GDSLOG"))
                 fprintf(stderr, "[agc]   DmaData GDS fill [gds+0x%llx] := 0x%x (%u bytes)\n",
                         (unsigned long long)c.dd_dst, v32, c.dd_bytes);
         } else {
@@ -2628,7 +2630,8 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
                 ? authoritative_source
                 : reinterpret_cast<const uint8_t*>(uintptr_t(c.dd_src));
             memcpy(gds + c.dd_dst, source, c.dd_bytes);
-            if (getenv("PROSPER_GFXLOG") || getenv("PROSPER_GDSLOG")) {
+            if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
+                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GDSLOG")) {
                 static std::atomic<uint64_t> ordinal{0};
                 const uint64_t n = ordinal.fetch_add(1, std::memory_order_relaxed) + 1;
                 if (prosper::diag_should_print(n, 16))
@@ -2716,7 +2719,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
         }
         if (c.dd_bytes <= 8 && !ranges.front().offset)
             label_hist_dma_exec(c.dd_dst, pre_dma, c.queue_origin);
-        if (getenv("PROSPER_GFXLOG"))
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))
             fprintf(stderr,
                     "[agc] DmaData fill command [0x%llx] := 0x%x "
                     "(requested=%u applied=%zu bytes ranges=%zu)\n",
@@ -2756,7 +2759,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
                                 write_trap_payload.data() + range.offset,
                                 std::min(range.bytes, write_trap_payload.size() - range.offset),
                                 packet_addr);
-        if (getenv("PROSPER_GFXLOG"))
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))
             fprintf(stderr,
                     "[agc] DmaData copy command [0x%llx] <- [0x%llx] "
                     "(requested=%u applied=%zu bytes ranges=%zu)\n",
@@ -2860,7 +2863,7 @@ static void honor_write_data(const Pm4Command& c, std::span<const PendingMemoryR
                                c.stream_order, pkt_addr(c));
         wake_on_label(address);
     }
-    if (getenv("PROSPER_GFXLOG"))
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))
         fprintf(stderr,
                 "[agc] WriteData command [0x%llx] requested=%u dwords "
                 "applied=%zu bytes ranges=%zu (first=0x%08x)\n",
@@ -3131,6 +3134,7 @@ extern "C" void prosper_gpu_submit_scope_begin() {
         const bool retired = t_submit_scope_depth == 0 && p.active_submits == 0 && !p.q.empty();
         const auto start = std::chrono::steady_clock::now();
         p.admission_waiters++;
+        const diag::SubmitEnvScope submit_env_scope;   // the writes landed here share one read
         // The caller lands the writes itself: waking the worker takes longer than they do, and Kena's
         // submission thread spent a tenth of its time here on a busy PC.
         pend_land_until(p, lk, can_enter);
@@ -4050,7 +4054,7 @@ static void diagnose_ordered_wait_rejection(
         const std::vector<GpuState::MemoryEffect>& effects, bool readable,
         uint64_t base_value, const OrderedQwordOverlayResult& overlay,
         bool comparison_satisfied) {
-    if (!std::getenv("PROSPER_GFXLOG")) return;
+    if (!PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG")) return;
     static std::atomic<uint64_t> ordinal_counter{0};
     const uint64_t ordinal = ordinal_counter.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!prosper::diag_should_print(ordinal, 8)) return;
@@ -4135,7 +4139,7 @@ static void diagnose_ordered_wait_rejection(
 static void diagnose_ordered_wait_acceptance(
         const Pm4Command& wait, const std::vector<GpuState::MemoryEffect>& effects,
         uint64_t base_value, const OrderedQwordOverlayResult& overlay) {
-    if (!std::getenv("PROSPER_GFXLOG")) return;
+    if (!PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG")) return;
     size_t write_data_overlays = 0;
     uint64_t diagnostic_value = base_value;
     for (const GpuState::MemoryEffect& effect : effects) {

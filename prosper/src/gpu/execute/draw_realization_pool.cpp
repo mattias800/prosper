@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace prosper::gpu {
 namespace {
@@ -148,9 +149,8 @@ size_t parallel_draw_minimum() {
 }
 
 bool parallel_draw_diagnostic_active(bool log) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment while draws run
-    if (log || PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SERIAL_DRAW_REALIZE")) return true;
     static constexpr const char* diagnostics[] = {
+        "PROSPER_SERIAL_DRAW_REALIZE",
         "PROSPER_RTLOG",
         "PROSPER_INTERPLOG",
         "PROSPER_RESDUMP",
@@ -173,10 +173,11 @@ bool parallel_draw_diagnostic_active(bool log) {
         // whole reason this list exists.
         "PROSPER_TEXCONTENT",
     };
-    for (const char* name : diagnostics)
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment while draws run
-        if (std::getenv(name)) return true;
-    return false;
+    return log || diag::once_per_submit([] {
+               return std::any_of(
+                   std::begin(diagnostics), std::end(diagnostics),
+                   [](const char* name) { return diag::read_switch(name) != nullptr; });
+           });
 }
 
 DrawRealizationPool& draw_realization_pool() {

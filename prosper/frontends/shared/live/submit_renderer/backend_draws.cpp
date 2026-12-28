@@ -1,5 +1,6 @@
 // build_backend_draws, clear_for -- see backend_draws.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/backend_draws.hpp"
+#include "diagnostics/env_submit.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 
 namespace prosper::frontend::submit_renderer {
@@ -160,7 +161,7 @@ std::vector<prosper::test::BackendDraw> build_backend_draws(BackendDrawContext& 
     // Once per call, not once per draw -- see the note on descriptor_validate_mode above
     // for why this is a hoist and not a PROSPER_ENV_* cache (test_eop_write.cpp arms
     // PROSPER_GFXLOG at runtime, and a cached read would make its arms vacuous).
-    const bool gfxlog = getenv("PROSPER_GFXLOG") != nullptr;
+    const bool gfxlog = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG");
     for (const auto* itp : group) {
         prosper::test::BackendProducerAttempt producer_attempt;
         const auto& it = *itp;
