@@ -313,6 +313,12 @@ inline bool color_image_serves(const RttSurf& target, uint32_t w, uint32_t h,
         target.guest_format, target.volume_depth, view_bytes_per_texel);
 }
 
+// The backend still holds the image of the target at `address`. A 2D target has no depth.
+inline bool color_image_is_retained(uint64_t address, const RttSurf& target, uint32_t depth = 0) {
+    return prosper::test::find_persistent_color_target(address, target.w, target.h, target.format,
+                                                       true, depth) != nullptr;
+}
+
 template <typename Visit>
 inline bool any_depth_target_at(uint64_t address, Visit visit) {
     const auto& cache = prosper::test::persistent_ds_cache();
