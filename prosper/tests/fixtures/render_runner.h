@@ -28,6 +28,7 @@
 #include "gpu/memory/memory_pool_recency.hpp"   // full pools drop the size unused for longest
 #include "gpu/memory/spill_recovery.hpp"        // #3905: rebuild spilled retained resources in VRAM
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
+#include "gpu/execute/graphics_pipeline_batch_vk.hpp"   // missing pipelines, side by side
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
 #include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
@@ -10342,6 +10343,33 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         PersistentPipeline* entry = nullptr;
     };
     LastPipelineMemo last_pipeline_memo;
+    // Pipelines this pass lacks. They are compiled together once every draw is set up.
+    struct MissingPipeline {
+        PersistentPipelineKey key;
+        std::vector<size_t> draws;   // the first one asked for it; later ones need the same
+        prosper::gpu::OwnedGraphicsPipelineInfo info;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkResult result = VK_ERROR_UNKNOWN;
+    };
+    std::deque<MissingPipeline> missing_pipelines;
+    static const bool one_pipeline_at_a_time = getenv("PROSPER_ONE_PIPELINE_AT_A_TIME") != nullptr;
+    // A new pipeline is the draw's to destroy unless the persistent cache takes it.
+    auto adopt_pipeline = [&](DV& v, PersistentPipelineKey&& key) {
+        v.ok = true;
+        bool retain = pipeline_cache_enabled && pipeline_cache_limit;
+        while (retain && !avoid_cache_eviction && pipeline_cache.size() >= pipeline_cache_limit) {
+            last_pipeline_memo.valid = false;
+            if (!evict_pipeline()) retain = false;
+        }
+        if (retain && pipeline_cache.size() >= pipeline_cache_limit) retain = false;
+        if (!retain) return;
+        auto inserted =
+            pipeline_cache.emplace(std::move(key), PersistentPipeline{v.pipe, pipeline_generation});
+        v.pipeline_cached = true;
+        last_pipeline_memo.valid = true;
+        last_pipeline_memo.key = inserted.first->first;
+        last_pipeline_memo.entry = &inserted.first->second;
+    };
 
     uint64_t pass_feedback_bases[prosper::gpu::kColorTargetCount]{};
     bool pass_feedback_active[prosper::gpu::kColorTargetCount]{};
@@ -13024,7 +13052,15 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     last_pipeline_memo.entry = &found->second;
                 } else {
                     last_pipeline_memo.valid = false;
-                    ++pipeline_stats.misses;
+                    const auto missing =
+                        std::ranges::find(missing_pipelines, pipeline_key, &MissingPipeline::key);
+                    if (missing != missing_pipelines.end()) {
+                        missing->draws.push_back(di);
+                        create_pipeline = false;
+                        ++pipeline_stats.hits;
+                    } else {
+                        ++pipeline_stats.misses;
+                    }
                 }
             }
             // PROSPER_PIPEKEY_LOG (#2471): pair the graphics-pipeline cache decision with the
@@ -13102,6 +13138,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 fprintf(stderr, "[backend-trace] draw=%zu create-pipeline begin\n", di);
                 fflush(stderr);
             }
+            const bool can_wait = pipeline_cache_enabled && pipeline_cache_limit &&
+                                  !one_pipeline_at_a_time && !backend_trace;
+            if (can_wait) {
+                MissingPipeline& missing = missing_pipelines.emplace_back();
+                if (missing.info.copy_from(gp)) {
+                    missing.key = std::move(pipeline_key);
+                    missing.draws.push_back(di);
+                    continue;
+                }
+                missing_pipelines.pop_back();
+            }
             VkResult pipeline_result;
             {
                 // #3891 shader-compile: one clock pair per pipeline-cache MISS (a hit never gets
@@ -13109,8 +13156,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 const prosper::diagnostics::perf::CostScope perf_pipeline(
                     prosper::diagnostics::perf::Cost::PipelineCreate);
                 std::lock_guard<std::timed_mutex> cache_lock(graphics_driver_cache_mutex());
-                pipeline_result = vkCreateGraphicsPipelines(
-                    dev, ctx.driver_pipeline_cache, 1, &gp, nullptr, &v.pipe);
+                pipeline_result = prosper::gpu::create_graphics_pipeline(
+                    dev, ctx.driver_pipeline_cache, gp, v.pipe);
             }
             if (backend_trace) {
                 fprintf(stderr,
@@ -13118,31 +13165,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         di, (int)pipeline_result, (void*)v.pipe);
                 fflush(stderr);
             }
-            if (pipeline_result != VK_SUCCESS) {
-                // The only place a draw that survived setup fails to reach the GPU. Disjoint from
-                // the six reasons above by construction: each of those `continue`s before here.
+            if (pipeline_result == VK_SUCCESS)
+                adopt_pipeline(v, std::move(pipeline_key));
+            else   // disjoint from the reasons above: each of those `continue`s before here
                 prosper::gpu::draw_disposition_census().note_dropped(
                     prosper::gpu::DrawDrop::PipelineCreation);
-            }
-            if (pipeline_result == VK_SUCCESS) {
-                v.ok = true;
-                bool retain = pipeline_cache_enabled && pipeline_cache_limit;
-                while (retain && !avoid_cache_eviction &&
-                       pipeline_cache.size() >= pipeline_cache_limit) {
-                    last_pipeline_memo.valid = false;
-                    if (!evict_pipeline()) retain = false;
-                }
-                if (retain && pipeline_cache.size() >= pipeline_cache_limit) retain = false;
-                if (retain) {
-                    auto inserted = pipeline_cache.emplace(
-                        std::move(pipeline_key),
-                        PersistentPipeline{v.pipe, pipeline_generation});
-                    v.pipeline_cached = true;
-                    last_pipeline_memo.valid = true;
-                    last_pipeline_memo.key = inserted.first->first;
-                    last_pipeline_memo.entry = &inserted.first->second;
-                }
-            }
         }
         pipeline_stats.entries = pipeline_cache.size();
         const auto setup_pipeline_ready = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
@@ -13150,6 +13177,38 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             setup_pipeline_ms += setup_elapsed_ms(setup_resources_ready, setup_pipeline_key_ready);
             setup_pipeline_ms += setup_elapsed_ms(setup_pipeline_create_begin, setup_pipeline_ready);
         }
+    }
+
+    if (!missing_pipelines.empty()) {
+        const auto create_begin = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
+        {
+            namespace perf = prosper::diagnostics::perf;
+            const perf::CostScope perf_pipeline(perf::Cost::PipelineCreate);
+            perf::add_cost(perf::Cost::PipelineCreate, 0, missing_pipelines.size() - 1);
+            const std::lock_guard cache_lock(graphics_driver_cache_mutex());
+            prosper::gpu::create_graphics_pipelines(dev, ctx.driver_pipeline_cache,
+                                                    missing_pipelines);
+        }
+        for (MissingPipeline& missing : missing_pipelines) {
+            if (missing.result != VK_SUCCESS) {
+                for (size_t i = 0; i < missing.draws.size(); ++i)
+                    prosper::gpu::draw_disposition_census().note_dropped(
+                        prosper::gpu::DrawDrop::PipelineCreation);
+                continue;
+            }
+            for (const size_t draw : missing.draws) {
+                DV& v = dv[draw];
+                v.pipe = missing.pipeline;
+                if (draw == missing.draws.front()) {
+                    adopt_pipeline(v, std::move(missing.key));
+                } else {
+                    v.ok = true;
+                    v.pipeline_cached = true;   // the first draw or the cache destroys it
+                }
+            }
+        }
+        pipeline_stats.entries = pipeline_cache.size();
+        if (timing_enabled) setup_pipeline_ms += setup_elapsed_ms(create_begin, TimingClock::now());
     }
 
     // All jobs point into the synchronous borrowed guest views and disjoint slices of the pass's

@@ -7623,6 +7623,18 @@ endif()
       # additive -> yellow center proves accumulation into a single target).
       # Includes a shared fixture, which resolves from the `tests` root.
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
+      # Missing pipelines of a pass are compiled side by side; also with a cache that holds only one,
+      # and one at a time, the control arm.
+      prosper_add_gtest(test_graphics_pipeline_batch
+        SOURCES tests/gpu/execute/test_graphics_pipeline_batch.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan)
+      foreach(arm PIPELINE_CACHE_ENTRIES ONE_PIPELINE_AT_A_TIME)
+        add_test(NAME test_graphics_pipeline_batch_${arm} COMMAND test_graphics_pipeline_batch)
+        set_tests_properties(test_graphics_pipeline_batch_${arm} PROPERTIES
+          ENVIRONMENT PROSPER_${arm}=1)
+      endforeach()
+
       prosper_add_gtest(test_multidraw_render
         SOURCES tests/gpu/state/test_multidraw_render.cpp
         INCLUDES tests frontends
