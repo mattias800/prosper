@@ -1,0 +1,188 @@
+// The write watch on Windows: the shared tracker over real section views, with its faults handled
+// through the fault helper. What the tracker itself does is tested on Linux (test_guest_write_watch,
+// _index); here it is the page protection, the fault route and the calls Windows treats differently.
+#include "host/memory/guest_memory_copy.hpp"
+#include "host/memory/guest_write_watch.hpp"
+#include "host/platform/off_stack_faults.hpp"
+
+#include <gtest/gtest.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace prosper::host;
+using Query = GuestWriteWatchQuery;
+constexpr uint64_t kPage = 0x1000, kSize = 0x40000, kPhys = 0x10000000;
+constexpr uint32_t kRead = 1, kReadWrite = 3, kAll = 7;
+
+DWORD protection_of(const void* at) {
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(at, &info, sizeof info) ? info.Protect : 0;
+}
+
+class WriteWatchWindows : public testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        ASSERT_TRUE(start_off_stack_faults([](const OffStackFault& fault) {
+            return fault.write && guest_write_watch_handle_fault(fault.address);
+        }));
+        guest_write_watch_set_fault_onstack(true);
+    }
+    void SetUp() override {
+        section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0,
+                                      kSize, nullptr);
+        ASSERT_NE(section_, nullptr);
+        for (uint8_t*& view : views_) {
+            view = static_cast<uint8_t*>(
+                MapViewOfFile(section_, FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE, 0, 0, kSize));
+            ASSERT_NE(view, nullptr);
+            DWORD old = 0;
+            VirtualProtect(view, kSize, PAGE_READWRITE, &old);
+            guest_write_watch_notify_direct_mapping_added(address(view), kSize, kPhys, kReadWrite);
+        }
+    }
+    void TearDown() override {
+        for (uint8_t* view : views_) {
+            guest_write_watch_notify_direct_mapping_removed(address(view), kSize);
+            UnmapViewOfFile(view);
+        }
+        CloseHandle(section_);
+    }
+    static uint64_t address(const void* at) { return reinterpret_cast<uintptr_t>(at); }
+    // Changes the view the way the guest's mprotect does.
+    static void protect(uint8_t* view, DWORD windows, uint32_t guest) {
+        DWORD old = 0;
+        ASSERT_TRUE(VirtualProtect(view, kSize, windows, &old));
+        guest_write_watch_notify_direct_mapping_protection(address(view), kSize, guest);
+    }
+
+    HANDLE section_ = nullptr;
+    std::array<uint8_t*, 2> views_{};
+};
+
+TEST_F(WriteWatchWindows, AStoreThroughEitherAliasIsSeenOnce) {
+    for (uint8_t* view : views_) {
+        GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]) + 0x100, 0x5000);
+        ASSERT_TRUE(static_cast<bool>(watch));
+        EXPECT_EQ(watch.query(), Query::Unchanged);
+        EXPECT_EQ(protection_of(view + kPage), DWORD{PAGE_READONLY});
+        const uint64_t faults = guest_write_watch_stats().faults;
+        for (int i = 0; i < 100; ++i) *static_cast<volatile uint8_t*>(view + kPage + i) = 7;
+        EXPECT_EQ(watch.query(), Query::Dirty);
+        EXPECT_EQ(guest_write_watch_stats().faults, faults + 1);
+        EXPECT_TRUE(watch.rearm());
+        EXPECT_EQ(watch.query(), Query::Unchanged);
+        watch.reset();
+        EXPECT_EQ(protection_of(view + kPage), DWORD{PAGE_READWRITE});
+    }
+}
+
+TEST_F(WriteWatchWindows, AStoreBesideTheRangeLeavesItUnchanged) {
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 2 * kPage);
+    views_[1][2 * kPage] = 1;
+    EXPECT_EQ(watch.query(), Query::Unchanged);
+}
+
+// A movie decoder fills a watched frame from start to end: one fault, not one per page.
+TEST_F(WriteWatchWindows, FillingAWatchedRangeTakesOneFault) {
+    GuestWriteWatch whole = GuestWriteWatch::create(address(views_[0]), kSize);
+    GuestWriteWatch part = GuestWriteWatch::create(address(views_[0]) + 8 * kPage, kPage);
+    const uint64_t faults = guest_write_watch_stats().faults;
+    std::fill_n(views_[1], 8 * kPage, uint8_t{3});
+    EXPECT_EQ(guest_write_watch_stats().faults, faults + 1);
+    EXPECT_EQ(whole.query(), Query::Dirty);
+    EXPECT_EQ(part.query(), Query::Unchanged);   // its page is still closed
+    std::fill_n(views_[0] + 8 * kPage, kSize - 8 * kPage, uint8_t{3});
+    EXPECT_EQ(guest_write_watch_stats().faults, faults + 2);
+    EXPECT_EQ(part.query(), Query::Dirty);
+    ASSERT_TRUE(whole.rearm());
+    EXPECT_EQ(whole.query(), Query::Unchanged);
+    views_[1][20 * kPage] = 4;
+    EXPECT_EQ(whole.query(), Query::Dirty);
+}
+
+// The pages of one watch may lie in two mappings, which one VirtualProtect call cannot span.
+TEST_F(WriteWatchWindows, ARangeAcrossTwoMappingsIsWatched) {
+    auto* const both =
+        static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x20000, MEM_RESERVE, PAGE_NOACCESS));
+    ASSERT_TRUE(VirtualFree(both, 0, MEM_RELEASE));
+    for (uint64_t at : {0x0, 0x10000})
+        ASSERT_EQ(VirtualAlloc(both + at, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE),
+                  both + at);
+    guest_write_watch_notify_direct_mapping_added(address(both), 0x20000, address(both),
+                                                  kReadWrite);
+    GuestWriteWatch watch = GuestWriteWatch::create(address(both), 0x20000);
+    ASSERT_TRUE(static_cast<bool>(watch));
+    EXPECT_EQ(watch.query(), Query::Unchanged);
+    both[0x1f000] = 1;
+    EXPECT_EQ(watch.query(), Query::Dirty);
+    watch.reset();
+    guest_write_watch_notify_direct_mapping_removed(address(both), 0x20000);
+    for (uint64_t at : {0x0, 0x10000}) VirtualFree(both + at, 0, MEM_RELEASE);
+}
+
+TEST_F(WriteWatchWindows, AReadOnlyMappingStaysReadOnly) {
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), kPage);
+    protect(views_[0], PAGE_READONLY, kRead);
+    EXPECT_NE(watch.query(), Query::Unchanged);   // its protection changed: start again
+    watch.reset();
+    EXPECT_EQ(protection_of(views_[0]), DWORD{PAGE_READONLY});
+    EXPECT_EQ(protection_of(views_[1]), DWORD{PAGE_READWRITE});
+}
+
+TEST_F(WriteWatchWindows, AnnouncedKernelStoresSucceedAndAreSeen) {
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 4 * kPage);
+    guest_write_watch_notify_host_write(address(views_[0]), 4 * kPage);
+    EXPECT_EQ(protection_of(views_[0]), DWORD{PAGE_READWRITE});
+    EXPECT_EQ(watch.query(), Query::Dirty);
+}
+
+// WriteProcessMemory would open an executable page, store and close it: a change nobody sees.
+TEST_F(WriteWatchWindows, AProcessCopyNeverPassesTheWatchUnseen) {
+    for (uint8_t* view : views_) protect(view, PAGE_EXECUTE_READWRITE, kAll);
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), kPage);
+    ASSERT_EQ(protection_of(views_[0]), DWORD{PAGE_EXECUTE_READ});
+    const uint64_t value = 0x1234;
+    const bool copied = guest_write_exact(address(views_[0]), &value, sizeof value);
+    const bool changed = *static_cast<volatile uint64_t*>(static_cast<void*>(views_[0])) == value;
+    EXPECT_EQ(copied, changed);
+    EXPECT_EQ(watch.query(), changed ? Query::Dirty : Query::Unchanged);
+}
+
+TEST_F(WriteWatchWindows, ThreadsStoringWhileTheWatchIsRenewedLoseNothing) {
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), kSize);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> writers;
+    for (int t = 0; t < 4; ++t)
+        writers.emplace_back([&, t] {
+            for (uint64_t i = 0; !stop; ++i)
+                *static_cast<volatile uint8_t*>(views_[t & 1] + (i % 64) * kPage + t) =
+                    static_cast<uint8_t>(i);
+        });
+    std::vector<uint8_t> seen(kSize);
+    int unchanged = 0;
+    for (int round = 0; round < 300; ++round) {
+        ASSERT_TRUE(watch.rearm());
+        std::copy_n(views_[0], kSize, seen.begin());
+        const bool same = std::equal(seen.begin(), seen.end(), views_[0]);
+        if (watch.query() != Query::Unchanged) continue;
+        ++unchanged;
+        ASSERT_TRUE(same) << "a store went unseen in round " << round;
+    }
+    stop = true;
+    for (auto& writer : writers) writer.join();
+    RecordProperty("unchanged_rounds", unchanged);
+}
+
+}   // namespace

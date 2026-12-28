@@ -255,8 +255,8 @@ PROSPER_DS_HTILE_INVALIDATE  unclassified
 PROSPER_DS_SLICE_CENSUS  unclassified
 PROSPER_DS_UNBRIDGED_FAR  unclassified
 PROSPER_DS_UNBRIDGED_FILL  unclassified
-PROSPER_DS_VALUES  diagnostic  # range of a retained depth image after each pass that may write it
 PROSPER_DS_UNBRIDGED_FILL_F32  unclassified
+PROSPER_DS_VALUES  diagnostic  # range of a retained depth image after each pass that may write it
 PROSPER_DUMPAT  unclassified
 PROSPER_DUMPCODE  unclassified
 PROSPER_DUMP_ATLAS  unclassified
@@ -620,6 +620,7 @@ PROSPER_NO_EOP_WRITE  unclassified
 PROSPER_NO_F16C_SAMPLED  unclassified
 PROSPER_NO_F16C_STORAGE_PACK  unclassified
 PROSPER_NO_F16C_STORAGE_UNPACK  unclassified
+PROSPER_NO_FAULT_HELPER  host-capability  # leaves the debugger slot free (gdb); page tracking is off (#5713)
 PROSPER_NO_FOLDED_COMPUTE_RTT_READ_ALIAS  unclassified
 PROSPER_NO_FOLD_CONTROL_CACHE  unclassified
 PROSPER_NO_FRAGMENT_ANALYSIS_REUSE  unclassified
@@ -652,9 +653,9 @@ PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM  unclassified
 PROSPER_NO_IMPORTED_IMAGE_GUEST_BYPASS  unclassified
 PROSPER_NO_INDEX_ARENA  unclassified
 PROSPER_NO_INDEX_COPY_BATCH  unclassified
-PROSPER_NO_IN_PLACE_DRAW_BUFFERS  diagnostic  # draws copy guest buffers as on a discrete GPU, for comparisons
 PROSPER_NO_INT41_SKIP  unclassified
 PROSPER_NO_INTERMEDIATE_SCANOUT_DEFER  unclassified
+PROSPER_NO_IN_PLACE_DRAW_BUFFERS  diagnostic  # draws copy guest buffers as on a discrete GPU, for comparisons
 PROSPER_NO_JUMP  unclassified
 PROSPER_NO_LIVE_PERSISTENT_COLOR_TARGETS  unclassified
 PROSPER_NO_MAPPED_DEPTH_CUBE  unclassified
@@ -721,8 +722,8 @@ PROSPER_NO_STANDALONE_RTT_SEED  unclassified
 PROSPER_NO_STENCIL  unclassified
 PROSPER_NO_STORAGE_MATERIALIZE_CENSUS  unclassified
 PROSPER_NO_SUBGROUP_SCAN_MEMO  unclassified
-PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
 PROSPER_NO_SUBMIT_BUFFER_REUSE  host-capability  # every pass copies its large guest buffers again
+PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
 PROSPER_NO_SUBMIT_PARKING  selector  #5671  # fold past an unsatisfied WAIT_REG_MEM instead of letting the other queues run
 PROSPER_NO_SUBMIT_TEXTURE_DECODE_SCOPE  unclassified
 PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified
@@ -1006,7 +1007,6 @@ PROSPER_WORKER_PARK  unclassified
 PROSPER_WRITER_PROVENANCE  unclassified
 PROSPER_WRITE_DRAIN_CENSUS  unclassified
 PROSPER_WRITE_TRAP  unclassified
-PROSPER_WRITE_WATCH_LOG  unclassified
 PROSPER_WRITE_WATCH_MAX_KB  unclassified
 PROSPER_ZEROWATCH  unclassified
 PROSPER_ZEROWATCH_FIND  unclassified

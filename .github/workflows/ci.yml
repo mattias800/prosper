@@ -1319,6 +1319,7 @@ jobs:
           $zip = Join-Path $env:GITHUB_WORKSPACE 'prosper-windows-x64.zip'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item 'prosper/build-windows-app/prosper-app.exe' $stage
+          Copy-Item 'prosper/build-windows-app/prosper-fault-helper.exe' $stage
           Copy-Item 'prosper/scripts/start-prosper.ps1' $stage
           Copy-Item 'prosper/docs/platforms/WINDOWS_RELEASE.md' (Join-Path $stage 'README.md')
           @(

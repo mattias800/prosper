@@ -239,6 +239,12 @@ if(PROSPER_SRC)
   # WaitOnAddress/WakeByAddressSingle/All, which live in the Synchronization import lib (not kernel32).
   if(WIN32)
     target_link_libraries(${_prosper_core_impl} PUBLIC synchronization bcrypt)
+    # The process that src/host/platform/off_stack_faults.hpp starts next to the executable. Static:
+    # it has to run from any folder with nothing beside it.
+    add_executable(prosper-fault-helper tools/fault_helper/fault_helper.cpp)
+    target_include_directories(prosper-fault-helper PRIVATE src)
+    target_link_options(prosper-fault-helper PRIVATE -static)
+    add_dependencies(${_prosper_core_impl} prosper-fault-helper)
   endif()
   # prosper_core_static is what a test links when it rewrites core's OWN references at link time
   # (-Wl,--wrap=mmap and friends). --wrap only rewrites references in the objects of the link it
@@ -5143,14 +5149,20 @@ endif()
   endif()
 
   if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(test_guest_write_watch tests/host/memory/test_guest_write_watch.cpp)
-    target_link_libraries(test_guest_write_watch PRIVATE prosper_core)
-    add_test(NAME guest_write_watch
-             COMMAND ${CMAKE_COMMAND} -E env --unset=PROSPER_WATCH_FORCE_PHYSICAL_SCAN
-                     $<TARGET_FILE:test_guest_write_watch>)
-    add_test(NAME guest_write_watch_forced_physical_scan
-             COMMAND ${CMAKE_COMMAND} -E env PROSPER_WATCH_FORCE_PHYSICAL_SCAN=1
-                     $<TARGET_FILE:test_guest_write_watch>)
+    if(WIN32)
+      prosper_add_gtest(test_guest_write_watch_windows
+        SOURCES tests/host/memory/test_guest_write_watch_windows.cpp
+        LIBRARIES prosper_core)
+    else()
+      add_executable(test_guest_write_watch tests/host/memory/test_guest_write_watch.cpp)
+      target_link_libraries(test_guest_write_watch PRIVATE prosper_core)
+      add_test(NAME guest_write_watch
+               COMMAND ${CMAKE_COMMAND} -E env --unset=PROSPER_WATCH_FORCE_PHYSICAL_SCAN
+                       $<TARGET_FILE:test_guest_write_watch>)
+      add_test(NAME guest_write_watch_forced_physical_scan
+               COMMAND ${CMAKE_COMMAND} -E env PROSPER_WATCH_FORCE_PHYSICAL_SCAN=1
+                       $<TARGET_FILE:test_guest_write_watch>)
+    endif()
     add_executable(test_guest_write_watch_index tests/host/memory/test_guest_write_watch_index.cpp)
     target_link_libraries(test_guest_write_watch_index PRIVATE prosper_core)
     # Two arms, and the environment is armed HERE rather than by a setenv inside main():
@@ -5188,6 +5200,11 @@ endif()
                      --unset=PROSPER_WATCH_LEGACY_SCAN
                      PROSPER_WATCH_FORCE_ALIAS_SCAN=1
                      $<TARGET_FILE:test_guest_write_watch_index>)
+  endif()
+  if(WIN32)
+    prosper_add_gtest(test_off_stack_faults
+      SOURCES tests/host/platform/test_off_stack_faults.cpp
+      LIBRARIES prosper_core)
   endif()
   prosper_add_gtest(test_hidden_pages
     SOURCES tests/host/platform/test_hidden_pages.cpp
@@ -5923,6 +5940,11 @@ endif()
   # thread must not hand its winpthreads record to a later thread that then never runs.
   prosper_add_gtest(test_detached_thread
     SOURCES tests/host/platform/test_detached_thread.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_delayed_call
+    SOURCES tests/host/platform/test_delayed_call.cpp
     INCLUDES src
     LIBRARIES prosper_core
     PROPERTIES TIMEOUT 60)

@@ -6,6 +6,16 @@ date: 2026-10-07
 
 # ADR 0032: Page-granular write tracking on Windows hosts
 
+**Update 2026-12-28 (#5713).** The premise below, that a write fault on Windows always lands in the
+red zone, no longer holds. A debugger hears of a fault before the exception frame is written, so a
+small helper process redirects the faulting thread to a stack of its own
+(`src/host/platform/off_stack_faults.hpp`). `test_off_stack_faults` measures the damage on the
+ordinary route (the first open question) and its absence here. Decision 1 is implemented: one
+tracker, and the Windows copy is gone. That makes `harvest`, private backing and static red-zone
+rewriting (Decisions 3 and 4, steps 2-5) unnecessary for direct memory. A fault costs 30 to 120 us
+instead of 2, and stops the whole process meanwhile, so a watch opens all its pages at its first
+change.
+
 ## Context
 
 `PERF-P9` (proposed, ADR 0010) asks every cache to validate against page tracking and to treat a

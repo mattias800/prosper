@@ -131,7 +131,7 @@ device is destroyed all results are brought home and no more are taken.
 | Host | What happens |
 | --- | --- |
 | Linux | As above |
-| Windows | Written back at once. A page fault there is reported on the guest's own stack and would destroy the 128 bytes below its stack pointer that guest code may use |
+| Windows | Written back at once, until #5713 adds a second way to the memory. The page fault itself is safe with the fault helper (`src/host/platform/off_stack_faults.hpp`), and the write watch uses it |
 | macOS | Written back at once: Linux is the only host with a second way to the memory (`pwrite`) that has been tested |
 
 On a **discrete GPU** the retile shader writes device memory and one `vkCmdCopyBuffer` moves the

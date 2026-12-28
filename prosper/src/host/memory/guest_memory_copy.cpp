@@ -55,9 +55,14 @@ size_t kernel_read(uint64_t addr, void* dst, size_t n) {
 
 size_t kernel_write(uint64_t addr, const void* src, size_t n) {
 #ifdef _WIN32
+    // Not WriteProcessMemory: it opens closed pages for the time of the copy, past the write watch.
+    using Write = LONG(NTAPI*)(HANDLE, void*, const void*, SIZE_T, SIZE_T*);
+    static const auto write = reinterpret_cast<Write>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtWriteVirtualMemory")));
     SIZE_T put = 0;
-    WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(static_cast<uintptr_t>(addr)),
-                       src, n, &put);
+    if (write)
+        write(GetCurrentProcess(), reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), src, n,
+              &put);
     return static_cast<size_t>(put);
 #else
     for (;;) {

@@ -17,73 +17,6 @@ int failures = 0;
 } while (0)
 } // namespace
 
-#ifdef _WIN32
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-int main() {
-    constexpr uint64_t kSize = 0x10000;
-    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT,
-                                        0, static_cast<DWORD>(kSize), nullptr);
-    CHECK(section != nullptr, "paging-file section created");
-    if (!section) return 1;
-    auto* first = static_cast<uint8_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, kSize));
-    auto* second = static_cast<uint8_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, kSize));
-    CHECK(first && second, "two aliases mapped");
-    if (!first || !second) {
-        if (first) UnmapViewOfFile(first);
-        if (second) UnmapViewOfFile(second);
-        CloseHandle(section);
-        return 1;
-    }
-
-    constexpr uint64_t kPhys = 0x10000000;
-    prosper::host::guest_write_watch_notify_direct_mapping_added(
-        reinterpret_cast<uint64_t>(first), kSize, kPhys, PAGE_READWRITE);
-    prosper::host::guest_write_watch_notify_direct_mapping_added(
-        reinterpret_cast<uint64_t>(second), kSize, kPhys, PAGE_READWRITE);
-
-    first[0x180] = 0x11;
-    GuestWriteWatch watch = GuestWriteWatch::create(
-        reinterpret_cast<uint64_t>(first + 0x100), 0x2100);
-    CHECK(!static_cast<bool>(watch),
-          "Windows rejects page-fault watches that can corrupt the guest SysV red zone");
-    CHECK(watch.query() == GuestWriteWatchQuery::Unknown,
-          "unsupported watch selects the caller's exact-comparison fallback");
-    CHECK(!watch.rearm(), "unsupported watch cannot arm read-only fault pages");
-
-    second[0x180] = 0x22;
-    CHECK(first[0x180] == 0x22, "write through second alias updates first alias");
-    prosper::host::guest_write_watch_notify_physical_write(kPhys + 0x1000, 0x1000);
-    CHECK(watch.query() == GuestWriteWatchQuery::Unknown,
-          "physical writes leave an unsupported watch on the exact fallback");
-
-    prosper::host::guest_write_watch_notify_direct_mapping_removed(
-        reinterpret_cast<uint64_t>(second), kSize);
-    watch.reset();
-
-    first[0x180] = 0x44;
-    CHECK(second[0x180] == 0x44, "invalidation restores writable page protections");
-
-    prosper::host::guest_write_watch_notify_direct_mapping_removed(
-        reinterpret_cast<uint64_t>(first), kSize);
-    UnmapViewOfFile(second);
-    UnmapViewOfFile(first);
-    CloseHandle(section);
-
-    const auto stats = prosper::host::guest_write_watch_stats();
-    CHECK(stats.create_attempts >= 1, "unsupported watch attempts remain observable");
-    CHECK(stats.registrations == 0 && stats.faults == 0 && stats.rearms == 0,
-          "safe Windows fallback never arms or handles guest page faults");
-    if (failures) return 1;
-    std::puts("== PASS ==");
-    return 0;
-}
-
-#else   // ---- Linux: exercise the real mprotect + SIGSEGV dirty-tracking (#1144) ------------------
 
 #include <cerrno>
 #include <atomic>
@@ -1104,5 +1037,3 @@ int main() {
     std::puts("== PASS ==");
     return 0;
 }
-
-#endif

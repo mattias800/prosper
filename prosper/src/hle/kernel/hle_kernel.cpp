@@ -12,6 +12,7 @@
 #include "diagnostics/native_host_wait.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
+#include "host/platform/off_stack_faults.hpp"
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
 #include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
@@ -4328,6 +4329,22 @@ void prosper_win_exc_delivery(WinExcDelivery* delivery) {
     __builtin_unreachable();
 }
 
+// SuspendThread's answer, with the thread anywhere but on a fault-handler stack: from there it is
+// about to return to the instruction that faulted, and a new context would be lost or corrupt the
+// handler. The handler is short; a thread that stays in it is reported as suspended by someone else.
+DWORD suspend_outside_fault_handler(HANDLE thread) {
+    for (int tries = 0;; ++tries) {
+        const DWORD previous = SuspendThread(thread);
+        if (previous != 0) return previous;
+        CONTEXT at{};
+        at.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(thread, &at) || !host::on_off_stack_fault_stack(at.Rsp)) return 0;
+        if (tries == 10000) return 1;
+        ResumeThread(thread);
+        Sleep(0);
+    }
+}
+
 uint64_t win_raise_exception(uint64_t target, uint64_t type) {
     if (!target || type >= 128 || !g_exc_handlers[type]) return 0;
     // FreeBSD numbering, not this host's: 0x...23 (35) is EAGAIN on the PS5, and EAGAIN is a RETRY
@@ -4397,7 +4414,7 @@ uint64_t win_raise_exception(uint64_t target, uint64_t type) {
     CONTEXT captured{};
     bool target_suspended = false;
     if (stack_slot->active.load(std::memory_order_acquire)) {
-        DWORD previous_suspend = SuspendThread(thread);
+        DWORD previous_suspend = suspend_outside_fault_handler(thread);
         if (previous_suspend == (DWORD)-1) {
             DWORD e = GetLastError();
             VirtualFree(delivery, 0, MEM_RELEASE);
@@ -4432,7 +4449,7 @@ uint64_t win_raise_exception(uint64_t target, uint64_t type) {
         stack_slot->active.store(1, std::memory_order_release);
     }
 
-    DWORD previous_suspend = target_suspended ? 0 : SuspendThread(thread);
+    DWORD previous_suspend = target_suspended ? 0 : suspend_outside_fault_handler(thread);
     if (previous_suspend == (DWORD)-1) { DWORD e = GetLastError(); stack_slot->active.store(0, std::memory_order_release); VirtualFree(delivery, 0, MEM_RELEASE); return win_exc_sce_error("raise-exception host call", e); }
     if (previous_suspend != 0) {
         ResumeThread(thread);

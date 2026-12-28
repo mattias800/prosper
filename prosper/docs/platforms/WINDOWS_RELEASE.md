@@ -22,7 +22,8 @@ your own legally obtained dump whose module segments are already unencrypted.
   title's other files.
 
 The archive is portable: MinGW, C++, and SDL3 runtimes are statically linked. Extract the complete
-archive to a writable directory. Keep `start-prosper.ps1` beside `prosper-app.exe`.
+archive to a writable directory. Keep `start-prosper.ps1` and
+`prosper-fault-helper.exe` beside `prosper-app.exe`: games run slower without the helper.
 
 ## Start a title
 

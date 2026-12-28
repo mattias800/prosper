@@ -5084,8 +5084,8 @@ namespace {
             }
             g_dviews.push_back(std::move(tracked));
         }
-        host::guest_write_watch_notify_direct_mapping_added(
-            (uint64_t)(uintptr_t)guest, len, phys, win_page_prot(hp));
+        host::guest_write_watch_notify_direct_mapping_added((uint64_t)(uintptr_t)guest, len, phys,
+                                                            hp);
         if (sparse)
             MLOG("map_dmem sparse placeholder view va=0x%llx len=0x%llx phys=0x%llx align=0x%llx\n",
                  (unsigned long long)(uintptr_t)guest, (unsigned long long)len,
@@ -5538,8 +5538,8 @@ namespace {
             }
         }
         if (result)
-            host::guest_write_watch_notify_direct_mapping_added(
-                (uint64_t)(uintptr_t)result, len, (uint64_t)(uintptr_t)result, pp);
+            host::guest_write_watch_notify_direct_mapping_added((uint64_t)(uintptr_t)result, len,
+                                                                (uint64_t)(uintptr_t)result, hp);
         return result;
     }
 
@@ -5574,7 +5574,7 @@ namespace {
         if (result)
             host::guest_write_watch_notify_direct_mapping_added(
                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), len,
-                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), pp);
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), hp);
         return result;
     }
 
@@ -5604,7 +5604,7 @@ namespace {
                             static_cast<SIZE_T>(len), MEM_RESERVE | MEM_COMMIT, pp)) {
                         host::guest_write_watch_notify_direct_mapping_added(
                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), len,
-                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), pp);
+                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(result)), hp);
                         return result;
                     }
                 }
@@ -6249,10 +6249,6 @@ namespace {
             cursor = region_end;
         }
 
-        // Update the alias registry before changing committed pages so an overlapping watch first
-        // restores its old writable pages. Unrelated mappings leave existing watches armed.
-        host::guest_write_watch_notify_direct_mapping_protection(
-            addr, len, win_page_prot(hp));
         size_t changed = 0;
         for (const auto& region : committed) {
             DWORD old = 0;
@@ -6273,13 +6269,16 @@ namespace {
                 for (const TrackedMappingSlice& slice : tracked) {
                     if (slice.committed)
                         host::guest_write_watch_notify_direct_mapping_protection(
-                            slice.base, slice.size, win_page_prot(slice.prot));
+                            slice.base, slice.size, slice.prot);
                 }
                 if (error_out) *error_out = error;
                 return false;
             }
             changed++;
         }
+        // After the change, as on the other hosts: a watch over these pages is over, and what it
+        // restores from here on is the new protection.
+        host::guest_write_watch_notify_direct_mapping_protection(addr, len, hp);
         return true;
     }
     struct ProtectionSlice { uint64_t base, size; int prot; };
@@ -6342,16 +6341,15 @@ namespace {
             view.guest_base, view.guest_base + view.guest_size);
         for (const ProtectionSlice& slice : slices) {
             host::guest_write_watch_notify_direct_mapping_added(
-                slice.base, slice.size,
-                view.phys + (slice.base - view.guest_base), win_page_prot(slice.prot));
+                slice.base, slice.size, view.phys + (slice.base - view.guest_base), slice.prot);
         }
     }
 
     void notify_private_watch_added(const PrivatePlaceholderView& view) {
         const auto slices = tracked_protection_slices(view.base, view.base + view.size);
         for (const ProtectionSlice& slice : slices) {
-            host::guest_write_watch_notify_direct_mapping_added(
-                slice.base, slice.size, slice.base, win_page_prot(slice.prot));
+            host::guest_write_watch_notify_direct_mapping_added(slice.base, slice.size, slice.base,
+                                                                slice.prot);
         }
     }
 
