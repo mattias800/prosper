@@ -148,6 +148,8 @@ extern "C" int prosper_vo_buffer_count();
 extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/compute_wave_admission.hpp"
 #include "shared/live/live_compute_storage_codec.hpp"
+#include "shared/live/tail_store_in_place.hpp"
+#include "shared/live/traced_program_dump.hpp"
 
 namespace prosper::frontend {
 
@@ -4912,63 +4914,6 @@ void maybe_dump_traced_compute_spirv(const prosper::gpu::ComputeItem& item, bool
                  ok ? "written" : "failed");
 }
 
-// The raw-guest half of PROSPER_COMPUTELOG_SPIRV. That switch answers "what did we emit"; this one
-// answers "what did the guest actually write", which is the only ground truth for a control-flow
-// question and the exact input `tools/shader_inspect` decodes. It writes ONE traced program to an
-// exact path you name, which is what makes it the right tool for comparing the two halves of a
-// divergence.
-//
-// This comment used to add that the alternative was hash-matching a PROSPER_SHADER_DUMP_SUCCESS
-// directory by hand, "because those filenames carry no code address". That is no longer true: #3196
-// put the guest address in those filenames and added PROSPER_SHADER_DUMP_PROGRAM to narrow the dump
-// to named programs, so either route now recovers a program by address.
-//
-// The length is re-derived here rather than trusted: read what guest memory will actually give us,
-// then let the decoder walk to the program's own terminator. A truncated tail is written as what it
-// is (the walk stops), never padded, so an inspect of the result cannot silently disassemble bytes
-// that were never proven readable. CONFIDENCE: HIGH.
-void maybe_dump_traced_compute_raw(const prosper::gpu::ComputeItem& item, bool trace) {
-    const char* path = std::getenv("PROSPER_COMPUTELOG_RAW");
-    if (!trace || !path || !*path || !item.code_addr) return;
-    static std::mutex mutex;
-    static std::unordered_set<uint64_t> dumped;
-    std::lock_guard lock(mutex);
-    if (dumped.contains(item.code_addr)) return;
-
-    // Probe downward so an unmapped tail costs a smaller window rather than the whole dump.
-    size_t readable_bytes = 0;
-    for (size_t candidate = 256u * 1024u; candidate >= 256u; candidate /= 2u) {
-        if (prosper::gpu::guest_readable(item.code_addr, static_cast<uint32_t>(candidate))) {
-            readable_bytes = candidate;
-            break;
-        }
-    }
-    if (!readable_bytes) {
-        std::fprintf(stderr, "[compute]   traced raw program=0x%llx result=unreadable\n",
-                     static_cast<unsigned long long>(item.code_addr));
-        dumped.insert(item.code_addr);
-        return;
-    }
-
-    const uint32_t* code = reinterpret_cast<const uint32_t*>(uintptr_t(item.code_addr));
-    std::vector<prosper::gpu::Rdna2Inst> instructions;
-    const size_t consumed = prosper::gpu::rdna2_walk(code, readable_bytes / sizeof(uint32_t),
-                                                     instructions);
-    const size_t bytes = consumed * sizeof(uint32_t);
-    bool ok = false;
-    if (bytes) {
-        FILE* file = std::fopen(path, "wb");
-        ok = file && std::fwrite(code, 1, bytes, file) == bytes;
-        if (file && std::fclose(file) != 0) ok = false;
-    }
-    if (ok) dumped.insert(item.code_addr);
-    std::fprintf(stderr,
-                 "[compute]   traced raw program=0x%llx dwords=%zu instructions=%zu window=%zu "
-                 "path=%s result=%s\n",
-                 static_cast<unsigned long long>(item.code_addr), consumed, instructions.size(),
-                 readable_bytes, path, ok ? "written" : "failed");
-}
-
 std::optional<bool> execute_cpu_broadcast_fill(const prosper::gpu::ComputeItem& item) {
     using namespace prosper::gpu;
     if (!item.resources || item.user_sgprs.size() != 12 || !item.recompile_config_available ||
@@ -5077,7 +5022,7 @@ std::optional<bool> execute_cpu_broadcast_fill(const prosper::gpu::ComputeItem& 
     notify_compute_authority_boundary({ComputeAuthorityBoundaryKind::Compute,
         item.submit_no, item.command_order, target->gpu_addr, bytes, true});
     // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
-    prosper::gpu::retire_submitted_work();
+    prosper::gpu::retire_submitted_work(prosper::gpu::RetireReason::ComputeFill);
     prosper::host::guest_write_watch_notify_host_overwrite(reinterpret_cast<uintptr_t>(destination),
                                                            static_cast<size_t>(bytes));
     if (!value) {
@@ -5231,7 +5176,7 @@ std::optional<bool> execute_cpu_fast_path(const prosper::gpu::ComputeItem& item,
     prepared.address = reinterpret_cast<uintptr_t>(destination);
     prepared.bytes = written_bytes;
     // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
-    prosper::gpu::retire_submitted_work();
+    prosper::gpu::retire_submitted_work(prosper::gpu::RetireReason::ComputeFill);
     prosper::host::guest_write_watch_notify_host_overwrite(prepared.address, prepared.bytes);
     const uint32_t pattern[4] = {
         item.user_sgprs[4], item.user_sgprs[5], item.user_sgprs[6], item.user_sgprs[7]};
@@ -6256,7 +6201,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // over all `texels`), so no zero is needed.
             prosper::frontend::ScratchBuffer linear;
             uint8_t* packed = destination;
-            if (!bi.retile_buffer &&
+            if (!bi.retile_buffer && !bi.tail_store &&
                 ((r->tile_mode && !tile_mapped_bytes) ||
                  (!r->tile_mode && array_image && r->depth > 1) || bi.guest_row_pitch)) {
                 linear.reset(linear_bytes, /*zero_fill=*/false);
@@ -6271,8 +6216,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // that guest memory still contains the prior result, and this dispatch reproduced the
             // same row-major bytes. If either comparison fails, take the ordinary writeback below.
             const bool repeated_output =
-                !state.running && !bi.prior_output_conflict && bi.cache_candidate &&
-                bi.persistent && bi.upload_skipped && bi.exact_storage_bytes() &&
+                !state.running && !bi.tail_store && !bi.prior_output_conflict &&
+                bi.cache_candidate && bi.persistent && bi.upload_skipped &&
+                bi.exact_storage_bytes() &&
                 ctx.cached_image_result_matches(bi.cache_key, native_texels, linear_bytes);
             const auto prepare_done = ComputeClock::now();
             if (repeated_output) {
@@ -6316,7 +6262,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // This is a per-render-thread performance hint only: HLE still proves the live
             // physical mapping and watch contract on EVERY admitted copy.
             const uint8_t* const deferred_bytes = defer_retiled_result(ctx, bi, state.running);
-            if (!deferred_bytes && !state.settle()) {
+            if (!deferred_bytes && !bi.tail_store && !state.settle()) {
                 readback_ok = false;
                 break;
             }
@@ -6344,7 +6290,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const bool replaces_every_byte =
                 bi.retile_buffer ||
                 (!r->tile_mode && packed == destination && linear_bytes == bi.guest_bytes);
-            if (!alias_writeback_candidate && !deferred_bytes)
+            if (!alias_writeback_candidate && !deferred_bytes && !bi.tail_store)
                 (replaces_every_byte ? prosper::host::guest_write_watch_notify_host_overwrite
                                      : prosper::host::guest_write_watch_notify_host_write)(
                     reinterpret_cast<uintptr_t>(destination), bi.guest_bytes);
@@ -6365,8 +6311,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             ScopedMappedMemory tiled_mapping(ctx);
             const auto pack_start = ComputeClock::now();
             static const bool pack_range_enabled = !std::getenv("PROSPER_NO_PACK_RANGE");
-            if (deferred_bytes) {
-                // The guest reads its bytes from the retile buffer when it reads them at all.
+            if (deferred_bytes || bi.tail_store) {
+                // The guest reads its bytes from the retile buffer when it reads them at all, or
+                // the GPU has stored them.
             } else if (bi.retile_buffer) {
                 // Packing is already complete. Map the exact tiled result here;
                 // keep this map cost out of the guest write-watch timer.
@@ -6437,7 +6384,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const uint8_t* layout_source =
                 tile_mapped_bytes || linear_waits ? native_texels : packed;
             bool alias_writeback_used = false;
-            if (deferred_bytes) {
+            if (deferred_bytes || bi.tail_store) {
             } else if (bi.retile_buffer) {
                 const auto retile_copy_start = ComputeClock::now();
                 if (alias_writeback_candidate)
@@ -6517,7 +6464,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             pack_ms += std::chrono::duration<double, std::milli>(pack_done - pack_start).count();
             layout_ms += std::chrono::duration<double, std::milli>(layout_done - pack_done).count();
             if (trace) bi.after_hash = fnv1a(guest_layout_bytes, bi.guest_bytes);
-            if (!deferred_bytes) {
+            if (!deferred_bytes && !bi.tail_store) {
                 prosper::host::note_eager_guest_writeback(bi.guest_bytes);
                 prosper::frontend::host_image_census().note("storage-store", *r, bi.guest_bytes,
                                                             bi.retile_buffer ? "tiled-by-gpu"
@@ -7181,8 +7128,11 @@ static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
         const bool renderer_takes_a_copy =
             !image.mirror_destination_recorded && !image.mirror_result_to_imported &&
             prosper::frontend::renderer_takes_cpu_snapshot(image, r, format);
-        if (!image.retile_buffer || image.storage_write_mask || r.host_data || !r.gpu_addr ||
-            image.final_output_conflict || image.prior_output_conflict || renderer_takes_a_copy ||
+        const bool order_matters = image.tail_store
+                                       ? image.overlaps_other_output
+                                       : image.final_output_conflict || image.prior_output_conflict;
+        if (!(image.retile_buffer || image.tail_store) || image.storage_write_mask || r.host_data ||
+            !r.gpu_addr || order_matters || renderer_takes_a_copy ||
             (r.gpu_addr | image.guest_bytes) & 0xfffu)
             return false;
     }
@@ -11364,9 +11314,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!other.storage_writeback || other.alias_of != SIZE_MAX || !other.resource) continue;
                 if (j == i) {
                     // A reset overlapping its own pixels changes the completed image's bytes.
-                    image.final_output_conflict |=
+                    const bool own_metadata =
                         pixel_conflict(other.resource->metadata_addr, other.dcc_metadata_bytes) ||
-                        pixel_conflict(reinterpret_cast<uintptr_t>(other.dcc_metadata), other.dcc_metadata_bytes);
+                        pixel_conflict(reinterpret_cast<uintptr_t>(other.dcc_metadata),
+                                       other.dcc_metadata_bytes);
+                    image.final_output_conflict |= own_metadata;
+                    image.overlaps_other_output |= own_metadata;
                     continue;
                 }
                 if (conflicts(other.resource->gpu_addr, other.guest_bytes) ||
@@ -11376,6 +11329,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     conflicts(reinterpret_cast<uintptr_t>(other.dcc_metadata), other.dcc_metadata_bytes)) {
                     if (image.storage_writeback && j < i) image.prior_output_conflict = true;
                     else image.final_output_conflict = true;
+                    image.overlaps_other_output |=
+                        metadata_bytes || other.dcc_metadata_bytes ||
+                        !prosper::frontend::separate_tail_levels(*image.resource, *other.resource);
                 }
             }
             for (const auto& buffer : buffers) {
@@ -11388,6 +11344,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     conflicts(reinterpret_cast<uintptr_t>(buffer.dcc.data), buffer.dcc.bytes)) {
                     if (image.storage_writeback) image.prior_output_conflict = true;
                     else image.final_output_conflict = true;
+                    image.overlaps_other_output = true;
                 }
             }
             if (image.final_output_conflict) {
@@ -11436,6 +11393,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             for (size_t i = 0; i < images.size(); ++i) {
                 BoundImage& bi = images[i];
                 const auto* r = bi.resource;
+                if (!trace && prosper::frontend::prepare_tail_store(
+                                  ctx, bi, staging[i], staging_bytes[i], properties.limits))
+                    continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||
@@ -11911,9 +11871,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
         for (size_t i = 0; i < images.size(); ++i) {
             BoundImage& image = images[i];
-            if (image.storage_writeback && !image.prior_output_conflict &&
+            if (image.storage_writeback && !image.tail_store && !image.prior_output_conflict &&
                 image.cache_candidate && image.persistent && image.upload_skipped &&
-                image.result_baseline && image.exact_result_bytes <= max_gpu_compare_image_bytes() &&
+                image.result_baseline &&
+                image.exact_result_bytes <= max_gpu_compare_image_bytes() &&
                 ctx.result_compare_group_count(image.exact_result_bytes) && staging[i])
                 compare_targets.push_back({image.retile_linear(staging[i]), image.result_baseline,
                                            image.exact_result_bytes,
@@ -12906,6 +12867,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (bi.retile_parameters.linear_copy && bi.retile_buffer) {
                     prosper::frontend::record_linear_result(command, bi.image, bi.retile_buffer,
                                                             region);
+                } else if (bi.tail_store) {
+                    ctx.retile_pipelines[size_t(bi.retile_parameters.kind)].record(
+                        command, staging[i], bi.tail_store, bi.retile_set, bi.retile_parameters);
                 } else if (bi.retile_buffer) {
                     const uint32_t retile_start = storage_timestamp();
                     (bi.fused_retile ? *bi.fused_retile
@@ -13332,6 +13296,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                           running) &&
                     !settle())
                     break;
+            for (const BoundImage& image : images)
+                if (running && image.tail_store &&
+                    !prosper::host::add_pending_gpu_write(image.resource->gpu_addr,
+                                                          image.guest_bytes, running) &&
+                    !settle())
+                    break;
             if (ctx.completion_unproven || ctx.device_lost) break;
         } else if (!wait_for_dispatch()) {
             break;
@@ -13391,6 +13361,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     if (submission_entered && !ok)
         for (const BoundBuffer& buffer : buffers)
             if (buffer.in_place && buffer.writable) publish_in_place_output(item, buffer);
+    if (submission_entered && !ok)
+        for (const BoundImage& image : images)
+            if (image.tail_store)
+                notify_output_write(image.resource,
+                                    reinterpret_cast<const uint8_t*>(image.resource->gpu_addr),
+                                    image.guest_bytes);
     // Where the phase chain stopped: equal to the writeback mark (to the clock's resolution) on both
     // success paths, and the end of the truncated phase on every early break.
     const auto phase_loop_exit = ComputeClock::now();

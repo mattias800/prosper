@@ -73,6 +73,7 @@ found Vulkan.
   admission accepted and how many it declined **for which named reason**, with one representative
   shape per reason. The admission has a dozen `continue`s; before the census, "the CPU layout path is
   hot" and "which condition sent it there" were separate questions with only the first answerable.
+- `tail_store_in_place.hpp`: the GPU stores a small mip level into the block it shares with other levels.
 - `unorm10_to_rgba8.hpp` — the eight-bit picture of a 10:10:10:2 target, for screenshots and the CPU
   present path only. The renderer and compute keep such a target at ten bits.
 - `bgra_seed_scratch.hpp` — device seed of a storage binding from a BGRA render target the renderer
