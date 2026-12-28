@@ -6,7 +6,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include <gtest/gtest.h>
 #include "hle/dispatch/nid.hpp"
-#include "guest_entry.hpp"
+#include "fixtures/guest_entry.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <ctime>

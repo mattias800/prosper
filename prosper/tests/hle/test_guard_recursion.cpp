@@ -10,10 +10,10 @@
 //
 // P() in hle_libc.cpp is the identity map (guest addr == host addr), so a test can hand these HLEs
 // real host pointers via the registry (Hle::lookup) and call them directly.
+#include "fixtures/guest_entry.hpp"
 #include "host/platform/detached_thread.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
-#include "guest_entry.hpp"
 
 #include <gtest/gtest.h>
 
@@ -232,7 +232,9 @@ void pthread_once_init() {
 }   // namespace
 
 // Same boundary for scePthreadOnce. The guest libc's allocator setup goes through it: "done" stored
-// anywhere but in the control word leaves the word at 2, and the second call waits for ever.
+// anywhere but in the control word leaves the word at 2, and the second call waits for ever. This
+// catches a compiler that keeps the pointer in rsi or rdi (Clang does); the argument test above does
+// not depend on that choice.
 TEST(GuardRecursion, PthreadOnceMarksTheRightControlAndTheSecondCallReturns) {
     resolve_handlers();
     static HleFn once;

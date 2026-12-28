@@ -5,10 +5,10 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include "diagnostics/native_host_wait.hpp"
+#include "fixtures/guest_entry.hpp"
 #include "fixtures/test_scratch.h"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
-#include "hle/guest_entry.hpp"
 #include <gtest/gtest.h>
 #include <windows.h>
 #include <pthread.h>
