@@ -1903,19 +1903,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               }();
               // An explicit minimum keeps its historical meaning, including diagnostic
               // trials that deliberately enable eager watches for smaller sources.
-#ifdef __linux__
               static const bool stable_small_sources =
                   !PROSPER_ENV_VALUE("PROSPER_NO_SMALL_TEXTURE_WRITE_WATCH") &&
                   !PROSPER_ENV_VALUE("PROSPER_TEXTURE_WRITE_WATCH_MIN_KB");
-#else
-              // Other hosts cannot arm the fault-safe page watch. Repeated unsuccessful
-              // small promotions would consume budget without avoiding any comparisons.
-              constexpr bool stable_small_sources = false;
-#endif
+              // Where pages cannot be watched, small promotions would only use up the budget.
               // Retained depth cubes can advance stability from renderer-generation
               // authority without comparing guest bytes. That is not small-tier evidence.
-              const bool stable_small_guest_sources =
-                  stable_small_sources && !retained_depth_cube_cache_eligible;
+              const bool stable_small_guest_sources = stable_small_sources &&
+                                                      !retained_depth_cube_cache_eligible &&
+                                                      prosper::host::guest_write_watch_available();
               static const size_t cross_submit_watch_defer_min_bytes = [] {
                   // 0 means "defer nothing": should_promote_write_watch returns true
                   // immediately, arming every source on first sight. This is the knob
