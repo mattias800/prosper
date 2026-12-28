@@ -34,7 +34,8 @@ found Vulkan.
   block row per slice, z terms XORed into the offset), use a separate pipeline variant and check
   padded XYZ dispatch limits. A packed mode-24/27 variant groups four native byte texels or two
   native halfword texels into ordinary 32-bit stores across independent 2D planes/array layers.
-  Mode-24 bytes interleave rows and retain CPU conversion. Volumes of one- and two-byte texels have
+  A mode-24 word of byte texels is a 2x2 square (`PackedQuadArray`): an invocation turns four texels
+  of two rows into two such words. Volumes of one- and two-byte texels have
   their own variant (`RetileShaderKind::PackedVolume3D`) under the same word-ownership proof.
   The selected equation must prove horizontal word ownership; no 8/16-bit storage feature is needed.
   Current multi-layer codegen exposes native Uint16; RG8/R16F arrays retain raw interchange storage
@@ -79,6 +80,9 @@ found Vulkan.
 - `layer_writeback.hpp` — a cube face, array slice or packed-tail level the renderer drew is written
   to its place in guest memory before a program reads several of them through one descriptor. It waits
   for the GPU and tiles on the CPU, once per rendered content; `[render-layer]` names each target.
+  A draw that samples exactly one packed-tail level skips all that and binds the renderer's image of
+  it (`tail_level_target`); `PROSPER_NO_TAIL_LEVEL_SAMPLING=1` is the control arm. Guest memory
+  then keeps the old level, and a frame capture (F9) reads guest memory: capture with the control on.
 - `submit_renderer/volume_target_contents` — the other direction: what a volume target starts from
   where the renderer holds no slice of it. Guest memory, detiled on the CPU, uploaded by
   `render_volume_slots.h`; a format or tiling it cannot read is reported and starts cleared.

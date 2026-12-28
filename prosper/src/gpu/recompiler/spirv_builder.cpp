@@ -460,7 +460,10 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
     if (image_source && kind != RetileShaderKind::Words2D) return {};
     const bool volume =
         kind == RetileShaderKind::Volume3D || kind == RetileShaderKind::PackedVolume3D;
-    const bool layered = kind == RetileShaderKind::PackedSubwordArray;
+    // A tiled word holds two bytes of a row and the two below them, so an invocation owns the four
+    // bytes of a word in two rows, which are two tiled words.
+    const bool quads = kind == RetileShaderKind::PackedQuadArray;
+    const bool layered = kind == RetileShaderKind::PackedSubwordArray || quads;
     // Several texels share one output word, so an invocation owns a horizontal group.
     const bool packed = layered || kind == RetileShaderKind::PackedVolume3D;
     Emitter e;
@@ -570,8 +573,8 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
         linear_layer_words = load(push, push_word, constant(23));
         tiled_layer_words = load(push, push_word, constant(24));
     }
-    const auto id3 = e.id(), word_x = e.id(), y = e.id();
-    uint32_t z = 0;
+    const auto id3 = e.id(), word_x = e.id();
+    uint32_t y = e.id(), z = 0;
     Emitter::put(e.code, Op_Load, {v3_t, id3, gid});
     Emitter::put(e.code, Op_CompositeExtract, {uint_t, word_x, id3, 0});
     Emitter::put(e.code, Op_CompositeExtract, {uint_t, y, id3, 1});
@@ -579,6 +582,7 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
         z = e.id();
         Emitter::put(e.code, Op_CompositeExtract, {uint_t, z, id3, 2});
     }
+    if (quads) y = binary(Op_ShiftLeftLogical, y, constant(1));
     const auto row_words = packed ? binary(Op_ShiftRightLogical, params[0], params[2])
                                   : binary(Op_ShiftLeftLogical, params[0], params[2]);
     const auto padded_row_words = binary(Op_ShiftLeftLogical, params[5],
@@ -610,32 +614,101 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
     if (volume)
         block_row = binary(Op_IAdd, block_row,
             binary(Op_IMul, binary(Op_ShiftRightLogical, z, block_depth), blocks_y));
-    const auto block = binary(Op_IAdd, binary(Op_IMul, block_row, params[5]),
-        binary(Op_ShiftRightLogical, x, params[3]));
-    uint32_t byte_offset = binary(Op_ShiftLeftLogical, component, constant(2));
-    for (uint32_t bit = 2; bit < 16; ++bit) {
-        const auto equation = load(push, push_word, constant(bit + 6));
-        uint32_t coordinate;
-        if (volume) {
-            const auto xy = binary(Op_BitwiseXor,
-                binary(Op_BitwiseAnd, x, binary(Op_BitwiseAnd, equation, constant(255))),
-                binary(Op_BitwiseAnd, y, binary(Op_BitwiseAnd,
-                    binary(Op_ShiftRightLogical, equation, constant(8)), constant(255))));
-            coordinate = binary(Op_BitwiseXor, xy,
-                binary(Op_BitwiseAnd, z, binary(Op_ShiftRightLogical, equation, constant(16))));
-        } else {
-            coordinate = binary(Op_BitwiseXor,
-                binary(Op_BitwiseAnd, x, binary(Op_BitwiseAnd, equation, constant(65535))),
-                binary(Op_BitwiseAnd, y, binary(Op_ShiftRightLogical, equation, constant(16))));
+    const auto tiled_word = [&](uint32_t column) {
+        const auto block = binary(Op_IAdd, binary(Op_IMul, block_row, params[5]),
+                                  binary(Op_ShiftRightLogical, column, params[3]));
+        uint32_t byte_offset = binary(Op_ShiftLeftLogical, component, constant(2));
+        for (uint32_t bit = 2; bit < 16; ++bit) {
+            const auto equation = load(push, push_word, constant(bit + 6));
+            uint32_t coordinate;
+            if (volume) {
+                const auto xy = binary(
+                    Op_BitwiseXor,
+                    binary(Op_BitwiseAnd, column, binary(Op_BitwiseAnd, equation, constant(255))),
+                    binary(Op_BitwiseAnd, y,
+                           binary(Op_BitwiseAnd,
+                                  binary(Op_ShiftRightLogical, equation, constant(8)),
+                                  constant(255))));
+                coordinate = binary(
+                    Op_BitwiseXor, xy,
+                    binary(Op_BitwiseAnd, z, binary(Op_ShiftRightLogical, equation, constant(16))));
+            } else {
+                coordinate = binary(
+                    Op_BitwiseXor,
+                    binary(Op_BitwiseAnd, column, binary(Op_BitwiseAnd, equation, constant(65535))),
+                    binary(Op_BitwiseAnd, y, binary(Op_ShiftRightLogical, equation, constant(16))));
+            }
+            const auto population = e.id();
+            Emitter::put(e.code, Op_BitCount, {uint_t, population, coordinate});
+            byte_offset =
+                binary(Op_BitwiseOr, byte_offset,
+                       binary(Op_ShiftLeftLogical, binary(Op_BitwiseAnd, population, constant(1)),
+                              constant(bit)));
         }
-        const auto population = e.id();
-        Emitter::put(e.code, Op_BitCount, {uint_t, population, coordinate});
-        byte_offset = binary(Op_BitwiseOr, byte_offset,
-            binary(Op_ShiftLeftLogical, binary(Op_BitwiseAnd, population, constant(1)), constant(bit)));
+        auto address = binary(Op_IAdd, binary(Op_ShiftLeftLogical, block, block_shift),
+                              binary(Op_ShiftRightLogical, byte_offset, constant(2)));
+        if (layered) address = binary(Op_IAdd, address, binary(Op_IMul, z, tiled_layer_words));
+        return address;
+    };
+    const auto address = tiled_word(x);
+    if (quads) {
+        uint32_t current = body;
+        // Runs `then` where `row` is a row of the image, and gives its value or zero.
+        const auto where_visible = [&](uint32_t row, auto&& then) {
+            const auto in_x = e.id(), in_y = e.id(), visible = e.id(), taken = e.id(),
+                       merged = e.id(), value = e.id();
+            const uint32_t zero = constant(0);
+            Emitter::put(e.code, Op_ULessThan, {bool_t, in_x, word_x, row_words});
+            Emitter::put(e.code, Op_ULessThan, {bool_t, in_y, row, params[1]});
+            Emitter::put(e.code, Op_LogicalAnd, {bool_t, visible, in_x, in_y});
+            Emitter::put(e.code, Op_SelectionMerge, {merged, 0});
+            Emitter::put(e.code, Op_BranchConditional, {visible, taken, merged});
+            Emitter::put(e.code, Op_Label, {taken});
+            const uint32_t result =
+                then(binary(Op_IAdd, binary(Op_IAdd, binary(Op_IMul, row, row_words), word_x),
+                            binary(Op_IMul, z, linear_layer_words)));
+            Emitter::put(e.code, Op_Branch, {merged});
+            Emitter::put(e.code, Op_Label, {merged});
+            Emitter::put(e.code, Op_Phi, {uint_t, value, result, taken, zero, current});
+            current = merged;
+            return value;
+        };
+        const auto store = [&](uint32_t variable, uint32_t index, uint32_t value) {
+            const auto pointer = e.id();
+            Emitter::put(e.code, Op_AccessChain, {word_ptr, pointer, variable, constant(0), index});
+            Emitter::put(e.code, Op_Store, {pointer, value});
+            return value;
+        };
+        // Swapping the inner halves turns two rows into two squares, and back.
+        const auto lower_halves = [&](uint32_t a, uint32_t b) {
+            return binary(Op_BitwiseOr, binary(Op_BitwiseAnd, a, constant(0xffff)),
+                          binary(Op_ShiftLeftLogical, b, constant(16)));
+        };
+        const auto upper_halves = [&](uint32_t a, uint32_t b) {
+            return binary(Op_BitwiseOr, binary(Op_ShiftRightLogical, a, constant(16)),
+                          binary(Op_BitwiseAnd, b, constant(0xffff0000)));
+        };
+        const uint32_t next_address = tiled_word(binary(Op_IAdd, x, constant(2)));
+        const uint32_t next_row = binary(Op_IAdd, y, constant(1));
+        if (detile) {
+            const uint32_t left = load(output, word_ptr, address);
+            const uint32_t right = load(output, word_ptr, next_address);
+            const uint32_t upper = lower_halves(left, right), lower = upper_halves(left, right);
+            where_visible(y, [&](uint32_t at) { return store(source, at, upper); });
+            where_visible(next_row, [&](uint32_t at) { return store(source, at, lower); });
+        } else {
+            const auto read = [&](uint32_t at) { return load(source, word_ptr, at); };
+            const uint32_t upper = where_visible(y, read);
+            const uint32_t lower = where_visible(next_row, read);
+            store(output, address, lower_halves(upper, lower));
+            store(output, next_address, upper_halves(upper, lower));
+        }
+        Emitter::put(e.code, Op_Branch, {done});
+        Emitter::put(e.code, Op_Label, {done});
+        Emitter::put(e.code, Op_Return, {});
+        Emitter::put(e.code, Op_FunctionEnd, {});
+        return e.assemble();
     }
-    auto address = binary(Op_IAdd, binary(Op_ShiftLeftLogical, block, block_shift),
-        binary(Op_ShiftRightLogical, byte_offset, constant(2)));
-    if (layered) address = binary(Op_IAdd, address, binary(Op_IMul, z, tiled_layer_words));
     // Padding has no source texel. Branch before the load; selecting zero AFTER
     // an out-of-range read would still violate the source descriptor's bounds.
     const auto pixel_x = e.id(), pixel_y = e.id();

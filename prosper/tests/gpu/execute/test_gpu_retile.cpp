@@ -255,9 +255,15 @@ int run_case(int argc, char** argv) {
     check(!equation_covers_block(24, 2, 0, 0, true), "paired permutation guard detects a collapsed bit");
     for (uint32_t mode : {24u, 27u}) for (uint32_t bpe : {1u, 2u}) {
         if (mode == 24 && bpe == 1) {
-            check(!equation_covers_block(mode, bpe, 0, 0) &&
-                  !params.initialize_packed_array(2560, 1440, 1, bpe, mode, limits),
+            check(!equation_covers_block(mode, bpe, 0, 0),
                   "mode-24 bytes interleave y in the low word and refuse horizontal packing");
+            check(params.initialize_packed_array(2560, 1440, 1, bpe, mode, limits) &&
+                      params.kind == RetileShaderKind::PackedQuadArray &&
+                      params.linear_bytes == uint64_t(2560) * 1440 &&
+                      params.tiled_bytes == tiled_surface_bytes(2560, 1440, mode, 0, bpe) &&
+                      params.groups_x == 5 && params.groups_y == 768 &&
+                      !params.initialize_packed_array(2558, 1440, 1, bpe, mode, limits),
+                  "they are tiled as 2x2 squares, two rows to an invocation");
             continue;
         }
         for (auto [bx, by] : {std::pair{0u, 0u}, std::pair{1u, 1u}, std::pair{17u, 33u}})
@@ -280,12 +286,12 @@ int run_case(int argc, char** argv) {
         subword   ? std::vector<Format>{{DataFormat::Unorm8, 1, 1}, {DataFormat::Uint8, 1, 1},
                                         {DataFormat::Unorm8, 2, 2}, {DataFormat::Uint16, 1, 2},
                                         {DataFormat::Uint8, 2, 2},  {DataFormat::Float16, 1, 2}}
-        : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},  {DataFormat::Unorm8, 2, 2},
-                                        {DataFormat::Float16, 1, 2}, {DataFormat::Uint32, 1, 4},
-                                        {DataFormat::Unorm8, 4, 4},  {DataFormat::Float16, 4, 8},
-                                        {DataFormat::Uint16, 2, 4},  {DataFormat::Uint16, 4, 8},
-                                        {DataFormat::Uint32, 2, 8},  {DataFormat::Uint32, 4, 16},
-                                        {DataFormat::Float32, 4, 16}}
+        : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},   {DataFormat::Unorm8, 2, 2},
+                                        {DataFormat::Float16, 1, 2},  {DataFormat::Uint32, 1, 4},
+                                        {DataFormat::Unorm8, 4, 4},   {DataFormat::Float16, 4, 8},
+                                        {DataFormat::Uint16, 2, 4},   {DataFormat::Uint16, 4, 8},
+                                        {DataFormat::Uint32, 2, 8},   {DataFormat::Uint32, 4, 16},
+                                        {DataFormat::Float32, 4, 16}, {DataFormat::Unorm8, 1, 1}}
                   : std::vector<Format>{{DataFormat::Uint32, 1, 4},
                                         {DataFormat::Uint8, 4, 4},
                                         {DataFormat::Unorm8, 4, 4},
@@ -351,8 +357,7 @@ int run_case(int argc, char** argv) {
         // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(
             format.format, format.components) != 0;
-        const bool packed_row = !subword ||
-            (width % (4 / format.bpe) == 0 && !(mode == 24 && format.bpe == 1));
+        const bool packed_row = format.bpe >= 4 || width % (4 / format.bpe) == 0;
         const bool single_layer_array_native_disabled =
             std::getenv("PROSPER_NO_NATIVE_SINGLE_LAYER_ARRAY_STORAGE") != nullptr;
         // An odd width ends inside a word only for texels narrower than one; the even extent has a

@@ -54,6 +54,10 @@ bool tile64_packed_equation(uint32_t mode, uint32_t bytes_per_element,
                             std::array<uint32_t, 16>& equation,
                             uint32_t& block_width, uint32_t& block_height);
 
+// Mode 24 with one-byte texels: a word holds a 2x2 square, x in address bit 0 and y in bit 1.
+bool tile64_quad_equation(uint32_t mode, std::array<uint32_t, 16>& equation, uint32_t& block_width,
+                          uint32_t& block_height);
+
 // Exact 2D 64 KiB equation used by tile_surface, for word-addressable texels.
 // Rejects other layouts; callers must separately exclude volume/mip-tail views.
 bool tile64_word_equation(uint32_t tile_mode, uint32_t bytes_per_texel,
