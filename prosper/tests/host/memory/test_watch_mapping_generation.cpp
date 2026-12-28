@@ -256,8 +256,8 @@ void test_production_wiring() {
     check_wrapped(watch, "mprotect(", "watch_",
                   "wiring: every protection change in guest_write_watch.cpp's POSIX arm routes "
                   "through watch_mprotect()");
-    // Windows changes protections in hidden_pages.cpp, behind protect_pages(). One call of it here,
-    // in the wrapper, and none past it.
+    // Windows changes protections in hidden_pages.cpp, behind protect_pages(). The wrapper's
+    // call of it is checked below.
     check(watch.find("VirtualProtect(") == std::string::npos,
           "wiring: guest_write_watch.cpp does not call VirtualProtect() behind the wrapper's back");
     // The ordering, pinned on BOTH arms of this file's wrapper exactly as it is on the handler's.

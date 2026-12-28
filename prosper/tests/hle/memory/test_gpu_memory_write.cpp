@@ -167,11 +167,11 @@ TEST_F(GpuMemoryWrite, ADmaPacketMovesATexture) {
 class GpuMemoryWriteWatched : public GpuMemoryWrite {
 protected:
     void SetUp() override {
+        host::guest_write_watch_set_fault_onstack(true);
+        GpuMemoryWrite::SetUp();   // before a skip, because TearDown runs after one too
 #if !defined(__linux__) && !defined(_WIN32)
         GTEST_SKIP() << "no write watch on this host";
 #endif
-        host::guest_write_watch_set_fault_onstack(true);
-        GpuMemoryWrite::SetUp();
     }
     void TearDown() override {
         GpuMemoryWrite::TearDown();

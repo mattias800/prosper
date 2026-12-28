@@ -170,8 +170,10 @@ private:
         context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (!thread || !GetThreadContext(thread, &context))
             return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
-        if (record.ExceptionCode == EXCEPTION_BREAKPOINT) {   // the thread stands behind it
-            context.Rip = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
+        const auto address = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
+        // The thread stands behind an int3. A breakpoint from RaiseException is raised again, below.
+        if (record.ExceptionCode == EXCEPTION_BREAKPOINT && context.Rip == address + 1) {
+            context.Rip = address;
             SetThreadContext(thread, &context);
             return let_it_crash(event, DBG_CONTINUE);
         }
