@@ -5,7 +5,8 @@ soon as the dispatch had finished. Almost nobody reads those copies. This page d
 that replaced the copy, why it is safe, and what is left.
 
 Code: `src/host/memory/deferred_guest_result.{hpp,cpp}` (which bytes live where),
-`src/host/platform/hidden_pages.{hpp,cpp}` (what the operating system does for it),
+`src/host/platform/hidden_pages.{hpp,cpp}` and `hidden_pages_win.cpp` (what the operating system does
+for it),
 `defer_retiled_result` in `frontends/shared/live/live_compute.cpp` (the producer),
 `frontends/shared/compute/kept_guest_inputs.hpp` and `frontends/shared/live/guest_source_read.hpp`
 (the consumers).
@@ -29,7 +30,8 @@ written 267 times and never read.
 ## The rule
 
 1. The dispatch's fence signals. The result is in mapped host memory, in guest layout.
-2. Instead of the copy, every guest page of the range is made inaccessible (`PROT_NONE`), through
+2. Instead of the copy, every guest page of the range is made inaccessible (`PROT_NONE`,
+   `PAGE_NOACCESS`), through
    every guest mapping of the same physical memory. The mapped buffer is kept alive.
 3. The first load or store of a hidden page faults. The handler copies the touched part (64 KiB, then
    doubling to 4 MiB for a reader that goes on) and opens those pages.
@@ -40,9 +42,11 @@ Bytes beside the result on a partly covered page are never touched: such pages a
 ## Who may read what, and when
 
 - **Guest code and prosper's own code** may load and store any guest address at any time, on any
-  thread. The fault makes it good. The copy goes through the backing file (`pwrite`), so no mapping
+  thread. The fault makes it good. The copy goes through a second way to the memory (`pwrite` on
+  the backing file, on Windows another view of the section), so no guest mapping
   opens before the bytes are there and no thread can see half a copy.
-- **The kernel** answers `EFAULT` for a hidden page instead of faulting. Code that passes a guest
+- **The kernel** answers `EFAULT` for a hidden page instead of faulting (Windows:
+  `ERROR_NOACCESS`). Code that passes a guest
   buffer to a system call holds a `GuestBufferInKernel` for the call. It brings the bytes home and
   makes results that arrive during the call go the eager way. Where the kernel stores into the
   buffer, `KernelWritesGuestBuffer` also tells the write watch. All such calls are listed below.
@@ -70,7 +74,8 @@ buffer. A new one belongs in this table.
 | `process_vm_readv`, `process_vm_writev` | `guest_memory_copy.cpp` | brought home; held open for a second try if the copy fails |
 | `process_vm_readv` in diagnostics | GPU timeline, memory search, APR and audio dumps | `GuestBufferInKernel`, or brought home |
 | `pwrite` of a GPU write behind the views | `hle_kernel_mem.cpp` | brought home; results arrive on the same thread |
-| `mprotect` | the three protection functions of `hle_kernel_mem.cpp` | `GuestBufferInKernel` |
+| `mprotect`, `VirtualProtect` | the protection functions of `hle_kernel_mem.cpp` | `GuestBufferInKernel` |
+| `ReadFile`, `WriteFile` on Windows | `hle_file.cpp` | as the POSIX call they stand for |
 | `futex` wait on a guest word | `sceKernelWaitOnAddress` | `call_with_results_home`: brought home and asked again on `EFAULT` |
 | `write` to the probe pipe | `guest_readable` | the kept results are asked too |
 | `fwrite` of guest data in dumps | texture, AJM, PCM and video dumps | `GuestBufferInKernel` |
@@ -131,8 +136,8 @@ device is destroyed all results are brought home and no more are taken.
 | Host | What happens |
 | --- | --- |
 | Linux | As above |
-| Windows | Written back at once, until #5713 adds a second way to the memory. The page fault itself is safe with the fault helper (`src/host/platform/off_stack_faults.hpp`), and the write watch uses it |
-| macOS | Written back at once: Linux is the only host with a second way to the memory (`pwrite`) that has been tested |
+| Windows | As above, while the fault helper runs (`src/host/platform/off_stack_faults.hpp`): it keeps the exception frame off the guest's red zone. Without it, or on private memory that stands in for the section, results are written back at once. If the helper dies, all pages open and no result is kept any more. A fault costs 30 to 120 µs, because the debugger stops the whole process |
+| macOS | Written back at once: no second way to the memory has been tested there |
 
 On a **discrete GPU** the retile shader writes device memory and one `vkCmdCopyBuffer` moves the
 result to the mapped buffer (#5618). That copy still happens for every result; only the CPU copy
@@ -219,7 +224,15 @@ Bytes over a whole run with the rule on (Kena 150 s, GTA V 262 s):
 | Kena | 5.4 GiB | 9.9 GiB | 9.5 GiB | 25 MiB | 18,542 calls, 741 ms, 31 faults |
 | GTA V | 4.0 GiB | 13.7 GiB | 13.4 GiB | 120 MiB | 1,692 calls, 115 ms, 90 faults |
 
+On Windows (RTX 4090), one Kena run to the title screen kept 26.1 GiB of 33.2 GiB, and 23.8 GiB of
+that was never read. 1.4 GiB went home on demand, nearly all of it for draws, in 1,110 faults.
+
 ## Ruled out
+
+- **"Page tracking alone makes kept results pay on Windows"**: falsified. In the first run the submit
+  thread read 24,367 of 24,372 MiB home at once. The compute cache took a full private copy of every
+  exportable result, a workaround from before Windows could track pages. It now does so only without
+  the fault helper.
 
 - **"The guest needs the bytes back after a dispatch"**: falsified for Kena and GTA V by the census
   above; guest code read under 0.1 % of them.

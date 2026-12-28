@@ -3442,7 +3442,7 @@ if(TARGET prosper_core)
     INCLUDES src
     LIBRARIES prosper_core)
 
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     prosper_add_gtest(test_kept_result_host_calls
       SOURCES tests/hle/memory/test_kept_result_host_calls.cpp
       INCLUDES tests

@@ -9,6 +9,11 @@
 
 #ifdef __linux__
 #include <csignal>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -32,7 +37,7 @@ TEST(SignalSafeLock, LetsOneThreadInAtATime) {
     EXPECT_EQ(count, 80000u);
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 TEST(SignalSafeLock, GivesUpWhenItsPatienceEnds) {
     SignalSafeLock lock;
     ASSERT_TRUE(lock.lock());
@@ -48,6 +53,31 @@ TEST(SignalSafeLock, GivesUpWhenItsPatienceEnds) {
     EXPECT_TRUE(taken);
 }
 
+#ifdef _WIN32
+TEST(SignalSafeLock, ItsHolderIsKnownToWhoeverWouldRedirectIt) {
+    SignalSafeLock lock;
+    const unsigned long self = GetCurrentThreadId();
+    EXPECT_FALSE(prosper::host::thread_uses_signal_safe_lock(self));
+    ASSERT_TRUE(lock.lock());
+    EXPECT_FALSE(lock.lock());
+    EXPECT_TRUE(prosper::host::thread_uses_signal_safe_lock(self));
+    lock.unlock();
+    EXPECT_FALSE(prosper::host::thread_uses_signal_safe_lock(self));
+}
+#endif
+#endif
+
+TEST(ThreadWord, EveryThreadHasItsOwn) {
+    using prosper::host::set_thread_word;
+    using prosper::host::thread_word;
+    using prosper::host::ThreadWord;
+    set_thread_word(ThreadWord::SettledFault, ~uint64_t{0});
+    EXPECT_EQ(thread_word(ThreadWord::ResultReader), 0u);
+    std::thread([] { EXPECT_EQ(thread_word(ThreadWord::SettledFault), 0u); }).join();
+    EXPECT_EQ(thread_word(ThreadWord::SettledFault), ~uint64_t{0});
+}
+
+#ifdef __linux__
 std::atomic<int> g_signals{0};
 
 TEST(SignalSafeLock, AHandlerCannotRunOnTheHolder) {

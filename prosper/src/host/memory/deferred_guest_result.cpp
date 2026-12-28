@@ -73,7 +73,7 @@ struct State {
     uint32_t in_kernel_count = 0, in_kernel_overflow = 0;
     Page pages[kMaxBackingPages];   // by physical page; costs memory only where it is touched
     uint64_t backing_bytes = 0, budget = kDefaultBudget, next_version = 1, hidden_pages = 0;
-    int backing = -1;
+    BackingHandle backing = kNoBacking;
     uint64_t backing_serial = 0;
     DeferredGuestResultStats stats;
 };
@@ -102,7 +102,10 @@ std::atomic<uint64_t> g_eager_results{0}, g_eager_bytes{0};
 std::atomic<uint64_t> g_refused_calls{0};
 // Set under g_lock, printed by whoever gives the lock back: its holder must not wait for a terminal.
 std::atomic<bool> g_lost_bytes{false};
-thread_local GuestResultReader t_reader = GuestResultReader::OtherHost;
+GuestResultReader current_reader() {   // kept as value + 1: a new thread's word is 0
+    const uint64_t word = thread_word(ThreadWord::ResultReader);
+    return word ? static_cast<GuestResultReader>(word - 1) : GuestResultReader::OtherHost;
+}
 
 void unlock() {
     g_lock.unlock();
@@ -435,8 +438,8 @@ void enforce_budget(uint64_t newest) {
 
 }   // namespace
 
-void deferred_guest_results_set_backing(int fd, uint64_t size) {
-    const uint64_t pages = fd >= 0 ? size / kPage : 0;
+void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size) {
+    const uint64_t pages = backing != kNoBacking ? size / kPage : 0;
     if (pages > kMaxBackingPages)
         std::fprintf(stderr,
                      "[guest-results] direct memory of %llu pages is larger than the page "
@@ -448,7 +451,7 @@ void deferred_guest_results_set_backing(int fd, uint64_t size) {
     // Under one lock hold, so that no result arrives for a backing that is about to go. The owners
     // stay parked: this may be a guest thread, and only the device's own thread may destroy them.
     bring_results_home(s);
-    s.backing = usable ? fd : -1;
+    s.backing = usable ? backing : kNoBacking;
     ++s.backing_serial;
     views_changed();
     s.backing_bytes = usable ? pages * kPage : 0;
@@ -510,7 +513,11 @@ bool deferred_guest_results_enabled() {
     static const bool disabled = PROSPER_ENV_ON("PROSPER_NO_DEFERRED_GUEST_RESULTS");
     // The census guards the same pages for its own purpose; its answers need the eager writeback.
     return !disabled && !g_stopped.load(std::memory_order_relaxed) &&
-           !gpu_result_read_census_enabled() && kCanHidePages;
+           !gpu_result_read_census_enabled() && kCanHidePages && can_hide_pages_now();
+}
+
+bool guest_results_may_be_hidden() {
+    return !nothing_hidden() || deferred_guest_results_enabled();
 }
 
 void deferred_guest_results_map(uint64_t addr, uint64_t bytes, uint64_t phys, int protection) {
@@ -572,8 +579,8 @@ bool hidden_guest_pages_take_protection(uint64_t addr, uint64_t bytes, bool read
 }
 
 GuestResultReader exchange_guest_result_reader(GuestResultReader reader) {
-    const GuestResultReader previous = t_reader;
-    t_reader = reader;
+    const GuestResultReader previous = current_reader();
+    set_thread_word(ThreadWord::ResultReader, static_cast<uint64_t>(reader) + 1);
     return previous;
 }
 
@@ -656,7 +663,7 @@ void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader rea
 
 GuestBufferInKernel::GuestBufferInKernel(const void* buffer, uint64_t bytes) {
     const uint64_t addr = reinterpret_cast<uintptr_t>(buffer);
-    if (!addr || !bytes || addr > UINT64_MAX - bytes - kPage || !deferred_guest_results_enabled())
+    if (!addr || !bytes || addr > UINT64_MAX - bytes - kPage || !guest_results_may_be_hidden())
         return;
     const Locked locked;
     State& s = state();
@@ -813,7 +820,8 @@ bool deferred_guest_result_handle_fault(uint64_t addr, bool guest_code) {
             uint64_t from = here, to = here + kPage;
             while (from > begin && page_of(s, from - kPage)->slot == slot) from -= kPage;
             while (to < std::min(end, s.backing_bytes) && page_of(s, to)->slot == slot) to += kPage;
-            bring_home(s, from, to - from, guest_code ? GuestResultReader::GuestCpu : t_reader);
+            bring_home(s, from, to - from,
+                       guest_code ? GuestResultReader::GuestCpu : current_reader());
             handled = true;
         }
     }
@@ -822,15 +830,16 @@ bool deferred_guest_result_handle_fault(uint64_t addr, bool guest_code) {
 }
 
 bool deferred_guest_result_fault_settled(uint64_t addr, bool write) {
-    if (!deferred_guest_results_enabled()) return false;
+    // Asked even when nothing is kept any more: another thread may have opened the page just now.
     // A thread may read one address after every new result and lose the race for the page each time.
     // Only faults that repeat while no page changed its protection say that nobody will open it.
-    thread_local uint64_t last = 0, last_generation = 0;
-    thread_local uint32_t repeats = 0;
-    const uint64_t generation = guest_mapping_generation();
-    repeats = last == addr && last_generation == generation ? repeats + 1 : 0;
-    last = addr;
-    last_generation = generation;
+    // One word per thread: a mix of the two in the upper bits, and how often it came back.
+    const uint64_t mixed =
+        (addr ^ (guest_mapping_generation() * 0x9e3779b97f4a7c15u)) * 0xff51afd7ed558ccdu &
+        ~uint64_t{0xff};
+    const uint64_t last = thread_word(ThreadWord::SettledFault);
+    const uint64_t repeats = (last & ~uint64_t{0xff}) == mixed ? (last & 0xff) + 1 : 0;
+    set_thread_word(ThreadWord::SettledFault, mixed | std::min<uint64_t>(repeats, 0xff));
     if (repeats >= 64 || !g_lock.lock(kFaultPatienceNs)) return false;
     State& s = state();
     const Alias* alias = alias_after(s, addr);
@@ -869,6 +878,13 @@ void bring_all_guest_results_home() {
 void deferred_guest_results_stop() {
     g_stopped.store(true, std::memory_order_relaxed);
     bring_all_guest_results_home();
+}
+
+void deferred_guest_results_stop_hiding() {
+    g_stopped.store(true, std::memory_order_relaxed);
+    if (nothing_hidden() || !g_lock.lock(kFaultPatienceNs)) return;
+    bring_results_home(state());
+    unlock();
 }
 
 void note_host_call_refused_guest_memory(const char* where) {
