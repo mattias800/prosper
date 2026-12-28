@@ -1,9 +1,10 @@
 // A compute result that stays with the GPU until somebody looks (deferred_guest_result.hpp). Every
-// case drives real page protection and the real SIGSEGV path, and reads through guest addresses the
+// case drives real page protection and the real fault path, and reads through guest addresses the
 // way guest code does.
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "host/platform/hidden_pages.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,7 +13,7 @@
 #include <memory>
 #include <vector>
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 #include "fixtures/deferred_result_mapping.hpp"
 
 #include "gpu/execute/gpu_execute.hpp"
@@ -47,6 +48,11 @@ namespace {
 
 using namespace prosper::host;
 constexpr uint64_t kPage = 0x1000, kPages = 64, kSize = kPages * kPage;
+#ifdef _WIN32
+constexpr bool kFaultsAreSlow = true;   // each one stops the process and wakes the fault helper
+#else
+constexpr bool kFaultsAreSlow = false;
+#endif
 
 class DeferredGuestResultTest : public ::testing::Test {
 protected:
@@ -81,28 +87,12 @@ protected:
         return deferred_guest_result_stats().home_bytes[i] - before_.home_bytes[i];
     }
 
-    // What the page really allows, asked of the kernel; a system call does not run the fault path.
-    static bool readable(const uint8_t* at) {
-        int fds[2];
-        if (pipe(fds) != 0) return false;
-        const bool ok = write(fds[1], at, 1) == 1;
-        close(fds[0]);
-        close(fds[1]);
-        return ok;
-    }
-    static bool writable(uint8_t* at) {
-        int fds[2];
-        if (pipe(fds) != 0) return false;
-        const uint8_t same = load(at);
-        const bool ok = write(fds[1], &same, 1) == 1 && read(fds[0], at, 1) == 1;
-        close(fds[0]);
-        close(fds[1]);
-        return ok;
-    }
+    static bool readable(const uint8_t* at) { return prosper::test::page_readable(at); }
+    static bool writable(uint8_t* at) { return prosper::test::page_writable(at); }
     // sceKernelMprotect as the memory HLE performs it.
     static void guest_mprotect(uint8_t* at, uint64_t bytes, int protection) {
         const GuestBufferInKernel changing(at, bytes);
-        ASSERT_EQ(mprotect(at, bytes, protection), 0);
+        ASSERT_TRUE(protect_pages(address(at), bytes, protection));
         guest_write_watch_notify_direct_mapping_protection(address(at), bytes,
                                                            static_cast<uint32_t>(protection));
     }
@@ -229,17 +219,14 @@ TEST_F(DeferredGuestResultTest, TheConsumerFindsTheLiveCopyAndLosesItWhenTheCpuW
 TEST_F(DeferredGuestResultTest, SystemCallsGetTheBytesThroughTheGuardedCopy) {
     ASSERT_TRUE(defer(view_[0], result(kSize, 1)));
     uint8_t value = 0;
-    int fds[2];
-    ASSERT_EQ(pipe(fds), 0);
-    EXPECT_EQ(write(fds[1], view_[0] + kPage, 1), -1) << "the hazard this guards against";
+    EXPECT_FALSE(readable(view_[0] + kPage)) << "the hazard this guards against";
     EXPECT_TRUE(guest_read_exact(address(view_[0]) + 2 * kPage, &value, 1));
     EXPECT_EQ(value, 3);
+    EXPECT_FALSE(readable(view_[0] + 4 * kPage));
     guest_write_watch_notify_host_write(address(view_[0]) + 4 * kPage, kPage);
-    ASSERT_EQ(write(fds[1], "x", 1), 1);
-    EXPECT_EQ(read(fds[0], view_[0] + 4 * kPage, 1), 1);
+    EXPECT_TRUE(readable(view_[0] + 4 * kPage));
+    EXPECT_TRUE(writable(view_[0] + 4 * kPage));
     EXPECT_EQ(load(view_[0] + 4 * kPage + 1), 5);
-    close(fds[0]);
-    close(fds[1]);
 }
 
 TEST_F(DeferredGuestResultTest, AResultThatArrivesDuringASystemCallIsNotHidden) {
@@ -285,7 +272,7 @@ TEST_F(DeferredGuestResultTest, UnmappingOneAliasKeepsTheOthersRight) {
     ASSERT_TRUE(defer(view_[0], result(kSize, 1)));
     // Only the first half goes; the second half of the same mapping still names hidden pages.
     guest_write_watch_notify_direct_mapping_removed(address(view_[0]), kSize / 2);
-    munmap(view_[0], kSize / 2);
+    prosper::test::DeferredResultMapping::unmap_start(view_[0], kSize / 2);
     EXPECT_EQ(load(view_[0] + 40 * kPage), 41);
     EXPECT_EQ(load(view_[1] + 3 * kPage), 4);
     ASSERT_TRUE(defer(view_[1], result(kSize, 100)));
@@ -304,11 +291,9 @@ TEST_F(DeferredGuestResultTest, AnUnmapTheHostRefusesLeavesTheBytesReadable) {
 
 TEST_F(DeferredGuestResultTest, ARemapOverAHiddenRangeShowsTheNewMemory) {
     ASSERT_TRUE(defer(view_[0], result(kSize, 1)));
-    // MAP_FIXED over the view, no unmap announced: its second half now shows other memory.
+    // Mapped over the view, no unmap announced: its second half now shows other memory.
     uint8_t* const half = view_[0] + kSize / 2;
-    ASSERT_NE(mmap(half, kSize / 2, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED,
-                   -1, 0),
-              MAP_FAILED);
+    ASSERT_TRUE(prosper::test::DeferredResultMapping::replace(half, kSize / 2));
     deferred_guest_results_unmap(address(half), kSize / 2);
     guest_write_watch_notify_direct_mapping_removed(address(half), kSize / 2);
     EXPECT_EQ(load(half + 3 * kPage), 0);
@@ -322,7 +307,7 @@ TEST_F(DeferredGuestResultTest, ARemapOverAHiddenRangeShowsTheNewMemory) {
 
 TEST_F(DeferredGuestResultTest, AGuestProtectionChangeOnAHiddenRangeHolds) {
     ASSERT_TRUE(defer(view_[0], result(kSize, 1)));
-    guest_mprotect(view_[0], kSize / 2, PROT_READ);
+    guest_mprotect(view_[0], kSize / 2, kPageRead);
     EXPECT_EQ(load(view_[0] + kPage), 2);
     ASSERT_TRUE(defer(view_[1], result(kSize, 100)));   // hidden again, through the other view
     EXPECT_TRUE(hidden_guest_range_allows(address(view_[0]), kSize / 2, false));
@@ -332,7 +317,7 @@ TEST_F(DeferredGuestResultTest, AGuestProtectionChangeOnAHiddenRangeHolds) {
         << "opening the page gave back a right the guest removed";
     EXPECT_TRUE(writable(view_[1] + kPage));
     EXPECT_TRUE(writable(view_[0] + kSize / 2));
-    guest_mprotect(view_[0], kSize / 2, PROT_NONE);
+    guest_mprotect(view_[0], kSize / 2, 0);
     ASSERT_TRUE(defer(view_[1], result(kSize, 50)));
     EXPECT_EQ(load(view_[1] + kPage), 51);
     EXPECT_FALSE(readable(view_[0] + kPage));
@@ -433,7 +418,7 @@ TEST_F(DeferredGuestResultTest, ManyThreadsReadingAtOnceAllSeeTheResult) {
 // The same threads for many results, as a game's workers are: each loses the race for the page
 // often, and none of those faults says that the page will stay closed.
 TEST_F(DeferredGuestResultTest, ThreadsThatReadOneAddressAfterEveryResultSurvive) {
-    constexpr int kReaders = 4, kRounds = 20000;
+    constexpr int kReaders = 4, kRounds = kFaultsAreSlow ? 2000 : 20000;
     std::barrier turn(kReaders + 1);
     std::atomic<int> wrong{0};
     std::vector<std::thread> readers;
@@ -473,7 +458,8 @@ TEST_F(DeferredGuestResultTest, APermissionQuerySurvivesPagesThatOpenAndClose) {
     });
     // One read opens the whole result, so between two of them nothing at all is hidden.
     const auto source = result(16 * kPage, 1);
-    for (int round = 0; round < 50000; ++round) EXPECT_TRUE(defer(view_[0], source));
+    for (int round = 0; round < (kFaultsAreSlow ? 5000 : 50000); ++round)
+        EXPECT_TRUE(defer(view_[0], source));
     stop = true;
     query.join();
     reader.join();
@@ -497,7 +483,8 @@ TEST_F(DeferredGuestResultTest, LosingTheBackingLeavesTheOwnersToTheirThread) {
     const std::weak_ptr<std::vector<uint8_t>> held = source;
     ASSERT_TRUE(defer(view_[0], source));
     source.reset();
-    deferred_guest_results_set_backing(-1, 0);   // a guest thread's mapping call may do this
+    deferred_guest_results_set_backing(kNoBacking,
+                                       0);   // a guest thread's mapping call may do this
     EXPECT_EQ(load(view_[0] + 7 * kPage), 8);
     EXPECT_FALSE(held.expired()) << "the owner is a Vulkan buffer";
     release_finished_guest_results();

@@ -35,6 +35,10 @@ void restore_signals(uint64_t previous) {
 
 }  // namespace
 
+bool can_hide_pages_now() {
+    return true;
+}
+
 bool protect_pages(uint64_t addr, uint64_t bytes, int protection) {
     const KeepErrno keep;
     return mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), bytes, protection) == 0;
@@ -46,8 +50,9 @@ bool protect_pages_with_key(uint64_t addr, uint64_t bytes, int protection, int k
                          key) == 0;
 }
 
-bool write_backing(int fd, uint64_t offset, const void* source, uint64_t bytes) {
+bool write_backing(BackingHandle backing, uint64_t offset, const void* source, uint64_t bytes) {
     const KeepErrno keep;
+    const int fd = static_cast<int>(backing);
     const auto* at = static_cast<const uint8_t*>(source);
     while (bytes) {
         const ssize_t written = pwrite(fd, at, bytes, static_cast<off_t>(offset));
@@ -60,8 +65,9 @@ bool write_backing(int fd, uint64_t offset, const void* source, uint64_t bytes) 
     return true;
 }
 
-bool backing_equals(int fd, uint64_t offset, const void* expected, uint64_t bytes) {
+bool backing_equals(BackingHandle backing, uint64_t offset, const void* expected, uint64_t bytes) {
     const KeepErrno keep;
+    const int fd = static_cast<int>(backing);
     uint8_t have[4096];
     return bytes <= sizeof have &&
            pread(fd, have, bytes, static_cast<off_t>(offset)) == static_cast<ssize_t>(bytes) &&
@@ -118,68 +124,28 @@ void SignalSafeLock::unlock() {
 
 }  // namespace prosper::host
 
-#else
+#elif !defined(_WIN32)
 
-#include <thread>
-
-#if defined(_WIN32)
-#include "host/platform/off_stack_faults.hpp"
-
-#include <algorithm>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
+#include <thread>
 
 namespace prosper::host {
 
-#if defined(_WIN32)
-namespace {
-DWORD windows_protection(int protection) {
-    const bool read = (protection & kPageRead) != 0, write = (protection & kPageWrite) != 0;
-    if (protection & kPageExecute)
-        return write ? PAGE_EXECUTE_READWRITE : read ? PAGE_EXECUTE_READ : PAGE_EXECUTE;
-    return write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS;
+bool can_hide_pages_now() {
+    return false;
 }
-}  // namespace
-
-bool protect_pages(uint64_t addr, uint64_t bytes, int protection) {
-    const DWORD wanted = windows_protection(protection);
-    // Before the pages close: the first fault may come at once.
-    if (!(protection & kPageWrite)) cover_off_stack_faults(addr, addr + bytes);
-    auto* const all = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
-    DWORD old = 0;
-    if (VirtualProtect(all, bytes, wanted, &old)) return true;
-    // One call cannot span two mappings: take them one at a time.
-    const uint64_t end = addr + bytes;
-    while (addr < end) {
-        auto* const at = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
-        MEMORY_BASIC_INFORMATION region{};
-        if (!VirtualQuery(at, &region, sizeof region) || region.State != MEM_COMMIT) return false;
-        const uint64_t stop =
-            std::min(end, reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize);
-        if (!VirtualProtect(at, stop - addr, wanted, &old)) return false;
-        addr = stop;
-    }
-    return true;
-}
-#else
 bool protect_pages(uint64_t addr, uint64_t bytes, int protection) {
     return mprotect(reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), bytes, protection) == 0;
 }
-#endif
 
 // Nothing is ever hidden here, so of the rest only the lock has to work.
 bool protect_pages_with_key(uint64_t, uint64_t, int, int) {
     return false;
 }
-bool write_backing(int, uint64_t, const void*, uint64_t) {
+bool write_backing(BackingHandle, uint64_t, const void*, uint64_t) {
     return false;
 }
-bool backing_equals(int, uint64_t, const void*, uint64_t) {
+bool backing_equals(BackingHandle, uint64_t, const void*, uint64_t) {
     return false;
 }
 uint64_t signal_safe_now_ns() {
@@ -201,4 +167,18 @@ void SignalSafeLock::unlock() {
 
 }  // namespace prosper::host
 
+#endif
+
+#if !defined(_WIN32)
+namespace prosper::host {
+namespace {
+thread_local uint64_t t_words[static_cast<size_t>(ThreadWord::kCount)];
+}
+uint64_t thread_word(ThreadWord which) {
+    return t_words[static_cast<size_t>(which)];
+}
+void set_thread_word(ThreadWord which, uint64_t value) {
+    t_words[static_cast<size_t>(which)] = value;
+}
+}  // namespace prosper::host
 #endif
