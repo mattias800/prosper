@@ -308,6 +308,11 @@ protected:
                 static_cast<uint32_t>(std::lround(output[1] * 255.0f))};
     }
 
+    // Without them no tail level is sampled in place.
+    bool has_write_watches() const {
+        return static_cast<bool>(prosper::host::GuestWriteWatch::create(guest_, 0x10000));
+    }
+
     static void expect_colour(Colour actual, Colour wanted) {
         EXPECT_EQ(actual.red, wanted.red);
         EXPECT_EQ(actual.green, wanted.green);
@@ -355,6 +360,7 @@ TEST_F(LayerWriteback, ALaterDrawOfTheSameSubmitSamplesTheFaces) {
 
 // Dragon Quest VII builds two such chains in every frame.
 TEST_F(LayerWriteback, ALevelOfTheTailIsSampledInTheRenderersOwnImage) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
     shape_ = {.layers = 1};
     ASSERT_TRUE(face_target(0, 2).in_mip_tail);
     const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
@@ -383,6 +389,7 @@ TEST_F(LayerWriteback, ATailLevelTheGpuWroteAfterTheDrawIsReadFromMemory) {
 }
 
 TEST_F(LayerWriteback, ATailLevelTheGameWroteAfterItWasSampledInPlaceStaysTheGames) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
     shape_ = {.layers = 1};
     const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
     const uint64_t before = in_place.load();
@@ -397,6 +404,43 @@ TEST_F(LayerWriteback, ATailLevelTheGameWroteAfterItWasSampledInPlaceStaysTheGam
 }
 
 // Writing one level back is no write by the game into the levels that share its block.
+TEST_F(LayerWriteback, AWriteBackOfOneTailLevelLeavesTheOthersAsTheyWere) {
+    if (!has_write_watches()) GTEST_SKIP() << "no write watches on this host";
+    shape_ = {.layers = 1};
+    prosper::frontend::RttCache cache;
+    const auto drawn = [&](uint32_t level) -> prosper::frontend::RttSurf& {
+        const ColorTargetState state = face_target(0, level);
+        prosper::frontend::RttSurf& surface = cache[state.base];
+        surface.w = state.width;
+        surface.h = state.height;
+        surface.guest_format = VK_FORMAT_R8G8B8A8_UNORM;
+        surface.rgba = std::make_shared<const std::vector<uint8_t>>(
+            size_t{state.width} * state.height * 4u, uint8_t{0x55});
+        prosper::frontend::note_target_guest_layout(state.base, surface,
+                                                    color_target_guest_layout(state));
+        return surface;
+    };
+    const auto write_back = [&](uint32_t level) {
+        const uint64_t base = face_target(0, level).base;
+        prosper::frontend::RttSurf& surface = cache[base];
+        return prosper::frontend::write_back_layer(
+            cache, base, surface, prosper::frontend::layer_guest_bytes(surface.guest_layout),
+            nullptr);
+    };
+    const prosper::frontend::RttSurf& third = drawn(3);
+    const prosper::frontend::RttSurf& fourth = drawn(4);
+    ASSERT_NE(&third, &fourth);
+    ASSERT_STREQ(write_back(3), nullptr);
+    EXPECT_FALSE(third.drawn->overwritten_by_game());
+    EXPECT_FALSE(fourth.drawn->overwritten_by_game());
+
+    reinterpret_cast<volatile uint8_t*>(guest_)[0] = 1;   // the game
+    ASSERT_TRUE(fourth.drawn->overwritten_by_game());
+    (void)drawn(3);
+    ASSERT_STREQ(write_back(3), nullptr);
+    EXPECT_TRUE(fourth.drawn->overwritten_by_game()) << "the game's write is not forgotten";
+}
+
 TEST_F(LayerWriteback, LevelsOfATailAreWrittenBackOneAfterTheOther) {
     shape_ = {.layers = 1};
     (void)render_submit_items({face_draw(0, 3, {200, 100}), face_draw(0, 4, {60, 70})}, kSize,

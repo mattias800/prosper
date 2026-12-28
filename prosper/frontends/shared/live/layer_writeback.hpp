@@ -167,15 +167,39 @@ inline void lay_out_as_guest(uint8_t* block, uint64_t block_bytes,
     }
 }
 
+// Levels of one packed tail share its block without sharing bytes.
+inline bool levels_of_one_tail(const RttSurf& a, const RttSurf& b) {
+    return a.guest_layout.in_tail && b.guest_layout.in_tail &&
+           a.guest_layout.block == b.guest_layout.block &&
+           a.guest_layout.tile_mode == b.guest_layout.tile_mode &&
+           a.guest_layout.bytes_per_texel == b.guest_layout.bytes_per_texel;
+}
+
+// The watches of the levels that share a tail block with `surface`, itself included, and that saw no
+// write by the game: writing one level back is no change to the others. The watch is of the whole
+// block, so a write by the game into one level counts for all of them.
+inline std::vector<DrawnTarget*> clean_watches_of_tail(const RttCache& cache,
+                                                       const RttSurf& surface) {
+    std::vector<DrawnTarget*> clean;
+    if (!surface.guest_layout.in_tail) return clean;
+    for (const auto& [base, level] : cache)
+        if (level.drawn && levels_of_one_tail(level, surface) && level.drawn->since_drawn &&
+            !level.drawn->overwritten_by_game())
+            clean.push_back(level.drawn.get());
+    return clean;
+}
+
 // Null when it was written, else why not.
-inline const char* write_back_layer(uint64_t base, RttSurf& surface, const LayerBytes& range,
-                                    SubmissionBatch* batch) {
+inline const char* write_back_layer(const RttCache& cache, uint64_t base, RttSurf& surface,
+                                    const LayerBytes& range, SubmissionBatch* batch) {
     const bool linear = !surface.guest_layout.tile_mode;
     if (linear && surface.guest_layout.one_of_several) return "a linear array";
     std::vector<uint8_t> texels;
     if (const char* why_not = guest_texels(base, surface, texels, batch)) return why_not;
     // Draws recorded before this may read the bytes in place.
     if (!complete_batch(batch)) return "the draws before it did not complete";
+    // After every wait for the GPU, in which the game may write.
+    const std::vector<DrawnTarget*> clean = clean_watches_of_tail(cache, surface);
     // A watch keeps its pages read-only until a write is announced.
     prosper::host::guest_write_watch_notify_host_write(range.begin, range.bytes);
     if (range.bytes > UINT32_MAX ||
@@ -191,28 +215,9 @@ inline const char* write_back_layer(uint64_t base, RttSurf& surface, const Layer
     // This write is no change by the game.
     if (surface.drawn && surface.drawn->since_drawn && !surface.drawn->since_drawn.rearm())
         surface.drawn->since_drawn = {};
+    for (DrawnTarget* level : clean)
+        if (!level->since_drawn.rearm()) level->since_drawn = {};
     return nullptr;
-}
-
-// Levels of one packed tail share its block without sharing bytes.
-inline bool levels_of_one_tail(const RttSurf& a, const RttSurf& b) {
-    return a.guest_layout.in_tail && b.guest_layout.in_tail &&
-           a.guest_layout.block == b.guest_layout.block &&
-           a.guest_layout.tile_mode == b.guest_layout.tile_mode &&
-           a.guest_layout.bytes_per_texel == b.guest_layout.bytes_per_texel;
-}
-
-// The watches of the levels that share a tail block with `surface`, itself included, and that saw no
-// write by the game: writing one level back is no change to the others.
-inline std::vector<DrawnTarget*> clean_watches_of_tail(const RttCache& cache,
-                                                       const RttSurf& surface) {
-    std::vector<DrawnTarget*> clean;
-    if (!surface.guest_layout.in_tail) return clean;
-    for (const auto& [base, level] : cache)
-        if (level.drawn && levels_of_one_tail(level, surface) && level.drawn->since_drawn &&
-            !level.drawn->overwritten_by_game())
-            clean.push_back(level.drawn.get());
-    return clean;
 }
 
 // Whether a target drawn later lies over these bytes: games reuse the memory of transient targets.
@@ -426,10 +431,8 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
     }
     bool written = false;
     for (const Layer& layer : layers) {
-        const std::vector<DrawnTarget*> clean = clean_watches_of_tail(cache, *layer.surface);
-        const char* why_not = write_back_layer(layer.base, *layer.surface, layer.range, batch);
-        for (DrawnTarget* level : clean)
-            if (!level->since_drawn.rearm()) level->since_drawn = {};
+        const char* why_not =
+            write_back_layer(cache, layer.base, *layer.surface, layer.range, batch);
         written |= !why_not;
         report_layer(layer.base, *layer.surface, why_not);
     }
