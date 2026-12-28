@@ -2,8 +2,8 @@
 // it reads must be what the guest wrote.
 #include "fixtures/dispatch_validity.hpp"
 #include "fixtures/render_runner.h"
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/spirv_triangle.h"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
 #include <gtest/gtest.h>
@@ -32,12 +32,11 @@ TEST(DispatchValidityFragmentGpu, ATexelReadUnderANarrowerExecIsTheOneSampled) {
     const auto code = fixture::texel_read_under_a_narrower_exec();
     const auto resources = fixture::sampled_table();
     constexpr uint64_t address = 0x7d2c000000ull;
-    dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
     const auto fragment =
         recompile_fragment(code.data(), code.size(), &resources, nullptr, UINT32_MAX, nullptr,
                            false, {RecompileDiagnosticStage::Fragment, address});
     ASSERT_FALSE(fragment.empty()) << last_terminal_reject_reason(address);
-    ASSERT_GE(scope.regions, 1u);
+    ASSERT_TRUE(prosper::test::uses_dispatcher(fragment));
     ASSERT_EQ(fragment_spirv_required_subgroup_size(fragment), 64u);
     if (!draws_fragment_wave64()) GTEST_SKIP() << "no fragment subgroup of 64 lanes";
     const std::vector<uint32_t> vertex(std::begin(kTriVertSpv), std::end(kTriVertSpv));

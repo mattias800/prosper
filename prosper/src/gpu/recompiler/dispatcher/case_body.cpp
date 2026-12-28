@@ -1,6 +1,7 @@
 // case_body.cpp -- emits one guest block, up to its terminator or the service that ends it.
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
+#include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/fragment_packet_definedness.hpp"
@@ -299,8 +300,7 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
             for (uint32_t k = 0; k < width; ++k)
                 state.lost_scalars.erase(base + static_cast<int>(k));
         });
-    if (handled && ok && validity.tracks_exec_vectors)
-        restore_active_vector_instruction(validity.exec_vectors_after, in, state);
+    if (handled && ok) restore_active_vector_instruction(validity.exec_vectors_after, in, state);
     if (const auto scoped = validity.exec_scalars_after.find(in.pc);
         handled && ok && scoped != validity.exec_scalars_after.end())
         for (const int reg : scoped->second) scope_scalar_to_exec(state, reg);

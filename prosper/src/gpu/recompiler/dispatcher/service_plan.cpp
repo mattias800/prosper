@@ -1,5 +1,5 @@
-// service_plan.cpp -- finds every cross-lane operation of a region, gives each one an event, and
-// splits the blocks around it.
+// service_plan.cpp -- finds every cross-lane operation of a region and gives each one an event. The
+// guest CFG ends a block at each of them (SplitPolicy::services).
 #include "gpu/recompiler/compute_wave_route.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
@@ -99,8 +99,6 @@ public:
     bool run();
 
 private:
-    void split_around(size_t i);
-    void split_service(size_t i);
     bool lane_shuffles(size_t i);
     void dpp_rows(size_t i);
     bool compare_result_reaches(size_t i) const;
@@ -108,7 +106,7 @@ private:
     bool readlanes(size_t i);
     bool synchronized_lds(size_t i);
     void lds_lockstep(size_t i);
-    void compares_and_branches(size_t i);
+    bool compares_and_branches(size_t i);
 
     const SpirvCompute& b;
     const DispatchRequest& request;
@@ -125,25 +123,13 @@ private:
     std::set<int> writelane_spill_arrays;
 };
 
-// Ends the block before ins[i] and after it (unless the next instruction lies past s_endpgm).
-void ServiceDiscovery::split_around(size_t i) {
-    services.start_set.insert(ins[i].pc);
-    if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
-        services.start_set.insert(ins[i + 1].pc);
-}
-
-void ServiceDiscovery::split_service(size_t i) {
-    services.service_pcs.insert(ins[i].pc);
-    split_around(i);
-}
-
 bool ServiceDiscovery::lane_shuffles(size_t i) {
     const auto& in = ins[i];
     if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&
         !mbcnt_has_intrinsic_numeric_source(in)) {
         services.mbcnt_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.mbcnt_event_for_pc.size()));
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (in.fmt == Rdna2Format::DS && (in.opcode == 0x3d || in.opcode == 0x3e)) {
         services.append_event_for_pc.emplace(
@@ -152,11 +138,11 @@ bool ServiceDiscovery::lane_shuffles(size_t i) {
             services.has_gds_append = true;
         else
             services.has_lds_append = true;
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (in.fmt == Rdna2Format::DS && in.opcode == 0x35) {
         services.swizzle_pcs.insert(in.pc);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32) {
         if (!b.is_compute || in.ds_gds ||
@@ -164,7 +150,7 @@ bool ServiceDiscovery::lane_shuffles(size_t i) {
             return reject_cfg(b, in.pc, "ds-bpermute-native-wave-contract");
         services.bpermute_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.bpermute_event_for_pc.size() + 1));
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     return true;
 }
@@ -176,7 +162,7 @@ void ServiceDiscovery::dpp_rows(size_t i) {
         services.fragment_dpp_min_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.fragment_dpp_min_event_for_pc.size() + 1));
         services.fragment_dpp_min_row_shr_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (recognize.compute_dpp_row_shr(in)) {
         services.has_compute_dpp_row_maximum |= is_inplace_vmax_u32_dpp_row_shr(in);
@@ -185,26 +171,26 @@ void ServiceDiscovery::dpp_rows(size_t i) {
         services.compute_dpp_row_shr_pcs.insert(in.pc);
         services.compute_dpp_row_shr_event_for_pc.emplace(in.pc, next_compute_dpp_event++);
         services.compute_dpp_row_shr_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (recognize.compute_dpp_row_ror8(in)) {
         services.has_compute_dpp_row_fadd |= dpp_row_ror8_op(in) == DppRowRor8Op::AddF32;
         services.compute_dpp_row_ror8_pcs.insert(in.pc);
         services.compute_dpp_ror8_event_for_pc.emplace(in.pc, next_compute_dpp_event++);
         services.compute_dpp_row_ror8_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (recognize.compute_dpp_add_row_mask(in)) {
         services.compute_dpp_add_row_mask_pcs.insert(in.pc);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
 }
 
 // VCC at ins[i] is what a compare a few instructions back left there, on every way. A compare clears
 // the bit of each lane outside EXEC, so lanes nobody launched have none in it either.
 bool ServiceDiscovery::compare_result_reaches(size_t i) const {
-    for (size_t at = i; at > 0 && !services.start_set.contains(ins[at].pc); --at) {
-        const auto& earlier = ins[at - 1];
+    for (size_t at = i; at-- > 0;) {
+        const auto& earlier = ins[at];
         if (earlier.fmt == Rdna2Format::SOPP && sopp_is_branch(earlier)) return false;
         if (earlier.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(earlier.opcode) &&
             earlier.dst.value == 106)
@@ -223,7 +209,7 @@ bool ServiceDiscovery::compare_result_reaches(size_t i) const {
 
 void ServiceDiscovery::portable_masks(size_t i) {
     const auto& in = ins[i];
-    if (packet_raw_masks.contains(in.pc)) split_service(i);
+    if (packet_raw_masks.contains(in.pc)) services.service_pcs.insert(in.pc);
     const bool vcc_half_move =
         recognize.portable_vcc_half_move_candidate(in) && compare_result_reaches(i);
     services.vcc_half_moves |= vcc_half_move;
@@ -231,19 +217,19 @@ void ServiceDiscovery::portable_masks(size_t i) {
         services.portable_mask_ffbh_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_mask_ffbh_event_for_pc.size() + 1));
         services.portable_mask_ffbh_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (recognize.portable_mask_reduction_candidate(in)) {
         services.portable_mask_reduction_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_mask_reduction_event_for_pc.size() + 1));
         services.portable_mask_reduction_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (recognize.packet_wqm_candidate(in) || recognize.portable_wqm_candidate(in)) {
         services.packet_wqm_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.packet_wqm_event_for_pc.size() + 1));
         services.packet_wqm_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
 }
 
@@ -256,14 +242,14 @@ bool ServiceDiscovery::readlanes(size_t i) {
         services.portable_readfirstlane_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_readfirstlane_event_for_pc.size() + 1));
         services.portable_readfirstlane_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (b.has_workgroup_execution() && !b.native_subgroup_size && in.fmt == Rdna2Format::VOP3 &&
         in.opcode == 0x360 && !writelane_spill_arrays.contains(in.src[0].value)) {
         services.portable_readlane_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_readlane_event_for_pc.size() + 1));
         services.portable_readlane_dsts.insert(in.dst.value);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     return true;
 }
@@ -274,7 +260,7 @@ bool ServiceDiscovery::synchronized_lds(size_t i) {
         if (!b.is_compute || in.fmt != Rdna2Format::DS || in.ds_gds || b.local_count > b.wave_size)
             return reject_cfg(b, in.pc, "lds-store-common-phase-contract");
         services.synchronized_lds_store_pcs.insert(in.pc);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     if (request.synchronize_lds_fminmax && in.fmt == Rdna2Format::DS &&
         (in.opcode == kDsOpcodeMinF32 || in.opcode == kDsOpcodeMaxF32)) {
@@ -282,7 +268,7 @@ bool ServiceDiscovery::synchronized_lds(size_t i) {
             (in.words[1] & 0xffff0000u) != 0u || b.compute_pgm_rsrc1 == UINT32_MAX)
             return reject_cfg(b, in.pc, "lds-fminmax-common-phase-contract");
         services.lds_fminmax_pcs.insert(in.pc);
-        split_service(i);
+        services.service_pcs.insert(in.pc);
     }
     return true;
 }
@@ -298,7 +284,6 @@ void ServiceDiscovery::lds_lockstep(size_t i) {
         return;
     const bool reads = ds_opcode_is_lds_read(in.opcode), writes = ds_opcode_is_lds_write(in.opcode);
     if ((reads && lds_written) || (writes && lds_read)) {
-        services.start_set.insert(in.pc);
         services.lockstep_pcs.insert(in.pc);
         lds_written = lds_read = false;
     }
@@ -306,24 +291,19 @@ void ServiceDiscovery::lds_lockstep(size_t i) {
     lds_read |= reads;
 }
 
-void ServiceDiscovery::compares_and_branches(size_t i) {
+bool ServiceDiscovery::compares_and_branches(size_t i) {
     const auto& in = ins[i];
-    if (recognize.mask_zero_compare_candidate_source(in) >= 0) split_service(i);
-    if (recognize.exec_saved_mask_compare_source(in) >= 0) split_service(i);
-    if (recognize.saved_mask_pair_compare_sources(in)[0] >= 0) split_service(i);
-    if (recognize.vopc_mask_zero_compare_source(in) >= 0) split_service(i);
-    if (services.b64_mask_scc_vote_pcs.contains(in.pc)) split_service(i);
-    if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x12) {
-        split_around(i);
-        return;
-    }
-    if (recognize.linearized_branch(in) || in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 ||
-        in.opcode > 0x09 || in.opcode == 0x03)
-        return;
-    const uint32_t target = branch_target(in);
-    if (target <= shape.end_pc) services.start_set.insert(target);
-    if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
-        services.start_set.insert(ins[i + 1].pc);
+    if (recognize.mask_zero_compare_candidate_source(in) >= 0 ||
+        recognize.exec_saved_mask_compare_source(in) >= 0 ||
+        recognize.saved_mask_pair_compare_sources(in)[0] >= 0 ||
+        recognize.vopc_mask_zero_compare_source(in) >= 0 ||
+        services.b64_mask_scc_vote_pcs.contains(in.pc))
+        services.service_pcs.insert(in.pc);
+    const bool branch = !recognize.linearized_branch(in) && in.fmt == Rdna2Format::SOPP &&
+                        in.opcode >= 0x02 && in.opcode <= 0x09 && in.opcode != 0x03;
+    if (branch && branch_target(in) < ins.front().pc)
+        return reject_cfg(b, in.pc, "branch-before-region");
+    return true;
 }
 
 bool ServiceDiscovery::run() {
@@ -334,13 +314,14 @@ bool ServiceDiscovery::run() {
     }
     for (size_t i = 0; i < ins.size(); ++i) {
         if (ins[i].is_end) break;
-        if (shape.has_guest_barrier && is_guest_barrier(ins[i])) split_service(i);
+        if (shape.has_guest_barrier && is_guest_barrier(ins[i]))
+            services.service_pcs.insert(ins[i].pc);
         if (!lane_shuffles(i)) return false;
         dpp_rows(i);
         portable_masks(i);
         if (!readlanes(i) || !synchronized_lds(i)) return false;
         lds_lockstep(i);
-        compares_and_branches(i);
+        if (!compares_and_branches(i)) return false;
     }
     return true;
 }
@@ -354,11 +335,8 @@ bool plan_services(const SpirvCompute& b, const DispatchRequest& request,
     const auto& ins = request.ins;
     find_native_b32_scc_votes(b, ins, shape, recognize, services);
     find_b64_scc_votes(ins, shape, recognize, packet_raw_masks, services);
-    // Split at every branch target/fallthrough and around every cross-lane operation. Case values are
-    // dense block indices, not guest PCs. A cross-lane op must end its block so the common synchronized
-    // phase can publish its result before any invocation advances to the following guest instruction.
-    services.start_set.insert(ins.front().pc);
-    quad_or.split(services.start_set, ins);
+    // A cross-lane operation ends its block, so the common synchronized phase can publish its result
+    // before any invocation advances to the following guest instruction.
     for (const auto& in : ins)
         if (quad_or.contains(in.pc)) services.service_pcs.insert(in.pc);
     if (!ServiceDiscovery(b, request, shape, recognize, packet_raw_masks, services).run())
@@ -371,7 +349,6 @@ bool plan_services(const SpirvCompute& b, const DispatchRequest& request,
                                         services.has_portable_compute_dpp_ror8 || quad_or.present();
     services.has_portable_compute_bpermute =
         !b.native_subgroup_size && !services.bpermute_event_for_pc.empty();
-    services.start_set.insert(shape.end_pc);
     return true;
 }
 

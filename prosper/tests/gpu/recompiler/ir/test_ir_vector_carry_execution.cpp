@@ -48,15 +48,6 @@ std::vector<uint32_t> carry_program(const VectorCarryDef& def, const CarryForm& 
                    read_carry ? read_mask(form.cout) : std::vector<uint32_t>{}});
 }
 
-// The Wave32 VOP3B carry-in forms were all refused before they lowered: the fresh-mask proof
-// charged SRC2 the Wave64 pair, and the word above the one-SGPR carry-in is never written. Since
-// #5202 a carry-in from an SGPR is charged its one word, and EveryDefinitionEveryFormBothWaves runs
-// it. A carry-in from VCC_LO still charges VCC_HI (scalar_source_mark_words: the witness for an
-// unprovided entry VCC), so those forms stay refused; Wave32RefusalsStay pins them.
-bool admitted(const VectorCarryDef& def, const CarryForm& form, uint32_t wave) {
-    return wave == 64 || def.fmt == Rdna2Format::VOP2 || !def.reads_carry_in || form.cin != kVcc;
-}
-
 KnownCarry lane_eval(const VectorCarryDef& def, const LaneInputs& in, size_t lane) {
     return eval_vector_carry(def, in.s0[lane], in.s1[lane], in.s2[lane] != 0 ? 1u : 0u);
 }
@@ -139,7 +130,7 @@ TEST(IrVectorCarryExecution, EveryDefinitionEveryFormBothWaves) {
         SCOPED_TRACE(effects_name(def));
         for (const CarryForm& form : forms_of(def))
             for (const uint32_t wave : {64u, 32u})
-                for (uint32_t seed = 1; seed <= 2 && admitted(def, form, wave); ++seed)
+                for (uint32_t seed = 1; seed <= 2; ++seed)
                     check_carry_run(def, form, wave, mask_lane_inputs(seed * 0x5c41u + def.opcode));
     }
 }
@@ -169,7 +160,6 @@ TEST(IrVectorCarryExecution, HandWorkedIsaTruthTable) {
         }
         for (const uint32_t wave : {64u, 32u})
             for (const bool read_carry : {false, true}) {
-                if (!admitted(def, forms_of(def).front(), wave)) continue;
                 const auto run = run_vector_op_per_lane(
                     carry_program(def, forms_of(def).front(), read_carry), in, wave);
                 ASSERT_TRUE(run.error.empty()) << run.error;
@@ -206,21 +196,6 @@ TEST(IrVectorCarryExecution, HarnessSeesExecAndBothCarries) {
         EXPECT_EQ(active_carries, (std::set<uint32_t>{0, 1})) << effects_name(def);
         EXPECT_EQ(active_cins, (std::set<uint32_t>{0, 1})) << effects_name(def);
     }
-}
-
-TEST(IrVectorCarryExecution, Wave32RefusalsStay) {
-    size_t refused = 0;
-    for (const auto& def : vector_carry_defs()) {
-        for (const CarryForm& form : forms_of(def)) {
-            if (admitted(def, form, 32)) continue;
-            const auto run =
-                run_vector_op_per_lane(carry_program(def, form, false), mask_lane_inputs(7), 32);
-            EXPECT_NE(run.error.find("fabricated-fresh-mask-source"), std::string::npos)
-                << effects_name(def) << ' ' << form.name << ": " << run.error;
-            ++refused;
-        }
-    }
-    EXPECT_EQ(refused, 6u);   // three carry-in ops, each from VCC_LO to VCC and to an SGPR pair
 }
 
 namespace {
@@ -317,7 +292,7 @@ std::vector<uint32_t> read_vcc_e64() {
     return {kSMovExecAll, 0xd5010001u, 0x80u | (0x81u << 9) | (kVcc << 18)};
 }
 // s_mov_b32 vcc_hi, 0: defines the high word, which the fresh-mask proof charges a Wave32 VOP3B
-// carry-in from vcc_lo (Wave32RefusalsStay); without it the carry-in program below is refused.
+// carry-in from vcc_lo.
 constexpr uint32_t kSMovVccHiZero = 0xbeeb0380u;
 
 std::vector<const VectorCarryDef*> vop2_carry_defs() {
@@ -478,11 +453,9 @@ TEST(IrVectorCarryExecution, ExportsReplayableWitnessPrograms) {
     for (const auto& def : vector_carry_defs())
         for (const CarryForm& form : forms_of(def))
             for (const bool read_carry : {false, true}) {
-                MaskWitness program{carry_program(def, form, read_carry)};
-                if (!admitted(def, form, 32)) program.waves = {64u};
-                programs.push_back(program);
+                programs.push_back({carry_program(def, form, read_carry)});
             }
-    EXPECT_EQ(export_mask_witness(programs, "vector-carry-witness", 0x5c41000000ull), 72u);
+    EXPECT_EQ(export_mask_witness(programs, "vector-carry-witness", 0x5c41000000ull), 84u);
 }
 
 // The #5348 programs as a witness corpus of their own (Wave64 is the unchanged control): the

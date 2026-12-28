@@ -142,6 +142,7 @@ of its manifest.
 | MOUSE: P.I. For Hire | `PPSA26578` | 3 | `123---` | - | - | - | [#4612](https://github.com/mattias800/prosper/issues/4612), [#4620](https://github.com/mattias800/prosper/issues/4620), [#4554](https://github.com/mattias800/prosper/issues/4554) | [#4556](https://github.com/mattias800/prosper/issues/4556) | [`MOUSE_PI_STATUS.md`](prosper/docs/games/MOUSE_PI_STATUS.md) |
 | R-Type Delta: HD Boosted | `PPSA26414` | 3 | `123---` | - | - | none | [#1746](https://github.com/mattias800/prosper/issues/1746), [#1591](https://github.com/mattias800/prosper/issues/1591) | [#1810](https://github.com/mattias800/prosper/issues/1810) | [`R_TYPE_DELTA_STATUS.md`](prosper/docs/games/R_TYPE_DELTA_STATUS.md) |
 | Rayman 30th Anniversary Edition | `PPSA33016` | 3 | `123---` | - | - | - | - | [#4552](https://github.com/mattias800/prosper/issues/4552) | - |
+| Sonic Frontiers | `PPSA03831` | 3 | `123---` | - | - | none | [#2206](https://github.com/mattias800/prosper/issues/2206), [#657](https://github.com/mattias800/prosper/issues/657) | [#1891](https://github.com/mattias800/prosper/issues/1891) | [`SONIC_FRONTIERS_STATUS.md`](prosper/docs/games/SONIC_FRONTIERS_STATUS.md) |
 | Syberia: Remastered | `PPSA30140` | 3 | `123---` | - | - | none | [#1790](https://github.com/mattias800/prosper/issues/1790), [#1627](https://github.com/mattias800/prosper/issues/1627), [#1737](https://github.com/mattias800/prosper/issues/1737), [#1628](https://github.com/mattias800/prosper/issues/1628) | [#1811](https://github.com/mattias800/prosper/issues/1811) | [`SYBERIA_STATUS.md`](prosper/docs/games/SYBERIA_STATUS.md) |
 | Tactics Ogre: Reborn | `PPSA03839` | 3 | `123---` | - | - | none | [#1913](https://github.com/mattias800/prosper/issues/1913), [#1784](https://github.com/mattias800/prosper/issues/1784) | [#1892](https://github.com/mattias800/prosper/issues/1892) | - |
 | The House of the Dead 2: Remake | `PPSA24203` | 3 | `123---` | - | - | none | [#1907](https://github.com/mattias800/prosper/issues/1907) | [#1896](https://github.com/mattias800/prosper/issues/1896) | - |
@@ -158,7 +159,6 @@ of its manifest.
 | Little Nightmares III | `PPSA05143` | 2 | `12----` | - | - | none | [#2014](https://github.com/mattias800/prosper/issues/2014), [#2022](https://github.com/mattias800/prosper/issues/2022), [#2028](https://github.com/mattias800/prosper/issues/2028), [#1977](https://github.com/mattias800/prosper/issues/1977) | [#1893](https://github.com/mattias800/prosper/issues/1893) | [`LITTLE_NIGHTMARES_3_STATUS.md`](prosper/docs/games/LITTLE_NIGHTMARES_3_STATUS.md) |
 | Nikoderiko: The Magical World | `PPSA23760` | 2 | `12----` | - | - | none | [#1607](https://github.com/mattias800/prosper/issues/1607) | [#1885](https://github.com/mattias800/prosper/issues/1885) | [`NIKODERIKO_STATUS.md`](prosper/docs/games/NIKODERIKO_STATUS.md) |
 | PGA TOUR 2K25 | `PPSA17952` | 2 | `12----` | none | - | none | - | [#2895](https://github.com/mattias800/prosper/issues/2895) | [`PGA_TOUR_2K25_STATUS.md`](prosper/docs/games/PGA_TOUR_2K25_STATUS.md) |
-| Sonic Frontiers | `PPSA03831` | 2 | `12----` | - | - | none | [#2206](https://github.com/mattias800/prosper/issues/2206), [#657](https://github.com/mattias800/prosper/issues/657) | [#1891](https://github.com/mattias800/prosper/issues/1891) | [`SONIC_FRONTIERS_STATUS.md`](prosper/docs/games/SONIC_FRONTIERS_STATUS.md) |
 | Sonic Origins | `PPSA05325` | 2 | `12----` | **4.7** fps · 47% active · 4K · default launch to the boot auto-save modal · tools/screenshot · 2026-08-22 | - | none | [#2919](https://github.com/mattias800/prosper/issues/2919), [#2920](https://github.com/mattias800/prosper/issues/2920), [#2267](https://github.com/mattias800/prosper/issues/2267), [#1905](https://github.com/mattias800/prosper/issues/1905), [#1720](https://github.com/mattias800/prosper/issues/1720) | [#1871](https://github.com/mattias800/prosper/issues/1871) | [`GRIS_SONIC_COBRA_BRINGUP.md`](prosper/docs/games/GRIS_SONIC_COBRA_BRINGUP.md) |
 | Sonic Racing: CrossWorlds | `PPSA08804` | 2 | `12----` | - | - | none | [#2361](https://github.com/mattias800/prosper/issues/2361), [#2362](https://github.com/mattias800/prosper/issues/2362), [#2363](https://github.com/mattias800/prosper/issues/2363), [#2309](https://github.com/mattias800/prosper/issues/2309), [#2303](https://github.com/mattias800/prosper/issues/2303) | [#1895](https://github.com/mattias800/prosper/issues/1895) | [`SONIC_CROSSWORLDS_STATUS.md`](prosper/docs/games/SONIC_CROSSWORLDS_STATUS.md) |
 | Stray | `PPSA02101` | 2 | `12----` | **2.4** fps · 85% active · 4K · past the calibration screen to the first map load, world a flat letterboxed clear · screenshot · 2026-08-22 | - | none | - | [#2883](https://github.com/mattias800/prosper/issues/2883) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
@@ -207,8 +207,8 @@ of its manifest.
 | 6 -- reviewed automatic gameplay snapshot guard | 14 |
 | 5 -- PS5 hardware-oracle comparison | 1 |
 | 4 -- manual visual verification | 3 |
-| 3 -- gameplay with the scene rendering | 14 |
-| 2 -- title screen | 21 |
+| 3 -- gameplay with the scene rendering | 15 |
+| 2 -- title screen | 20 |
 | 1 -- any real graphics | 11 |
 | 0 -- not started | 20 |
 

@@ -214,7 +214,6 @@ void WordFactCensus::explain(Context& context, WordCensusCase& asked) {
     asked.compare = WordCompare::Unexplained;
     for (int i = 0; i < static_cast<int>(kKnownLosses.size()); ++i) {
         const KnownLoss& loss = kKnownLosses[i];
-        if (loss.dispatcher_only && !context.dispatcher) continue;
         auto& facts = context.ablated[i];
         if (!facts) facts = build(context, loss.ablate);
         if (answer(context, *facts, asked) < asked.old_verdict) continue;

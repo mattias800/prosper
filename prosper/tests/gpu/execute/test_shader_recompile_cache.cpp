@@ -1398,8 +1398,8 @@ int main(int argc, char** argv) {
           "live compute realization reads PGM_RSRC1 and separates float-atomic denormal modes");
 
     // IMAGE_LOAD_MIP level-zero lowering is compiled semantics, not runtime descriptor data. A
-    // captured or later dispatch without the instruction-scoped proof must miss and reject rather
-    // than reuse the specialized module; restoring the proof should hit the original entry.
+    // captured or later dispatch without the instruction-scoped proof, or with more levels, must miss
+    // rather than reuse the specialized module; restoring the proof should hit the original entry.
     clear_shader_recompile_cache();
     static const uint32_t kZeroMipCompute[] = {
         0x7e040207u,                         // v_mov_b32 v2, s7
@@ -1442,12 +1442,60 @@ int main(int argc, char** argv) {
     const auto cached_tail_zero_mip = recompile_compute_shader_cached(
         kZeroMipCompute, std::size(kZeroMipCompute), &zero_mip_table, zero_mip_config);
     stats = shader_recompile_cache_stats();
-    CHECK(!cached_proven_zero_mip.empty() && cached_unproven_zero_mip.empty() &&
+    // One declared level needs no proof: every request clamps to it.
+    CHECK(!cached_proven_zero_mip.empty() && cached_unproven_zero_mip == cached_proven_zero_mip &&
               repeated_proven_zero_mip == cached_proven_zero_mip &&
               cached_multilevel_zero_mip.empty() && cached_dcc_zero_mip == cached_proven_zero_mip &&
               cached_tail_zero_mip.empty() && stats.misses == 5 && stats.hits == 1 &&
               stats.entries == 5,
           "compute cache partitions zero-mip proof, levels, DCC, and texture-tail safety");
+
+    // A draw clamps a run-time level to the last one its texture declares, so that number is part of
+    // the module. The block-compressed texture has no compute chain whose length would tell.
+    clear_shader_recompile_cache();
+    static const uint32_t kLevelFragment[] = {
+        0x7e0002f0u, 0x7e0202f0u, 0x7e040281u, 0x7e0602f0u,   // v[0:1] = texel, v2 = level
+        0xf0043108u, 0x00050000u,   // IMAGE_LOAD_MIP v[0:3], 2D, T# s[20:27]
+        0xf800180fu, 0x03020100u,   // exp mrt0
+        0xbf810000u,
+    };
+    ShaderResourceTable level_table;
+    level_table.resources.push_back(zero_mip_texture);
+    ShaderResource& level_texture = level_table.resources[0];
+    level_texture.format = DataFormat::Bc1;
+    level_texture.num_components = 4;
+    level_texture.fetch_pc = UINT32_MAX;
+    level_texture.sgpr_base = 20;
+    level_texture.width = level_texture.height = 512;
+    level_texture.proven_zero_mip = false;
+    const auto with_levels = [&](uint32_t levels) {
+        level_texture.declared_mip_levels = levels;
+        return recompile_graphics_shader_cached(ShaderProgramStage::Fragment, kLevelFragment,
+                                                std::size(kLevelFragment), &level_table);
+    };
+    const auto five_levels = with_levels(5), ten_levels = with_levels(10);
+    CHECK(!five_levels.empty() && !ten_levels.empty() && five_levels != ten_levels,
+          "a draw's run-time level is clamped to its own texture's last one");
+
+    // The same load in the main half of a chained vertex program, behind its prolog.
+    static const uint32_t kLevelProlog[] = {0xbfa00003u,
+                                            0xbe802006u};   // s_setprio; s_setpc s[6:7]
+    static const uint32_t kLevelVertex[] = {
+        0x7e0002f0u, 0x7e0202f0u, 0x7e040281u, 0x7e0602f0u,   // v[0:1] = texel, v2 = level
+        0xf0043108u, 0x00050000u,   // IMAGE_LOAD_MIP v[0:3], 2D, T# s[20:27]
+        0xf80008cfu, 0x03020100u,   // exp pos0 done
+        0xbf810000u,
+    };
+    const auto chained_levels = [&](uint32_t levels) {
+        level_texture.declared_mip_levels = levels;
+        const auto words = recompile_vertex_chain_cached_shared(
+            kLevelProlog, std::size(kLevelProlog), kLevelVertex, std::size(kLevelVertex),
+            &level_table);
+        return words ? *words : std::vector<uint32_t>{};
+    };
+    const auto five_chained = chained_levels(5), ten_chained = chained_levels(10);
+    CHECK(!five_chained.empty() && !ten_chained.empty() && five_chained != ten_chained,
+          "so is the one of a chained vertex program");
 
     clear_shader_recompile_cache();
     static const uint32_t kZeroStoreMipCompute[] = {

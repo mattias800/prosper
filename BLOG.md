@@ -19,6 +19,43 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-28
+
+### Sonic Racing: CrossWorlds shows its whole lobby
+
+*Sonic Racing: CrossWorlds* now draws its lobby, the driving tutorial and the start of the first Grand
+Prix without exploding geometry ([tracker](https://github.com/mattias800/prosper/issues/1895)).
+
+![Sonic Racing: CrossWorlds, the lobby](assets/screenshots/sonic-crossworlds-lobby-20261228.webp)
+![Sonic Racing: CrossWorlds, drifting in the tutorial](assets/screenshots/sonic-crossworlds-drift-20261228.webp)
+![Sonic Racing: CrossWorlds, the Grand Prix introduction](assets/screenshots/sonic-crossworlds-grand-prix-20261228.webp)
+
+### Hi-Fi Rush has its title screen
+
+The city, the logo and the blimps, in full colour
+([tracker](https://github.com/mattias800/prosper/issues/2891)).
+
+![Hi-Fi Rush, title screen](assets/screenshots/hi-fi-rush-title-20261228.webp)
+
+### Astro Bot's letters shine again
+
+The logo's letters fly in with their reflections; they used to be black
+([tracker](https://github.com/mattias800/prosper/issues/1809)).
+
+![Astro Bot, the letters flying in](assets/screenshots/astro-bot-letters-flying-20261228.webp)
+![Astro Bot, the logo coming together](assets/screenshots/astro-bot-letters-landing-20261228.webp)
+
+### Metaphor's subtitles stand on one line
+
+![Metaphor: ReFantazio, a subtitle in the opening film](assets/screenshots/metaphor-subtitles-20261228.webp)
+
+### Demon's Souls gets as far as making a character
+
+Its opening film, menus and character creation run. The character that should stand to the right of the
+list is still missing.
+
+![Demon's Souls, character creation without the character](assets/screenshots/demons-souls-character-creation-20261228.webp)
+
 ## 2026-12-27
 
 ### Sonic Frontiers has a world

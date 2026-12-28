@@ -24,7 +24,7 @@ with the emitter; EXEC identities and their subset relations come from `ir/cfg/e
 | `transfer.hpp/.cpp` | applies a `Step` to the facts |
 | `joins.hpp/.cpp` | the facts at a block entry from its predecessors, with the EXEC-empty edge |
 | `word_facts.hpp/.cpp` | the solver, and the queries (`facts_at`, `validity`) |
-| `known_losses.hpp` | the closed list of what the older models lose, for both shadow comparisons |
+| `known_losses.hpp` | the closed list of what the older model loses, for the shadow check |
 | `branch_conditions.hpp/.cpp` | what the facts say of each condition a program branches on |
 | `memory_writes.hpp/.cpp` | what the facts say of each word behind a store or atomic |
 | `emission_facts.hpp/.cpp` | what the facts say of a register at the instruction being emitted, for a reader about to refuse it |
@@ -46,6 +46,13 @@ list anywhere else. A row the table does not describe makes every word Hard.
   defines names the previous iteration's lanes, so a block entry keeps a name only if its
   definition strictly dominates the block. The block's own EXEC may be named there when the fact
   covers EXEC on every incoming edge.
+- **A fact can hold in several sets at once.** `inside` is a union: what the lanes of each named set
+  hold, however many a word was written under. A join keeps the sets both ways have, plus the lanes a
+  loop let go on the edge they left by. Two phis of the same values are the same set.
+- **SCC can say that EXEC is empty.** After `s_andn2_b64` or `s_and_b64` SCC is "the mask is not zero",
+  so the edge of an `s_cbranch_scc0/1` narrows EXEC like `s_cbranch_execz` does.
+- **A use counts word by word** (`value_uses`). A 64-bit move, select or logical operation of which one
+  half is used needs one half of its sources. The descriptor words of a store are uses too.
 - **A scalar's fact reads "whenever this set is not empty".** `v_readfirstlane` under a narrowed
   EXEC produces one: with EXEC empty it returns lane 0. EXEC itself is the exception: it must be
   Defined outright to be written under, because where prosper's EXEC is empty and hardware's is
@@ -248,9 +255,6 @@ losses ADR 0038 names, plus the ones added when a census was reviewed:
 - *an all-lanes EXEC lost at a join, then an EXEC that is Arbitrary*: two of the losses in one
   program (`cs_0f9e6a2218e9421bbe0d007a`: v0 loaded at 394 under the EXEC of 390, lost at the join
   422, decides the `v_cmpx` at 424, and what is written below it is read at 449).
-- *an image read at an address the plan does not list*, dispatcher only and tried last
-  (`cs_7ec241ad409c4d78577399ab`, pc 315). `active_vector_sources_defined` wants the address among
-  the words it lists for the current EXEC, and a word no relay ever touched is in no such list.
 
 An ablation must take away exactly its own loss. One that loses more "explains" anything: dropping
 every owner once claimed all the `ds_add_rtn_u32` cases. The first match names the case, so the

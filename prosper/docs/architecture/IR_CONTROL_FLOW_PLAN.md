@@ -14,20 +14,33 @@ byte-identical or explain every change.
 Steps 1-7 fit inside ADR 0012 decision 1, which already names "structurisation" as an IR pass.
 Step 8 changes who owns validity facts; ADR 0038 (accepted 2026-12-22) covers it.
 
-**Where it stands (2026-12-23).** Steps 1-7 and 8a are merged. Step 8b, the validity analysis, runs
-in shadow over the structured emitters (#5591) and the dispatcher (#5594). Over the accepted recorded
-programs it contradicts today's rules in no case; where it is still more cautious, its census lists
-the instruction. `emit_cfg_state_machine` is split into `dispatcher/` with its byte matrix (#5592).
-The dispatcher now decides on the analysis: of 6,511 recorded programs 56 more compile and none is
-newly refused. Its old marks are the fallback and the census's other side.
+**Where it stands (2026-12-27).** Steps 1-9 are done. `emit_cfg_state_machine` is `dispatcher/`, which
+takes its blocks from the guest CFG and decides on the validity analysis alone; its relay marks, their
+solver and the comparison between the two are deleted. No region of the recorded programs fell back to
+them. A vertex program has neither tags nor validity in the dispatcher (`plan_facts`), as before: the
+emitter's own checks do not run in that stage either, and 2 of 2,508 recorded vertex programs are
+accepted through the dispatcher.
+In the structured emitters the analysis runs in shadow (`--cfg-word-facts`) and answers for the retry
+of a refused program (`EmissionFacts`).
+
+**What step 10 needs first.** Letting `refresh_proved_words` clear the marks in a program's first attempt
+too was tried (2026-12-27) and taken back. The corpora looked good (nothing refused, 10 compute programs
+structured instead of dispatched), but 24 compute tests failed, and rightly: programs with a scalar, SCC,
+VCC or saved-mask live-out of a loop each lane leaves on its own were accepted, and three modules reached
+a subgroup operation with only part of the wave. The facts were right about the guest's words. But for a structured
+compute loop the mark's doubt at a fresh compare is also what keeps a loop that needs its wave together out
+of the per-lane form, and nothing else refuses it. So the loop emitters need that refusal as a rule of
+their own before a mark may go. The checks at branches and stores have a second obstacle: the census
+finds Hard ones in accepted programs. In the one looked into it lost EXEC where the solve of
+`EmissionFacts` keeps it; the census is not told the routes the emitter took (`EmittedRoutes`), which is
+the likely reason. Those have to be sorted out before a refusal can rest on them.
 
 | Next | Files | Leads to |
 | --- | --- | --- |
-| The analysis: the cases where it is more cautious than today's rules | `ir/analysis/`, its census | step 9 |
-| Deleting the dispatcher's relay marks, once no region falls back to them | `dispatcher/` | step 9 |
+| The structured emitters ask the analysis first | `ir/analysis/`, `structured/` | step 10 |
 | What the driver makes of our output (`tools/shader_cost`, #5597), and a dispatcher lowered from the region tree | `ir/cfg/`, `dispatcher/` | step 11 |
 
-Step 9 is complete when the relay marks are gone; steps 9, 10, 11 and 12 are sequential.
+Steps 10, 11 and 12 are sequential.
 
 Measured on `origin/main` at `6cb4a9774` (2026-10-18). Line numbers refer to that commit.
 
@@ -57,9 +70,8 @@ Layer: `gpu/recompiler`, which is a pure function of its request (spec GPU-1, AD
 
 **Historical since the split.** The line numbers below describe the file before it was taken apart.
 The dispatcher is now `src/gpu/recompiler/dispatcher/` and the structured emitters are
-`src/gpu/recompiler/structured/`; each has an `AGENTS.md` that maps the parts. Step 9's input is
-`DispatchPlan` (`dispatcher/dispatch_plan.hpp`), filled by `plan_facts` and `plan_entry_m0_tokens`;
-`dispatcher/shadow/` compares it with the validity analysis without using the answer.
+`src/gpu/recompiler/structured/`; each has an `AGENTS.md` that maps the parts. The
+dispatcher's facts are in `DispatchPlan` (`dispatcher/dispatch_plan.hpp`), filled by `plan_facts`.
 
 7,362 lines in total, 6,825 of them in two functions. `emit_cfg_state_machine` is one function of
 5,079 lines. Its helpers are lambdas that capture about a hundred locals, so `tools/refactor/` cannot

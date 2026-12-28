@@ -392,6 +392,13 @@ LaneSet LaneSets::of(uint32_t exec_value) const {
 bool LaneSets::within(LaneSet inner, LaneSet outer) const {
     if (inner == outer || inner == kNoLanes || outer == kAllLanes) return true;
     if (outer == kNoLanes || inner == kAllLanes) return false;
+    // CONFIDENCE: HIGH -- a set may lie in a union without lying in one member; that is not seen.
+    if (is_union(inner))
+        return std::ranges::all_of(unions_[inner - kFirstUnion],
+                                   [&](LaneSet member) { return within(member, outer); });
+    if (is_union(outer))
+        return std::ranges::any_of(unions_[outer - kFirstUnion],
+                                   [&](LaneSet member) { return within(inner, member); });
     // The relation is acyclic by construction; the bound only keeps a defect from hanging.
     for (size_t hop = 0; hop < parent_.size() && inner < parent_.size(); ++hop) {
         if (inner < whole_quads_.size() &&
@@ -407,9 +414,54 @@ bool LaneSets::within(LaneSet inner, LaneSet outer) const {
     return false;
 }
 
+std::vector<LaneSet> LaneSets::members(LaneSet set) const {
+    if (is_union(set)) return unions_[set - kFirstUnion];
+    return set == kNoLanes ? std::vector<LaneSet>{} : std::vector<LaneSet>{set};
+}
+
+LaneSet LaneSets::name_union(std::vector<LaneSet> sets) const {
+    std::ranges::sort(sets);
+    sets.erase(std::ranges::unique(sets).begin(), sets.end());
+    std::vector<LaneSet> widest;
+    widest.reserve(sets.size());
+    for (const LaneSet set : sets)
+        if (std::ranges::none_of(sets, [&](LaneSet other) {
+                // Of two that hold each other the first stands for both.
+                return other != set && within(set, other) && (other < set || !within(other, set));
+            }))
+            widest.push_back(set);
+    if (widest.empty()) return kNoLanes;
+    if (widest.size() == 1) return widest.front();
+    const auto [name, fresh] =
+        union_names_.try_emplace(widest, kFirstUnion + static_cast<LaneSet>(unions_.size()));
+    if (fresh) unions_.push_back(std::move(widest));
+    return name->second;
+}
+
 LaneSet LaneSets::meet(LaneSet a, LaneSet b) const {
     if (within(a, b)) return a;
-    return within(b, a) ? b : kNoLanes;
+    if (within(b, a)) return b;
+    if (!is_union(a) && !is_union(b)) return kNoLanes;
+    std::vector<LaneSet> both;
+    for (const LaneSet left : members(a))
+        for (const LaneSet right : members(b))
+            if (const LaneSet narrower = meet(left, right); narrower != kNoLanes)
+                both.push_back(narrower);
+    return name_union(std::move(both));
+}
+
+LaneSet LaneSets::named_at(LaneSet set, uint32_t block) const {
+    if (!is_union(set)) return valid_at_entry(set, block) ? set : kNoLanes;
+    std::vector<LaneSet> named = members(set);
+    std::erase_if(named, [&](LaneSet member) { return !valid_at_entry(member, block); });
+    return name_union(std::move(named));
+}
+
+bool LaneSets::holds_lane(LaneSet set, int lane) const {
+    if (is_union(set))
+        return std::ranges::any_of(unions_[set - kFirstUnion],
+                                   [&](LaneSet member) { return holds_lane(member, lane); });
+    return set == kAllLanes || (set < known_.size() && (known_[set].on >> lane & 1));
 }
 
 WordFact LaneSets::join(const WordFact& a, const WordFact& b) const {
@@ -425,15 +477,36 @@ std::span<const LaneSets::Partition> LaneSets::partitions(LaneSet exec) const {
 
 LaneSet LaneSets::unite(LaneSet old, LaneSet exec) const {
     if (within(exec, old)) return old;
-    LaneSet widest = exec;
-    for (const Partition& split : partitions(exec))
-        if (within(split.part, old) && (widest == exec || within(widest, split.whole)))
-            widest = split.whole;   // `exec` lies within every whole it is a part of
-    return widest;
+    std::vector<LaneSet> sets = members(old);
+    const auto held = [&](LaneSet set) {
+        return std::ranges::any_of(sets, [&](LaneSet has) { return within(set, has); });
+    };
+    for (const LaneSet set : members(exec))
+        if (!held(set)) sets.push_back(set);
+    // A whole can itself be the second arm of a wider partition, so its turn comes too.
+    for (size_t at = 0; at < sets.size(); ++at)
+        for (const Partition& split : partitions(sets[at]))
+            if (held(split.part) && !held(split.whole)) {
+                if (split.whole == kAllLanes) return kAllLanes;
+                sets.push_back(split.whole);
+                at = SIZE_MAX;   // an earlier set may be the other arm of this one
+                break;
+            }
+    // The latest are kept: `exec`, and the wholes made with it.
+    const LaneSet united = name_union(sets);
+    if (!is_union(united) || members(united).size() <= kMaxMembers) return united;
+    std::erase_if(sets, [&](LaneSet set) {
+        return std::ranges::any_of(sets, [&](LaneSet other) {
+            return other != set && within(set, other) && !within(other, set);
+        });
+    });
+    sets.erase(sets.begin(), sets.end() - kMaxMembers);
+    return name_union(std::move(sets));
 }
 
 bool LaneSets::valid_at_entry(LaneSet set, uint32_t block) const {
     if (set == kNoLanes || set == kAllLanes) return true;
+    if (is_union(set)) return named_at(set, block) == set;
     const uint32_t definition = set < block_.size() ? block_[set] : kNone;
     if (definition == kNone) return true;
     return definition != block && dominates(definition, block);

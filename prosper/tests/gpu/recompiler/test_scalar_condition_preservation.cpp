@@ -15,13 +15,6 @@
 namespace {
 using namespace prosper::gpu;
 
-void transfer(SpilledMaskHalves& state, uint32_t encoding, bool missing) {
-    const auto in = rdna2_decode_one(&encoding, 1);
-    ASSERT_NE(in.fmt, Rdna2Format::Unknown);
-    advance_defined_slots(state, in, {}, {}, {{in.dst.value, 1}}, {}, {.scalar_relay = missing},
-                          true, 64);
-}
-
 std::vector<uint32_t> relative_read_program(uint32_t compare, bool boundary) {
     std::vector<uint32_t> words{
         0xbe840385u, // s4 = 5
@@ -56,64 +49,6 @@ TEST(ScalarConditionPreservation, MissingCompareSourceStillRefusesAcrossTheRelat
         SCOPED_TRACE(boundary);
         EXPECT_TRUE(compile(relative_read_program(0xbf018014u, boundary)).empty())
             << "the same comparison now reads absent s20";
-    }
-}
-
-TEST(ScalarConditionPreservation, PreservingInstructionsDoNotPoisonGenuineScc) {
-    // Same DATA taint, different architectural preservers: relative MOV, CSELECT and BFM.
-    for (const uint32_t encoding : {0xbe802e04u, 0x85010414u, 0x93010414u}) {
-        SCOPED_TRACE(encoding);
-        SpilledMaskHalves state;
-        transfer(state, encoding, true);
-        EXPECT_TRUE(state.relayed_words.contains(1) || state.relayed_words.contains(0))
-            << "the destination's missing DATA dependency remains tracked";
-        EXPECT_FALSE(state.relayed_words.contains(kRelayedScc));
-    }
-}
-
-TEST(ScalarConditionPreservation, PreservingInstructionsCannotRepairPoisonedScc) {
-    for (const uint32_t encoding : {0xbe802e04u, 0x85010414u, 0x93010414u}) {
-        SCOPED_TRACE(encoding);
-        SpilledMaskHalves state;
-        state.relayed_words.insert(kRelayedScc);
-        transfer(state, encoding, false);
-        EXPECT_TRUE(state.relayed_words.contains(kRelayedScc));
-    }
-}
-
-TEST(ScalarConditionPreservation, GenuineWritersReplaceOldSccProvenance) {
-    // ADD and AND write a fresh scalar condition from their current genuine sources.
-    for (const uint32_t encoding : {0x80018481u, 0x87018481u, 0xbe810704u}) {
-        SCOPED_TRACE(encoding);
-        SpilledMaskHalves state;
-        state.relayed_words.insert(kRelayedScc);
-        transfer(state, encoding, false);
-        EXPECT_FALSE(state.relayed_words.contains(kRelayedScc));
-    }
-}
-
-TEST(ScalarConditionPreservation, WritersWithMissingSourcesKeepSccPoisoned) {
-    for (const uint32_t encoding : {0x80018481u, 0x87018481u, 0xbe810704u}) {
-        SCOPED_TRACE(encoding);
-        SpilledMaskHalves state;
-        transfer(state, encoding, true);
-        EXPECT_TRUE(state.relayed_words.contains(kRelayedScc));
-    }
-}
-
-TEST(ScalarConditionPreservation, MissingCarryInCannotBecomeAFreshCondition) {
-    for (const uint32_t encoding : {0x82018481u, 0x82818481u}) {
-        SCOPED_TRACE(encoding); // ADDC and SUBB: explicit constants, implicit incoming SCC
-        const auto in = rdna2_decode_one(&encoding, 1);
-        for (const bool missing : {false, true}) {
-            SCOPED_TRACE(missing);
-            SpilledMaskHalves state;
-            if (missing) state.relayed_words.insert(kRelayedScc);
-            const auto source = spilled_vector_source_marks(state, in, {}, {}, !missing, 64);
-            EXPECT_EQ(source.scalar_relay, missing);
-            advance_defined_slots(state, in, {}, {}, {{in.dst.value, 1}}, {}, source, !missing, 64);
-            EXPECT_EQ(state.relayed_words.contains(kRelayedScc), missing);
-        }
     }
 }
 

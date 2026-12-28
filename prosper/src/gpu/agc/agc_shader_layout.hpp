@@ -206,6 +206,8 @@ DecodedImageDescriptor decode_image_descriptor(const uint32_t t[8]);
 // Convert SQ_RSRC_IMG TYPE (8..15) to the MIMG dim convention (0..7). Unknown values retain the
 // long-standing 2D fallback.
 uint32_t image_type_to_dim(uint8_t type);
+// The same for a whole descriptor. A multisampled image of one sample per pixel is a plain one.
+uint32_t image_descriptor_dim(const DecodedImageDescriptor& descriptor);
 
 // GFX10 image descriptors use only SQ_RSRC_IMG TYPE values 8..15. Buffer V# tables are frequently
 // eight-dword aligned too, so this discriminator is part of validating a candidate T# rather than a

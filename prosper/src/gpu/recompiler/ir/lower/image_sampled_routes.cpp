@@ -114,7 +114,11 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // every consumer of the binding declares it that way.
     const bool dim2d = (in.mimg_dim == 1u || in.mimg_dim == 5u);
     dim3d = (in.mimg_dim == 2u);
-    dim_msaa = in.mimg_dim == 6u;
+    // An image of one sample per pixel is bound as a plain one (image_descriptor_dim), and the sample
+    // coordinate behind x and y can only name that sample. Hi-Fi Rush copies depth this way.
+    single_sample_fetch = in.mimg_dim == 6u && is_load && res->img_dim == 1u &&
+                          res->sample_count == 1u && msaa_address_form();
+    dim_msaa = in.mimg_dim == 6u && !single_sample_fetch;
     dimcube = (in.mimg_dim == 3u);   // CUBE: stacked-face 2D lowering (#273, below)
     // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
     if (in.mimg_dim == 5u && getenv("PROSPER_GFXLOG"))
@@ -124,7 +128,7 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_l && !is_gather_lz_o &&
          !is_gather_c_lz && !is_gather_c_lz_o && !is_sample_lz_o && !is_sample_d && !is_sample_c &&
          !is_sample_o) ||
-        (!dim2d && !dim3d && !dimcube && !dim_msaa)) {
+        (!dim2d && !dim3d && !dimcube && !dim_msaa && !single_sample_fetch)) {
         return refuse_here();
     }
     if (res->cls != ResourceClass::Texture) { return refuse_here(); }
@@ -150,8 +154,11 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     // the specialization below can never admit them.
     //
     // A draw's image may hold fewer levels than the plan counts: the renderer's own first levels, or
-    // the base level alone. Its lowering asks the image (image_fetch_2d_held_lod).
+    // the base level alone. Its lowering asks the image (image_fetch_2d_held_lod), so the declared
+    // count is enough there: the plan knows no block-compressed chain, which a draw does upload.
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
+    if (is_zero_mip_load && (!b.is_compute || b.ngg_workgroup_shell))
+        materialized_mip_levels = std::max(materialized_mip_levels, res->declared_mip_levels);
     if (b.is_compute && (is_sample_l || is_gather_l) && res->declared_mip_levels > 1u &&
         materialized_mip_levels == 1u) {
         // The module is right, but the image it samples has only its base level, so every other
@@ -168,8 +175,11 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
                          res->declared_mip_levels, (unsigned long long)res->gpu_addr, res->width,
                          res->height, (int)res->format, res->num_components, res->tile_mode);
     }
+    // A texture that declares one level has no other to choose: every requested level clamps to it
+    // (Silent Hill 2's 1x1 placeholder textures).
+    const bool only_level = res->declared_mip_levels == 1u && !res->in_mip_tail;
     dynamic_mip_load =
-        is_zero_mip_load && materialized_mip_levels > 1u &&
+        is_zero_mip_load && (materialized_mip_levels > 1u || only_level) &&
         rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) && in.mimg_dim == SQ_DIM_2D &&
         prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false) &&
         // `res->unnormalized` used to be refused here. It is NOT a property of this
@@ -211,7 +221,7 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
         // smaller than one 64 KiB macroblock, so EVERY one of its levels is in the tail)
         // for a placement the backend now uploads.
         !res->depth_compare && res->sample_count == 1u && !res->compression_enabled;
-    if (dynamic_mip_load && (!b.is_compute || b.ngg_workgroup_shell)) {
+    if (dynamic_mip_load && !only_level && (!b.is_compute || b.ngg_workgroup_shell)) {
         static std::mutex draw_mutex;
         static std::set<std::pair<uint64_t, uint32_t>> draw_reported;
         const std::scoped_lock lock(draw_mutex);
@@ -287,6 +297,12 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     return std::nullopt;
 }
 
+// x, y, sample in consecutive registers or in the one extra word of the short NSA form.
+bool ImageCaseRoutes::msaa_address_form() const {
+    return !in.mimg_unorm && !in.has_modifier &&
+           (in.len_dwords == 2u || (in.len_dwords == 3u && (in.words[2] & 0xffff0000u) == 0u));
+}
+
 std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // Guest 2D_MSAA IMAGE_LOAD is represented exactly as a host single-sample 2D array: the
     // guest sample coordinate selects the array layer. Asterix's resolve PS mixes the ordinary
@@ -294,11 +310,9 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // those NSA addresses are [x,y,sample] in bytes {VADDR, words[2].lo, words[2].byte1}.
     // Accept only those two exact address shapes. Nonzero unused NSA bytes could carry further
     // operands, and every other MSAA op/count/address shape stays fail-visible.
-    const bool msaa_address_shape =
-        in.len_dwords == 2u || (in.len_dwords == 3u && (in.words[2] & 0xffff0000u) == 0u);
-    msaa_array_fetch = dim_msaa && is_load && msaa_address_shape && !in.mimg_unorm &&
-                       !in.has_modifier && res->img_dim == 6u && res->sample_count == 4u &&
-                       res->depth == 1u && res->declared_mip_levels == 1u && !res->depth_compare;
+    msaa_array_fetch = dim_msaa && is_load && msaa_address_form() && res->img_dim == 6u &&
+                       res->sample_count == 4u && res->depth == 1u &&
+                       res->declared_mip_levels == 1u && !res->depth_compare;
     if (dim_msaa && !msaa_array_fetch) { return refuse_here(); }
     // S# FORCE_UNNORMALIZED makes only the spatial sample coordinates texel-space. Vulkan's
     // native unnormalized sampler cannot represent the guest contract in general (R-Type's

@@ -10,7 +10,11 @@ Engine: **Unreal Engine 5** (IoStore/APR), with **CRIWARE** (CRI Mana / Sofdec2 
 CRI FS) and the **EOS SDK** (`prx/eossdk-ps5-shipping.prx`) alongside it. 64 guest threads at the
 frame loop.
 
-## Current rung: 2 — the complete 4K title screen renders through a pulsed pad route
+## Current rung: 2 — title, lobby, driving tutorial and the first Grand Prix's introduction
+
+Since #5714 (2026-12-28) the lobby and the tutorial's driving scenes draw correctly: the exploded
+geometry came from context registers that the game had asked AGC to restore. A race the player drives has
+not been recorded yet, so the rung stays at 2.
 
 **Requires the #2012 fix** (PR #2015, a shared libkernel change reviewed separately) and controller
 edges from `scripts/sonic-crossworlds/advance-boot-logos.pad`. A default launch reaches the SEGA logo

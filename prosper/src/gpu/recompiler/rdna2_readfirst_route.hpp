@@ -50,6 +50,11 @@ void note_readfirst(SpirvCompute& b, const Rdna2Inst& in, bool wave);
 // the register it came from and runs the body for the lanes that hold it.
 bool readfirst_in_waterfall(const std::vector<Rdna2Inst>& ins, uint32_t read_pc);
 
+// Some V_READFIRSTLANE_B32 of the program needs the wave's value. An index waterfall whose back edge is
+// dropped (waterfall_branches) gives each lane its own; any other read beside it does not (Little
+// Nightmares III's compute program 0x418795600 has one of each, pc 189 and 50).
+bool reads_the_waves_first_lane(const std::vector<Rdna2Inst>& ins);
+
 // The structured emitters and the pixel and vertex dispatcher drop an index waterfall's back edge
 // (waterfall_branches), so that each lane runs the body once, with its own index: a
 // V_READFIRSTLANE_B32 in such a loop has to give the lane its own value. This tells the lowering

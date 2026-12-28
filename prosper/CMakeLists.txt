@@ -2059,7 +2059,6 @@ if(TARGET prosper_core)
     INCLUDES tests
     LIBRARIES prosper_core)
 
-
   # sceSaveDataLoadIcon (#2081): unregistered, it answered SCE_OK over an unwritten icon
   # buffer. Round-trips through the real SaveIcon/LoadIcon NIDs, with refusal arms.
   prosper_add_gtest(test_savedata_icon
@@ -3104,7 +3103,6 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_wave32_exec_boundary
     SOURCES tests/gpu/recompiler/test_wave32_exec_boundary.cpp
-            tests/gpu/recompiler/test_wave32_active_data.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_exec_spill_data
@@ -3743,6 +3741,7 @@ if(TARGET prosper_core)
 
   # Recompiler coverage metric (pure): per-instruction support report used by shader_histo.
   add_executable(test_recompile_coverage tests/gpu/test_recompile_coverage.cpp)
+  target_sources(test_recompile_coverage PRIVATE tests/fixtures/translate_as_written.cpp)
   target_link_libraries(test_recompile_coverage PRIVATE prosper_core)
   add_test(NAME recompile_coverage COMMAND test_recompile_coverage)
 
@@ -3862,6 +3861,7 @@ if(TARGET prosper_core)
   add_executable(fragment_compile_replay tools/fragment_compile_replay/main.cpp)
   target_link_libraries(fragment_compile_replay PRIVATE prosper_core)
   add_executable(test_fragment_compile_case tests/gpu/execute/test_fragment_compile_case.cpp)
+  target_sources(test_fragment_compile_case PRIVATE tests/fixtures/translate_as_written.cpp)
   target_include_directories(test_fragment_compile_case PRIVATE tests)
   target_link_libraries(test_fragment_compile_case PRIVATE prosper_core)
   add_test(NAME fragment_compile_case COMMAND test_fragment_compile_case)
@@ -4258,6 +4258,7 @@ if(TARGET prosper_core)
   # #5608: the user SGPR words a vertex or fragment shell loads, and what it refuses them as.
   prosper_add_gtest(test_graphics_user_data_shell
     SOURCES tests/gpu/recompiler/test_graphics_user_data_shell.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   # Native sidecar replay plus an explicit test-owned packet profile (not a live sidecar schema).
@@ -4316,6 +4317,7 @@ if(TARGET prosper_core)
 
   # Structural RDNA2->SPIR-V validation that does not require Vulkan runtime support.
   add_executable(test_rdna2_spirv_struct tests/gpu/test_rdna2_spirv_struct.cpp)
+  target_sources(test_rdna2_spirv_struct PRIVATE tests/fixtures/translate_as_written.cpp)
   target_link_libraries(test_rdna2_spirv_struct PRIVATE prosper_core)
   target_include_directories(test_rdna2_spirv_struct PRIVATE tests)
   add_test(NAME rdna2_spirv_struct COMMAND test_rdna2_spirv_struct)
@@ -4336,12 +4338,8 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/dispatcher/test_region_form.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
-  prosper_add_gtest(test_dispatch_fact_census
-    SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_fact_census.cpp
-    INCLUDES tests
-    LIBRARIES prosper_core)
-  prosper_add_gtest(test_dispatch_validity_source
-    SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_validity_source.cpp
+  prosper_add_gtest(test_dispatch_validity
+    SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_validity.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_request_choices
@@ -4986,10 +4984,6 @@ endif()
   prosper_add_gtest(test_scalar_condition_preservation
     SOURCES tests/gpu/recompiler/test_scalar_condition_preservation.cpp
     INCLUDES tests
-    LIBRARIES prosper_core)
-
-  prosper_add_gtest(test_wave32_lane_mask_source_marks
-    SOURCES tests/gpu/recompiler/test_wave32_lane_mask_source_marks.cpp
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_s_movrels_read_range
@@ -6951,6 +6945,7 @@ endif()
                  tests/gpu/recompiler/test_rdna2_minmax3.cpp
                  tests/gpu/recompiler/test_rdna2_scalar_alu.cpp
                  tests/gpu/recompiler/test_rdna2_vop3_batch.cpp)
+      target_sources(test_rdna2_to_spirv PRIVATE tests/fixtures/translate_as_written.cpp)
       # Includes a shared fixture, which resolves from the `tests` root.
       target_include_directories(test_rdna2_to_spirv PRIVATE tests)
       target_link_libraries(test_rdna2_to_spirv PRIVATE prosper_core Vulkan::Vulkan)
@@ -7280,6 +7275,11 @@ endif()
       # The SCC that a counted loop leaves behind, executed.
       prosper_add_gtest(test_counted_loop_exit_scc
         SOURCES tests/gpu/recompiler/test_counted_loop_exit_scc.cpp
+        INCLUDES tests
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
+      prosper_add_gtest(test_dispatcher_scalar_exec
+        SOURCES tests/gpu/execute/test_dispatcher_scalar_exec.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
 
@@ -7973,6 +7973,10 @@ endif()
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
       prosper_add_gtest(test_texture_mip_render
         SOURCES tests/gpu/test_texture_mip_render.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan)
+      prosper_add_gtest(test_vertex_saved_masks
+        SOURCES tests/gpu/execute/test_vertex_saved_masks.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 

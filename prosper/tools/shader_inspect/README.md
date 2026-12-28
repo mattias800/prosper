@@ -95,24 +95,6 @@ prelude and postlude are not compared), `agree-refused` (both refuse the program
 which adds the first difference and the tree's refusal reason. Run it over a corpus with one call
 per distinct program; it never recompiles.
 
-## `--cfg-dispatch-blocks`: the CFG dispatcher's blocks against `build_guest_cfg`
-
-```bash
-./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --cfg-dispatch-blocks
-cfg-dispatch-blocks entry=0 verdict=equal blocks=31 cfg-blocks=31 services=4
-cfg-dispatch-blocks-end regions=1
-```
-
-The step 5 census of `docs/architecture/IR_CONTROL_FLOW_PLAN.md`
-(`src/gpu/recompiler/ir/cfg/dispatch_blocks.hpp`). It is a modifier: add it to a `--stage` or
-`--inputs` recompile, which runs as usual, and after the recompile's own output it prints one line
-per CFG dispatcher region the recompile built (a program can build several: barrier phases and
-retries). `equal` means the dispatcher's block starts and successor lists equal the GuestCfg's
-service split, so the dispatcher took them from the GuestCfg; `differ` adds the first difference,
-and the dispatcher kept its own. `services` counts the GuestCfg blocks that end in a synchronized
-service. The `cfg-dispatch-blocks-end` sentinel separates "no dispatcher region" from a run that
-died before printing.
-
 ## `--cfg-services`: typed selected-service nodes, shadow only
 
 ```bash
@@ -167,7 +149,7 @@ cfg-exec-values-end programs=1 aliases=0 misses=0 within=40 within-equal=38 with
 ```
 
 The step 7a census of `docs/architecture/IR_CONTROL_FLOW_PLAN.md`
-(`src/gpu/recompiler/ir/cfg/exec_value_census.hpp`). A modifier like `--cfg-dispatch-blocks`: every
+(`src/gpu/recompiler/ir/cfg/exec_value_census.hpp`). A modifier like `--cfg-services`: every
 `exec_within` answer and `exec_complement_in` read of the recompile is answered again from the
 static relations of `exec_values.hpp` and counted as equal, static-stronger, static-weaker,
 unmapped or cross-context. Each static-weaker comparison prints a `cfg-exec-values weaker` line
@@ -270,37 +252,6 @@ register it is bound to. A load without a line had no resource in the live run. 
 what a live run of this build would supply and an older recording lacks: a resource without bytes for
 each register-offset table load that the recompiler can prove, and the user data address in `s0:s1`
 of a merged-NGG wave.
-
-## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
-
-```bash
-./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --cfg-dispatch-facts
-cfg-dispatch-facts case=contradicts field=vector-word gap=mask-half pc=1872 entry=1828 word=v5 plan=defined analysis=hard effect=none resource=0 reason="write 301 s_and_b64 s20 ..."
-cfg-dispatch-facts region pc=0 resumed=0 wave=64 blocks=76 status=compared equal=1203 facts-us=5310.0
-cfg-dispatch-facts-end regions=1 compared=1 refused=0 equal=1203 cases=812
-```
-
-The step 9 shadow check (`src/gpu/recompiler/dispatcher/shadow/`). Each read of a value a dispatcher
-block was entered with, and each per-pc proof of the plan, is answered by the plan and by
-`ir/analysis`. `case` and `reason` read as for `--cfg-word-facts`; `field` is the part of the plan
-(`dispatcher/AGENTS.md`); `gap` names a known hole of the analysis. `effect` says whether the reader
-itself would be admitted or refused differently. `resumed=1` is a region that starts after a barrier
-or a prefix. `untracked` regions are those the plan computes no word facts for.
-
-## `--dispatch-validity=analysis`: compile with the analysis in place of the plan's marks
-
-```bash
-./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --dispatch-validity=analysis
-dispatch-validity source=plan status=ok reject="" regions=1 fallbacks=0 missing-reads=0 spirv_dwords=33492 solve-us=5729.3 analysis-us=0.0
-dispatch-validity source=analysis status=ok reject="" regions=1 fallbacks=0 missing-reads=0 spirv_dwords=33475 solve-us=2441.4 analysis-us=511.7
-dispatch-validity-end stage=cs same-verdict=1 same-module=0
-```
-
-Where `--cfg-dispatch-facts` compares facts, this compares results: the recorded compile runs twice,
-once with each source of `DispatchValidity` (`dispatcher/AGENTS.md`). `solve-us` is the time in the
-dispatcher's fact solvers over all attempts, and `analysis-us` the part of it spent in
-`ir/analysis`. `fallbacks` counts regions the analysis had no graph for, which the plan answered
-after all. `regions=0` means the program never reached the dispatcher.
 
 ## `--skippable-mimg`: which image instructions scalar branches can skip
 

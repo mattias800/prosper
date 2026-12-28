@@ -119,6 +119,10 @@ TEST(BuildShaderResources, Contract) {
         CHECK(dmsaa.base == 0x2038290000ull && dmsaa.width == 1920 && dmsaa.height == 1080 &&
                   dmsaa.type == 14 && dmsaa.last_level == 2 && dmsaa.sample_count == 4,
               "2D_MSAA T# decodes LAST_LEVEL as four samples while preserving raw descriptor fields");
+        DecodedImageDescriptor one = dmsaa;
+        one.sample_count = 1;
+        CHECK(image_descriptor_dim(dmsaa) == 6 && image_descriptor_dim(one) == 1,
+              "a multisampled image of one sample per pixel is a plain 2D one");
         uint32_t t3d[8];
         make_tsharp(t3d, 0x12000000ull, 32, 16, /*fmt*/56, /*tile*/0, /*type 3D*/10, /*depth*/8);
         t3d[6] = (2u << 15) | (1u << 17) | (1u << 19) | (1u << 20) |

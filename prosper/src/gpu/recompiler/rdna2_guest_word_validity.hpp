@@ -1,5 +1,5 @@
-// rdna2_guest_word_validity.hpp -- the question the dispatcher's solvers ask when a validity
-// analysis answers it for them, instead of their own relay marks (DispatchValidity, plan step 9).
+// rdna2_guest_word_validity.hpp -- the question the dispatcher's tag solvers ask the validity
+// analysis (dispatcher/guest_validity.hpp).
 #pragma once
 
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -12,12 +12,14 @@ namespace prosper::gpu {
 struct RegState;
 struct SpirvCompute;
 
+inline constexpr int kSccOperand = 253;   // SCC, as an instruction names it as a source
+
 class GuestWordValidity {
 public:
     virtual ~GuestWordValidity() = default;
     // Whether the guest program wrote (or hardware loaded) `word` on every path to `in`. `in` is an
     // element of the region's instruction vector. `word` is a scalar register number, or
-    // kRelayedScc.
+    // kSccOperand.
     virtual bool defined(const Rdna2Inst& in, int word) const = 0;
 };
 

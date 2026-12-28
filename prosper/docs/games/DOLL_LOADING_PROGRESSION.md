@@ -175,7 +175,7 @@ housekeeping, not a stuck modal).
 
 ## 5. One-shot unimplemented calls (complete list, run 1)
 
-libSceAgc: dbOlWdppb4o (50×), qj7QZpgr9Uw (20×) [driver-info-class, unnamed];
+libSceAgc: dbOlWdppb4o (50×), qj7QZpgr9Uw (20×; context save/restore, implemented in #5714) [the other: driver-info-class, unnamed];
 libSceAjm: sceAjmInitialize, sceAjmModuleRegister; libSceAmpr: 4fgtGfXDrFc;
 libSceCoredump: sceCoredumpRegisterCoredumpHandler; libSceGameUpdate: sceGameUpdateInitialize;
 libSceHttp: sceHttpInit, sceHttpCreateTemplate; libSceHttp2: sceHttp2Init;

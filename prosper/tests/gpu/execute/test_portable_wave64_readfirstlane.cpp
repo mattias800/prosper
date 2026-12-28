@@ -371,9 +371,9 @@ int main(int argc, char** argv) {
         for (uint32_t lane = 0; lane < kLanes && output.size() == kLanes * kStride; ++lane)
             CHECK(std::bit_cast<uint32_t>(output[lane * kStride + 1u]) == source(lane / 64u, 0, 2));
     }
-    // Whole-shader exclusion, not a per-RFL exemption: a plain prefix RFL and the subsequent
-    // legacy waterfall both retain the original per-invocation lowering. The preceding guest
-    // barrier is unconditional. No real waterfall iteration is claimed by this compatibility arm.
+    // Per read, not per program: the plain read in front takes the wave's first lane, and the
+    // waterfall behind it gives each lane its own index. The guest barrier is unconditional. No real
+    // waterfall iteration is claimed.
     const std::vector<uint32_t> waterfall = {
         0x7e040500u, 0xbf8a0000u, // plain prefix RFL s2,v0; barrier
         0x7e020f00u, 0xbe86047eu,
@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
         CHECK(output.size() == kLanes * kStride);
         for (uint32_t lane = 0; lane < kLanes && output.size() == kLanes * kStride; ++lane) {
             CHECK(output[lane * kStride + 1u] == 5.0f + 2.0f * (lane % 3u));
-            CHECK(output[lane * kStride + 9u] == static_cast<float>(lane % 3u));
+            CHECK(output[lane * kStride + 9u] == static_cast<float>((lane / 64u * 64u) % 3u));
         }
     }
     std::fprintf(stderr, "portable Wave64 readfirstlane: %d failures\n", failures);

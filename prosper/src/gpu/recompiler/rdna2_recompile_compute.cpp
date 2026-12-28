@@ -12,7 +12,7 @@
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
-#include "gpu/recompiler/dispatcher/unused_scalars.hpp"
+#include "gpu/recompiler/unused_scalars.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
@@ -40,6 +40,7 @@
 #include <vector>
 #include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -428,7 +429,6 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
                                      uint32_t threads_x_for_test) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
-    const bool original_has_waterfall = !waterfall_branches(ins).empty();
     const auto original_raw_x2_data = rdna2_proven_raw_x2_data_loads(ins);
     const auto original_raw_wide_data = rdna2_raw_wide_data_loads(ins);
     const auto original_raw_immediate_wide_data =
@@ -460,8 +460,8 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
     b.begin(num_inputs ? num_inputs : 1, rt, local_x_for_test, 1, 1, 64, 0);
     // This legacy synthetic shell has no real guest extent unless the caller supplies one.
     // Its old partial/per-lane test contracts are not evidence for a complete architectural wave.
-    b.portable_readfirstlane_shader = force_cfg_for_test && threads_x_for_test &&
-        !original_has_waterfall;
+    b.portable_readfirstlane_shader =
+        force_cfg_for_test && threads_x_for_test && reads_the_waves_first_lane(ins);
     b.declare_guest_scratch(scratch);
     RegState rs; rs.vcc = b.bfalse(); rs.scc = b.bfalse(); rs.exec = b.btrue();
     seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
@@ -531,7 +531,6 @@ std::vector<uint32_t> recompile_ngg_exports_for_test(
         return {}; // bindings 0/1 are this probe's input/export buffers
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
-    const bool original_has_waterfall = !waterfall_branches(ins).empty();
     const bool has_barrier = full_four_wave_launch_inputs && std::any_of(
         ins.begin(), ins.end(), [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::SOPP && in.opcode == 0x0au;
@@ -562,7 +561,7 @@ std::vector<uint32_t> recompile_ngg_exports_for_test(
     b.native_subgroup_size = native_wave64 ? 64u : 0u;
     b.begin(num_inputs ? num_inputs : 1, resources,
             full_four_wave_launch_inputs ? 256u : 64u, 1, 1, 64, 0, true);
-    b.portable_readfirstlane_shader = !native_wave64 && !original_has_waterfall;
+    b.portable_readfirstlane_shader = !native_wave64 && reads_the_waves_first_lane(ins);
     if (native_wave64) {
         std::vector<uint32_t> marker;
         b.pstr(marker, "Prosper.NggProbeExactSubgroup=64");
@@ -660,7 +659,6 @@ struct ComputeAttempt {
     bool portable_wave32_readfirstlane = false;
     bool through_dispatcher = false;
     bool mask_words_by_ballot = false;
-    bool without_unused_scalars = false;
 };
 constexpr ComputeAttempt kMaskWordsByBallot{
     .fold_constants = false, .through_dispatcher = true, .mask_words_by_ballot = true};
@@ -681,11 +679,6 @@ std::vector<uint32_t> recompile_compute_original_routes(
     const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
     const ComputeShaderConfig& config, const RecompileDiagnosticContext& diagnostic,
     const PortableEntryExecRoot& entry, ComputeConstantFoldAttempt& fold_attempt);
-bool has_unused_scalars(const uint32_t* code, size_t dwords, uint32_t wave_size) {
-    std::vector<Rdna2Inst> ins;
-    rdna2_walk(code, dwords, ins);
-    return dispatcher::without_unused_scalars(ins, wave_size).has_value();
-}
 }   // namespace
 
 bool compute_resources_need_group_counts(const ShaderResourceTable* table) {
@@ -756,20 +749,24 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                      "the dispatcher takes the dwords of its masks by ballot");
         }
     }
-    // Last, because the proofs that compare the stream with the guest's words fail without the
-    // instructions this leaves out.
-    if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher &&
-        has_unused_scalars(code, dwords, config.wave_size)) {
-        RecompileDiagnosticAttempt retry;
-        module =
-            recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
-                                   {.through_dispatcher = true, .without_unused_scalars = true});
-        if (module.empty()) refusal.note_failed_retry("without-unused-scalars", retry);
-        retry.discard();
-        if (!module.empty()) {
-            refusal.discard();
-            log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
-                                     "the dispatcher leaves out scalar work that nothing uses");
+    // Only for a refused program, so no accepted module changes.
+    if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher) {
+        const std::vector<uint32_t> useful = without_unused_scalars(code, dwords, config.wave_size);
+        if (!useful.empty()) {
+            RecompileDiagnosticAttempt retry;
+            ComputeConstantFoldAttempt useful_attempt;
+            module = recompile_compute_original_routes(useful.data(), useful.size(), rt, config,
+                                                       diagnostic, entry, useful_attempt);
+            if (module.empty())
+                module = recompile_compute_once(useful.data(), useful.size(), rt, config,
+                                                diagnostic, entry, {.through_dispatcher = true});
+            if (module.empty()) refusal.note_failed_retry("without-unused-scalars", retry);
+            retry.discard();
+            if (!module.empty()) {
+                refusal.discard();
+                log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
+                                         "left out scalar work that nothing uses");
+            }
         }
     }
     refusal.commit();
@@ -955,7 +952,6 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     const uint64_t local_count = static_cast<uint64_t>(local_x) * local_y * local_z;
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
-    const bool original_has_waterfall = !waterfall_branches(ins).empty();
     const auto original_raw_x2_data = rdna2_proven_raw_x2_data_loads(ins);
     const auto original_raw_wide_data = rdna2_raw_wide_data_loads(ins);
     const auto original_raw_immediate_wide_data =
@@ -1084,27 +1080,22 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         barrier_phases.found && !barrier_phases.guarded;
     b.native_subgroup_size = config.native_subgroup_size == wave_size &&
         local_count <= UINT32_MAX && local_count % wave_size == 0 ? wave_size : 0u;
-    const bool portable_readfirst_width =
-        wave_size == 64 || (wave_size == 32 && attempt.portable_wave32_readfirstlane);
-    const bool has_portable_readfirstlane =
-        portable_readfirst_width && !b.native_subgroup_size && !original_has_waterfall &&
-        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
-        });
+    const bool reads_first_lane =
+        (wave_size == 64 || (wave_size == 32 && attempt.portable_wave32_readfirstlane)) &&
+        reads_the_waves_first_lane(ins);
     const bool has_bpermute = std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
         return in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32;
     });
-    const bool exact_partial_dispatcher = config.exact_thread_extent &&
-        has_partial_workgroup && (b.gta5_selected_sbuffer_dispatch_validated ||
-                                  b.indirect_buffer_dispatch_validated ||
-                                  has_indirect_pointer_relocation || has_portable_readfirstlane ||
-                                  has_bpermute);
+    const bool exact_partial_dispatcher =
+        config.exact_thread_extent && has_partial_workgroup &&
+        (b.gta5_selected_sbuffer_dispatch_validated || b.indirect_buffer_dispatch_validated ||
+         has_indirect_pointer_relocation || (reads_first_lane && !b.native_subgroup_size) ||
+         has_bpermute);
     // A partial guest wave needs the portable dispatcher's per-lane ACTIVE bit. Native subgroup
     // operations cannot be entered by only the real prefix of the final host subgroup.
     if (partial_barrier_phases || exact_partial_dispatcher)
         b.native_subgroup_size = 0;
-    b.portable_readfirstlane_shader =
-        portable_readfirst_width && !b.native_subgroup_size && !original_has_waterfall;
+    b.portable_readfirstlane_shader = reads_first_lane && !b.native_subgroup_size;
     // PROSPER_DBG: report the inputs to that decision, not just its outcome (#2429).
     //
     // Every wave-width-dependent lowering in this file gates on `b.native_subgroup_size` -- the
@@ -1274,6 +1265,11 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     seed_vector_word_definedness(rs, ins, false, b.wave_size, &launch_inventory, allocated_vgprs);
     configure_compute_placeholder_origins(rs, config);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    // VCC is not loaded either (ISA 70648, 3.12.1). As a mask it stands for "no lane"; these are that
+    // mask's words, for a join with a path that computed one of them. They carry no mark: a read of
+    // the launch's VCC gets this zero in every lane, and is not counted as an arbitrary read.
+    if (arbitrary_placeholder_retry_active() && b.mask_words_by_ballot)
+        rs.sreg[106] = rs.sreg[107] = b.uconst(0);
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
     b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
     b.left_loop_lane_write_pcs = lane_writes_in_left_loops(ins, b.whole_lane_vgprs);
@@ -1299,7 +1295,6 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     if (b.native_subgroup_size != b.wave_size)   // else every read takes the first lane's value
         b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/true);
     b.whole_body_dispatcher = attempt.through_dispatcher;
-    b.without_unused_scalars = attempt.without_unused_scalars;
     if (config.force_exchange_dispatcher) {
         // ADR 0028 route 3 retry: every invocation of the workgroup runs the same persistent
         // dispatcher, so each cross-lane service (readlane, readfirstlane, mask reductions,

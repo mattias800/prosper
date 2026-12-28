@@ -1265,7 +1265,9 @@ ShaderCompileKey make_shader_compile_key(
             key.chain_analysis_identity = chain_analysis->identity;
         }
     }
-    if (resources) append_shader_resource_compile_keys(stage, *resources, key.code, key.resources);
+    if (resources)
+        append_shader_resource_compile_keys(stage, *resources, key.code, key.resources,
+                                            key.chain_code);
     // All three callers still attach their program's trip-bound settings. Hash only after that
     // finalization: a provisional hash here is unconditionally overwritten before any cache lookup.
     return key;
@@ -1510,7 +1512,8 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
 void append_shader_resource_compile_keys(ShaderProgramStage stage,
                                          const ShaderResourceTable& resources,
                                          const std::shared_ptr<const std::vector<uint32_t>>& code,
-                                         std::vector<ShaderResourceCompileKey>& out) {
+                                         std::vector<ShaderResourceCompileKey>& out,
+                                         const std::shared_ptr<const std::vector<uint32_t>>& main) {
     // Reuse cached exact-byte analysis for instruction-scoped resources. Owned sources use
     // the same exact-PC selection and width as emission, including duplicate/poisoned entries.
     // Guest addresses/content do not change module identity; admission state does.
@@ -1522,6 +1525,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
     // submit (and live outside one), so a test that arms the switch between submits still sees it.
     // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
     const bool no_normalize = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_UNNORMALIZED_COORD_NORMALIZE");
+    std::optional<bool> loads_at_mip;   // asked once, and only for a texture it matters to
     for (const auto& resource : resources.resources) {
         const bool texture = resource.cls == ResourceClass::Texture;
         const bool storage_image = resource.cls == ResourceClass::StorageImage;
@@ -1539,7 +1543,13 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.sample_count = (texture || storage_image) ? resource.sample_count : 1u;
         compiled.materialized_mip_levels =
             texture ? shader_resource_compute_mip_chain_levels(resource) : 1u;
-        if (texture || storage_image) compiled.set_mip_shape(resource);
+        if (texture && resource.declared_mip_levels > 2u && !loads_at_mip)
+            loads_at_mip = std::ranges::any_of(std::array{&code, &main}, [](const auto* part) {
+                return *part && !(*part)->empty() &&
+                       decode_shader_cached((*part)->data(), (*part)->size())->loads_at_mip;
+            });
+        if (texture || storage_image)
+            compiled.set_mip_shape(resource, texture && loads_at_mip.value_or(false));
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;
         compiled.proven_zero_mip = (texture || storage_image) && resource.proven_zero_mip;
         compiled.cube_image = draw_samples_cube_image(resource);
@@ -7937,7 +7947,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                                                           : "3d-tail-storage-unproven");
                         continue;
                     }
-                    const uint32_t img_dim = image_type_to_dim(d.type);
+                    const uint32_t img_dim = image_descriptor_dim(d);
                     const bool proven_zero_mip =
                         shader_resource_allows_zero_mip_specialization(u, d, view);
                     {
@@ -8632,7 +8642,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                         continue;
                     }
                     const DataFormat view_format = mapped_fmt ? fi.format : DataFormat::Unknown;
-                    const uint32_t img_dim = image_type_to_dim(d.type);
+                    const uint32_t img_dim = image_descriptor_dim(d);
                     // This is deliberately narrower than "the backend currently uploads one mip".
                     // The instruction proof belongs to this exact use, and the descriptor must also
                     // declare one base level. Compression is deliberately not part of this marker:

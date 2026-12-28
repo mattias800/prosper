@@ -2,14 +2,12 @@
 //
 // Plan first, then emit: a loop around a switch, one case per dispatch group, and after the switch
 // the common phases that need every lane.
-#include "gpu/recompiler/dispatcher/unused_scalars.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
-#include "gpu/recompiler/dispatcher/shadow/dispatch_fact_census.hpp"
 #include "gpu/recompiler/dispatcher/structured_groups.hpp"
 #include "gpu/recompiler/dispatcher/trip_bound.hpp"
 #include "gpu/recompiler/fragment_packet_definedness.hpp"
@@ -21,6 +19,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_dpp_quad_or.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
+#include "gpu/recompiler/rdna2_guest_word_validity.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
@@ -92,10 +91,8 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
                 const ServiceRecognizers& recognize, const CrossLaneServices& services,
                 DispatchPlan& plan) {
     plan.entry_m0 = plan_entry_m0_tokens(request.ins, initial, plan.blocks);
-    const bool solved =
-        plan_facts(b, request, initial, recognize, services.quad_or, services.raw_masks, plan);
-    shadow::observe_plan_facts(b, request, initial, plan, solved);
-    if (!solved) return false;
+    if (!plan_facts(b, request, initial, recognize, services.quad_or, services.raw_masks, plan))
+        return false;
     plan.saved_mask_pairs =
         plan_saved_mask_pair_events(b, request.ins, recognize, plan.validity.at_pc);
     plan.groups =
@@ -107,10 +104,10 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
 void prove_phase_end(const DispatchEmission& e, RegState& state) {
     state.phase_end_proof = {};
     const auto end = e.plan.blocks.block_for_pc.find(e.plan.shape.end_pc);
-    if (!e.plan.validity.from_analysis || end == e.plan.blocks.block_for_pc.end()) return;
+    if (end == e.plan.blocks.block_for_pc.end()) return;
     const EntryValidity* known = e.plan.validity.at(end->second);
     if (!known) return;
-    if (!known->missing_scalars.contains(kRelayedScc)) state.phase_end_proof.scc = state.scc;
+    if (!known->missing_scalars.contains(kSccOperand)) state.phase_end_proof.scc = state.scc;
     for (const auto& slot : known->defined_slots) {
         // With a dword variable beside it, an untyped slot may have its value there.
         if (known->untyped_slots.contains(slot) && e.vars.lane_words.contains(slot)) continue;
@@ -140,9 +137,9 @@ void publish_terminal_state(DispatchEmission& e) {
     initial.invalidated_vgpr_lane_slots = storage.terminal_invalidated_vgpr_lane_slots;
     if (shape.barrier_half_phase) {
         const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-        if (e.plan.validity.barrier_handoff)
+        if (const EntryValidity* known = e.plan.validity.at(terminal->second))
             request.barrier_halves->finish_phase(request.ins, e.plan.tags.terminal_mask_half_slots,
-                                                 *e.plan.validity.barrier_handoff,
+                                                 known->defined_slots, known->loaded_slots,
                                                  e.plan.tags.at(terminal->second)->slot_domains);
     }
     // sreg_srt is path-sensitive SSA provenance without dispatcher function variables, and an ADDTID
@@ -255,7 +252,7 @@ private:
 namespace prosper::gpu {
 
 bool emit_cfg_state_machine(
-    SpirvCompute& b, RegState& initial, const std::vector<Rdna2Inst>& guest_ins,
+    SpirvCompute& b, RegState& initial, const std::vector<Rdna2Inst>& ins,
     const std::unordered_set<uint32_t>& safe, const ShaderResourceTable* rt, bool allow_exec_update,
     bool allow_smem, const std::function<bool(RegState&, const Rdna2Inst&)>& exp_fn,
     const uint32_t* code, size_t dwords, uint32_t initial_active, bool synchronize_lds_fminmax,
@@ -263,11 +260,7 @@ bool emit_cfg_state_machine(
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
     b.dispatcher_entered = true;
-    dispatcher::NamedRefusal refusal(b, guest_ins);
-    const auto useful = b.without_unused_scalars
-                            ? dispatcher::without_unused_scalars(guest_ins, b.wave_size)
-                            : std::nullopt;
-    const std::vector<Rdna2Inst>& ins = useful ? *useful : guest_ins;
+    dispatcher::NamedRefusal refusal(b, ins);
     ir::cfg::ExecRelationScope exec_relations(b);
     // A pixel or vertex dispatcher drops the `safe` branches (ServiceRecognizers::linearized_branch),
     // an index waterfall's back edge among them; the compute one takes that edge.
@@ -327,8 +320,7 @@ bool emit_cfg_state_machine(
         return dispatcher::reject_cfg(b, ins.front().pc, "cfg-scratch-too-small");
     plan.registers.static_mask_keys = dispatcher::find_static_mask_keys(ins, initial, shape);
     dispatcher::plan_registers(b, request, initial, shape, plan.registers);
-    plan.blocks =
-        dispatcher::plan_blocks(b, request, shape, plan.services, recognize, plan.registers);
+    plan.blocks = dispatcher::plan_blocks(b, request, shape, plan.services, plan.registers);
     if (plan.blocks.starts.empty()) return false;
     ir::cfg::ServiceObservation observation(ins,
                                             {true, &plan.services.service_pcs,

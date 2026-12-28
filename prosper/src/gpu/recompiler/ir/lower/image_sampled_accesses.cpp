@@ -320,7 +320,7 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
             b.image_sample_lod_2d(res->binding, cu, cv,
                                   vread(cvg(in.mimg_dim == 5u && res->img_dim == 5u ? 3u : 2u)),
                                   out);
-        else if (dynamic_mip_load) {
+        else if (dynamic_mip_load && materialized_mip_levels > 1u) {
             // See build_image_mip_clamp for the preserved value contract.
             // The register the shape predicate itself identified, not a second
             // derivation of it: for this packet family they are the same VGPR, and

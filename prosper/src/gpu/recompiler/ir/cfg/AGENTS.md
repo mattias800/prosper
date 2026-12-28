@@ -13,7 +13,7 @@ and `structured_loop_cursor` reads its loop records (see [Consumers](#consumers-
 when the tree's complete record sequence equals the detector's. Any disagreement keeps the detector
 records for the whole program. Register state, joins, proof facts and the dispatcher stay with their
 existing owners. A consumer switches over after its own shadow check agrees. The CFG dispatcher
-(step 5) reads its block list and successors through `dispatch_blocks` under the same guard; see
+(step 5) takes its block list and successors from `dispatch_blocks`; see
 [The dispatcher's split](#the-dispatchers-split-step-5).
 
 | path | role |
@@ -25,7 +25,7 @@ existing owners. A consumer switches over after its own shadow check agrees. The
 | `structured_if_cursor.hpp/.cpp` | guarded tree preorder for `emit_structured`, with whole-program legacy fallback |
 | `region_shadow.hpp/.cpp` | the pc-level comparison with the three detectors, shared by the test and the census |
 | `structured_loop_cursor.hpp/.cpp` | step 4b: the DivLoop cursor and the CountedLoop record `emit_body` consumes, from the tree when equal to the detector |
-| `dispatch_blocks.hpp/.cpp` | step 5: the dispatcher's `starts`/`successors` from the service split, the guard that adopts them only when identical, and `DispatchBlocksCapture` for the shadow test and census |
+| `dispatch_blocks.hpp/.cpp` | step 5: the dispatcher's `starts`/`successors` from the service split |
 | `state_placement.hpp/.cpp` | step 6: the phi sets of every if merge and loop header, the guard the emitter takes them through, and the census that observes it |
 | `exec_values.hpp/.cpp` | step 7a: a static identity for every EXEC value and the subset/complement relations between them |
 | `exec_value_census.hpp/.cpp` | step 7a: the shadow census, which answers every `exec_within` call and complement read again from `exec_values` |
@@ -80,17 +80,12 @@ no list of services.
 | Target past `s_endpgm` | `succ[1]` when decoded there | no edge; `proven_exit_target` is the per-case emission's business |
 
 `dispatch_blocks` turns a graph into the dispatcher's form: `starts` (block pcs) and, per block, the
-taken successor then the fall-through one, without repeats. `adopt_guest_cfg_blocks` builds that
-and replaces the dispatcher's own `starts`/`successors` **only when they are identical**, so
-emission is byte-identical by construction; otherwise the dispatcher keeps its own. The one shape
-known to differ is a branch target inside an instruction (a literal): the dispatcher starts a case
-at that pc and the graph cannot, since no decoded instruction begins there. The dispatcher's own
-computation is kept for that reason; the census found no such program.
+taken successor then the fall-through one, without repeats. The dispatcher has no block list of its
+own (14,750 recorded regions had equal ones before it went, 2026-12-27).
 
-Observation: `DispatchBlocksCapture` records every verdict on its thread
-(`test_ir_cfg_dispatch_blocks`, `shader_inspect --cfg-dispatch-blocks`). A region the dispatcher
-refuses before building its blocks (a service contract, scratch size, a target before the region)
-makes no record.
+A branch into the middle of an instruction, a literal for example, has no edge. Hardware decodes the
+dwords from there on, which is a program nobody decoded here, so the case with that branch is refused
+(`branch-target`). No recorded program has one.
 
 ## `RegionPolicy`: what the tree may structure
 
@@ -323,7 +318,7 @@ record nothing in the emitter either way. `within` follows `same_as` and
 `subset_of`, so a copy or a reload proves what its source proves.
 
 **The census.** `ExecValueCensus` (thread-local, RAII) is fed by hooks that only observe: the
-structured route's program from `place_state`, the dispatcher's from `adopt_guest_cfg_blocks`
+structured route's program from `place_state`, the dispatcher's from `plan_blocks`
 (`dispatch_reloads`), the SPIR-V ids in EXEC, VCC and the saved masks around every `emit_alu`
 (`ExecCensusObservation`), and every `exec_within` call and `exec_complement_in` read in
 `rdna2_vector_word_marks.cpp`. Each id maps to the static values it was seen holding; a comparison

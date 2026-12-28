@@ -329,7 +329,10 @@ TEST(LocalIndexWaterfall, HardScalarViewNeedsTheExactOriginalFragmentRoute) {
     EXPECT_FALSE(scalar_scope_local_index_waterfall(cohort.builder, changed));
     cohort.builder.is_fragment = false;
     cohort.builder.is_compute = true;
+    EXPECT_TRUE(scalar_scope_local_index_waterfall(cohort.builder, cohort.read));
+    cohort.builder.is_compute = false;
     EXPECT_FALSE(scalar_scope_local_index_waterfall(cohort.builder, cohort.read));
+    cohort.builder.is_compute = true;
     cohort.record(false);
     EXPECT_EQ(current_scalar_exec_scope(cohort.registers, 3), nullptr);
     EXPECT_FALSE(cohort.compare());

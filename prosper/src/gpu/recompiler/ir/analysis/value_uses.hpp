@@ -13,6 +13,7 @@
 
 #include "gpu/recompiler/ir/analysis/steps.hpp"
 
+#include <array>
 #include <bitset>
 #include <cstdint>
 #include <span>
@@ -46,8 +47,6 @@ public:
     // Whether `inst` does anything but compute scalar words that never reach a use. A loop that
     // feeds a word only to itself does not use it.
     bool has_effect(uint32_t inst) const;
-    // Whether `inst` updates a scalar word in place and the new value can reach a use.
-    bool updates_used_word(uint32_t inst) const;
     // The words whose value after `inst` can reach a use.
     const ScalarWords& live_after(uint32_t inst) const { return after_[inst]; }
 
@@ -56,11 +55,17 @@ private:
         ScalarWords values, resources, kills;
         bool passes_on = false;   // uses its values only if a result is used
         ScalarWords results;
+        // A 64-bit move, select or logical operation: word h of the result needs word h of the
+        // sources only. `half_result` is its low word, or kNoWord.
+        std::array<ScalarWords, 2> halves;
+        WordId half_result = kNoWord;
     };
     static Effect effect_of(const Rdna2Inst& in, const StepProgram& program, const Step& step);
     static bool used(const Effect& effect, const ScalarWords& after) {
         return !effect.passes_on || (effect.results & after).any();
     }
+    // The values a used instruction needs, given the words live after it.
+    static ScalarWords needed(const Effect& effect, const ScalarWords& after);
     void solve(std::span<const Rdna2Inst> ins);
 
     std::vector<Effect> effects_;

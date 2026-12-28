@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <initializer_list>
+#include <utility>
 #include <vector>
 namespace {
 using namespace prosper::gpu;
@@ -90,6 +91,43 @@ TEST(DeferredM0Prefix, AnImageReadHasNoOperandThatCouldBeM0) {
     ASSERT_EQ(ins.size(), 2u);
     ASSERT_EQ(ins.front().fmt, Rdna2Format::MIMG);
     EXPECT_TRUE(deferred_waterfall_m0_retirement(ins, 0, 3));
+}
+
+// Hi-Fi Rush's pixel program 0x5099b00000 loads from a buffer (pc 1160) behind its index waterfalls.
+TEST(DeferredM0Prefix, ABufferLoadReadsM0OnlyAsItsOffsetOrForLds) {
+    // buffer_load_dword_xyz v[0:2], v0, s[8:11], <soffset> idxen
+    const auto load = [](uint32_t soffset, uint32_t lds) {
+        return std::pair{0xe03c2000u | lds << 16, soffset << 24 | 0x00020000u};
+    };
+    const auto retired = [](std::pair<uint32_t, uint32_t> buffer) {
+        const auto ins = instructions({buffer.first, buffer.second, 0xbefc0380u});
+        return deferred_waterfall_m0_retirement(ins, 0, 42);
+    };
+    EXPECT_TRUE(retired(load(0x80, 0)));
+    EXPECT_FALSE(retired(load(124, 0)));
+    EXPECT_FALSE(retired(load(0x80, 1)));
+}
+
+// Little Nightmares III's compute program 0x418795600 works on LDS behind its index waterfall.
+TEST(DeferredM0Prefix, AnLdsInstructionReadsM0OnlyWhereItSaysSo) {
+    const auto retired = [](uint32_t opcode, uint32_t gds) {
+        const auto ins =
+            instructions({0xd8000000u | opcode << 18 | gds << 17, 0x00000100u, 0xbefc0380u});
+        return deferred_waterfall_m0_retirement(ins, 0, 42);
+    };
+    EXPECT_TRUE(retired(0x0d, 0));   // ds_write_b32
+    EXPECT_TRUE(retired(0x36, 0));   // ds_read_b32
+    EXPECT_FALSE(retired(0x36, 1)) << "GDS";
+    EXPECT_FALSE(retired(0x3e, 0)) << "ds_append";
+    EXPECT_FALSE(retired(0xb1, 0)) << "ds_read_addtid_b32";
+}
+
+// buffer_store_dword v0, v0, s[8:11], <soffset> idxen
+TEST(DeferredM0Prefix, ABufferStoreIsJudgedLikeALoad) {
+    for (const uint32_t soffset : {0x80u, 124u}) {
+        const auto ins = instructions({0xe0702000u, soffset << 24 | 0x00020000u, 0xbefc0380u});
+        EXPECT_EQ(deferred_waterfall_m0_retirement(ins, 0, 42), soffset == 0x80u);
+    }
 }
 
 TEST(DeferredM0Prefix, M0MayTakeTheIndexRegisterOnceItHoldsAnotherValue) {

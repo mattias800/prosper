@@ -34,7 +34,12 @@ void configure_compute_placeholder_origins(RegState& rs, const ComputeShaderConf
     if (!rs.placeholder_origin_program) return;
     // Copy on configuration: copies of an earlier RegState retain their producing inventory.
     auto p = std::make_shared<PlaceholderOriginProgram>(*rs.placeholder_origin_program);
-    p->scalar_profile_known = config.dispatch_launch.known == ComputeDispatchLaunchState::kAll;
+    // The registers of an observed dispatch. The size of an indirect one is not known here, and it
+    // has no part in which scalars the hardware loads.
+    constexpr uint32_t kObserved =
+        ComputeDispatchLaunchState::kInitiator | ComputeDispatchLaunchState::kNumThreadX |
+        ComputeDispatchLaunchState::kNumThreadY | ComputeDispatchLaunchState::kNumThreadZ;
+    p->scalar_profile_known = (config.dispatch_launch.known & kObserved) == kObserved;
     int end = static_cast<int>(config.user_sgprs.size());
     end += config.tgid_x_en + config.tgid_y_en + config.tgid_z_en + config.tg_size_en;
     for (int word = 0; word < end; ++word) p->loaded_scalars.insert(word);

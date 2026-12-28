@@ -1,5 +1,5 @@
 // IMAGE_ATOMIC_UMAX on an R32G32_UINT image: one 64-bit texel, depth in the high word, as Unreal's
-// Nanite rasterizes. Runs through the live compute backend, so staging, detile and write-back are real.
+// Nanite rasterizes; IMAGE_ATOMIC_OR on an R32_UINT volume, as its Lumen marks voxels. Runs through the live compute backend, so staging, detile and write-back are real.
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -151,6 +151,75 @@ TEST(ImageAtomic64, NeedsTheDeviceFeatureAndBothWords) {
     auto narrow = resources;
     narrow.resources[1].num_components = 1;
     EXPECT_FALSE(compiles(kProgram, narrow, true)) << "two words into a 32-bit texel";
+}
+
+// Lane i ORs 1 << (i & 31) into texel (i & 3, (i >> 2) & 1, i >> 3) and stores what it got back.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization): runs before main, single-threaded
+const std::vector<uint32_t> kVolumeProgram = {
+    0x36040083u, 0xd5480003u, 0x02050500u, 0x2c080083u, 0xd51a0005u,
+    0x00010300u, 0xf0642110u, 0x00020502u,   // image_atomic_or v5, v[2:4], s[8:15] dmask:0x1 3D glc
+    0xbf8c3f70u, 0xe0702000u, 0x80000500u, 0xbf810000u};
+
+TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
+    constexpr uint32_t width = 5, height = 3, depth = 6;   // lanes 48..63 name slices 6 and 7
+    for (const uint32_t tile_mode : {0u, 27u}) {
+        SCOPED_TRACE(tile_mode);
+        std::vector<uint32_t> texels(size_t{width} * height * depth);
+        for (size_t i = 0; i < texels.size(); ++i)
+            texels[i] = static_cast<uint32_t>(i * 0x01010101u);
+        const size_t linear_bytes = texels.size() * sizeof(uint32_t);
+        static std::vector<std::unique_ptr<std::vector<uint8_t>>> alive;   // no address reuse
+        std::vector<uint8_t>& guest = *alive.emplace_back(std::make_unique<std::vector<uint8_t>>(
+            tile_mode ? tiled_volume_bytes(width, height, depth, tile_mode, 4) : linear_bytes));
+        const auto* linear = reinterpret_cast<const uint8_t*>(texels.data());
+        if (tile_mode)
+            ASSERT_TRUE(tile_volume(guest.data(), guest.size(), linear, width, height, depth,
+                                    tile_mode, 4));
+        else
+            std::memcpy(guest.data(), linear, linear_bytes);
+
+        std::vector<uint32_t> returned(kLanes, 0xdeadbeefu);
+        ShaderResourceTable resources = table(guest, tile_mode, returned);
+        ShaderResource& target = resources.resources[1];
+        target.img_dim = 2;
+        target.num_components = 1;
+        target.width = width;
+        target.height = height;
+        target.depth = depth;
+        target.size = static_cast<uint32_t>(linear_bytes);
+        const ComputeShaderConfig launch = config(false);
+        ComputeItem item;
+        item.spirv =
+            recompile_compute(kVolumeProgram.data(), kVolumeProgram.size(), &resources, launch);
+        ASSERT_FALSE(item.spirv.empty());
+        item.user_sgprs = launch.user_sgprs;
+        item.resources = std::make_shared<ShaderResourceTable>(resources);
+        item.code_addr = 0x30650000u + tile_mode * 0x100u;
+        item.launch.threads_x = item.launch.local_x = kLanes;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+
+        for (uint32_t lane = 0; lane < 8 * depth; ++lane) {
+            uint32_t& texel =
+                texels[(size_t{lane >> 3u} * height + ((lane >> 2u) & 1u)) * width + (lane & 3u)];
+            EXPECT_EQ(returned[lane], texel) << lane;
+            texel |= 1u << (lane & 31u);
+        }
+        std::vector<uint32_t> result(texels.size());
+        if (tile_mode)
+            ASSERT_TRUE(detile_volume(reinterpret_cast<uint8_t*>(result.data()), guest.data(),
+                                      guest.size(), width, height, depth, tile_mode, 4));
+        else
+            std::memcpy(result.data(), guest.data(), linear_bytes);
+        EXPECT_EQ(result, texels);
+
+        target.declared_mip_levels = 2;   // the levels of a volume chain share their slabs
+        EXPECT_TRUE(
+            recompile_compute(kVolumeProgram.data(), kVolumeProgram.size(), &resources, launch)
+                .empty());
+    }
 }
 
 }   // namespace

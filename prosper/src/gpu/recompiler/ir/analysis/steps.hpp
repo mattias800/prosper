@@ -87,7 +87,6 @@ struct WordWrite {
     enum class Lost : uint8_t {
         No,
         Narrowed,   // under any narrower EXEC
-        NarrowedFromAll,   // there too, but only when every source is Defined in every lane
     } lost = Lost::No;
 };
 
@@ -113,7 +112,6 @@ struct StepOptions {
     std::set<WordId> followed_slots = {};
     // Of the same names in WordFactAblations.
     bool unruled_results = false, whole_vgprs = false, as_good_as_exec = false;
-    bool image_address_not_listed = false;
     bool lane_write_drops_vgpr = false;   // WordFactOptions
     bool vcc_dwords_need_proof = false;   // WordFactOptions
     std::span<const uint32_t> bool_vcc_halves = {};   // WordFactOptions

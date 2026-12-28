@@ -882,6 +882,12 @@ uint32_t image_type_to_dim(uint8_t type) {
     return type >= 8 && type <= 15 ? static_cast<uint32_t>(type - 8) : 1u;
 }
 
+uint32_t image_descriptor_dim(const DecodedImageDescriptor& descriptor) {
+    if (descriptor.sample_count == 1u && descriptor.type == 14u) return 1u;
+    if (descriptor.sample_count == 1u && descriptor.type == 15u) return 5u;
+    return image_type_to_dim(descriptor.type);
+}
+
 ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                                            const uint32_t* user_sgprs, uint32_t num_user_sgprs,
                                            uint32_t user_sgpr_base) {
@@ -1196,7 +1202,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             r.metadata_addr = shifted_view ? 0 : d.metadata_addr;
             r.swizzle[0] = d.dst_sel[0]; r.swizzle[1] = d.dst_sel[1];
             r.swizzle[2] = d.dst_sel[2]; r.swizzle[3] = d.dst_sel[3];
-            r.img_dim       = image_type_to_dim(d.type);
+            r.img_dim = image_descriptor_dim(d);
             r.srgb          = fi.srgb;
             r.size          = static_cast<uint32_t>(backing_bytes);
             r.sgpr_base     = in_eud ? 0xFFFFFFFFu : (user_sgpr_base + off);
@@ -1526,7 +1532,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             // T# TYPE -> the MIMG dim convention (GFX10 SQ_RSRC_IMG: 8=1D, 9=2D, 10=3D, 11=CUBE,
             // 12=1D_ARRAY, 13=2D_ARRAY). A CUBE resource (img_dim 3) uploads as six faces stacked
             // vertically in one 2D image (#273); everything else keeps the 2D default.
-            r.img_dim       = image_type_to_dim(d.type);
+            r.img_dim = image_descriptor_dim(d);
             r.srgb          = fi.srgb;              // gamma-encoded surface: sample with sRGB->linear (#263)
             // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
             if (fi.srgb && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG"))

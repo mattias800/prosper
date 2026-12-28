@@ -30,6 +30,16 @@ bool prefix_has_no_m0_use(const Rdna2Inst& in) {
     // ISA 70648 8.2: an image instruction takes VGPRs, a T# and an S#, and neither can be M0.
     if (in.fmt == Rdna2Format::MIMG)
         return effects.memory.status && !(effects.implicit_reads & kRdna2ImplicitM0);
+    const auto& memory = effects.memory;
+    const bool memory_without_m0 =
+        memory.access != Rdna2MemoryAccess::None &&
+        !((memory.implicit_reads | effects.implicit_reads) & kRdna2ImplicitM0);
+    // ISA 70648 8.1: a buffer instruction names SGPRs in groups of four for its V#, below M0, and any
+    // scalar for SOFFSET. Its LDS form takes the LDS address from M0.
+    if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF)
+        return memory_without_m0 && !in.mubuf_lds && !names_word(in.src[2], 124);
+    // ISA 70648 3.7: LDS instructions take VGPRs; GDS and the table's marked rows take M0 too.
+    if (in.fmt == Rdna2Format::DS) return memory_without_m0 && !(in.ds_gds && memory.gds_reads_m0);
     // ISA 70648 3.7 lists what uses M0. An export is not in it, and its operands are VGPRs.
     if (in.fmt == Rdna2Format::EXP) return true;
     // Store/atomic SDATA is an implicit input outside this legacy source inventory.

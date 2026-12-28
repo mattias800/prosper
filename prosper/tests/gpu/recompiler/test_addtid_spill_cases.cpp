@@ -4,7 +4,6 @@
 // spilled earlier in the same case.
 // test_addtid_spill_exec draws the accepted form.
 #include "fixtures/dispatcher_route.hpp"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -57,21 +56,17 @@ struct Result {
     std::string reason;
 };
 
-using dispatcher::ValiditySource;
-
-Result compile(const Words& body, ValiditySource source = ValiditySource::Plan,
-               bool dispatched = true) {
+Result compile(const Words& body, bool dispatched = true) {
     static uint64_t address = 0x5560000000ull;
     address += 0x100;
     const Words code = program(body, dispatched);
-    dispatcher::ValiditySourceScope scope(source);
     auto module = recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
                                      nullptr, false, {RecompileDiagnosticStage::Fragment, address});
     return {std::move(module), last_terminal_reject_reason(address)};
 }
 
-void accepted_from(ValiditySource source, const Words& body) {
-    const auto result = compile(body, source);
+void accepted(const Words& body) {
+    const auto result = compile(body);
     ASSERT_FALSE(result.module.empty()) << result.reason;
     EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
@@ -82,28 +77,18 @@ void expect_unproven_spill(const Result& result) {
         << result.reason;
 }
 
-void refused_from(ValiditySource source, const Words& body) {
-    expect_unproven_spill(compile(body, source));
+void refused(const Words& body) {
+    expect_unproven_spill(compile(body));
 }
 
 void refused_structured(const Words& body) {
-    expect_unproven_spill(compile(body, ValiditySource::Plan, false));
+    expect_unproven_spill(compile(body, false));
 }
 
 void accepted_structured(const Words& body) {
-    const auto result = compile(body, ValiditySource::Plan, false);
+    const auto result = compile(body, false);
     ASSERT_FALSE(result.module.empty()) << result.reason;
     EXPECT_FALSE(prosper::test::uses_dispatcher(result.module));
-}
-
-void accepted(const Words& body) {
-    accepted_from(ValiditySource::Plan, body);
-    accepted_from(ValiditySource::Analysis, body);
-}
-
-void refused(const Words& body) {
-    refused_from(ValiditySource::Plan, body);
-    refused_from(ValiditySource::Analysis, body);
 }
 
 TEST(AddtidSpillCases, AReloadInALaterCaseIsAccepted) {
@@ -174,14 +159,12 @@ TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {
     // something else in between, also at the end of the case that spills (Silent Hill 2's 0x4c011cb000).
     for (const auto& back : {cat({kSpillV5, kNewCase, other, kNewCase, same, kReload}),
                              cat({kSpillV5, other, kNewCase, same, kReload})}) {
-        refused_from(ValiditySource::Plan, back);
-        accepted_from(ValiditySource::Analysis, back);
+        accepted(back);
     }
     // An M0 the facts have no constant for, unchanged between the two.
     constexpr std::array copied{0xbe940380u, 0xbefc0314u};   // s_mov_b32 s20, 0; s_mov_b32 m0, s20
-    accepted_from(ValiditySource::Plan, cat({copied, kSpillV5, kNewCase, kReload}));
     // The analysis names a slot by its address, so it needs the constant.
-    refused_from(ValiditySource::Analysis, cat({copied, kSpillV5, kNewCase, kReload}));
+    refused(cat({copied, kSpillV5, kNewCase, kReload}));
     refused(cat({copied, kSpillV5, kNewCase, copied, kReload}));
 }
 

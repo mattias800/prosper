@@ -25,17 +25,19 @@ ShaderCompileKey vertex_key() {
 // Two mip chains of different lengths give the same module; one level and several do not, and the
 // tail counts where the compiler asks about it.
 TEST(ShaderVariants, AMipChainCountsAsOneLevelOrSeveral) {
-    const auto key = [](ResourceClass cls, uint32_t levels, bool tail) {
+    const auto key = [](ResourceClass cls, uint32_t levels, bool tail, bool loads_at_mip = false) {
         ShaderResource image;
         image.cls = cls;
         image.declared_mip_levels = levels;
         image.in_mip_tail = tail;
         ShaderResourceCompileKey compiled;
-        compiled.set_mip_shape(image);
+        compiled.set_mip_shape(image, loads_at_mip);
         return compiled;
     };
     constexpr auto kTexture = ResourceClass::Texture, kStorage = ResourceClass::StorageImage;
     EXPECT_TRUE(key(kTexture, 3, false) == key(kTexture, 12, true));
+    EXPECT_FALSE(key(kTexture, 3, false, true) == key(kTexture, 12, true, true))
+        << "a run-time level is clamped to the last one";
     EXPECT_FALSE(key(kTexture, 1, false) == key(kTexture, 2, false));
     EXPECT_FALSE(key(kTexture, 1, false) == key(kTexture, 1, true));
     EXPECT_TRUE(key(kStorage, 3, false) == key(kStorage, 12, false));

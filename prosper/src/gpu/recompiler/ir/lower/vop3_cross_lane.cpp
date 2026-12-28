@@ -149,8 +149,17 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             // complete Bool alias rooted at the pair's low SGPR. val() must consume a
             // retained physical word below. Portable stages retain the mask-slot model.
             auto saved = rs.sreg_bool.find(in.src[0].value);
-            if (saved != rs.sreg_bool.end()) { mask_value = saved->second; mask_source = true; }
+            if (saved != rs.sreg_bool.end()) {
+                mask_value = saved->second;
+                mask_source = true;
+            } else if (vertex_mask_high_half()) {
+                mask_value = b.mask_high_half(rs.sreg_bool.at(in.src[0].value - 1));
+                mask_source = true;
+            }
         }
+        if (mask_source && !b.is_compute && !b.is_fragment && b.wave_size == 64 &&
+            (in.src[0].value == 107 || in.src[0].value == 127))
+            mask_value = b.mask_high_half(mask_value);
         if (!keep_whole_lane_word(b, rs, in, ok)) return true;
         if (mask_source) {
             rs.vgpr_lane_mask_slots[in.dst.value][lane] = mask_value;
@@ -182,6 +191,39 @@ bool Vop3CrossLaneLowering::reads_whole_word() const {
         return lanes != slots.end() && lanes->second.contains(in.src[1].value);
     };
     return !holds(rs.vgpr_lane_slots) && !holds(rs.vgpr_lane_mask_slots);
+}
+
+// A plain vertex program saves a Wave64 mask as one Bool at the pair's low register. Is the
+// V_WRITELANE's source the other half of such a pair, with no word of its own?
+bool Vop3CrossLaneLowering::vertex_mask_high_half() const {
+    const int word = in.src[0].value;
+    return !b.is_compute && !b.is_fragment && b.wave_size == 64 && word < 106 && word % 2 == 1 &&
+           !rs.sreg.contains(word) && rs.sreg_bool.contains(word - 1) &&
+           !rs.sreg_bool_b32.contains(word - 1);
+}
+
+// The high half of a mask completes the pair whose low register holds the same mask already.
+// Anywhere else it is half of something this model has no value for.
+std::optional<bool> Vop3CrossLaneLowering::reload_vertex_mask_half(uint32_t slot) {
+    const auto whole = b.mask_high_halves.find(slot);
+    const bool known = whole != b.mask_high_halves.end();
+    // A join gives the slot another id. In an odd register it can only be a high half.
+    if (!known && (b.is_compute || b.is_fragment || b.wave_size != 64 || in.dst.value % 2 == 0))
+        return std::nullopt;
+    const auto low = rs.sreg_bool.find(in.dst.value - 1);
+    if (!known || in.dst.value % 2 == 0 || low == rs.sreg_bool.end() ||
+        low->second != whole->second) {
+        b.stage_reject_pc = in.pc;
+        b.stage_reject_reason = "mask-high-half-without-its-low-half";
+        ok = false;
+        return true;
+    }
+    rs.sreg.erase(in.dst.value);
+    rs.sreg_bool.erase(in.dst.value);
+    rs.sreg_bool_narrowed.erase(in.dst.value);
+    rs.sreg_srt.erase(in.dst.value);
+    rs.reload_completed_mask = true;
+    return true;
 }
 
 std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
@@ -251,6 +293,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
         if (mit != rs.vgpr_lane_mask_slots.end()) {
             auto sit = mit->second.find(lane);
             if (sit != mit->second.end()) {
+                if (const auto done = reload_vertex_mask_half(sit->second)) return done;
                 const auto proven_half =
                     b.wave64_mask_readlane_half_for_pc.find(in.pc);
                 if (native_mask_half_readlane_has_physical_launch(b, in) &&

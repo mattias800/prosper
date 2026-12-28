@@ -63,6 +63,14 @@ bool readfirst_in_waterfall(const std::vector<Rdna2Inst>& ins, uint32_t read_pc)
     return false;
 }
 
+bool reads_the_waves_first_lane(const std::vector<Rdna2Inst>& ins) {
+    const bool own_index_loops = !waterfall_branches(ins).empty();
+    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02 &&
+               (!own_index_loops || !readfirst_in_waterfall(ins, in.pc));
+    });
+}
+
 LinearizedWaterfalls::LinearizedWaterfalls(SpirvCompute& b)
     : b_(b), outer_(std::exchange(b.linearized_waterfall_reads, {})),
       outer_loops_(std::exchange(b.linearized_waterfalls, {})) {}

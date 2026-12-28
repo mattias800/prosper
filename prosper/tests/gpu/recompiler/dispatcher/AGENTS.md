@@ -21,10 +21,8 @@ reaches them. The matrix says nothing about guest results; value oracles are the
 `test_compute_dpp_*`, `*_execution` and packet tests. The recorded shader corpus reaches 10 of the
 21 kinds, so a clean corpus comparison alone does not cover the dispatcher.
 
-`test_dispatch_fact_census` runs the same matrix under the step 9 shadow check
-(`dispatcher/shadow/`): outside the listed gaps no reader's verdict may differ between the plan and
-the validity analysis, and the modules may not change. It also pins the entry state a region hands
-to the analysis.
+`test_dispatch_validity` compiles whole programs whose verdict or module depends on what the validity
+analysis says about a register (`dispatcher/guest_validity.hpp`).
 
 `test_region_form` pins which form a region takes (`dispatcher/region_form.hpp`), one program per
 reason for the switch, and that the form changes no verdict over the matrix. `random_region.hpp`

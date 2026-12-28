@@ -136,9 +136,7 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     // The bits a partial write keeps are data to it, and prosper has no dword for half a mask.
     if (write.rule == WriteRule::SlotLanePartial && !holds_dword(old.domain))
         fact.defined_in = fact.no_hard_in = kNoLanes;
-    if (fact.defined_in != kAllLanes &&
-        (write.lost == WordWrite::Lost::Narrowed ||
-         (write.lost == WordWrite::Lost::NarrowedFromAll && source.defined_in == kAllLanes)))
+    if (fact.defined_in != kAllLanes && write.lost == WordWrite::Lost::Narrowed)
         fact.defined_in = fact.no_hard_in = kNoLanes;
     // `unite` picks one of several valid subsets, so the two thresholds can part; a Defined lane
     // is never Hard.

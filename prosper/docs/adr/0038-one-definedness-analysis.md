@@ -779,3 +779,11 @@ ADR on that authority. What the measurements changed:
   that EXEC left out could hold another. A lost or never-written address stays Hard.
 - A load from a buffer chosen at run time among a table's records does not ask for its descriptor words
   again where it reads: the choice was checked where the descriptor was loaded.
+- A register that only one side of a join wrote (2026-12-28). In the retry the dispatcher's flow counts
+  a register the launch does not load as holding a word, VCC included: the ISA (document 70648,
+  3.12.1, table 6) does not list VCC among the state a new wave gets. The join then keeps the written
+  side's word, and a reader is still judged by the word's origins.
+
+**An indirect dispatch has a known scalar launch (2026-12-28).** Its group counts are absent, but which
+scalar registers are loaded follows from the initiator and the program's own registers, so an unloaded
+register can be told from a lost one there too.
