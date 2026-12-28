@@ -6,14 +6,13 @@ Reusable `PROSPER_PAD_SCRIPT` routes for Dragon Quest VII Reimagined
 ## Title screen
 
 `reach-title-screen.pad` sends six ordinary Cross pulses three seconds apart,
-then a seventh at 30 seconds to leave the post-logo authored-black state. It
+then a seventh at 30 seconds to skip the opening movie. It
 returns to neutral so the title can idle. This exact sequence was revalidated
 from genuinely isolated save roots on current master: the native 3840x2160
 frontend reached the animated title at about 34 seconds.
 
-Without input, the startup flow can remain behind an authored opaque-black
-Slate background. That state is not evidence that the scene underneath failed
-to render, so use this route for title-screen graphics work.
+Without input, the game plays its opening movie first. Builds before #5743 lost
+the movie and showed black there. Use this route for title-screen graphics work.
 
 Capture one direct frontend PNG per second with the recipe below. `<EVIDENCE_ROOT>` means a unique
 directory created under `$HOME`; substitute its absolute path before running the command so the
@@ -68,7 +67,7 @@ remaining name-entry presses before committing a later checkpoint route.
 The title is animated. Some retained frames currently show a dark/purple
 background behind the stable logo while adjacent frames show the expected sky
 and ocean. Treat that as a separate flicker/animation investigation; do not
-suppress the final opaque-black Slate background draw, which is authored state.
+suppress the opaque-black Slate draw: it is the background of the opening movie.
 
 ## Opening chapter — `reach-gameplay.pad`
 
