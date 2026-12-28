@@ -7583,13 +7583,6 @@ endif()
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
-      if(CMAKE_SYSTEM_NAME STREQUAL "Linux")   # needs page faults; other hosts write back at once
-        prosper_add_gtest(test_live_compute_deferred_result
-          SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
-          INCLUDES tests frontends src
-          LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
-      endif()
-
       # #4291: BGRA render targets reach compute in guest component order on every path.
       prosper_add_gtest(test_live_compute_bgra_target
         SOURCES tests/shared/live/test_live_compute_bgra_target.cpp
@@ -8462,6 +8455,13 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     SOURCES tests/gpu/execute/test_dispatch_device_buffers.cpp
     INCLUDES tests frontends
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
+  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")   # needs page faults; macOS writes back at once
+    prosper_add_gtest(test_live_compute_deferred_result
+      SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
+      INCLUDES tests frontends src
+      LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+  endif()
 
   # A depth/stencil copy in compute (GTA V) reads the renderer's planes, and a compressed source
   # nobody holds pixels for is refused.

@@ -30,6 +30,8 @@ struct NoMemory {
     DeviceMemoryBackoff device_memory_backoff{.skip = 1000};
     static VkDeviceMemory allocate_memory(VkDeviceSize, uint32_t) { return VK_NULL_HANDLE; }
     static void release_memory(VkDeviceMemory) {}
+    static void retire_chained(bool) {}
+    bool completion_unproven = false;
 };
 
 class DeviceBufferPlan : public ::testing::Test {
@@ -109,6 +111,15 @@ TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
     plan.plan(gpu_, shared_, 256, bindings);
     EXPECT_EQ(bindings[0].shader_buffer, fake(0x10));
     EXPECT_EQ(bindings[0].shader_offset, 512u);
+}
+
+TEST_F(DeviceBufferPlan, ABlockTheGpuMayStillUseIsNeitherGrownNorDestroyed) {
+    shared_.buffer = fake(0x30);
+    shared_.bytes = kMiB;
+    EXPECT_EQ(planned(whole(kMiB, nullptr, false)), fake(0x30));
+    gpu_.completion_unproven = true;
+    EXPECT_EQ(planned(whole(2 * kMiB, nullptr, false)), fake(0x10));
+    EXPECT_EQ(shared_.buffer, fake(0x30));
 }
 
 TEST_F(DeviceBufferPlan, OnlyACopyOfTheWholeResultCanBeLeftToTheComparison) {

@@ -1611,6 +1611,7 @@ struct VulkanComputeContext : DispatchObjects {
             compute_memory_pool_enabled()) {
             // Cached allocations are expendable. Under real heap pressure, release them before
             // propagating OOM so an enlarged reuse cache can never strand memory needed now.
+            retire_chained(true);   // they hold allocations of their own
             size_t released = 0;
             for (auto& [key, cached] : buffer_cache)
                 if (!cached.pins && cached.device_copy.storage.memory) {
@@ -13118,7 +13119,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // What follows on the queue, and any reader on the host, sees everything this wrote.
         uint32_t running = 0;
         if (compare_targets.empty() && !device_indirect && !trace && !perf_gpu_timing &&
-            !device_buffers.in_use() && (!item.may_be_chained || ctx.prepare_completion_word()) &&
+            !device_buffers.has_results() &&
+            (!item.may_be_chained || ctx.prepare_completion_word()) &&
             can_be_chained(ctx, item, *owned)) {
             running = ++ctx.last_dispatch_number;
             VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER};

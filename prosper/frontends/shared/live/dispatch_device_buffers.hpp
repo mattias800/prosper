@@ -9,8 +9,8 @@
 //
 // - A buffer that stays in the compute buffer cache keeps its device copy, and is only filled again
 //   after its host bytes have changed.
-// - The others share one block that the context keeps and every dispatch fills anew. That works
-//   because a dispatch completes before the next one is recorded.
+// - The others share one block that the context keeps and every dispatch fills anew. On the queue a
+//   fill waits for the dispatches ahead of it, so the CPU need not.
 // - Whatever finds no device memory is bound from host memory, as before.
 // - A result that was the same as the one before last time is probably the same again. Then no copy
 //   brings it back: the comparison of the two, which runs on the card, writes the words that did
@@ -113,12 +113,16 @@ public:
         if (shared_bytes > shared.bytes) {
             VkDeviceSize size = VkDeviceSize{1} << 20;
             while (size < shared_bytes) size *= 2;
-            shared.destroy(ctx);
-            shared.create(ctx, size, "compute buffers");
+            if (shared.buffer) ctx.retire_chained(true);   // a dispatch may still be using it
+            if (!ctx.completion_unproven) {   // else it stays: the GPU may never have let go of it
+                shared.destroy(ctx);
+                shared.create(ctx, size, "compute buffers");
+            }
         }
+        const bool room = shared.buffer && shared_bytes <= shared.bytes;
         for (DispatchDeviceBinding& binding : bindings) {
             if (!binding.host || binding.shader_buffer) continue;
-            if (!shared.buffer) {
+            if (!room) {
                 binding.shader_buffer = binding.host;
                 binding.shader_offset = binding.offset;
                 continue;
@@ -203,8 +207,10 @@ public:
                 command, host, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }
 
-    bool in_use() const { return !fills_.empty() || !returns_.empty() || !used_.empty(); }
-    // The dispatch has completed, results included. Without this call no lasting copy is trusted.
+    // A result has to reach the host buffer, so somebody has to wait for the dispatch.
+    bool has_results() const { return !returns_.empty() || !compared_.empty(); }
+    // The dispatch has completed, or was submitted and everything after it is ordered behind it.
+    // Without this call no lasting copy is trusted.
     void completed() {
         for (CachedDeviceCopy* copy : used_) copy->current = true;
     }
