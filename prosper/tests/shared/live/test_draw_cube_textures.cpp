@@ -302,6 +302,29 @@ TEST(GuestCube, ANullDescriptorIsBlack) {
     EXPECT_EQ(*cube.pixels, std::vector<uint8_t>(24));
 }
 
+TEST(GuestCube, AnArrayStopsAtTheLayersAnImageCanHave) {
+    std::vector<uint8_t> texels(size_t{256} * 2400);
+    ShaderResource cube{};
+    cube.cls = ResourceClass::Texture;
+    cube.img_dim = 3;
+    cube.width = cube.height = 1;
+    cube.format = DataFormat::Unorm8;
+    cube.num_components = 4;
+    cube.declared_mip_levels = 1;
+    cube.layer_stride_bytes = 256;
+    cube.gpu_addr = 0x79000000;
+    cube.host_data = texels.data();
+    cube.host_data_size = texels.size();
+    const auto faces = [&](uint32_t depth) {
+        cube.depth = depth;
+        return prosper::frontend::submit_renderer::load_guest_cube(
+                   cube, 1, +[](VkFormat) { return true; }, true)
+            .faces;
+    };
+    EXPECT_EQ(faces(2046), 2046u);
+    EXPECT_EQ(faces(2400), 2046u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Formats, DrawCubeTextures,
                          ::testing::Values(Case{"Unorm8x4", DataFormat::Unorm8, 4, 4, 9},
                                            Case{"Unorm8x4RenderTiles", DataFormat::Unorm8, 4, 4,

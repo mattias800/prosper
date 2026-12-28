@@ -32,6 +32,7 @@ using prosper::gpu::MipChainPlan;
 using prosper::gpu::ShaderResource;
 
 constexpr uint32_t kFaces = 6;   // of one cube
+constexpr uint32_t kMostFaces = 341 * kFaces;   // an image has at most 2048 layers
 
 struct CubeFormat {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -301,7 +302,7 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
         static const auto nothing = std::make_shared<const std::vector<uint8_t>>(kFaces * 4u);
         return {.pixels = nothing, .size = 1u, .id = uint64_t{1} << 62, .version = 1u};
     }
-    const uint32_t faces = array ? prosper::gpu::cube_faces(cube) : kFaces;
+    const uint32_t faces = array ? std::min(prosper::gpu::cube_faces(cube), kMostFaces) : kFaces;
     CachedCube& cached = cache.cubes[cube_key(cube, faces)];
     cached.last_use = ++cache.uses;
     if (!cached.source) cached.source = cube_source(cube, faces, can_sample_blocks);
