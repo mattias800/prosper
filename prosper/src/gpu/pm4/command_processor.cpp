@@ -54,7 +54,6 @@ namespace prosper { void prosper_eq_trigger_eop(); }
 #ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
 extern "C" void prosper_pending_drain_inflight_wait_for_test();
 extern "C" void prosper_pending_drain_resume_for_test();
-extern "C" void prosper_pending_drain_active_wait_for_test();
 #endif
 
 namespace prosper::gpu {
@@ -2945,6 +2944,7 @@ struct PendQueue {
     bool worker_started = false;
     int  inflight = 0;    // items popped but whose write hasn't landed yet (see drain)
     uint64_t batches = 0;   // how often inflight was raised
+    uint64_t queued_when_idle = 0;   // q.queued_so_far() when the last active submit ended
     int  active_submits = 0; // fence writes stay private until the import return checkpoint
     uint64_t scope_begins = 0, scope_ends = 0, deadline_resets = 0; // paired checkpoints, under mx
     uint64_t admission_waiters = 0; // currently blocked submit callers
@@ -2970,8 +2970,32 @@ void apply_pending_write(const PendWrite& write) {
                           write.fragmented ? std::span<const PendingMemoryRange>(write.ranges)
                                            : std::span<const PendingMemoryRange>{});
 }
-void pend_wait_post_submit(PendQueue& p, std::unique_lock<std::mutex>& lk);
-// Drain returns only when every pending write has LANDED, and writes land STRICTLY IN QUEUE ORDER.
+// Lands the oldest write, unless a submit or another drainer came first while `lk` was open.
+void pend_land_front(PendQueue& p, std::unique_lock<std::mutex>& lk) {
+    // Own topology before becoming inflight. Taking a new reader lease AFTER pinning could
+    // deadlock behind a mapping writer while another leased reader waits for this pin.
+    lk.unlock();
+    const GuestMappingLease lease;
+    lk.lock();
+    if (p.active_submits != 0 || p.inflight > 0 || p.q.empty()) return;
+    PendWrite w = p.q.pop_front();
+    p.inflight++;
+    p.batches++;
+    lk.unlock();   // the write itself never needs the queue lock
+    // Guard the target's mappedness (#449/#483): the pend queue applies completion writes
+    // asynchronously after enqueue, during which the guest may have freed+decommitted
+    // the label page (MallocBinned3, #312). apply_deferred_effect probes guest_readable before
+    // the raw memcpy — without it an unmapped label SIGSEGVs here, exactly the case the deferred-
+    // stream path already survives (this pend path releases asynchronously too, so it needs it).
+    apply_pending_write(w);
+    lk.lock();
+    p.inflight--;
+    p.cv.notify_all();   // wake both drain waiters and the pend worker
+}
+// Lands writes until `done`, asleep while a submit is active or another thread is landing one. `done`
+// is asked again after every wait: the lock was open, and a new submit may have come in.
+//
+// Writes land STRICTLY IN QUEUE ORDER.
 //
 // #312 ROOT CAUSE (2026-07-10, label-event-ring attribution): the previous loop popped the NEXT
 // item while another drainer was still mid-apply on the PREVIOUS one (it only waited when the
@@ -2988,46 +3012,24 @@ void pend_wait_post_submit(PendQueue& p, std::unique_lock<std::mutex>& lk);
 // has LANDED — one write in flight globally, FIFO order == landing order. The writes are 4/8-byte
 // memcpys; serializing them costs nothing measurable. CONFIDENCE: HIGH (mechanism captured live;
 // the suspect class vanishes with this fix).
-void pend_drain_locked(PendQueue& p, std::unique_lock<std::mutex>& lk) {
-    for (;;) {
-        // A CV wait or apply/relock can outlive the caller's zero-active observation. A new
-        // submit may have admitted meanwhile, so qualify every pop under the same queue lock.
-        pend_wait_post_submit(p, lk);
-        if (p.inflight > 0) {            // another drainer is mid-apply: WAIT — never overtake it
-#ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
-            prosper_pending_drain_inflight_wait_for_test();
-#endif
-            p.cv.wait(lk);
-#ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
-            // Force the valid scheduler handoff while the waiter is outside mx, just as can
-            // happen before CV lock reacquisition. Do not inspect or refresh queue state here.
-            lk.unlock();
-            prosper_pending_drain_resume_for_test();
-            lk.lock();
-#endif
+template <typename Done>
+void pend_land_until(PendQueue& p, std::unique_lock<std::mutex>& lk, Done done) {
+    while (!done()) {
+        if (p.active_submits == 0 && p.inflight == 0 && !p.q.empty()) {
+            pend_land_front(p, lk);
             continue;
         }
-        if (p.q.empty()) break;
-        // Own topology before becoming inflight. Taking a new reader lease AFTER pinning could
-        // deadlock behind a mapping writer while another leased reader waits for this pin.
+#ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
+        if (p.inflight > 0) prosper_pending_drain_inflight_wait_for_test();
+#endif
+        p.cv.wait(lk);
+#ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
+        // Force the valid scheduler handoff while the waiter is outside mx, just as can
+        // happen before CV lock reacquisition. Do not inspect or refresh queue state here.
         lk.unlock();
-        const GuestMappingLease lease;
+        prosper_pending_drain_resume_for_test();
         lk.lock();
-        if (p.active_submits != 0 || p.inflight > 0) continue;
-        if (p.q.empty()) break;
-        PendWrite w = p.q.pop_front();
-        p.inflight++;
-        p.batches++;
-        lk.unlock();                     // the write itself never needs the queue lock
-        // Guard the target's mappedness (#449/#483): the pend queue applies completion writes
-        // asynchronously after enqueue, during which the guest may have freed+decommitted
-        // the label page (MallocBinned3, #312). apply_deferred_effect probes guest_readable before
-        // the raw memcpy — without it an unmapped label SIGSEGVs here, exactly the case the deferred-
-        // stream path already survives (this pend path releases asynchronously too, so it needs it).
-        apply_pending_write(w);
-        lk.lock();
-        p.inflight--;
-        p.cv.notify_all();               // wake both drain waiters and the pend worker
+#endif
     }
 }
 // The HLE import trampoline owns scope_end(), so active_submits cannot reach zero until the submit
@@ -3036,24 +3038,12 @@ void pend_drain_locked(PendQueue& p, std::unique_lock<std::mutex>& lk) {
 // GPU readiness nor protects later guest bookkeeping; it adds completion latency and can
 // serialize the next admission.
 // Keep the real active-scope boundary and in-flight/FIFO guards, without inventing a GPU delay.
-void pend_wait_post_submit(PendQueue& p, std::unique_lock<std::mutex>& lk) {
-    for (;;) {
-#ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
-        if (p.active_submits != 0) prosper_pending_drain_active_wait_for_test();
-#endif
-        p.cv.wait(lk, [&] { return p.active_submits == 0; });
-        const auto deadline = p.release_after;
-        if (std::chrono::steady_clock::now() >= deadline) return;
-        p.cv.wait_until(lk, deadline);
-    }
-}
 void pend_worker() {
     PendQueue& p = pend_q();
     std::unique_lock<std::mutex> lk(p.mx);
     for (;;) {
         p.cv.wait(lk, [&] { return !p.q.empty(); });
-        pend_wait_post_submit(p, lk);
-        pend_drain_locked(p, lk);
+        pend_land_until(p, lk, [&] { return p.q.empty(); });
     }
 }
 void pend_enqueue(const Pm4Command& c) {
@@ -3069,12 +3059,16 @@ void pend_enqueue(const Pm4Command& c) {
         w.cmd.wd_data = w.payload->words.data();
     }
     w.payload->trace = capture_pending_writer_identity(w.cmd);
+    bool first = false;
     {
         std::lock_guard<std::mutex> lk(p.mx);
         if (!p.worker_started) { p.worker_started = true; std::thread(pend_worker).detach(); }
+        first = p.q.empty();
         p.q.push_back(std::move(w));
     }
-    p.cv.notify_all();   // notify_one could wake a drain waiter instead of the pend worker
+    // Only an empty queue has anybody waiting for a write to arrive. Waking the worker for each one had
+    // it take `mx` from the submission that queues the next. notify_one could wake a drain waiter.
+    if (first) p.cv.notify_all();
 }
 } // namespace
 
@@ -3106,13 +3100,18 @@ std::optional<PendingWriteSnapshot> try_pending_write_snapshot() {
     return result;
 }
 
-// Synchronous drain: apply every pending completion write NOW, in order. Called from the fold's
-// WaitRegMem check, before the renderer executes, and by the EOP-event worker before it posts.
+// Returns once no submit has been active for a moment and every write queued until then has landed. The
+// EOP-event worker calls it before it posts. It does not wait for a submit that begins after that
+// moment: a game that submits back to back would hold up its own events.
 extern "C" void prosper_gpu_drain_completion_writes() {
     PendQueue& p = pend_q();
     std::unique_lock<std::mutex> lk(p.mx);
-    pend_wait_post_submit(p, lk);
-    pend_drain_locked(p, lk);
+    const uint64_t queued = p.q.queued_so_far();
+    const uint64_t idle = p.deadline_resets + (p.active_submits != 0);
+    pend_land_until(p, lk, [&] {
+        return p.deadline_resets >= idle && p.inflight == 0 &&
+               p.q.first_are_gone(std::max(queued, p.queued_when_idle));
+    });
 }
 
 extern "C" void prosper_gpu_submit_scope_begin() {
@@ -3132,7 +3131,9 @@ extern "C" void prosper_gpu_submit_scope_begin() {
         const bool retired = t_submit_scope_depth == 0 && p.active_submits == 0 && !p.q.empty();
         const auto start = std::chrono::steady_clock::now();
         p.admission_waiters++;
-        p.cv.wait(lk, can_enter);
+        // The caller lands the writes itself: waking the worker takes longer than they do, and Kena's
+        // submission thread spent a tenth of its time here on a busy PC.
+        pend_land_until(p, lk, can_enter);
         p.admission_waiters--;
         const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count());
@@ -3162,6 +3163,7 @@ extern "C" void prosper_gpu_submit_scope_end() {
         p.scope_ends++;
         if (--p.active_submits == 0) {
             p.deadline_resets++;
+            p.queued_when_idle = p.q.queued_so_far();
             p.release_after = std::chrono::steady_clock::now();
         }
     }

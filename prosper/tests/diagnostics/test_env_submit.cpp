@@ -48,6 +48,24 @@ static void set_test_env(const char* name, const char* value) {
 static bool probe_a() { return PROSPER_ENV_ON_PER_SUBMIT("PROSPER_TEST_ENV_SUBMIT"); }
 static bool probe_b() { return PROSPER_ENV_ON_PER_SUBMIT("PROSPER_TEST_ENV_SUBMIT"); }
 
+TEST(EnvSubmit, AValueIsAbsentForTheWholeSubmitAndLiveOnceSet) {
+    const auto value = [] { return PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_TEST_ENV_SUBMIT_VALUE"); };
+    set_test_env("PROSPER_TEST_ENV_SUBMIT_VALUE", nullptr);
+    EXPECT_EQ(value(), nullptr);
+    {
+        const prosper::diag::SubmitEnvScope scope;
+        EXPECT_EQ(value(), nullptr);
+        set_test_env("PROSPER_TEST_ENV_SUBMIT_VALUE", "7");
+        EXPECT_EQ(value(), nullptr);
+    }
+    EXPECT_STREQ(value(), "7");
+    {
+        const prosper::diag::SubmitEnvScope scope;
+        EXPECT_STREQ(value(), "7");
+    }
+    set_test_env("PROSPER_TEST_ENV_SUBMIT_VALUE", nullptr);
+}
+
 TEST(EnvSubmit, Contract) {
     printf("== test_env_submit ==\n");
     set_test_env("PROSPER_TEST_ENV_SUBMIT", nullptr);

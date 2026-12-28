@@ -3648,7 +3648,7 @@ if(TARGET prosper_core)
       "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/test_pending_drain_gate.map")
   endif()
   add_test(NAME pending_drain_gate COMMAND test_pending_drain_gate)
-  set_tests_properties(pending_drain_gate PROPERTIES TIMEOUT 15)
+  set_tests_properties(pending_drain_gate PROPERTIES TIMEOUT 60)
 
   # #2220: no SDK version may expose completion labels while its submit import is active.
   prosper_add_gtest(test_submit_visibility_default

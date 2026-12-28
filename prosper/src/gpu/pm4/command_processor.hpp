@@ -605,8 +605,8 @@ void publish_resource_writes_before(uint64_t command_order);
 
 } // namespace prosper::gpu
 
-// Apply every pending pipe-drain completion write NOW, in submission order (#312 — see the
-// deferred-completion-write block in command_processor.cpp). Callable from C (the EOP-event
+// Lands the completion writes queued so far, in submission order, and waits for the submits active now
+// (#312 — see the deferred-completion-write block in command_processor.cpp). Callable from C (the EOP-event
 // worker in hle_kernel_time.cpp binds it weakly).
 extern "C" void prosper_gpu_drain_completion_writes();
 // Apply only resource uploads/clears needed by the synchronous renderer. Fence/label completions

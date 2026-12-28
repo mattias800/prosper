@@ -19,8 +19,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -71,6 +73,11 @@ protected:
         CloseHandle(section_);
     }
     static uint64_t address(const void* at) { return reinterpret_cast<uintptr_t>(at); }
+    uint64_t far_from_both_views() const {
+        constexpr uint64_t kFar = 64ull << 20;
+        const uint64_t at = address(views_[0]) + kFar;
+        return at / kFar == address(views_[1]) / kFar ? at + kFar : at;
+    }
     // Changes the view the way the guest's mprotect does.
     static void protect(uint8_t* view, DWORD windows, uint32_t guest) {
         DWORD old = 0;
@@ -103,6 +110,40 @@ TEST_F(WriteWatchWindows, AStoreBesideTheRangeLeavesItUnchanged) {
     GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 2 * kPage);
     views_[1][2 * kPage] = 1;
     EXPECT_EQ(watch.query(), Query::Unchanged);
+}
+
+// Games poll functions that write a few bytes to a stack. Kena's audio thread kept the watches' lock
+// from the renderer with that.
+TEST_F(WriteWatchWindows, OnlyAnAnnouncementNearAWatchedPageLooksForOne) {
+    const auto unwatched = [] { return guest_write_watch_stats().host_write_no_alias; };
+    const uint64_t far_away = far_from_both_views();
+    for (uint8_t* view : views_) {
+        GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 2 * kPage);
+        uint64_t before = unwatched();
+        guest_write_watch_notify_host_write(far_away, 4);
+        EXPECT_EQ(unwatched(), before + 1);
+        EXPECT_EQ(watch.query(), Query::Unchanged);
+        // Both views of the watched page are near it, and so is a range that only ends there.
+        before = unwatched();
+        guest_write_watch_notify_host_write(address(view) - (8ull << 20), (8ull << 20) + 1);
+        EXPECT_EQ(unwatched(), before);
+        EXPECT_EQ(watch.query(), Query::Dirty);
+        EXPECT_EQ(protection_of(view), DWORD{PAGE_READWRITE});
+        watch.reset();
+        guest_write_watch_notify_host_write(address(view), 4);
+        EXPECT_EQ(unwatched(), before + 1);
+    }
+}
+
+TEST_F(WriteWatchWindows, AnAnnouncementFarFromEveryWatchedPageDoesNotWaitForTheLock) {
+    GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 2 * kPage);
+    const uint64_t far_away = far_from_both_views();
+    std::future<void> announced;   // outlives the lock below, so that a failure ends the test
+    const prosper::host::GuestWriteWatchPublication holds_the_lock(address(views_[0]), 4);
+    ASSERT_TRUE(holds_the_lock);
+    announced =
+        std::async(std::launch::async, [&] { guest_write_watch_notify_host_write(far_away, 4); });
+    EXPECT_EQ(announced.wait_for(std::chrono::seconds(10)), std::future_status::ready);
 }
 
 // A movie decoder fills a watched frame from start to end: one fault, not one per page.

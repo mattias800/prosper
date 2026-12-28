@@ -19,6 +19,7 @@
 #include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
+#include "diagnostics/env_submit.hpp"
 #include "diagnostics/exit_census.hpp"
 #include "diagnostics/transfer_pressure.hpp"
 #include "shared/compute/buffer_arena_registry.hpp"
@@ -6014,7 +6015,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 for (const auto& other : buffers)
                     if (other.alias_of != SIZE_MAX &&
                         &buffers[other.alias_of] == &buffer) ++alias_count;
-                if (const char* limit_env = std::getenv("PROSPER_COMPUTELOG_CHANGED")) {
+                if (const char* limit_env =
+                        PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTELOG_CHANGED")) {
                     char* end = nullptr;
                     const unsigned long limit = std::strtoul(limit_env, &end, 0);
                     if (end && !*end && limit) {
@@ -7109,7 +7111,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     const bool trace = trace_compute_item(item);
     const bool perf_capture_timing =
         prosper::perf::interactive_performance_capture().detailed_timing_active();
-    if (trace && std::getenv("PROSPER_COMPUTELOG_RESOURCES") && resources) {
+    if (trace && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTELOG_RESOURCES") && resources) {
         prosper::frontend::print_compute_resources(item, *resources);
     }
     maybe_dump_traced_compute_spirv(item, trace);
@@ -7319,14 +7321,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         image_descriptors.begin(), image_descriptors.end(), [](const auto& descriptor) {
             return descriptor.kind == SpirvDescriptorKind::StorageImage;
         });
-    const bool phase_timing_requested =
-        std::getenv("PROSPER_COMPUTE_PHASE_TIMING") != nullptr;
-    const bool image_timing_requested =
-        std::getenv("PROSPER_COMPUTE_IMAGE_TIMING") != nullptr;
-    const bool buffer_timing_requested =
-        std::getenv("PROSPER_COMPUTE_BUFFER_TIMING") != nullptr;
+    const bool phase_timing_requested = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_PHASE_TIMING");
+    const bool image_timing_requested = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_IMAGE_TIMING");
+    const bool buffer_timing_requested = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_BUFFER_TIMING");
     const bool timing_capture_only =
-        std::getenv("PROSPER_COMPUTE_TIMING_CAPTURE_ONLY") != nullptr;
+        PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_TIMING_CAPTURE_ONLY");
     // Preserve the cheap timing address pre-filter. The transfer gate census deliberately hashes
     // every reflected compute candidate because its two stable hashes have no address constraint.
     uint64_t timing_program_hash = 0;
@@ -7360,8 +7359,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             : ComputeAuthorityLiveObservation{};
     // The phase timer is also useful for buffer-only kernels. Astro Bot's heaviest dispatcher writes
     // buffers exclusively, so the historical storage-image gate hid the actual frame bottleneck.
-    const bool timing_trace_only =
-        std::getenv("PROSPER_COMPUTE_TIMING_TRACE_ONLY") != nullptr;
+    const bool timing_trace_only = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_TIMING_TRACE_ONLY");
     const bool phase_timing =
         phase_timing_requested && timing_item_selected &&
         (!timing_capture_only || perf_capture_timing) &&
@@ -8696,7 +8694,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bi.mirror_result_to_imported =
                         prosper::frontend::live_rtt_compute_mirror_eligible(
                             true, source.imported_transfer_dst,
-                            std::getenv("PROSPER_NO_COMPUTE_RTT_MIRROR") != nullptr);
+                            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_COMPUTE_RTT_MIRROR"));
                     if (trace)
                         std::fprintf(stderr,
                                      "[compute]   GPU-seeded writable renderer RTT binding=%u "
@@ -9868,7 +9866,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     skip_image(r, "storage tile mode has no supported address pattern"); break;
                 }
                 if (r->tile_mode && !dim_3d &&
-                    std::getenv("PROSPER_DISABLE_COMPUTE_TILED_2D_STORAGE")) {
+                    PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DISABLE_COMPUTE_TILED_2D_STORAGE")) {
                     skip_image(r, "tiled 1D/2D storage writeback disabled"); break;
                 }
                 if (!storage_unpack_supported(r->format) || !storage_pack_supported(r->format)) {
@@ -10027,7 +10025,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         !bi.storage_write_only || !adaptive_storage_result_validation_enabled());
                     // Diagnostic control: force a real current-input upload even when the retained
                     // image is valid. Keep allocation ownership and completed-result tracking.
-                    if (std::getenv("PROSPER_NO_SKIP_SEED")) bi.upload_skipped = false;
+                    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_SKIP_SEED"))
+                        bi.upload_skipped = false;
                     if (bi.persistent && bi.exact_result_bytes <= max_gpu_compare_image_bytes())
                         ctx.cached_image_result_buffer(
                             bi.cache_key, bi.exact_result_bytes, bi.result_baseline);
@@ -11631,9 +11630,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             const bool low_latency_compile =
                 compute_pipeline_is_large(spirv.size()) &&
-                std::getenv("PROSPER_COMPUTE_FAST_COMPILE_LARGE") != nullptr &&
+                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_FAST_COMPILE_LARGE") &&
                 // Retain the old affirmative switch as an override for existing launch recipes.
-                std::getenv("PROSPER_COMPUTE_OPTIMIZE_LARGE") == nullptr;
+                !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTE_OPTIMIZE_LARGE");
             if (low_latency_compile)
                 cpci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
             cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -13170,7 +13169,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // PROSPER_DUMP_COMPUTE_SPIRV path only writes modules that reach VkShaderModule creation,
         // and gpu_replay's --dump-compute rejects --bundle, so a dispatch that is refused at image
         // binding leaves nothing to read -- which is exactly the dispatch anyone needs to inspect.
-        if (const char* dump_dir = std::getenv("PROSPER_DUMP_DISPATCH_SPIRV")) {
+        if (const char* dump_dir = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_DUMP_DISPATCH_SPIRV")) {
             if (*dump_dir && !spirv.empty()) {
                 char path[512];
                 std::snprintf(path, sizeof path, "%s/dispatch_0x%llx_%016llx.spv", dump_dir,
@@ -13207,7 +13206,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // dispatch's INPUT was cyclic; this says whether its OUTPUT is. A dispatch whose input was
             // clean and whose output is cyclic is the one that INTRODUCED the cycle -- which is the
             // whole question, and neither half answers it alone.
-            if (const char* pscan_after = std::getenv("PROSPER_COMPUTE_PARENTSCAN")) {
+            if (const char* pscan_after =
+                    PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_PARENTSCAN")) {
                 if (std::strtoull(pscan_after, nullptr, 16) ==
                         static_cast<uint64_t>(item.code_addr) && buffer.resource->stride == 4u) {
                     const ParentScanResult pa = scan_parent_array(bytes, buffer.resource->size);

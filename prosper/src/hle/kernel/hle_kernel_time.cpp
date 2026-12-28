@@ -1930,10 +1930,13 @@ void prosper_eq_add_eop(uint64_t eq, int64_t id, uint64_t udata) {
 // binaries that link the kernel HLE without the gpu lib still link.
 extern "C" void prosper_gpu_drain_completion_writes() __attribute__((weak));
 extern "C" bool prosper_gpu_submit_scope_active() __attribute__((weak));
+// Waits until the writes queued before a completion have landed; every poster calls it first.
+static void eop_wait_for_writes() {
+    if (prosper_gpu_drain_completion_writes) prosper_gpu_drain_completion_writes();
+}
 namespace {
     // Actually post one EOP completion to every registered equeue (the worker below calls this).
     void eop_post_now() {
-        if (prosper_gpu_drain_completion_writes) prosper_gpu_drain_completion_writes();
         // Deliver EVERY GPU-completion event as a DISTINCT equeue entry (coalesce=false). All EOP events
         // share the same (ident, EVFILT_GRAPHICS_CORE), so coalescing collapses N submit-completions into
         // ONE pending event — and the game's EOP handler posts a work-queue semaphore once per delivered
@@ -1991,7 +1994,7 @@ namespace {
     // #232/#241). Deferring only the EVENT (label/fence WRITES stay synchronous — they are data
     // dependencies, not lifecycle signals) restores the real ordering: the submit returns first, then
     // the completion interrupt fires ~1 ms later. Completion writes now share the same post-submit
-    // visibility gate, and eop_post_now drains them before publishing the event. A single FIFO
+    // visibility gate, and eop_worker drains them before publishing the event. A single FIFO
     // worker preserves inter-submit order
     // (#236 needs every completion delivered distinctly and in order). PROSPER_EOP_SYNC=1 restores
     // synchronous delivery only outside a live submit scope; an in-submit request still queues to
@@ -2019,6 +2022,7 @@ namespace {
             // the whole burst; each queued completion is still posted DISTINCTLY and in order (#236).
             struct timespec ts{ 0, 1000000 };   // 1 ms
             nanosleep(&ts, nullptr);
+            eop_wait_for_writes();   // once: every completion counted in `n` was raised before
             while (n--) eop_post_now();
             lk.lock();
         }
@@ -2040,6 +2044,7 @@ void prosper_eq_start_eop_watchdog() {
         uint64_t n = 0;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            eop_wait_for_writes();
             eop_post_now();
             if ((++n % 500) == 0) {
                 fprintf(stderr, "[eop-wd] fired=%llu\n", (unsigned long long)n);
@@ -2052,7 +2057,11 @@ void prosper_eq_start_eop_watchdog() {
 void prosper_eq_trigger_eop() {
     static const bool sync = getenv("PROSPER_EOP_SYNC") != nullptr;
     const bool submit_active = prosper_gpu_submit_scope_active && prosper_gpu_submit_scope_active();
-    if (sync && !submit_active) { eop_post_now(); return; }
+    if (sync && !submit_active) {
+        eop_wait_for_writes();
+        eop_post_now();
+        return;
+    }
     if (!g_eop_worker_started.exchange(true)) std::thread(eop_worker).detach();
     EopQueue& q = eop_q();
     { std::lock_guard<std::mutex> lk(q.mx); q.pending++; }

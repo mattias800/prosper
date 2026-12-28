@@ -17,6 +17,7 @@ struct PendingMemoryWrite {
     std::shared_ptr<PendingMemoryPayload> payload = std::make_shared<PendingMemoryPayload>();
     uint64_t packet_addr = 0;
     uint64_t submit = 0;   // the submit call that queued it
+    uint64_t number = 0;   // how many were queued before it
     std::chrono::steady_clock::time_point queued{};
     // Offsets in the ORIGINAL command and owned payload. Published bytes never rejoin this mask.
     std::vector<PendingMemoryRange> ranges;
@@ -46,6 +47,12 @@ public:
     auto begin() const { return writes_.begin(); }
     auto end() const { return writes_.end(); }
     void push_back(PendingMemoryWrite write);
+    uint64_t queued_so_far() const { return queued_so_far_; }
+    // Whether none of the first `count` writes ever queued is still here.
+    bool first_are_gone(uint64_t count) const {
+        return (writes_.empty() || writes_.front().number >= count) &&
+               (flips_.empty() || flips_.front().number >= count);
+    }
     // The oldest write; a flip only when no write is left. The GPU goes on behind a flip packet,
     // and the flip itself completes at a later vertical blank: what the stream stores behind the
     // packet lands before the guest can see the flip. Summer Sports Games ends a command block
@@ -76,6 +83,7 @@ private:
     std::deque<PendingMemoryWrite> flips_;   // no memory of their own: outside index and screening
     PendingMemoryIndex index_;
     size_t indexed_ = 0, screened_ = 0;
+    uint64_t queued_so_far_ = 0;
     uint64_t generation_ = UINT64_MAX;
     uint64_t records_examined_ = 0, geometry_queries_ = 0;
     bool unresolved_ = false;

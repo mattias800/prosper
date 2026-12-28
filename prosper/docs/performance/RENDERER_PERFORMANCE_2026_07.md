@@ -218,6 +218,9 @@ and `gpu_device` is 4.31 ms, so **no single term reaches 30 fps on this title.**
   directly: glibc `getenv` on a miss costs 19.7 ns (10-var environment) to 25.6 ns (94-var), so the
   whole per-submit volume is **≈0.5 ms of 165 ms — 0.3 %**. Tidy if touched for other reasons; not a
   performance fix.
+  **This holds for glibc only.** On Windows `getenv` takes a lock of the C library and walks the whole
+  environment: a profile of Kena (2026-12-28) had 3.5 % of the submission thread's time in it, spread
+  over the dispatch and draw paths. Those sites now read once per submit.
 
   Recorded at length because of how it *looked*: 11 uncached environment lookups in the hottest loop
   in the renderer, one of them per texture reference, sitting beside three neighbours that already
@@ -2190,3 +2193,20 @@ Other work ran on the machine, so compare only within a row.
   showed that about 99% of the wakeups release a waiter (#5623).
 - **An NVIDIA GPU time measured before #5642 describes the code.** It may describe the card's power state;
   see instrument trap 294.
+
+## Waiting for one dispatch on Windows (2026-12-28)
+
+### Ruled out
+
+- **Polling the fence before sleeping on it does not shorten a dispatch's wait.** On an RTX 4090,
+  Dragon Quest VII's dispatches keep the GPU busy for 0.27 ms and are waited for 0.61 ms. The suspicion
+  was that Windows wakes the thread late. A build that polled `vkGetFenceStatus` for up to 1 ms and
+  then slept, switched on and off every second within a run (three runs, 2,580 and 3,500 dispatches),
+  waited 0.619 ms against 0.605 ms and gave 13.3 against 13.0 frames per second, although the poll saw
+  the signal in 90 % of the cases. So the wake-up is not the cost.
+- **The 0.34 ms between those two figures is not the price of a round trip either.** The 0.61 ms is
+  the capture's `dispatch_wait_ms`, which also holds the recording and the submit call. The fence wait
+  alone, from the `frame-breakdown` summary, exceeds the GPU's own time by 0.08 ms per dispatch in one
+  100 s run of the same game (25,944 dispatches) and by 0.33 ms in another, on a PC that other programs
+  kept busy to a varying degree. In a bare Vulkan program on the same machine, an empty submission
+  takes 0.04-0.09 ms and one with 0.066 ms of work 0.11-0.14 ms (medians).

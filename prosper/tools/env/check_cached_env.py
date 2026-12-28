@@ -38,7 +38,7 @@ CACHED_RE = re.compile(r'PROSPER_ENV_(?:ON|VALUE)\(\s*"(PROSPER_[A-Z_0-9]+)"\s*\
 # and armed_callee() deliberately does not count it as a write; both are pinned by self-tests
 # below, because the accident that makes this work today is a regex boundary rather than a
 # decision, and widening either pattern would silently start failing valid code.
-PER_SUBMIT_RE = re.compile(r'PROSPER_ENV_ON_PER_SUBMIT\(\s*"(PROSPER_[A-Z_0-9]+)"\s*\)')
+PER_SUBMIT_RE = re.compile(r'PROSPER_ENV_(?:ON|VALUE)_PER_SUBMIT\(\s*"(PROSPER_[A-Z_0-9]+)"\s*\)')
 
 # Any call whose FIRST argument is a PROSPER_* literal. Which of those count as "arming" is decided
 # by armed_callee() rather than by a fixed list of libc names -- see why below.
@@ -298,6 +298,7 @@ SELF_TESTS = [
     # refusing a perfectly legal per-submit name and nothing would say why.
     ('const bool log = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SUB");', [], [], ["PROSPER_SUB"]),
     ('PROSPER_ENV_ON_PER_SUBMIT( "PROSPER_SUB_SPACED" )', [], [], ["PROSPER_SUB_SPACED"]),
+    ('if (const char* v = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_SUB3")) {', [], [], ["PROSPER_SUB3"]),
     # A per-submit name MAY be armed at runtime -- that is the whole point of the contract, so the
     # two sets landing on one line is not a defect and must not be reported as one.
     ('setenv("PROSPER_SUB2", "1", 1); if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SUB2")) {',

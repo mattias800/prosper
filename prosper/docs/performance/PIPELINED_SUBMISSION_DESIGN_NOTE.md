@@ -189,6 +189,17 @@ is in the retire counts: 269,816 of the retirements are range conflicts, i.e. a 
 earlier one wrote. What would help such a chain is recording it behind a barrier with the intermediate result
 left on the GPU, not retiring out of the way; the queue above does not model that.
 
+## Windows/NVIDIA: the same small ceiling (2026-12-28)
+
+`PROSPER_PIPELINE_OBSERVE=1`, RTX 4090, `prosper-app`, immediate present, last periodic report of each run:
+
+| title, route | dispatches | ranges-only d4 / d64 | barriers d4 / d64 | saved, optimistic / pessimistic |
+| --- | ---: | --- | --- | --- |
+| *Dragon Quest VII* `PPSA17942`, title screen (100 s) | 28,416 | 79% / 78% | 93% / 93% | 4.4 s / 1.5 s |
+| *Kena* `PPSA01802`, level load (150 s) | 32,256 | 91% / 91% | 94% / 94% | 3.4 s / 2.4 s |
+
+That is at most about 4% and 2% of the run. One run per title, on a PC that other programs also used.
+
 ## Draw-heavy scenes: prepare and render on two threads (measured 2026-12-28, not built)
 
 *Blue Prince*, opening cutscene, Linux/RADV, `PROSPER_RENDER_TIMING=1` and `perf`: about 2,200 draws and

@@ -8770,7 +8770,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 rdna2_sload_required_bytes(facts->decoded, resource.sgpr_base);
             if (required > resource.size && required <= 0x10000000u &&
                 guest_readable(resource.gpu_addr, required)) {
-                if (std::getenv("PROSPER_DBG"))
+                if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
                     std::fprintf(stderr,
                                  "[compute-sload-range] s%u addr=0x%llx decoded=%u inferred=%u\n",
                                  resource.sgpr_base, (unsigned long long)resource.gpu_addr,
@@ -8813,7 +8813,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 w.fetch_pc = fl.load_pc;
                 w.flat_base_sgpr = static_cast<uint32_t>(fl.base_sgpr);
                 table->resources.push_back(w);
-                if (std::getenv("PROSPER_DBG"))
+                if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
                     std::fprintf(stderr, "[flat-window] pc=%u base=s%d addr=0x%llx size=%u\n",
                                  fl.load_pc, fl.base_sgpr, (unsigned long long)base, w.size);
             }
@@ -8853,7 +8853,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 path_report =
                     specialize_compute_resource_paths(resource_paths, *table, compute_wave_size);
             }
-            if (std::getenv("PROSPER_DBG") &&
+            if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG") &&
                 (path_report.proven_null_exits || path_report.zero_record_execz_exits)) {
                 std::fprintf(stderr,
                              "[compute-resource-specialization] code=0x%llx null-exits=%zu zero-record-execz=%zu constants=%zu "
@@ -8921,11 +8921,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             shared_vulkan.storage_buffer_int64_atomics;
         const uint32_t replay_native_storage_format_support =
             config.native_storage_format_support;
-        config.packed_r11_storage =
-            std::getenv("PROSPER_NO_PACKED_R11_STORAGE") == nullptr;
-        // ADR 0006: the request carries the switch-type choices; the environment is read here, by the
-        // caller, not inside the recompiler.
-        config.choices = compiler_choices_from_environment();
+        config.packed_r11_storage = !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_PACKED_R11_STORAGE");
+        // ADR 0006: the request carries the switch-type choices; the environment is read here, once
+        // per submit, not inside the recompiler.
+        config.choices = diag::once_per_submit([] { return compiler_choices_from_environment(); });
         config.choices.set(CompilerChoice::Float32Rte, float32_rte_admitted());
         config.choices.set(CompilerChoice::FloatModeSupport, published_float_mode_support());
         // Keep the stored capture module portable by compiling capture-bound dispatches through
@@ -8965,11 +8964,13 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // "ran clean". This switch changes only shaders whose workgroup spans several guest waves,
         // which is exactly the population the multiwave lowering is responsible for.
         const bool native_multiwave_disabled =
-            getenv("PROSPER_NO_NATIVE_COMPUTE_MULTIWAVE") != nullptr;
-        const bool native_multiwave_requested = !native_multiwave_disabled &&
-            (native_multiwave_wave_work || getenv("PROSPER_NATIVE_COMPUTE_MULTIWAVE") != nullptr);
+            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_NATIVE_COMPUTE_MULTIWAVE");
+        const bool native_multiwave_requested =
+            !native_multiwave_disabled &&
+            (native_multiwave_wave_work ||
+             PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NATIVE_COMPUTE_MULTIWAVE"));
         const bool native_subgroup_disabled =
-            getenv("PROSPER_NO_NATIVE_COMPUTE_SUBGROUP") != nullptr;
+            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_NATIVE_COMPUTE_SUBGROUP");
         config.native_subgroup_size = select_native_compute_subgroup_size(
             shared_vulkan, config, native_multiwave_requested, native_subgroup_disabled);
         // PROSPER_WAVE64_EXCHANGE (ADR 0028 route 3; a guest-behaviour SELECTOR, default OFF,
@@ -8998,7 +8999,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // `invocations % wave_size != 0` and the one-wave rule, never the adapter. So a bare
         // `native=0` would send a reader hunting the GPU when the answer is the dispatch's local size,
         // which is why local/invocations and the device bounds are all on the line.
-        if (getenv("PROSPER_SUBGROUP_LOG")) {
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SUBGROUP_LOG")) {
             const uint64_t local_invocations = static_cast<uint64_t>(config.local_x) *
                 config.local_y * config.local_z;
             // Once per (program, resolved contract), not once per dispatch. Per-dispatch this line
@@ -9058,7 +9059,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             shader_dwords, config, *table);
         if (selected_sbuffer_candidate &&
             (selected_sbuffer_valid || config.threads_x == kGtaSelectedSbufferThreads) &&
-            std::getenv("PROSPER_DBG"))
+            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
             std::fprintf(stderr,
                          "[gta-selected-sbuffer] code=0x%llx valid=%d resources=%zu\n",
                          static_cast<unsigned long long>(code_addr),
@@ -9074,7 +9075,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         const bool packed_pointer_valid = discover_rdna2_gta5_packed_pointer(
             reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
             shader_dwords, config, *table);
-        if (packed_pointer_candidate && std::getenv("PROSPER_DBG")) {
+        if (packed_pointer_candidate && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG")) {
             const ShaderResource* source = table->by_fetch_pc(kGta5PackedPointerSourcePc);
             std::fprintf(stderr,
                          "[gta-packed-pointer] code=0x%llx valid=%d resources=%zu "
@@ -9101,7 +9102,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // `0x413d14100` is byte-for-byte the StaticFootprint analyzer's own 386-dword target and
         // still rejects at its GLOBAL consumer, and nothing in the log said whether the analyzer
         // had declined it or matched and failed during discovery.
-        if (std::getenv("PROSPER_DBG")) {
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG")) {
             const auto source_it = std::find_if(
                 table->resources.begin(), table->resources.end(),
                 is_indirect_pointer_relocation_resource);
@@ -9129,7 +9130,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         const bool cf9200_valid = discover_rdna2_gta5_cf9200_no_backing(
             reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
             shader_dwords, config, *table);
-        if (cf9200_candidate && std::getenv("PROSPER_DBG"))
+        if (cf9200_candidate && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
             std::fprintf(stderr,
                          "[gta-cf9200-no-backing] code=0x%llx valid=%d resources=%zu\n",
                          static_cast<unsigned long long>(code_addr),
@@ -9139,7 +9140,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // PROSPER_COMPUTEMAP=1 -- every storage-image destination a compute dispatch binds. The
         // graphics-side DRAWMAP cannot see these, so without it a surface written only by compute
         // looks like a surface nothing writes at all -- which is exactly the wrong turn #3126 took.
-        if (getenv("PROSPER_COMPUTEMAP") && table) {
+        if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTEMAP") && table) {
             static std::mutex kmx; static std::set<std::pair<uint64_t, uint64_t>> kseen;
             std::lock_guard<std::mutex> lk(kmx);
             for (const ShaderResource& r : table->resources) {
@@ -9425,7 +9426,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                         fwrite(reinterpret_cast<const void*>(static_cast<uintptr_t>(code_addr)),
                                1, dump_bytes, f);
                         fclose(f);
-                    } else if (getenv("PROSPER_DBG")) {
+                    } else if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG")) {
                         std::fprintf(stderr, "[shader-dump] cannot open %s: %s\n",
                                      fn, std::strerror(errno));
                     }
@@ -10528,7 +10529,8 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
     GpuState::Draw draw;
     if (!resolve_indirect_draw_arguments(st, st.draws[index], draw))
         return note(RealizationFailureReason::IndirectArguments);
-    const bool log = getenv("PROSPER_GFXLOG") != nullptr || PROSPER_ENV_ON("PROSPER_EXECLOG");
+    const bool log = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
+                     PROSPER_ENV_ON("PROSPER_EXECLOG");   // NOLINT(concurrency-mt-unsafe): cached
     const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);
     if (!realize_draw_item(draw_state, &draw, draw.index_count, 0x10000, log, item, failure, true,
                            nullptr, raw_context, std::move(scalar.point), std::move(scalar.bank))) {
@@ -11271,6 +11273,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // NOLINTBEGIN(concurrency-mt-unsafe): nothing writes the environment while a submit runs
     const bool prepare_draw_runs =
         render && !eager_draws && !capture_trace && !PROSPER_ENV_ON("PROSPER_PRESENT_WHY") &&
+        st.draws.size() >= OrderedDrawRun::kMinimumDraws &&
         configured_draw_realization_threads() > 1 &&
         !parallel_draw_diagnostic_active(PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
                                          PROSPER_ENV_ON("PROSPER_EXECLOG"));
@@ -11768,7 +11771,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     gpu_indirect_dispatch_candidate(
                         st.dispatches[operation.index],
                         capture_trace != nullptr ||
-                            std::getenv("PROSPER_GPU_TIMELINE_CAPTURE") != nullptr ||
+                            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_TIMELINE_CAPTURE") ||
                             env_gpu_capture_requires_portable_compute() ||
                             interactive_gpu_capture_armed() ||
                             interactive_capture_bundle_active())) {
@@ -11876,13 +11879,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // resource table touches one guest allocation, with the binding and fetch pc
                     // that reach it. One table scan per dispatch, no per-op cost.
                     //
-                    // Placed HERE, beside the parent walk, and that placement is the point: this
-                    // watch first went into realize_compute_dispatches() and printed nothing for a
-                    // whole route, because the live path is realize_retained_compute(). A silent
-                    // zero from an instrument on an unused code path is indistinguishable from
-                    // "nothing touches this buffer" -- which is the conclusion it would have
-                    // supported, and it is false. Anchor a new watch to a line already proven to
-                    // execute on the route being measured.
+                    // Placed HERE, beside the parent walk: in realize_compute_dispatches() it printed
+                    // nothing for a whole route, because the live path is realize_retained_compute().
+                    // Anchor a new watch to a line proven to execute on the route being measured.
                     // PROSPER_COMPUTE_RESOURCE_MAP=0xADDR[,0xADDR...]: print each named program's
                     // realized resource table once, with binding, fetch pc, base and size. The
                     // question it exists to answer is "do these two programs bind the same buffer",
@@ -11893,7 +11892,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // route prints once. Volume matters: the existing PROSPER_COMPUTELOG_RESOURCES
                     // needs PROSPER_COMPUTELOG, which slows the subject enough that a routed run
                     // stops reaching the phase being measured.
-                    if (const char* map = std::getenv("PROSPER_COMPUTE_RESOURCE_MAP")) {
+                    if (const char* map =
+                            PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_RESOURCE_MAP")) {
                         bool wanted_program = false;
                         for (const char* cursor = map; cursor && *cursor;) {
                             char* end = nullptr;
@@ -11941,7 +11941,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                             }
                         }
                     }
-                    if (const char* watch = std::getenv("PROSPER_COMPUTE_ADDRESS_WATCH")) {
+                    if (const char* watch =
+                            PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_ADDRESS_WATCH")) {
                         char* end = nullptr;
                         const uint64_t wanted = std::strtoull(watch, &end, 0);
                         if (end && !*end && wanted && item.resources) {
@@ -12014,7 +12015,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // not. If the array is simply never cleared, zeroing it here should turn a cyclic
                     // tree into a legitimately sparse one -- pairs below 1030 and cycles at zero.
                     // That outcome is not reachable by any other experiment available.
-                    if (const char* zero_spec = std::getenv("PROSPER_COMPUTE_ZERO_BEFORE")) {
+                    if (const char* zero_spec =
+                            PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_ZERO_BEFORE")) {
                         char* cursor = nullptr;
                         const uint64_t want_program = std::strtoull(zero_spec, &cursor, 0);
                         if (cursor && *cursor == ':' && want_program == item.code_addr) {

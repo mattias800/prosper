@@ -6,8 +6,8 @@ status: current
 # Thread wait profiling — what blocks, how much, and where
 
 **Status:** Linux implementation complete and merged (`tools/perf/wait_profile.py` #2377,
-`tools/perf/stack_profile.py` #2380 + #2383, `tools/perf/lock_holder.py`). **Windows and macOS have
-nothing.** This document exists so
+`tools/perf/stack_profile.py` #2380 + #2383, `tools/perf/lock_holder.py`). Windows has a stack sampler,
+`tools/perf/win_stack_profile.py` (§5b), and no `wait_profile`. **macOS has nothing.** This document exists so
 the Windows lane can build the equivalent without re-deriving the design, and — more importantly — without
 re-discovering the seven traps that made the Linux versions wrong on the way here.
 
@@ -168,9 +168,9 @@ Build the control, and then assume it is blind to whole classes anyway.
 
 ---
 
-## 5. Windows — design sketch, NOT verified
+## 5. Windows — design sketch, verified only where 5b says so
 
-**I cannot test any of this.** It names the API that answers each question and the properties that must
+**I cannot test any of this.** (Written on Linux; §5b now starts with what was built.) It names the API that answers each question and the properties that must
 survive. Treat every line as a starting point to verify, not a result.
 
 ### 5a. The `wait_profile` equivalent
@@ -200,6 +200,13 @@ alone is the aggregate that cannot distinguish contention from an idle pool. Can
   cheap and stacks are expensive, and if Windows has no cheap layer, do not invent one for symmetry.
 
 ### 5b. The `stack_profile` equivalent
+
+**Built: `tools/perf/win_stack_profile.py`.** Neither candidate below was used. From outside the process
+it suspends one thread at a time and unwinds it with the images' own `.pdata`, so nothing attaches and
+the other threads keep running. MinGW functions are named with `nm`, system ones from their exports. It
+prints the share of time each thread was paused and the samples it could not read. A mutex wait is
+winpthreads' own code (`_pthread_wait_for_single_object`), so read the callers list to see whose lock it
+is. Guest code has no unwind tables, so a stack ends where it enters the guest. The original sketch:
 
 - **`cdb.exe` / `ntsd`** with `~*k` is the direct analogue of `gdb -p -ex 'thread apply all bt'` and keeps
   the same shape: attach, dump all thread stacks, detach, aggregate. Same perturbation obligation — it
