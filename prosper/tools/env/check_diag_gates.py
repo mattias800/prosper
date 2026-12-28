@@ -1818,7 +1818,7 @@ def scan_tree(root: Path, follow_members: bool = True, follow_getters: bool = Tr
 def inventory(files: dict[Path, list[str]]) -> dict[str, list[str]]:
     reads: dict[str, list[str]] = {}
     read_re = re.compile(
-        r'(?:getenv|PROSPER_ENV_ON|PROSPER_ENV_VALUE|env_enabled|env_value)\s*\(\s*"('
+        r'(?:getenv|PROSPER_ENV_(?:ON|VALUE)(?:_PER_SUBMIT)?|read_switch|env_enabled|env_value)\s*\(\s*"('
         + ENV_NAME + r')"')
     for path, lines in files.items():
         for idx, line in enumerate(lines):

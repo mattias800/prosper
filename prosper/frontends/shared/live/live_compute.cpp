@@ -3831,9 +3831,9 @@ uint64_t fnv1a(const void* data, size_t size) {
 }
 
 bool trace_compute_item(const prosper::gpu::ComputeItem& item) {
-    if (std::getenv("PROSPER_COMPUTELOG")) return true;
-    const char* code_env = std::getenv("PROSPER_COMPUTELOG_CODE");
-    const char* size_env = std::getenv("PROSPER_COMPUTELOG_SIZE");
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_COMPUTELOG")) return true;
+    const char* code_env = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTELOG_CODE");
+    const char* size_env = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTELOG_SIZE");
     if ((!code_env || !*code_env) && (!size_env || !*size_env)) return false;
     if (code_env && *code_env) {
         char* end = nullptr;
@@ -3854,7 +3854,7 @@ bool trace_compute_item(const prosper::gpu::ComputeItem& item) {
 }
 
 bool time_compute_address_matches(const prosper::gpu::ComputeItem& item) {
-    const char* code_env = std::getenv("PROSPER_COMPUTE_TIMING_CODE");
+    const char* code_env = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_TIMING_CODE");
     if (!code_env || !*code_env) return true;
     char* end = nullptr;
     errno = 0;
@@ -3921,7 +3921,7 @@ public:
         if (!hash_requested_) return time_compute_address_matches(item);
 
         ComputeTimingSelector current = selector_;
-        const char* code_env = std::getenv("PROSPER_COMPUTE_TIMING_CODE");
+        const char* code_env = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_COMPUTE_TIMING_CODE");
         if (code_env && *code_env) {
             current.address_enabled = true;
             char* end = nullptr;
@@ -14394,7 +14394,7 @@ bool execute_live_compute_items(const std::vector<prosper::gpu::ComputeItem>& it
     prosper::host::release_finished_guest_results();
     const bool perf_capture_timing =
         prosper::perf::interactive_performance_capture().detailed_timing_active();
-    const bool timing_log_enabled = std::getenv("PROSPER_RENDER_TIMING") != nullptr;
+    const bool timing_log_enabled = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_RENDER_TIMING");
     const prosper::frontend::PerformanceTimingMode timing_mode =
         prosper::frontend::performance_timing_mode(timing_log_enabled, perf_capture_timing);
     const bool timing_enabled = timing_mode.measure;

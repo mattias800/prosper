@@ -29,7 +29,7 @@ its consequences; if you add a counter here, make its report carry its own denom
 require at least three successful exact validations before a budgeted registration attempt. It
 preserves the existing ordinary size exemption and larger-source deferral. Its stability limit
 must also govern the caller's counter, including when the ordinary promotion override is zero.
-The live renderer enables this extension on Linux, where the fault-safe watch is supported.
+The live renderer enables this extension wherever pages can be watched (`guest_write_watch_available`).
 An explicit minimum override retains its previous semantics and disables the additional tier;
 `PROSPER_NO_SMALL_TEXTURE_WRITE_WATCH=1` supplies the default-policy comparison control.
 Retained depth-cube entries are excluded from the new tier: their renderer-generation proof can

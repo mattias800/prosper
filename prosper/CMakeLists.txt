@@ -288,6 +288,11 @@ add_executable(test_storage_write_mask_spirv frontends/shared/tests/test_storage
 target_include_directories(test_storage_write_mask_spirv PRIVATE frontends)
 add_test(NAME storage_write_mask_spirv COMMAND test_storage_write_mask_spirv)
 
+prosper_add_gtest(test_draw_realization_pool
+  SOURCES tests/gpu/execute/test_draw_realization_pool.cpp
+  INCLUDES src
+  LIBRARIES prosper_core
+  PROPERTIES TIMEOUT 60)
 prosper_add_gtest(test_stalled_dispatch_dump
   SOURCES tests/shared/compute/test_stalled_dispatch_dump.cpp
   INCLUDES src frontends
@@ -8419,7 +8424,7 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     ENVIRONMENT "PROSPER_NO_LIVE_PERSISTENT_COLOR_TARGETS=1;PROSPER_BACKEND_BUFFER_RESIDENCY_MB=256;PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS=4096;PROSPER_TEXTURE_WRITE_WATCH_MIN_KB=1024;PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE=1" TIMEOUT 120)
   set_tests_properties(render_texture_direct_validation_scratch PROPERTIES
     ENVIRONMENT "PROSPER_NO_LIVE_PERSISTENT_COLOR_TARGETS=1;PROSPER_BACKEND_BUFFER_RESIDENCY_MB=256;PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS=4096;PROSPER_TEXTURE_WRITE_WATCH_MIN_KB=1024;PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE=1;PROSPER_TEXTURE_VALIDATION_SCRATCH_COPY=1" TIMEOUT 120)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     add_test(NAME render_texture_direct_validation_watch COMMAND test_render_buffer_capture --direct-validation-watch)
     set_tests_properties(render_texture_direct_validation_watch PROPERTIES
       ENVIRONMENT "PROSPER_NO_LIVE_PERSISTENT_COLOR_TARGETS=1;PROSPER_BACKEND_BUFFER_RESIDENCY_MB=0;PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE=1" TIMEOUT 120)

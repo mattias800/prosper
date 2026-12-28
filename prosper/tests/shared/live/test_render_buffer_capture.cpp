@@ -7,9 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "host/memory/guest_write_watch.hpp"
-#ifdef __linux__
 #include "host/image/exec_image.hpp"
-#endif
 #include "shared/live/live_renderer.hpp"
 #include "shared/perf/performance_capture.hpp"
 
@@ -238,15 +236,19 @@ int range_capture() {
     return failures ? 1 : 0;
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 int small_texture_watch(bool unsupported, bool control, bool observe_direct = false) {
     using prosper::host::guest_write_watch_stats;
     constexpr size_t SourceBytes = 64u << 10;
     // Install the actual fault handler before HLE mapping registers the source's physical identity.
+#ifdef __linux__
     check(unsetenv("PROSPER_FAULT_NO_ONSTACK") == 0,
           "production write-watch signal path uses the alternate stack");
+#endif
     prosper::install_trap_handler();
-    prosper::host::guest_write_watch_set_fault_onstack(!unsupported);
+    check(prosper::host::guest_write_watch_available(),
+          "the fault handler can answer closed pages");
+    if (unsupported) prosper::host::guest_write_watch_set_fault_onstack(false);
     uint64_t address = 0;
     auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapNamedFlexibleMemory"));
     auto unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"));
@@ -293,14 +295,9 @@ int small_texture_watch(bool unsupported, bool control, bool observe_direct = fa
           "three exact matches authorize only the next acquisition's attempt");
     green(); // Arm before this acquisition's exact comparison.
     const auto promoted = guest_write_watch_stats();
-    if (control) {
+    if (control || unsupported) {
         check(promoted.create_attempts == baseline.create_attempts,
-              "small-watch control preserves comparison-only admission");
-    } else if (unsupported) {
-        check(promoted.create_attempts > baseline.create_attempts &&
-              promoted.registrations == baseline.registrations &&
-              promoted.create_no_mapping > baseline.create_no_mapping,
-              "unsupported fault handling refuses registration after a real attempt");
+              "switched off or unable to watch, the renderer keeps comparing");
     } else {
         check(promoted.registrations == baseline.registrations + 1,
               "repeated exact matches promote precisely one source watch");
@@ -387,7 +384,7 @@ int main(int argc, char** argv) {
     if (failures) return 1;
 
     prosper::frontend::register_live_renderer("", false);
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     if (argc == 2 && std::strcmp(argv[1], "--direct-validation-watch") == 0)
         return small_texture_watch(false, false, true);
     if (argc == 2 && std::strcmp(argv[1], "--small-watch") == 0)

@@ -61,21 +61,20 @@ getenv|prosper/frontends/shared/compute/compute_buffer_bytes.hpp 1
 getenv|prosper/frontends/shared/device/pipeline_cache_file.hpp 6
 getenv|prosper/frontends/shared/live/cpu_rtt_snapshot_pool.hpp 1
 getenv|prosper/frontends/shared/live/decode_scratch.hpp 2
-getenv|prosper/frontends/shared/live/live_compute.cpp 82
+getenv|prosper/frontends/shared/live/live_compute.cpp 76
 getenv|prosper/frontends/shared/live/live_compute_storage_codec.cpp 4  # moved from live_compute.cpp
-getenv|prosper/frontends/shared/live/traced_program_dump.hpp 1  # moved from live_compute.cpp
-getenv|prosper/frontends/shared/live/live_renderer.cpp 24
+getenv|prosper/frontends/shared/live/live_renderer.cpp 10
 getenv|prosper/frontends/shared/live/live_renderer_internal.hpp 6
-getenv|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 1
 getenv|prosper/frontends/shared/live/submit_renderer/callback_diagnostics.cpp 3
 getenv|prosper/frontends/shared/live/submit_renderer/callback_prelude.cpp 1
 getenv|prosper/frontends/shared/live/submit_renderer/callback_state.cpp 10
 getenv|prosper/frontends/shared/live/submit_renderer/draw_resources.cpp 1
 getenv|prosper/frontends/shared/live/submit_renderer/image_resources.cpp 23
-getenv|prosper/frontends/shared/live/submit_renderer/pass_diagnostics.cpp 7
+getenv|prosper/frontends/shared/live/submit_renderer/pass_diagnostics.cpp 6
 getenv|prosper/frontends/shared/live/submit_renderer/per_target_passes.cpp 4
 getenv|prosper/frontends/shared/live/submit_renderer/resolve_pass.cpp 1
 getenv|prosper/frontends/shared/live/texture_reference_census.hpp 1
+getenv|prosper/frontends/shared/live/traced_program_dump.hpp 1  # moved from live_compute.cpp
 getenv|prosper/frontends/shared/perf/performance_capture.cpp 1
 getenv|prosper/frontends/shared/present/compute_scanout.cpp 2
 getenv|prosper/frontends/shared/present/producer_lineage.hpp 1
@@ -86,7 +85,7 @@ getenv|prosper/frontends/video_vaapi/vaapi_backend.cpp 5
 getenv|prosper/frontends/video_vt/videotoolbox_backend.mm 1  # PROSPER_AVP_ALLOW_SOFTWARE, the same live hardware-gate override the MF and VA-API backends read; test_video_vt arms it at runtime, so it must not be PROSPER_ENV_ON-cached
 getenv|prosper/src/diagnostics/boot_phase_log.cpp 1
 getenv|prosper/src/diagnostics/env_cache.hpp 2
-getenv|prosper/src/diagnostics/env_submit.hpp 2
+getenv|prosper/src/diagnostics/env_submit.hpp 1
 getenv|prosper/src/diagnostics/exit_census.cpp 1
 getenv|prosper/src/diagnostics/perf/perf_alarms.cpp 3
 getenv|prosper/src/diagnostics/perf/perf_ledger.hpp 1
@@ -94,7 +93,6 @@ getenv|prosper/src/diagnostics/readback_refusal.cpp 1
 getenv|prosper/src/diagnostics/transfer_pressure.cpp 1
 getenv|prosper/src/gpu/agc/agc_shader_layout.cpp 5
 getenv|prosper/src/gpu/capture/fold_capture.cpp 5
-getenv|prosper/src/gpu/capture/fragment_compile_case.cpp 2
 getenv|prosper/src/gpu/capture/gpu_capture.cpp 22
 getenv|prosper/src/gpu/capture/gpu_capture_internal.hpp 4
 getenv|prosper/src/gpu/capture/serialize/capture_deserialize.cpp 1
@@ -106,9 +104,9 @@ getenv|prosper/src/gpu/diagnostics/link_list_census.cpp 7
 getenv|prosper/src/gpu/diagnostics/memory_placement_log.hpp 2
 getenv|prosper/src/gpu/diagnostics/shader_dump_filter.cpp 1
 getenv|prosper/src/gpu/execute/compute_program_facts.cpp 1
-getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 3  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
+getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 2  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
 getenv|prosper/src/gpu/execute/gpu_execute.hpp 11
-getenv|prosper/src/gpu/execute/gpu_executor.cpp 60
+getenv|prosper/src/gpu/execute/gpu_executor.cpp 59
 # note: moved verbatim with diagnose_compute_dispatches from gpu_executor.cpp
 # (86 there, down from 89); tree total conserved, no new raw environment read.
 getenv|prosper/src/gpu/execute/gpu_executor_diagnostics.cpp 3
@@ -118,7 +116,7 @@ getenv|prosper/src/gpu/execute/shader_cache_internal.hpp 3
 # #4322: unchanged decode-cache opt-out moved mechanically to its sole cache-owning companion.
 # This renames one existing site; no new raw environment read or switch was introduced.
 getenv|prosper/src/gpu/execute/shader_decode_cache.cpp 1
-getenv|prosper/src/gpu/pm4/command_processor.cpp 57
+getenv|prosper/src/gpu/pm4/command_processor.cpp 45
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
 getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 5  # +1: PROSPER_DISPATCH_SWITCH, the comparison arm of the structured dispatcher; it goes with the switch form. ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/recompiler/diagnostics_enabled.cpp 1  # note: the PROSPER_DBG reads of rdna2_emit_cfg.cpp became one accessor; the count drops.
@@ -183,7 +181,7 @@ getenv|prosper/src/host/symbols/il2cpp_symbols.cpp 1
 getenv|prosper/src/host/tls/guest_tls.cpp 6
 getenv|prosper/src/loader/linker.cpp 1
 getenv|prosper/src/self/module.cpp 5
-getenv|prosper/tests/fixtures/render_runner.h 76
+getenv|prosper/tests/fixtures/render_runner.h 74
 blocking-sync|prosper/frontends/prosper-app/fps_overlay.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkWaitForFences 1
@@ -193,11 +191,11 @@ blocking-sync|prosper/frontends/prosper-app/library_ui.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkDeviceWaitIdle 3
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkWaitForFences 4
 blocking-sync|prosper/frontends/shared/live/borrowed_seed_copy.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # note: moved out of live_compute.cpp; the kept image may last have been read by any stage, and a renderer image copied into a mip chain goes back to a renderer that may use it in any stage. Pipeline barriers, no CPU wait
+blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # orders copies between dispatches on the queue; the CPU does not wait
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 12  # one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkWaitForFences 2  # waits for such dispatches ahead of a label, end-of-pipe write, flip or draw, once instead of per dispatch
-blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # orders copies between dispatches on the queue; the CPU does not wait
 blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkDeviceWaitIdle 1

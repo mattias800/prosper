@@ -8190,7 +8190,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             }
         }
     }
-    if (const char* v = getenv("PROSPER_STENCIL_CLEAR"))
+    if (const char* v = PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_STENCIL_CLEAR"))
         stencil_clear = static_cast<uint32_t>(strtoul(v, nullptr, 0)) & 0xFFu;
     // Diagnostic A/B twin of PROSPER_STENCIL_CLEAR: override the derived initial depth value.
     // The #371 approximation picks the compare-appropriate always-pass value; sweeping this
@@ -8362,7 +8362,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         // Captures through v5 did not serialize DB_HTILE_DATA_BASE. The explicit replay migration
         // switch recovers one preserved artifact whose manifest proves Unity allocated HTILE in the
         // 64 KiB block immediately before stencil. Never infer this layout for live/current state.
-        if (!htile_identity && getenv("PROSPER_GPU_REPLAY_LEGACY_HTILE_BEFORE_STENCIL") &&
+        if (!htile_identity &&
+            PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_REPLAY_LEGACY_HTILE_BEFORE_STENCIL") &&
             identity->stencil_read_base >= 0x10000)
             htile_identity = identity->stencil_read_base - 0x10000;
         ds_key = persistent_ds_key_for(*identity, htile_identity, W, H, (uint32_t)DFMT);

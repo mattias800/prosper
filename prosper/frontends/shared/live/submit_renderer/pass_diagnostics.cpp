@@ -1,5 +1,6 @@
 // The pass-loop diagnostics -- see pass_diagnostics.hpp. Moved verbatim out of per_target_passes.cpp (#3892).
 #include "shared/live/submit_renderer/pass_diagnostics.hpp"
+#include "diagnostics/env_submit.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/mrt_slots.hpp" // color_binding, active_format, active_color (the MRT census)
 
@@ -396,8 +397,11 @@ void dump_rt_group(RtGroupDumpContext& ctx) {
     auto& render_pass = ctx.render_pass;
     auto& pass_format = ctx.pass_format;
     auto& rendered_pixels = ctx.rendered_pixels;
-    if ((PROSPER_ENV_ON("PROSPER_DUMP_RTGROUPS") || (getenv("PROSPER_DUMP_RTGROUPS_RGBA") != nullptr)) &&
-        !rendered_pixels.empty()) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing sets it while the game runs
+    const bool dump_groups = PROSPER_ENV_ON("PROSPER_DUMP_RTGROUPS") ||
+                             // NOLINTNEXTLINE(concurrency-mt-unsafe): likewise, within a submit
+                             PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DUMP_RTGROUPS_RGBA");
+    if (dump_groups && !rendered_pixels.empty()) {
         size_t nz = 0; for (uint8_t b : rendered_pixels) nz += (b != 0);
         const char* address_filter = PROSPER_ENV_VALUE("PROSPER_DUMP_RTGROUPS_ADDR");
         const uint64_t wanted_base = address_filter && *address_filter

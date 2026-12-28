@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace prosper::gpu {
 namespace {
@@ -35,12 +36,27 @@ static void run_participant(const std::shared_ptr<DrawRealizationBatch>& batch,
     }
 }
 
+// A worker's measurement slot in the batch, or 0 when there is nothing left for it to do.
+static size_t join_batch(DrawRealizationBatch& batch) {
+    const std::lock_guard lock(batch.workers_mutex);
+    if (batch.joined == batch.most_workers ||
+        batch.next.load(std::memory_order_relaxed) >= batch.count)
+        return 0;
+    ++batch.inside;
+    return ++batch.joined;
+}
+
+static void leave_batch(DrawRealizationBatch& batch) {
+    const std::lock_guard lock(batch.workers_mutex);
+    if (--batch.inside == 0) batch.workers_left.notify_one();
+}
+
 }   // namespace
 
 DrawRealizationPool::DrawRealizationPool(size_t workers) {
     workers_.reserve(workers);
     try {
-        for (size_t i = 0; i < workers; ++i) workers_.emplace_back([this, i] { worker_main(i); });
+        for (size_t i = 0; i < workers; ++i) workers_.emplace_back([this] { worker_main(); });
     } catch (...) {
         {
             std::lock_guard lock(mutex_);
@@ -69,9 +85,7 @@ DrawRealizationPool::~DrawRealizationPool() {
 void DrawRealizationPool::run(const std::shared_ptr<DrawRealizationBatch>& batch,
                               size_t workers_to_use) {
     std::lock_guard run_lock(run_mutex_);
-    workers_to_use = std::min(workers_to_use, workers_.size());
-    batch->worker_participants = workers_to_use;
-    batch->remaining.store(workers_to_use, std::memory_order_relaxed);
+    batch->most_workers = std::min(workers_to_use, workers_.size());
     {
         std::lock_guard lock(mutex_);
         active_ = batch;
@@ -80,14 +94,14 @@ void DrawRealizationPool::run(const std::shared_ptr<DrawRealizationBatch>& batch
     work_cv_.notify_all();
 
     run_participant(batch, 0);
-    if (workers_to_use) {
-        std::unique_lock lock(batch->done_mutex);
-        batch->done_cv.wait(lock,
-                            [&] { return batch->remaining.load(std::memory_order_acquire) == 0; });
+    {
+        std::unique_lock lock(batch->workers_mutex);
+        batch->most_workers = batch->joined;   // nobody joins any more, also if a draw threw here
+        batch->workers_left.wait(lock, [&] { return batch->inside == 0; });
     }
     // Do not retain the caller-owned context through the process-lifetime pool. A worker that
-    // woke for this generation but was not selected may still hold its own shared batch reference;
-    // clearing the pool reference is safe after every selected worker has completed.
+    // woke for this generation but did not join may still hold its own shared batch reference;
+    // clearing the pool reference is safe after every worker that joined has left.
     {
         std::lock_guard lock(mutex_);
         if (active_ == batch) active_.reset();
@@ -95,7 +109,7 @@ void DrawRealizationPool::run(const std::shared_ptr<DrawRealizationBatch>& batch
     if (batch->error) std::rethrow_exception(batch->error);
 }
 
-void DrawRealizationPool::worker_main(size_t worker_index) {
+void DrawRealizationPool::worker_main() {
     uint64_t seen_generation = 0;
     for (;;) {
         std::shared_ptr<DrawRealizationBatch> batch;
@@ -106,12 +120,10 @@ void DrawRealizationPool::worker_main(size_t worker_index) {
             seen_generation = generation_;
             batch = active_;
         }
-        if (!batch || worker_index >= batch->worker_participants) continue;
-        run_participant(batch, worker_index + 1);
-        if (batch->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            std::lock_guard lock(batch->done_mutex);
-            batch->done_cv.notify_one();
-        }
+        const size_t slot = batch ? join_batch(*batch) : 0;
+        if (!slot) continue;
+        run_participant(batch, slot);
+        leave_batch(*batch);
     }
 }
 
@@ -148,9 +160,8 @@ size_t parallel_draw_minimum() {
 }
 
 bool parallel_draw_diagnostic_active(bool log) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment while draws run
-    if (log || PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SERIAL_DRAW_REALIZE")) return true;
     static constexpr const char* diagnostics[] = {
+        "PROSPER_SERIAL_DRAW_REALIZE",
         "PROSPER_RTLOG",
         "PROSPER_INTERPLOG",
         "PROSPER_RESDUMP",
@@ -173,10 +184,11 @@ bool parallel_draw_diagnostic_active(bool log) {
         // whole reason this list exists.
         "PROSPER_TEXCONTENT",
     };
-    for (const char* name : diagnostics)
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment while draws run
-        if (std::getenv(name)) return true;
-    return false;
+    return log || diag::once_per_submit([] {
+               return std::any_of(
+                   std::begin(diagnostics), std::end(diagnostics),
+                   [](const char* name) { return diag::read_switch(name) != nullptr; });
+           });
 }
 
 DrawRealizationPool& draw_realization_pool() {

@@ -5,6 +5,7 @@
 #include "shared/live/submit_renderer/dcc_write_content.hpp"
 #include "diagnostics/readback_refusal.hpp"
 #include "diagnostics/env_cache.hpp"   // PROSPER_ENV_ON / _VALUE: cached reads on per-draw paths
+#include "diagnostics/env_submit.hpp"
 #include "diagnostics/env_numeric.hpp" // #3253: a typo must not select a different setting
 #include "gpu/resources/metadata_kind_correlation.hpp"  // positive metadata-kind correlation (pure, tested)
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing
@@ -1422,7 +1423,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         [](std::vector<prosper::gpu::GpuCaptureDsSeed>& seeds, std::string& error) {
             return prosper::test::snapshot_persistent_ds_images(seeds, error);
         });
-    if (getenv("PROSPER_GPU_REPLAY_RTT_SEEDS"))
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_REPLAY_RTT_SEEDS"))
         prosper::gpu::set_gpu_replay_rtt_seed_writer([](const prosper::gpu::GpuCaptureRttSeed& seed, std::string& error) {
             const VkFormat format = replay_color_format(seed.format);
             const uint64_t expected = static_cast<uint64_t>(seed.width) * seed.height *
@@ -1450,7 +1451,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             prosper::test::invalidate_persistent_color_target(seed.guest_addr);
             return true;
         });
-    if (getenv("PROSPER_GPU_REPLAY_DS_SEEDS"))
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_REPLAY_DS_SEEDS"))
         prosper::gpu::set_gpu_replay_ds_seed_writer(
             [](const prosper::gpu::GpuCaptureDsSeed& seed, std::string& error) {
                 return prosper::test::restore_persistent_ds_image(seed, error);
@@ -1461,7 +1462,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                                   PROSPER_ENV_VALUE("PROSPER_RTT_SINGLE_TARGET") == nullptr;
     static const bool rtt_on = getenv("PROSPER_RTT") != nullptr || pertarget;
     static const bool timeline_capture_requested =
-        getenv("PROSPER_GPU_TIMELINE_CAPTURE") != nullptr;
+        PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_TIMELINE_CAPTURE");
     static const bool timeline_capture_phase_gated = timeline_capture_requested &&
         prosper::gpu::gpu_timeline_capture_is_after_compute_gated();
     static const bool timeline_capture_permits_live_targets =
@@ -1493,14 +1494,18 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                        legacy_capture_readback;
         in.timeline_capture_permits = timeline_capture_permits_live_targets;
         in.gpu_capture_requested = gpu_capture_requested;
+        // NOLINTBEGIN(concurrency-mt-unsafe): read at most once per submit, nothing sets them meanwhile
         in.replay_export_rtt = PROSPER_ENV_VALUE("PROSPER_GPU_REPLAY_EXPORT_RTT") != nullptr;
-        in.replay_rtt_seeds = getenv("PROSPER_GPU_REPLAY_RTT_SEEDS") != nullptr;
+        in.replay_rtt_seeds = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_REPLAY_RTT_SEEDS");
         in.replay_live_targets = replay_live_targets;
-        in.per_pass_pixel_diagnostic =
-            PROSPER_ENV_VALUE("PROSPER_DUMP_SAMPLED_RTT") || PROSPER_ENV_VALUE("PROSPER_DUMP_RTGROUPS") ||
-            getenv("PROSPER_DUMP_RTGROUPS_RGBA") || PROSPER_ENV_VALUE("PROSPER_DUMP_DRAWSTEPS") ||
-            PROSPER_ENV_VALUE("PROSPER_RESOURCE_HASH_DIM") ||
-            PROSPER_ENV_VALUE("PROSPER_TARGET_STEP_HASH_DIM") || PROSPER_ENV_VALUE("PROSPER_RTTLOG");
+        in.per_pass_pixel_diagnostic = PROSPER_ENV_VALUE("PROSPER_DUMP_SAMPLED_RTT") ||
+                                       PROSPER_ENV_VALUE("PROSPER_DUMP_RTGROUPS") ||
+                                       PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DUMP_RTGROUPS_RGBA") ||
+                                       PROSPER_ENV_VALUE("PROSPER_DUMP_DRAWSTEPS") ||
+                                       PROSPER_ENV_VALUE("PROSPER_RESOURCE_HASH_DIM") ||
+                                       PROSPER_ENV_VALUE("PROSPER_TARGET_STEP_HASH_DIM") ||
+                                       PROSPER_ENV_VALUE("PROSPER_RTTLOG");
+        // NOLINTEND(concurrency-mt-unsafe)
         return in;
     }();
     static const bool live_gpu_targets =
@@ -1679,9 +1684,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 }
             }
             const bool timing_capture_only =
-                getenv("PROSPER_RENDER_TIMING_CAPTURE_ONLY") != nullptr;
-            const bool timing_log_enabled = getenv("PROSPER_RENDER_TIMING") != nullptr &&
-                (!timing_capture_only || perf_capture_timing);
+                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_RENDER_TIMING_CAPTURE_ONLY");
+            const bool timing_log_enabled = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_RENDER_TIMING") &&
+                                            (!timing_capture_only || perf_capture_timing);
             const prosper::frontend::PerformanceTimingMode timing_mode =
                 prosper::frontend::performance_timing_mode(timing_log_enabled,
                                                             perf_capture_timing);
@@ -1690,15 +1695,14 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // getenv costs a locked environment scan for every resource of every draw -- it was
             // the single hottest line in #2215's profile (26 of 349 primary-thread samples).
             //
-            // Deliberately a LIVE read rather than PROSPER_ENV_VALUE: tests arm this variable at
-            // runtime, so it has to stay observable. Hoisting removes the per-resource cost
-            // WITHOUT changing that -- which is why it is the better fix here than caching.
-            const char* const render_timing_env = getenv("PROSPER_RENDER_TIMING");
+            // Not PROSPER_ENV_VALUE: tests arm this variable between submits, so each submit asks again.
+            const char* const render_timing_env =
+                PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_RENDER_TIMING");
             const bool render_timing_detail =
                 ((render_timing_env && strcmp(render_timing_env, "detail") == 0 &&
                   (!timing_capture_only || perf_capture_timing)) ||
                  (perf_capture_timing &&
-                  getenv("PROSPER_RENDER_TIMING_DETAIL_CAPTURE") != nullptr));
+                  PROSPER_ENV_ON_PER_SUBMIT("PROSPER_RENDER_TIMING_DETAIL_CAPTURE")));
             // render_runner.h cannot depend on the app capture singleton: it is also compiled into
             // standalone Vulkan tests. This thread-local scope activates its backend clocks only
             // inside this production callback and restores the prior state on every return path.
@@ -1883,9 +1887,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // Read once per submit. Poison mode mutates the completed resource vector, so it keeps
             // the compatibility representation where every resource is a FrameResource. Ordinary
             // rendering stores buffers in the compact carrier and records their original order.
-            const char* const descriptor_validate_mode = getenv("PROSPER_DESCRIPTOR_VALIDATE");
+            const char* const descriptor_validate_mode =
+                PROSPER_ENV_VALUE_PER_SUBMIT("PROSPER_DESCRIPTOR_VALIDATE");
             const bool compact_buffer_resources =
-                getenv("PROSPER_NO_COMPACT_BUFFER_RESOURCES") == nullptr &&
+                !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_COMPACT_BUFFER_RESOURCES") &&
                 (!descriptor_validate_mode || strcmp(descriptor_validate_mode, "poison") != 0);
             // These vectors are rebuilt for every draw. A bounded hint avoids repeated
             // growth for ordinary reflected resource sets without allocating for draws
@@ -1894,14 +1899,15 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // Immutable CPU snapshots live only for this renderer callback (not later spans or
             // frames). Every lookup still proves the exact retained images/generations. Sharing the
             // owner across draws also lets one backend group deduplicate its uploads by pointer.
-            DepthArraySnapshotCensus depth_array_census{std::getenv("PROSPER_DEPTH_ARRAY_SNAPSHOT_CENSUS") != nullptr};
+            DepthArraySnapshotCensus depth_array_census{
+                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DEPTH_ARRAY_SNAPSHOT_CENSUS")};
             std::vector<DepthArraySnapshot> depth_array_snapshots;
             size_t depth_array_snapshot_bytes = 0;
             bool depth_array_snapshot_admitted = false;
             const bool reuse_depth_arrays_across_draws =
-                std::getenv("PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE") == nullptr;
+                !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE");
             const bool compact_depth_array_snapshots =
-                std::getenv("PROSPER_NO_COMPACT_DEPTH_ARRAY_SNAPSHOT") == nullptr;
+                !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_COMPACT_DEPTH_ARRAY_SNAPSHOT");
             // PROSPER_NO_GPU_DEPTH_ARRAY=1 restores the CPU readback + re-upload bridge.
             const bool gpu_depth_array_snapshots =
                 prosper::test::gpu_depth_array_snapshots_enabled();
