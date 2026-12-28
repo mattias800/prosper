@@ -51,7 +51,7 @@
     X(depth)                                                                                       \
     X(img_dim)                                                                                     \
     X(sample_count)                                                                                \
-    X(declared_mip_levels) X(materialized_mip_levels) X(in_mip_tail) X(compression_enabled) X(     \
+    X(declared_mip_levels) X(atomic_guest_tile_mode) X(materialized_mip_levels) X(in_mip_tail) X(compression_enabled) X(     \
         proven_zero_mip) X(cube_image) X(binding) X(stride) X(one_record_tail_semantic)                          \
         X(atomic_x2_record_count) X(scalar_buffer_dword_count) X(scalar_buffer_contract_valid) X(  \
             srt_offset) X(user_data_bytes) X(sgpr_base) X(fetch_pc) X(nested_raw_snapshot_bytes)   \

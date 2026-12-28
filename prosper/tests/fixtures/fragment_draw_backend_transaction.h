@@ -28,6 +28,18 @@ public:
             if (!draw.fragment_draw_inputs) continue;
             auto& state = states_[index];
             state.attachment_guard = true;
+            // First what the draw alone answers: the proofs below cost several allocations.
+            const auto* ps = draw.ps;
+            if (!ps || colors != 1 || draw.mesh_draw || !draw.gs_words().empty() ||
+                draw.instance_count != 1 || ps->topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
+                ps->polygon_mode != VK_POLYGON_MODE_FILL ||
+                prosper::gpu::uses_depth_stencil_attachment(*ps) ||
+                raster_quad_raster_state_overridden() ||
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read
+                PROSPER_ENV_ON("PROSPER_DEPTH_CLEAR_PROBE")) {
+                refuse(state, draw, "fragment-draw-attachment-raster-recipe-unimplemented");
+                continue;
+            }
             const auto& inputs = draw.fragment_draw_inputs;
             const bool producing_match =
                 !draw.raster_quad_contract_modified &&
@@ -46,16 +58,6 @@ public:
                 prosper::gpu::cached_fragment_draw_program(*inputs, *prepared, device, 4096);
             if (!program->rejection_reason().empty()) {
                 refuse(state, draw, program->rejection_reason());
-                continue;
-            }
-            const auto* ps = draw.ps;
-            if (!ps || colors != 1 || draw.mesh_draw || !draw.gs_words().empty() ||
-                draw.instance_count != 1 || ps->topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
-                ps->polygon_mode != VK_POLYGON_MODE_FILL ||
-                prosper::gpu::uses_depth_stencil_attachment(*ps) ||
-                raster_quad_raster_state_overridden() ||
-                PROSPER_ENV_ON("PROSPER_DEPTH_CLEAR_PROBE")) {
-                refuse(state, draw, "fragment-draw-attachment-raster-recipe-unimplemented");
                 continue;
             }
             bool samples = false;

@@ -384,3 +384,28 @@ TEST(RenderStateMemo, ASecondPassOverManyDrawsComputesNearlyNothing) {
         EXPECT_LT(render_state_computations() - before, 80u) << writes << " writes per draw";
     }
 }
+
+// The short answer is the long one's, whichever registers are written.
+TEST(DrawPrograms, AreWhatTheWholeStateSays) {
+    GpuState state;
+    const auto same = [&] {
+        const DrawPrograms programs = extract_draw_programs(state);
+        const RenderState whole = extract_render_state_uncached(state);
+        EXPECT_EQ(programs.es_addr, whole.es_addr);
+        EXPECT_EQ(programs.ps_addr, whole.ps_addr);
+        EXPECT_EQ(programs.ps_wave32, whole.ps_wave32);
+        EXPECT_EQ(programs.ps_in_control_available, whole.ps_raster_launch.ps_in_control_available);
+        return programs;
+    };
+    EXPECT_EQ(same().ps_addr, 0u);
+    state.sh[P::SPI_SHADER_PGM_LO_PS] = 0x1234u;
+    state.sh[P::SPI_SHADER_PGM_HI_PS] = 0x5u;
+    EXPECT_EQ(same().ps_addr, 0x50000123400ull);
+    state.sh[P::SPI_SHADER_PGM_LO_ES] = 0x777u;
+    state.sh[P::SPI_SHADER_PGM_HI_ES] = 0x3u;
+    EXPECT_EQ(same().es_addr, 0x30000077700ull);
+    state.cx[P::SPI_PS_IN_CONTROL] = 0u;
+    EXPECT_FALSE(same().ps_wave32);
+    state.cx[P::SPI_PS_IN_CONTROL] = UINT32_MAX;
+    EXPECT_TRUE(same().ps_wave32);
+}

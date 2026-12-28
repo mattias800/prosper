@@ -7787,8 +7787,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
             }
             buffers[i].bytes = buffers[i].atomic_image
-                ? static_cast<size_t>(staging.linear_bytes)
-                : static_cast<size_t>(materialization.binding_bytes);
+                                   ? static_cast<size_t>(staging.buffer_bytes())
+                                   : static_cast<size_t>(materialization.binding_bytes);
             for (size_t j = 0; j < i; ++j) {
                 const ShaderResource* prior = buffers[j].resource;
                 if (!prior || prior->gpu_addr != resource->gpu_addr ||
@@ -11296,6 +11296,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     ? RetileImageSource::Rgba8Uint : RetileImageSource::R32Uint;
                 bi.direct_retile =
                     direct_retile_enabled && !linear && !packed && !volume && !array && bpe == 4 &&
+                    bi.retile_parameters.kind == RetileShaderKind::Words2D &&
                     (bi.native_uint_storage || bi.packed_r11_storage) &&
                     (bi.materialized_format == VK_FORMAT_R32_UINT ||
                      bi.materialized_format == VK_FORMAT_R8G8B8A8_UINT) &&

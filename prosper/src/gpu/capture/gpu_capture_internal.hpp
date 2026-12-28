@@ -236,7 +236,10 @@ constexpr char kMagic[8] = {'P','R','G','P','C','A','P','\0'};
 // v81 retains the actual PS parameter-launch compiler input; old raw observations cannot supply it.
 // v82 retains the BaryCoordKHR service each draw was compiled with; older compilers had none.
 // v83 retains the tiling and level of every 3D colour target, so a replay can draw into it.
-constexpr uint32_t kVersion = 83;
+// v84 adds no bytes. Its compute modules find a tiled atomic image's texels in guest order, which a
+// replay's buffer holds; the modules of an older capture expect untiled rows (capture_has_guest_order_atomics).
+constexpr uint32_t kVersion = 84;
+constexpr uint32_t kVersionWithGuestOrderAtomics = 84;
 constexpr uint32_t kVersionWithVolumeLayouts = 83;
 constexpr uint32_t kVersionWithPixelBarycentrics = 82;
 constexpr uint32_t kVersionWithPixelParameterLaunch = 81;
@@ -262,6 +265,7 @@ inline bool gpu_capture_has_unavailable_source(const GpuCaptureFile& c) {
 }
 // The lowest version whose tails can hold everything this capture carries.
 inline uint32_t gpu_capture_version_for(const GpuCaptureFile& c) {
+    if (capture_has_guest_order_atomics(c)) return kVersionWithGuestOrderAtomics;
     if (capture_has_volume_layouts(c)) return kVersionWithVolumeLayouts;
     for (const auto& draw : c.draws)
         if (draw.system_inputs.barycentrics != PixelBarycentrics::Unavailable)

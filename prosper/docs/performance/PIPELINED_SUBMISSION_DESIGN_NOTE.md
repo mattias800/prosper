@@ -188,3 +188,25 @@ pessimistic one (every graphics span and DMA a retirement point) 94%: at most 15
 is in the retire counts: 269,816 of the retirements are range conflicts, i.e. a dispatch that reads what an
 earlier one wrote. What would help such a chain is recording it behind a barrier with the intermediate result
 left on the GPU, not retiring out of the way; the queue above does not model that.
+
+## Draw-heavy scenes: prepare and render on two threads (measured 2026-12-28, not built)
+
+*Blue Prince*, opening cutscene, Linux/RADV, `PROSPER_RENDER_TIMING=1` and `perf`: about 2,200 draws and
+7 dispatches in 16 spans per submit, 2-3 submits per flip, 8 frames per second, and the GPU busy 7% of the
+time. A submit takes 60 ms on the submission thread: about 15% in waiting for the workers that realize the
+draws of a run, about 50% in turning them into Vulkan work. The two halves alternate; neither overlaps the
+other. No guest-visible result lies between them in most spans, so this scene could run up to 1.9 times as
+fast with both halves busy at once. Three ways to get there:
+
+1. **A render thread that runs the spans and dispatches in order, with preparation running ahead** (the full
+   gain). The danger is a preparation that reads guest memory an earlier, still queued pass writes. Every
+   guest read of realization already asks `guest_readable(address, bytes)` first, so that call can be the
+   barrier: if the range overlaps what queued work writes, wait for the render thread to get past it.
+   Labels, flips, DMA copies and CPU fills stay with the render thread, in their recorded order.
+2. **Render the first chunk of a run while workers still realize the rest** (about 12%). The run splits only
+   where its target changes. It needs the deferred graphics wait for the flush in the middle of a run.
+3. **Submit on a thread of its own, so that the guest goes on** (10-15% here). It moves every completion the
+   guest can observe, and three titles already depend on when that happens (#2220), so it comes last.
+
+The first is the one worth building. Its two preconditions are an executor that carries "what queued work
+writes" per span, and a front end that no longer reads renderer state while it prepares.

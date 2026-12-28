@@ -268,8 +268,17 @@ TEST(RendererTrackedMappingCache, Contract) {
                                                             page) == page,
               "adjacent committed records restore the complete readable range");
 
+        check(protect(base + page, page, 0, 0, 0, 0) == 0, "close the middle page");
+        check(prosper_renderer_guest_mapped_readable_prefix(base, span) == page,
+              "a remembered readable range ends where a page was closed");
+        check(protect(base + page, page, 0x2, 0, 0, 0) == 0, "open it again");
+        check(prosper_renderer_guest_mapped_readable_prefix(base, span) == span,
+              "and covers the page again");
+
         check(unmap(base, span, 0, 0, 0, 0) == 0,
               "remove the remapped three-page range");
+        check(prosper_renderer_guest_mapped_readable_prefix(base, span) == 0,
+              "nothing of an unmapped range is remembered as readable");
         check(!tracked(base) && !tracked(base + page) && !tracked(base + 2 * page),
               "full unmap invalidates every cached subrange");
     }
