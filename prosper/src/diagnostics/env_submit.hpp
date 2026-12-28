@@ -57,20 +57,21 @@ inline std::atomic<uint64_t>& submit_env_generation() {
     static std::atomic<uint64_t> generation{1};
     return generation;
 }
-// How many scopes are open anywhere. Zero means "no submit in progress" -> read live.
+// How many scopes are open anywhere. Zero -> read live.
 inline std::atomic<int>& submit_env_depth() {
     static std::atomic<int> depth{0};
     return depth;
 }
 }  // namespace detail
 
-// The current sampling window, or 0 when no submit is in progress.
+// The current sampling window, or 0 when no scope is open.
 inline uint64_t submit_env_window() {
     if (detail::submit_env_depth().load(std::memory_order_relaxed) <= 0) return 0;
     return detail::submit_env_generation().load(std::memory_order_relaxed);
 }
 
-// RAII at the top of a submit. Nesting is harmless: an inner scope starts another sampling window,
+// RAII at the top of a submit, and around the pending writes a new submit lands before it is let in.
+// Nesting is harmless: an inner scope starts another sampling window,
 // which is still no weaker than the per-submit contract above.
 struct SubmitEnvScope {
     SubmitEnvScope() {
