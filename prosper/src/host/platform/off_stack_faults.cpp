@@ -5,6 +5,7 @@
 
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/exit_census.hpp"
+#include "host/platform/hidden_pages.hpp"
 #include "host/platform/off_stack_fault_protocol.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -253,7 +254,9 @@ unsigned long suspend_outside_fault_handler(void* thread) {
         if (previous != 0) return previous;
         CONTEXT at{};
         at.ContextFlags = CONTEXT_CONTROL;
-        if (!GetThreadContext(thread, &at) || !on_off_stack_fault_stack(at.Rsp)) return 0;
+        if (!GetThreadContext(thread, &at)) return 0;
+        if (!on_off_stack_fault_stack(at.Rsp) && !thread_uses_signal_safe_lock(GetThreadId(thread)))
+            return 0;
         if (tries == 10000) return 1;
         ResumeThread(thread);
         Sleep(0);

@@ -1,6 +1,6 @@
 #pragma once
 // Direct memory with two guest views and the page-fault path the emulator uses, for tests of results
-// that stay with the GPU (host/memory/deferred_guest_result.hpp). Linux only.
+// that stay with the GPU (host/memory/deferred_guest_result.hpp). Linux and Windows.
 #if defined(__linux__)
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_write_watch.hpp"
@@ -58,6 +58,25 @@ private:
     struct sigaction previous_{};
 };
 
+// What a page really allows, asked of the kernel; a system call does not run the fault path.
+inline bool page_readable(const uint8_t* at) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    const bool ok = write(fds[1], at, 1) == 1;
+    close(fds[0]);
+    close(fds[1]);
+    return ok;
+}
+inline bool page_writable(uint8_t* at) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    const uint8_t same = *const_cast<const volatile uint8_t*>(at);
+    const bool ok = write(fds[1], &same, 1) == 1 && read(fds[0], at, 1) == 1;
+    close(fds[0]);
+    close(fds[1]);
+    return ok;
+}
+
 class DeferredResultMapping {
 public:
     static constexpr uint64_t kPhys = 0x100000;
@@ -104,6 +123,13 @@ public:
         return pwrite(fd_, source.data(), bytes, static_cast<off_t>(kPhys + offset)) ==
                static_cast<ssize_t>(bytes);
     }
+    // Takes the first `bytes` of a view away; the announcement comes first.
+    static void unmap_start(uint8_t* view, uint64_t bytes) { munmap(view, bytes); }
+    // Other memory, all zero, at an address inside a view. The view is not told.
+    static bool replace(uint8_t* at, uint64_t bytes) {
+        return mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1,
+                    0) != MAP_FAILED;
+    }
     // From here on the backing file refuses every write, as a machine out of memory would.
     bool refuse_backing_writes() const { return fcntl(fd_, F_ADD_SEALS, F_SEAL_FUTURE_WRITE) == 0; }
 
@@ -112,6 +138,134 @@ private:
     uint64_t size_;
     int fd_ = -1;
     bool ok_ = false;
+    uint8_t* view_[2] = {};
+};
+
+}   // namespace prosper::test
+#elif defined(_WIN32)
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/guest_write_watch.hpp"
+#include "host/platform/hidden_pages.hpp"
+#include "host/platform/off_stack_faults.hpp"
+
+#include <algorithm>
+#include <cstdint>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+namespace prosper::test {
+
+inline thread_local bool in_fault_handler = false;
+
+class GuestFaultHandler {
+public:
+    GuestFaultHandler() : ok_(host::start_off_stack_faults(on_fault)) {
+        host::guest_write_watch_set_fault_onstack(ok_);
+    }
+    GuestFaultHandler(const GuestFaultHandler&) = delete;
+    GuestFaultHandler& operator=(const GuestFaultHandler&) = delete;
+    bool ok() const { return ok_; }
+
+private:
+    static bool on_fault(const host::OffStackFault& fault) {
+        in_fault_handler = true;
+        const bool owned =
+            host::deferred_guest_result_handle_fault(fault.address, /*guest_code=*/true) ||
+            (fault.write && host::guest_write_watch_handle_fault(fault.address)) ||
+            host::deferred_guest_result_fault_settled(fault.address, fault.write);
+        in_fault_handler = false;
+        return owned;
+    }
+    bool ok_ = false;
+};
+
+inline DWORD page_protection(const uint8_t* at) {
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT ? info.Protect : 0;
+}
+inline bool page_readable(const uint8_t* at) {
+    return page_protection(at) & (PAGE_READONLY | PAGE_READWRITE);
+}
+inline bool page_writable(uint8_t* at) {
+    (void)*const_cast<const volatile uint8_t*>(at);   // as on Linux: opens a hidden page
+    return page_protection(at) & PAGE_READWRITE;
+}
+
+class DeferredResultMapping {
+public:
+    static constexpr uint64_t kPhys = 0x100000;
+
+    explicit DeferredResultMapping(uint64_t size) : size_(size) {
+        section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                      static_cast<DWORD>(kPhys + size), nullptr);
+        all_ = static_cast<uint8_t*>(host::map_section_out_of_the_way(section_, kPhys + size));
+        host::deferred_guest_results_set_backing(
+            static_cast<host::BackingHandle>(reinterpret_cast<uintptr_t>(all_)), kPhys + size);
+        for (uint8_t*& view : view_) view = map();
+    }
+    ~DeferredResultMapping() {
+        host::bring_all_guest_results_home();
+        for (uint8_t* view : view_) unmap(view);
+        host::deferred_guest_results_set_backing(host::kNoBacking, 0);
+        if (all_) UnmapViewOfFile(all_);
+        CloseHandle(section_);
+    }
+    DeferredResultMapping(const DeferredResultMapping&) = delete;
+    DeferredResultMapping& operator=(const DeferredResultMapping&) = delete;
+
+    bool ok() const { return faults_.ok() && all_ && view_[0] && view_[1]; }
+    uint8_t* view(int i) const { return view_[i]; }
+    uint8_t* map() {
+        // In two halves side by side, so that `replace` can change the second.
+        for (int tries = 0; tries < 16; ++tries) {
+            void* const place = VirtualAlloc(nullptr, kGap + size_, MEM_RESERVE, PAGE_NOACCESS);
+            VirtualFree(place, 0, MEM_RELEASE);
+            auto* const view = static_cast<uint8_t*>(place) + kGap;   // never beside another view
+            if (!map_half(view, 0)) continue;
+            if (!map_half(view, size_ / 2)) {
+                UnmapViewOfFile(view);
+                continue;
+            }
+            host::deferred_guest_results_map(reinterpret_cast<uint64_t>(view), size_, kPhys, 3);
+            host::guest_write_watch_notify_direct_mapping_added(reinterpret_cast<uint64_t>(view),
+                                                                size_, kPhys, 3);
+            return view;
+        }
+        return nullptr;
+    }
+    void unmap(uint8_t* view) const {
+        if (!view) return;
+        host::guest_write_watch_notify_direct_mapping_removed(reinterpret_cast<uint64_t>(view),
+                                                              size_);
+        UnmapViewOfFile(view);
+        if (!UnmapViewOfFile(view + size_ / 2)) VirtualFree(view + size_ / 2, 0, MEM_RELEASE);
+    }
+    uint8_t backing(uint64_t offset) const { return all_[kPhys + offset]; }
+    bool overwrite_backing(uint64_t offset, uint64_t bytes, uint8_t value) const {
+        std::fill_n(all_ + kPhys + offset, bytes, value);
+        return true;
+    }
+    static void unmap_start(uint8_t* view, uint64_t) { UnmapViewOfFile(view); }
+    static bool replace(uint8_t* at, uint64_t bytes) {
+        return UnmapViewOfFile(at) &&
+               VirtualAlloc(at, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    bool refuse_backing_writes() const { return false; }
+
+private:
+    static constexpr uint64_t kGap = 0x10000;
+    bool map_half(uint8_t* view, uint64_t offset) const {
+        return MapViewOfFileEx(section_, FILE_MAP_ALL_ACCESS, 0,
+                               static_cast<DWORD>(kPhys + offset), size_ / 2, view + offset);
+    }
+
+    GuestFaultHandler faults_;
+    uint64_t size_;
+    HANDLE section_ = nullptr;
+    uint8_t* all_ = nullptr;
     uint8_t* view_[2] = {};
 };
 

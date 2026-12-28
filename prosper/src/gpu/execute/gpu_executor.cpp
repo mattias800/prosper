@@ -2537,10 +2537,7 @@ bool guest_readable(uint64_t a, uint32_t n) {
 #else
 extern "C" int prosper_try_commit_dmem(uint64_t addr, uint64_t len, int write);
 
-bool guest_readable(uint64_t a, uint32_t n) {
-    if (a < 0x1000 || n == 0 || a + n < a) return false;
-    const uint64_t end = a + n;
-    if (guest_range_cache_hit(a, end)) return true;
+static bool host_readable(uint64_t a, uint64_t end) {
     uint64_t cursor = a;
     while (cursor < end) {
         MEMORY_BASIC_INFORMATION mbi{};
@@ -2564,6 +2561,15 @@ bool guest_readable(uint64_t a, uint32_t n) {
         cursor = query_end;
     }
     return true;
+}
+
+bool guest_readable(uint64_t a, uint32_t n) {
+    if (a < 0x1000 || n == 0 || a + n < a) return false;
+    const uint64_t end = a + n;
+    if (guest_range_cache_hit(a, end)) return true;
+    return host::settled_permission([&] {
+        return host::hidden_guest_range_allows(a, n, /*write=*/false) || host_readable(a, end);
+    });
 }
 #endif
 

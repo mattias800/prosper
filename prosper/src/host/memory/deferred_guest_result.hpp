@@ -1,5 +1,7 @@
 #pragma once
 
+#include "host/platform/hidden_pages.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -49,13 +51,13 @@ struct DeferredGuestResult {
     uint64_t gpu_handle = 0, gpu_offset = 0;   // the device's name for `source`, for later binding
 };
 
-// The memfd behind direct memory and its size. A guest physical address below the size is an offset
+// The memory behind direct memory (hidden_pages.hpp says what the handle is) and its size. A guest physical address below the size is an offset
 // into it. The write watch gives other guest memory a made-up physical address above it; results
 // there have no second way in and are written back at once.
-void deferred_guest_results_set_backing(int fd, uint64_t size);
-// The same descriptor (-1: none), its size and which backing of this process it is.
+void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size);
+// The same handle, its size and which backing of this process it is.
 struct DirectMemoryBacking {
-    int fd = -1;
+    BackingHandle fd = kNoBacking;
     uint64_t bytes = 0, serial = 0;
 };
 DirectMemoryBacking direct_memory_backing();
@@ -116,7 +118,7 @@ struct GuestResultView {
 // [addr, addr+bytes) lies whole inside one deferred result and nobody has touched any of it.
 bool find_deferred_guest_result(uint64_t addr, uint64_t bytes, GuestResultView& view);
 
-// SIGSEGV, on the host %fs. True: the page was hidden and is open now, retry the access.
+// A page fault: SIGSEGV on the host %fs, or Windows' off-stack handler. True: the page was hidden and is open now, retry the access.
 bool deferred_guest_result_handle_fault(uint64_t addr, bool guest_code);
 // After every other owner of the fault declined: the page allows this access by now, because another
 // thread opened it between the access and the handler. The same fault again and again, while no page
@@ -134,6 +136,9 @@ void note_host_call_refused_guest_memory(const char* where);
 
 // Ahead of destroying the device that holds the results: bring all home and take no more.
 void deferred_guest_results_stop();
+// The same when pages can no longer be closed safely. Runs in a fault handler, so it releases no
+// owner: deferred_guest_results_stop does that.
+void deferred_guest_results_stop_hiding();
 
 struct DeferredGuestResultStats {
     uint64_t deferred_results = 0, deferred_bytes = 0;

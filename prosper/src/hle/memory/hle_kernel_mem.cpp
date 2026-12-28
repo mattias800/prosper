@@ -29,6 +29,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "host/memory/kernel_guest_buffer.hpp"
+#include "host/platform/hidden_pages.hpp"
 #include "hle/memory/direct_views.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"   // retire a stated linear pitch on unmap
@@ -1536,7 +1537,7 @@ namespace {
         // This mapping gets a direct-memory offset without the direct-memory bytes behind it, so the
         // backing file no longer reaches everything a compute result may have to go home to.
         if (fd >= 0 && phys < kDmemBase + kDmemTotal)
-            host::deferred_guest_results_set_backing(-1, 0);
+            host::deferred_guest_results_set_backing(host::kNoBacking, 0);
         if (hint && fixed) return map_at(hint, len, prot);
         void* reserved = reserve_aligned(len, align ? align : 0x4000);
         if (!reserved) return nullptr;
@@ -4696,7 +4697,15 @@ namespace {
                             file, nullptr, PAGE_READWRITE,
                             static_cast<DWORD>(kDmemTotal >> 32),
                             static_cast<DWORD>(kDmemTotal & 0xffffffffu), nullptr);
-                        if (section) return DmemSectionState{file, section};
+                        if (section) {
+                            // Offset 0 of the section is physical kDmemBase.
+                            if (void* all = host::map_section_out_of_the_way(section, kDmemTotal))
+                                host::deferred_guest_results_set_backing(
+                                    static_cast<host::BackingHandle>(
+                                        reinterpret_cast<uintptr_t>(all) - kDmemBase),
+                                    kDmemBase + kDmemTotal);
+                            return DmemSectionState{file, section};
+                        }
                     }
                     CloseHandle(file); // FILE_FLAG_DELETE_ON_CLOSE removes the temporary file.
                 } else {
@@ -5099,6 +5108,7 @@ namespace {
             }
             g_dviews.push_back(std::move(tracked));
         }
+        host::deferred_guest_results_map((uint64_t)(uintptr_t)guest, len, phys, hp);
         host::guest_write_watch_notify_direct_mapping_added((uint64_t)(uintptr_t)guest, len, phys,
                                                             hp);
         if (sparse)
@@ -5313,6 +5323,7 @@ namespace {
         // A temporary physical-section alias bypasses protections installed on persistent guest
         // aliases. Invalidate first so a recycled direct-memory allocation cannot retain a clean
         // texture watch for bytes this zeroing operation is about to replace.
+        host::drop_deferred_guest_physical(phys, len);
         host::guest_write_watch_notify_physical_write(phys, len);
         HANDLE section = dmem_section();
         if (!section || !len || phys < kDmemBase || phys - kDmemBase > kDmemTotal ||
@@ -6010,6 +6021,9 @@ namespace {
             }
             return nullptr;
         }
+        // As in the POSIX arm: this mapping gets a direct-memory offset without the direct-memory
+        // bytes behind it, so the section no longer reaches everything a result may go home to.
+        host::deferred_guest_results_set_backing(host::kNoBacking, 0);
         MLOG("map_dmem private fallback hint=0x%llx len=0x%llx phys=0x%llx align=0x%llx error=%lu\n",
              (unsigned long long)hint, (unsigned long long)len,
              (unsigned long long)phys, (unsigned long long)align, GetLastError());
@@ -6186,6 +6200,9 @@ namespace {
         // Reserved (uncommitted) pages accept a tracking-only protection change, matching the POSIX
         // PROT_NONE reservation path; MEM_FREE makes the whole operation fail (#387 F3).
         const uint64_t end = addr + len;
+        // The pages come back as the guest wants them, so none may be closed over a compute result.
+        const host::GuestBufferInKernel changing(
+            reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), len);
         // Partial (or absent) tracker coverage is allowed; the per-region walk below decides. The
         // authority on whether a page exists is the OS (MEM_FREE fails), not prosper's bookkeeping —
         // g_maps records what the memory HLE allocated, and a guest may protect memory it did not
@@ -6355,8 +6372,10 @@ namespace {
         const auto slices = tracked_protection_slices(
             view.guest_base, view.guest_base + view.guest_size);
         for (const ProtectionSlice& slice : slices) {
-            host::guest_write_watch_notify_direct_mapping_added(
-                slice.base, slice.size, view.phys + (slice.base - view.guest_base), slice.prot);
+            const uint64_t phys = view.phys + (slice.base - view.guest_base);
+            host::deferred_guest_results_map(slice.base, slice.size, phys, slice.prot);
+            host::guest_write_watch_notify_direct_mapping_added(slice.base, slice.size, phys,
+                                                                slice.prot);
         }
     }
 
@@ -7972,6 +7991,8 @@ bool guest_memory_gpu_write_contiguous(uint64_t destination, const void* source,
     }
     HANDLE section = dmem_section();
     if (!section) return false;
+    // The write goes behind every view, so what the range hides goes home first.
+    host::bring_guest_physical_home(physical, bytes, host::GuestResultReader::Submit);
 
     bool written = false;
     {
@@ -8262,8 +8283,10 @@ GuestDirectReadableWindow guest_memory_direct_readable_window(const GuestMapping
                                    PAGE_EXECUTE_WRITECOPY;
         if (!VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(at)), &info,
                           sizeof(info)) ||
-            info.State != MEM_COMMIT || info.Type != MEM_MAPPED ||
-            (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(info.Protect & readable))
+            info.State != MEM_COMMIT || info.Type != MEM_MAPPED || (info.Protect & PAGE_GUARD))
+            return false;
+        // A page closed over a compute result is readable: the first load opens it.
+        if (!(info.Protect & readable) && !host::hidden_guest_range_allows(at, 1, /*write=*/false))
             return false;
         begin = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress));
         if (!info.RegionSize || begin > UINT64_MAX - info.RegionSize) return false;
