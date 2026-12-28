@@ -147,11 +147,14 @@ protected:
     }
     void TearDown() override { gpu_retile_device_output_failure_for_test() = false; }
 
-    void dispatch() {
+    void dispatch() { add(in_, out_, expected_); }
+    // to[0] += from[0]
+    void add(std::vector<uint32_t>& from, std::vector<uint32_t>& to,
+             std::vector<uint32_t>& expected) {
         using namespace prosper::gpu;
         auto table = std::make_shared<ShaderResourceTable>();
         for (uint32_t binding = 0; binding < 2; ++binding) {
-            auto& guest = binding ? out_ : in_;
+            auto& guest = binding ? to : from;
             ShaderResource r{};
             r.cls = ResourceClass::ConstantBuffer;
             r.format = DataFormat::Uint32;
@@ -176,9 +179,12 @@ protected:
         item.launch.local_x = item.launch.local_y = item.launch.local_z = 1;
         item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
         item.submit_no = item.dispatch_index = ++count_;
-        for (int i = 0; i < 4; ++i) expected_[i] += in_[i];
+        for (int i = 0; i < 4; ++i) expected[i] += from[i];
         ASSERT_TRUE(execute_live_compute_items({item}));
-        EXPECT_EQ(out_, expected_) << "dispatch " << count_;
+        // Not EXPECT_EQ, which would print megabytes.
+        const auto wrong = std::mismatch(to.begin(), to.end(), expected.begin());
+        EXPECT_TRUE(wrong.first == to.end())
+            << "dispatch " << count_ << ", word " << wrong.first - to.begin();
     }
     void guest_writes(std::vector<uint32_t>& buffer, size_t word, uint32_t value) {
         buffer[word] = value;
@@ -213,22 +219,22 @@ TEST_P(DeviceBufferDispatch, SeesEveryGuestWriteAndPublishesEveryResult) {
 // Adding zero repeats the result, so after a while no copy of it is made. Every change after that has
 // to arrive all the same, whoever makes it.
 TEST_P(DeviceBufferDispatch, PublishesAChangeAfterResultsThatStayedTheSame) {
-    const auto add = [&](uint32_t value) {
+    const auto add_each_time = [&](uint32_t value) {
         for (size_t word = 0; word < 4; ++word) guest_writes(in_, word, value);
     };
     const auto uncopied = [] { return dispatch_device_buffer_stats().uncopied_bytes.load(); };
     const uint64_t before = uncopied();
-    add(0);
+    add_each_time(0);
     for (int i = 0; i < 4; ++i) dispatch();
     const uint64_t repeated = uncopied() - before;
-    add(3);
+    add_each_time(3);
     dispatch();   // changed, though the last one was not
     dispatch();   // changed again
-    add(0);
+    add_each_time(0);
     for (int i = 0; i < 3; ++i) dispatch();
     guest_writes(out_, out_.size() - 1, 6);   // the guest changes what the comparison goes by
     dispatch();
-    add(1);
+    add_each_time(1);
     dispatch();
 
     VkPhysicalDeviceProperties properties{};
@@ -236,7 +242,30 @@ TEST_P(DeviceBufferDispatch, PublishesAChangeAfterResultsThatStayedTheSame) {
         static_cast<VkPhysicalDevice>(live_compute_physical_device_for_test()), &properties);
     if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || GetParam() < kMiB)
         GTEST_SKIP() << "every result was copied here; the bytes were checked";
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(
+        static_cast<VkPhysicalDevice>(live_compute_physical_device_for_test()), &memory);
+    if (compared_buffer_minimum_mib(true, memory) > 1)
+        GTEST_SKIP()
+            << "the host reaches too little of this card's memory to compare results there";
     EXPECT_GE(repeated, GetParam()) << "a repeated result was copied every time";
+}
+
+// The next result is the previous one again, but the guest changed the buffer in between, and a
+// dispatch that only read it has already brought the change to the GPU.
+TEST_P(DeviceBufferDispatch, ARepeatedResultReplacesWhatTheGuestWroteInBetween) {
+    for (const bool other_words_differ : {false, true}) {
+        SCOPED_TRACE(other_words_differ);
+        for (size_t word = 0; word < 4; ++word) guest_writes(in_, word, 0);
+        for (int i = 0; i < 4; ++i) dispatch();
+        guest_writes(out_, 0, out_[0] - 5);
+        if (other_words_differ) guest_writes(out_, out_.size() - 1, out_.back() + 1);
+        std::vector<uint32_t> reader(out_.size(), 1), expected(reader);
+        add(out_, reader, expected);
+        guest_writes(in_, 0, 5);
+        dispatch();
+        dispatch();
+    }
 }
 
 TEST_P(DeviceBufferDispatch, MayMoveFromHostToDeviceMemoryAtAnyDispatch) {

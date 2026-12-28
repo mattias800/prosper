@@ -689,6 +689,9 @@ struct CachedComputeBuffer {
     VkDeviceMemory result_memory = VK_NULL_HANDLE;
     VkDeviceSize result_bytes = 0;
     VkDeviceSize result_allocation_bytes = 0;
+    // `result_buffer` holds the bytes of `buffer`. Not after an upload: another dispatch may have
+    // asked for it, so an unchanged source alone does not prove it.
+    bool result_current = false;
     // What shaders use instead of `buffer` on a discrete GPU.
     prosper::frontend::CachedDeviceCopy device_copy;
 };
@@ -2075,7 +2078,7 @@ struct VulkanComputeContext {
                 unmap_memory(cached.memory);
             }
             cached.content_valid = true;
-            if (!upload_skipped) cached.device_copy.current = false;
+            if (!upload_skipped) cached.device_copy.current = cached.result_current = false;
             if (!key.host_data) {
                 ComputeBufferCostScope cost(timing.enabled, timing.upload_watch_ms);
                 validate_cached_buffer_source(key, upload_skipped
@@ -2178,9 +2181,25 @@ struct VulkanComputeContext {
             found->second.uniform_fill_valid && found->second.uniform_fill_pattern == pattern;
     }
 
-    void forget_cached_buffer_fill(const ComputeBufferCacheKey& key) {
+    // A dispatch is about to write the buffer.
+    void forget_cached_buffer_proofs(const ComputeBufferCacheKey& key) {
         const auto found = buffer_cache.find(key);
-        if (found != buffer_cache.end()) found->second.uniform_fill_valid = false;
+        if (found != buffer_cache.end())
+            found->second.uniform_fill_valid = found->second.result_current = false;
+    }
+
+    // It has completed, and refreshed every previous result it was given.
+    void results_refreshed(const std::vector<BoundBuffer>& buffers) {
+        for (const BoundBuffer& buffer : buffers)
+            if (buffer.alias_of == SIZE_MAX && buffer.writable && buffer.result_baseline)
+                if (const auto found = buffer_cache.find(buffer.cache_key);
+                    found != buffer_cache.end())
+                    found->second.result_current = true;
+    }
+
+    bool cached_result_current(const ComputeBufferCacheKey& key) const {
+        const auto found = buffer_cache.find(key);
+        return found != buffer_cache.end() && found->second.result_current;
     }
 
     void remember_cached_buffer_fill(const ComputeBufferCacheKey& key, VkBuffer primary,
@@ -2208,7 +2227,7 @@ struct VulkanComputeContext {
         timing.baseline = "disabled";
         if (!persistent_compute_buffer_result_enabled(
                 key.bytes, prosper::frontend::compared_buffer_minimum_mib(
-                               compute_memory_is_discrete(), this->memory, key.bytes)))
+                               compute_memory_is_discrete(), this->memory)))
             return false;
         timing.baseline = "invalid";
         if (!result || !key.bytes || (key.bytes & 15u)) return false;
@@ -2271,6 +2290,7 @@ struct VulkanComputeContext {
         found->second.result_buffer = buffer;
         found->second.result_memory = result_memory;
         found->second.result_bytes = key.bytes;
+        found->second.result_current = true;
         found->second.result_allocation_bytes = requirements.size;
         found->second.allocation_bytes += requirements.size;
         buffer_cache_bytes += requirements.size;
@@ -11684,8 +11704,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         for (BoundBuffer& buffer : buffers) {
             buffer.timing.gpu_compare = "ineligible";
             if (buffer.alias_of == SIZE_MAX && buffer.writable && !buffer.output_conflict &&
-                buffer.persistent &&
-                buffer.upload_skipped && buffer.result_baseline &&
+                buffer.persistent && buffer.upload_skipped && buffer.result_baseline &&
+                ctx.cached_result_current(buffer.cache_key) &&
                 ctx.result_compare_group_count(buffer.resource->size)) {
                 buffer.timing.gpu_compare = "eligible";
                 compare_targets.push_back({buffer.shader_buffer, buffer.result_baseline,
@@ -12572,7 +12592,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                item.user_sgprs.data());
         for (const auto& buffer : buffers)
             if (buffer.alias_of == SIZE_MAX && buffer.persistent && buffer.writable)
-                ctx.forget_cached_buffer_fill(buffer.cache_key);
+                ctx.forget_cached_buffer_proofs(buffer.cache_key);
         // PROSPER_GPU_BREADCRUMBS: a marker before and after the dispatch, so a device loss names the
         // window the GPU stopped inside rather than the submission that observed it (trap 170). The
         // site is built only when armed.
@@ -13101,6 +13121,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      .writeback_prepare_ms = writeback_prepare_ms,
                                      .writeback_publish_ms = writeback_publish_ms};
         device_buffers.completed();
+        ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);
     } while (false);
     // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.
