@@ -2544,7 +2544,6 @@ static bool host_readable(uint64_t a, uint64_t end) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
         if (!VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
-        const DWORD blocked = PAGE_NOACCESS | PAGE_GUARD;
         if (mbi.State != MEM_COMMIT) {
             if (!prosper_try_commit_dmem(cursor, end - cursor, 0)) return false;
             if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
@@ -2552,10 +2551,7 @@ static bool host_readable(uint64_t a, uint64_t end) {
         }
         // Closed only over a kept compute result: the first access opens it.
         if (host::skip_kept_run(mbi.Protect, cursor, end, /*write=*/false)) continue;
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & blocked)) return false;
-        const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (!(mbi.Protect & readable)) return false;
+        if (!host::region_allows(mbi.State, mbi.Protect, /*write=*/false)) return false;
         const uint64_t region_end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
         if (region_end <= cursor) return false;
         const uint64_t query_end = std::min(end, region_end);
@@ -2596,11 +2592,7 @@ static bool host_writable(uint64_t a, uint64_t end) {
             kept = true;   // so nothing is cached
             continue;
         }
-        const DWORD blocked = PAGE_NOACCESS | PAGE_GUARD;
-        const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY |
-                               PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & blocked) || !(mbi.Protect & writable))
-            return false;
+        if (!host::region_allows(mbi.State, mbi.Protect, /*write=*/true)) return false;
         const uint64_t region_end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
         if (region_end <= cursor) return false;
         const uint64_t region_lo = (uint64_t)(uintptr_t)mbi.BaseAddress;

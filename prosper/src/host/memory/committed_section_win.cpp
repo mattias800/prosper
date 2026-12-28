@@ -68,6 +68,14 @@ bool readable_section_region(uint64_t at, uint64_t& begin, uint64_t& end) {
     return settled_permission([&] { return readable_now(at, begin, end); });
 }
 
+bool region_allows(unsigned long state, unsigned long protection, bool write) {
+    constexpr DWORD writable =
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    constexpr DWORD readable = writable | PAGE_READONLY | PAGE_EXECUTE_READ;
+    return state == MEM_COMMIT && !(protection & (PAGE_NOACCESS | PAGE_GUARD)) &&
+           (protection & (write ? writable : readable));
+}
+
 bool skip_kept_run(unsigned long protection, uint64_t& at, uint64_t end, bool write) {
     MEMORY_BASIC_INFORMATION info{};
     if (!(protection & PAGE_NOACCESS) ||
