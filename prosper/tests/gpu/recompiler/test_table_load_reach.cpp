@@ -1,8 +1,10 @@
 // test_table_load_reach -- a buffer read uses the record that one load chose only when no path gives it
 // descriptor words from elsewhere. Otherwise the read would silently use another table's record.
 #include "gpu/recompiler/rdna2_table_load_reach.hpp"
+#include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -91,6 +93,57 @@ TEST(TableLoadReach, AReadBehindTheEndUsesNoBuffer) {
     Program p;
     const uint32_t load = p.add(kEnd);
     EXPECT_TRUE(p.reaches(load, p.add(kRead)));
+}
+
+constexpr uint32_t kKeyed[] = {0xf4080101u, 0xfa000040u};   // s[4:7] = s_load_dwordx4 s[2:3] + 0x40
+
+std::map<uint32_t, uint32_t> keys(const Program& p, uint32_t key = 0x40,
+                                  uint32_t fetch_pc = UINT32_MAX) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(p.words.data(), p.words.size(), program);
+    ShaderResourceTable table;
+    ShaderResource resource;
+    resource.cls = ResourceClass::ConstantBuffer;
+    resource.srt_offset = key;
+    resource.fetch_pc = fetch_pc;
+    table.resources.push_back(resource);
+    return loaded_buffer_keys(program, table, false);
+}
+
+TEST(LoadedBufferKeys, AReadInAnotherBlockKeepsTheKeyOfItsLoad) {
+    Program p;
+    p.add(kKeyed);
+    p.add(kSkip2);
+    const uint32_t read = p.add(kRead);
+    const uint32_t behind = p.add(kRead);
+    p.add(kEnd);
+    EXPECT_EQ(keys(p), (std::map<uint32_t, uint32_t>{{read, 0x40}, {behind, 0x40}}));
+    EXPECT_TRUE(keys(p, 0x50).empty()) << "no resource was published under this key";
+    EXPECT_EQ(keys(p, 0x40, read), (std::map<uint32_t, uint32_t>{{behind, 0x40}}))
+        << "a read with a resource of its own needs none";
+}
+
+TEST(LoadedBufferKeys, AWordFromElsewhereLeavesNoKey) {
+    Program p;
+    p.add(kKeyed);
+    p.add(0xbf850001u);   // s_cbranch_scc1 over the patch
+    p.add(kPatch);
+    p.add(kRead);
+    p.add(kEnd);
+    EXPECT_TRUE(keys(p).empty());
+
+    Program launch;
+    launch.add(kSkip2);
+    launch.add(kKeyed);
+    launch.add(kRead);
+    launch.add(kEnd);
+    EXPECT_TRUE(keys(launch).empty());
+
+    Program selected;   // which record it is depends on vcc_lo
+    selected.add(kLoad);
+    selected.add(kRead);
+    selected.add(kEnd);
+    EXPECT_TRUE(keys(selected, 8).empty());
 }
 }   // namespace
 }   // namespace prosper::gpu
