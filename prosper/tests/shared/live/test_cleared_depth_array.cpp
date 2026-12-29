@@ -137,3 +137,14 @@ TEST_F(ClearedDepthArray, OnlyADepthPlaneIsReadThisWay) {
     other.compression_enabled = false;
     EXPECT_FALSE(prosper::frontend::depth_array_is_cleared(other));
 }
+
+// Requiem lights its title screen with 32 shadow maps of which it draws a few: each layer's HTILE
+// speaks for that layer alone, "not compressed" in one and "cleared" in the next.
+TEST_F(ClearedDepthArray, EachLayerIsWhatItsOwnHtileSays) {
+    const uint32_t plain = 0x0004000fu;
+    for (size_t at = 0; at < metadata_ / kLayers; at += 4) std::memcpy(memory_ + at, &plain, 4);
+    EXPECT_FALSE(prosper::frontend::depth_array_is_cleared(array_));
+    EXPECT_EQ(drawn(0), kBase);
+    for (uint32_t layer = 1; layer < kLayers; ++layer)
+        EXPECT_EQ(drawn(static_cast<float>(layer)), kCleared) << layer;
+}

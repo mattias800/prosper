@@ -1809,6 +1809,21 @@ size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
                : 0;
 }
 
+HtileLayer gfx10_htile_layer(std::span<const uint8_t> metadata) {
+    if (metadata.empty() || metadata.size() % sizeof(uint32_t)) return HtileLayer::Unknown;
+    bool cleared = true, plain = true;
+    for (size_t offset = 0; offset < metadata.size(); offset += sizeof(uint32_t)) {
+        uint32_t tile = 0;
+        std::memcpy(&tile, metadata.data() + offset, sizeof(tile));
+        cleared &= tile == 0;
+        // ZMask 0xf: the tile's depths are not compressed. ZMin and ZMax only serve the depth test;
+        // Requiem's compute clear leaves 0x0004000f.
+        plain &= (tile & 0xfu) == 0xfu;
+        if (!cleared && !plain) return HtileLayer::Unknown;
+    }
+    return cleared ? HtileLayer::Cleared : HtileLayer::Plain;
+}
+
 bool gfx10_htile_metadata_is_decompressed(const uint8_t* metadata, size_t metadata_bytes,
                                            size_t expected_bytes, uint32_t* uniform_value) {
     if (uniform_value) *uniform_value = 0;

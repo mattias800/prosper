@@ -1025,8 +1025,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       }
                       // Layers no retained identity names are read from guest memory
                       // (#3893). HTILE-compressed arrays keep the old all-retained rule:
-                      // their guest depth bytes are not the whole sampled value. When HTILE says
-                      // that everything is cleared, it alone is.
+                      // their guest depth bytes are not the whole sampled value, except where HTILE
+                      // says that a layer is cleared or is in those bytes.
                       const uint64_t scan_epoch =
                           guest_gpu_write_drain_epoch().load(std::memory_order_relaxed);
                       if (scan_epoch != depth_array_guest_scan_epoch) {
@@ -1051,8 +1051,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           r.tile_mode, r.layer_stride_bytes, r.linear_row_pitch_bytes,
                           r.host_data, static_cast<size_t>(r.host_data_size),
                           &depth_array_guest_scans, &overlaps_color_target,
-                          prosper::frontend::depth_array_is_cleared(r)};
-                      const auto* guest_source = (guest_source_storage.cleared ||
+                          prosper::frontend::depth_array_htile(r)};
+                      const auto* guest_source = (!guest_source_storage.htile.empty() ||
                                                   (retained_exact && !r.compression_enabled)) &&
                                                          r.layer_stride_bytes &&
                                                          !disable_guest_depth_layers
@@ -1073,7 +1073,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           }
                           // A guest layer's CONTENT is part of the identity: the memo must
                           // not serve a snapshot taken before the guest rewrote it.
-                          if (guest_source && (!planes.empty() || guest_source->cleared)) {
+                          if (guest_source && (!planes.empty() || guest_source->htile_names_every_layer())) {
                               std::vector<prosper::test::DepthArrayGuestLayer> guest;
                               std::string guest_error;
                               if (!prosper::test::collect_depth_array_guest_layers(

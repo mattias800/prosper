@@ -10,31 +10,41 @@
 #include <mutex>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace prosper::frontend {
 namespace {
 using prosper::host::GuestWriteWatch;
 using prosper::host::GuestWriteWatchQuery;
 
+using prosper::gpu::HtileLayer;
+
 struct Plane {
     GuestWriteWatch watch;
-    bool cleared = false;
+    std::vector<HtileLayer> layers;
 };
 
-bool all_zero(const uint8_t* bytes, size_t count) {
-    return std::ranges::all_of(std::span(bytes, count), [](uint8_t value) { return value == 0; });
+std::vector<HtileLayer> read_layers(std::span<const uint8_t> metadata, uint32_t layers) {
+    std::vector<HtileLayer> out;
+    out.reserve(layers);
+    const size_t bytes = metadata.size() / layers;
+    for (uint32_t layer = 0; layer < layers; ++layer)
+        out.push_back(prosper::gpu::gfx10_htile_layer(metadata.subspan(layer * bytes, bytes)));
+    return out;
 }
 }   // namespace
 
-bool depth_array_is_cleared(const prosper::gpu::ShaderResource& r) {
+std::vector<HtileLayer> depth_array_htile(const prosper::gpu::ShaderResource& r) {
     if (!r.compression_enabled || !r.metadata_addr || r.img_dim != 5u || r.num_components > 1u ||
         r.format != prosper::gpu::DataFormat::Float32)
-        return false;
+        return {};
     const size_t bytes = prosper::gpu::gfx10_htile_metadata_bytes(r.width, r.height, r.depth,
                                                                   r.tile_mode, r.meta_pipe_aligned);
-    if (!bytes || bytes > UINT32_MAX) return false;
+    if (!bytes || bytes > UINT32_MAX) return {};
     if (r.dcc_metadata_host_data)
-        return r.dcc_metadata_host_data_size >= bytes && all_zero(r.dcc_metadata_host_data, bytes);
+        return r.dcc_metadata_host_data_size < bytes
+                   ? std::vector<HtileLayer>{}
+                   : read_layers({r.dcc_metadata_host_data, bytes}, r.depth);
 
     static std::mutex mutex;
     static std::map<std::pair<uint64_t, size_t>, Plane>& planes =
@@ -42,12 +52,23 @@ bool depth_array_is_cleared(const prosper::gpu::ShaderResource& r) {
     const std::lock_guard<std::mutex> lock(mutex);
     if (planes.size() >= 256) planes.clear();
     Plane& plane = planes[{r.metadata_addr, bytes}];
-    if (plane.watch && plane.watch.query() == GuestWriteWatchQuery::Unchanged) return plane.cleared;
+    if (plane.watch && plane.layers.size() == r.depth &&
+        plane.watch.query() == GuestWriteWatchQuery::Unchanged)
+        return plane.layers;
     // Armed before the bytes are read, so that a write in between is not missed.
     if (!plane.watch || !plane.watch.rearm())
         plane.watch = GuestWriteWatch::create(r.metadata_addr, bytes);
-    plane.cleared = prosper::gpu::guest_readable(r.metadata_addr, static_cast<uint32_t>(bytes)) &&
-                    all_zero(reinterpret_cast<const uint8_t*>(r.metadata_addr), bytes);
-    return plane.cleared;
+    plane.layers.clear();
+    if (prosper::gpu::guest_readable(r.metadata_addr, static_cast<uint32_t>(bytes)))
+        plane.layers =
+            read_layers({reinterpret_cast<const uint8_t*>(r.metadata_addr), bytes}, r.depth);
+    return plane.layers;
+}
+
+bool depth_array_is_cleared(const prosper::gpu::ShaderResource& r) {
+    const std::vector<HtileLayer> layers = depth_array_htile(r);
+    return !layers.empty() && std::ranges::all_of(layers, [](HtileLayer layer) {
+        return layer == HtileLayer::Cleared;
+    });
 }
 }   // namespace prosper::frontend

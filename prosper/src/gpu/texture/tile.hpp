@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <cstring>
 #include <vector>
 
@@ -218,6 +219,10 @@ size_t gfx10_htile_metadata_bytes(uint32_t width, uint32_t height, uint32_t laye
 size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
                                        uint32_t tile_mode, uint32_t sample_count,
                                        bool pipe_aligned);
+// What the HTILE of one layer says about its texels: all of them are 0.0, all of them are in the
+// surface's own bytes, or neither.
+enum class HtileLayer : uint8_t { Unknown, Cleared, Plain };
+HtileLayer gfx10_htile_layer(std::span<const uint8_t> metadata);
 bool gfx10_htile_metadata_is_decompressed(const uint8_t* metadata, size_t metadata_bytes,
                                            size_t expected_bytes,
                                            uint32_t* uniform_value = nullptr);

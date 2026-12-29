@@ -89,6 +89,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     }
     std::vector<Rdna2Inst> ins;
     rdna2_walk(linked_code, dwords, ins);
+    hoist_skipped_barriers(ins);
     NggSubgroupAbiLaunch launch;
     launch.user_sgprs = config.user_sgprs;
     launch.wave32 = lanes == 32u;

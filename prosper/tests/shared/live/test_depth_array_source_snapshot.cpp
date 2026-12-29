@@ -1174,6 +1174,29 @@ int main(int argc, char** argv) {
         check(read_persistent_ds_depth_array(guest_base, W, H, 0, Layers, partial, error,
                                              nullptr, &source) == Status::Unavailable,
               "an invalidated retained layer still refuses; guest bytes never replace it");
+        // Unless the HTILE that the guest wrote over it says what the layer is now.
+        {
+            using enum prosper::gpu::HtileLayer;
+            DepthArrayGuestSource compressed = source;
+            compressed.htile = {Cleared, Plain, Plain, Cleared};
+            check(read_persistent_ds_depth_array(guest_base, W, H, 0, Layers, partial, error,
+                                                 nullptr, &compressed) == Status::Ready &&
+                      partial[0] == 0.0f && partial[Pixels] == guest_uniform1,
+                  "an invalidated layer is what its HTILE says");
+            compressed.htile[0] = Unknown;
+            check(read_persistent_ds_depth_array(guest_base, W, H, 0, Layers, partial, error,
+                                                 nullptr, &compressed) == Status::Unavailable,
+                  "and stays refused where HTILE does not say it");
+            if (!seed_layer(0, guest_expected[0])) return 1;
+            compressed.htile[0] = Cleared;
+            check(read_persistent_ds_depth_array(guest_base, W, H, 0, Layers, partial, error,
+                                                 nullptr, &compressed) == Status::Ready &&
+                      partial[0] == guest_expected[0],
+                  "a layer drawn since then keeps its pixels");
+            BackendPersistentResourceGuard guard;
+            for (auto& [key, image] : persistent_ds_cache())
+                if (key.dr == guest_base && key.slice == 0) image.depth_valid = false;
+        }
         if (!seed_layer(0, guest_expected[0])) return 1;
 
         // The production frontend, for every layer, on both routes.
