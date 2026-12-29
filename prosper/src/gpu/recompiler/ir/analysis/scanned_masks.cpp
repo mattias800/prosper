@@ -24,6 +24,16 @@ bool compares_mask_with_zero(const Rdna2Inst& in, uint32_t wave_size, bool& equa
     return eq || lg;
 }
 
+// A logical operation on whole masks that sets SCC when its result is not zero (ISA 70648 12.1), or
+// a S_*_SAVEEXEC, which does when the new EXEC is not (12.3).
+bool tests_mask_result(const Rdna2Inst& in, uint32_t wave_size) {
+    if (in.fmt == Rdna2Format::SOP2)
+        return in.opcode >= 0x0e && in.opcode <= 0x1d && (in.opcode & 1u) == (wave_size == 64);
+    return in.fmt == Rdna2Format::SOP1 && (wave_size == 64
+                                               ? sop1_opcode_is_saveexec_b64(in.opcode)
+                                               : sop1_opcode_is_saveexec_b32(in.opcode));
+}
+
 class NonEmpty {
 public:
     NonEmpty(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
@@ -88,6 +98,12 @@ private:
         bool equal = false;
         if (compares_mask_with_zero(in, wave_size_, equal))
             return scc != equal && is(values_.operands[inst].left, mask);
+        if (scc && tests_mask_result(in, wave_size_))
+            return std::ranges::any_of(values_.defined[inst], [&](const auto& made) {
+                // A saveexec also writes the EXEC it found, which SCC says nothing of.
+                return is(made.second, mask) &&
+                       (in.fmt == Rdna2Format::SOP2 || made.first == cfg::kExecLocation);
+            });
         // CONFIDENCE: HIGH -- ISA 70648 12.3: S_BCNT1 sets SCC if the count is not zero.
         const bool counts = in.fmt == Rdna2Format::SOP1 &&
                             in.opcode == (wave_size_ == 64 ? kSop1OpcodeBcnt1I32B64 : 0x0fu);

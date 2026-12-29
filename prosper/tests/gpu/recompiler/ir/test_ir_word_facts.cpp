@@ -746,6 +746,14 @@ TEST(IrWordFacts, EachLaneOfAMaskThatIsServedInTurnIsWritten) {
     EXPECT_EQ(served_word({sopp(kExecz, 9)}, {clear, again, v_mov(7, 128)}), D);
     // S_BCNT1 of the mask says the same.
     EXPECT_EQ(served_word({none}, {clear, sop1(0x10, 14, 0)}), D);
+    // So does the SCC of the operation that takes the served lanes out.
+    const uint32_t take = s_andn2_64(0, 0, 12), none_left = sopp(kExecz, 7);
+    EXPECT_EQ(served_word({none_left}, {take}), D);
+    EXPECT_EQ(served_word({}, {take}), H);
+    EXPECT_EQ(served_word({none}, {take, s_add32(9, 128, 128)}), H) << "SCC is the sum's";
+    EXPECT_EQ(served_word({none}, {take, s_andn2_64(14, 0, 12)}), H) << "SCC is another mask's";
+    // S_AND_SAVEEXEC_B64 s[0:1], s[12:13]: SCC is the new EXEC's and says nothing of s[0:1].
+    EXPECT_EQ(served_word({none_left}, {sop1(0x24, 0, 12)}), H);
     // Nothing says that there is a lane to serve: S_FF1 of zero is no lane's number.
     EXPECT_EQ(served_word({}, {clear, again}), H);
     EXPECT_EQ(served_word({none}, {clear, s_cmp_lg_64(12)}), H);

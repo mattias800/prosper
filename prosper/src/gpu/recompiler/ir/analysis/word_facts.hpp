@@ -154,7 +154,7 @@ public:
     const std::vector<Loss>& losses() const { return losses_; }
 
 private:
-    void solve();
+    void solve(std::span<const Rdna2Inst> ins);
     void note_losses(uint32_t block, const FactState& state);
     void note_hard_writes(uint32_t block, FactState state);
     FactState join(uint32_t block) const;

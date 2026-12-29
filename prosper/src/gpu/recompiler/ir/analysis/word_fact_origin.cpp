@@ -233,4 +233,20 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
     }
 }
 
+void answer_first_loss(const WordFacts& facts, const cfg::GuestCfg& cfg,
+                       std::span<const Rdna2Inst> ins, uint32_t block, std::set<size_t>& told) {
+    for (size_t i = 0; i < word_questions().size(); ++i) {
+        const WordQuestion& question = word_questions()[i];
+        const auto at = std::ranges::find(ins, question.pc, &Rdna2Inst::pc);
+        const auto inst = static_cast<uint32_t>(at - ins.begin());
+        if (at == ins.end() || block_of(cfg, inst) != block || told.contains(i)) continue;
+        if (facts.validity(block, inst, question.word) == Validity::Defined) continue;
+        told.insert(i);
+        std::fprintf(stderr, "why-first pc=%u word=%s reason=%s\n", question.pc,
+                     word_name(question.word).c_str(),
+                     fact_origin(facts, cfg, ins, inst, false, question.word, Validity::Defined)
+                         .c_str());
+    }
+}
+
 }   // namespace prosper::gpu::ir::analysis

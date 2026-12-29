@@ -653,7 +653,14 @@ why-word pc=2541 word=v6 validity=defined
 ```
 
 In a program with loops that answer can go round in circles: each register is lost because another
-one is. `--why-lost` lists the registers in the order the solver gave them up. It starts from the best facts,
+one is. The `why-first` line in front of it answers from the moment the solver gave the register up, when
+the cause was still alone:
+
+```
+why-first pc=1979 word=v47 reason=write 2065 s_buffer_load_dwordx4 ...
+```
+
+`--why-lost` lists the registers in the order the solver gave them up. It starts from the best facts,
 so **the first lines are the causes** and the rest follow from them:
 
 ```
