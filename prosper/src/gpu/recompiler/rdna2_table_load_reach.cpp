@@ -103,8 +103,12 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
             const auto load = std::ranges::find(program, *writes.pcs.begin(), &Rdna2Inst::pc);
             const bool immediate =
                 load->src[1].kind == OperandKind::Special && load->src[1].value == 125;
+            // An x8 load may bring two descriptors. Both are published under the load's offset; a
+            // read whose descriptor is not the one that holds the key has a resource of its own.
+            const int loaded = load->opcode == 0x03 ? 8 : 4;
             if (load->fmt == Rdna2Format::SMEM && (load->opcode == 0x02 || load->opcode == 0x03) &&
-                immediate && load->dst.value == *descriptor &&
+                immediate && load->dst.value <= *descriptor &&
+                *descriptor + 4 <= load->dst.value + loaded &&
                 resources.by_srt_offset(load->literal))
                 keys.emplace(program[i].pc, load->literal);
         }

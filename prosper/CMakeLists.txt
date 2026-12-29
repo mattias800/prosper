@@ -1148,6 +1148,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_saveexec_m0.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_indirect_draw
+    SOURCES tests/gpu/execute/test_indirect_draw.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    LABELS unit)
   prosper_add_gtest(test_scalar_alu_fold
     SOURCES tests/gpu/execute/test_scalar_alu_fold.cpp
     INCLUDES src

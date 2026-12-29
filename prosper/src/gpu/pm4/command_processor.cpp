@@ -4663,6 +4663,7 @@ void GpuState::apply(const Pm4Command& c) {
             // so it must carry the packet's own identity rather than a constant.
             d.indexed = (c.kind == K::DrawIndexIndirect);
             d.modifier = c.di_modifier;
+            d.indirect_registers = c.indirect_registers;
             if (d.indexed) d.index_base = index_base;
             d.indirect = true;
             if (indirect_graphics_base <= UINT64_MAX - c.indirect_offset)

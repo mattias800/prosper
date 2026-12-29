@@ -287,6 +287,7 @@ enum class DropReason : uint8_t {
     ShaderRecompileFragment,   // the pixel stage failed to recompile
     ShaderRecompileGeometry,   // the synthesized interpolation/rect-list geometry stage failed
     ShaderSourceWindow,        // a stage's program bytes could not be read
+    IndirectDrawArguments,     // an indirect draw's arguments are unreadable or impossible
     BackendGeometryCapability,
     BackendMeshShape,
     BackendSubgroupFeatures,
@@ -348,6 +349,7 @@ constexpr const char* kDropReasonNames[kDropReasonCount] = {
     "shader-recompile/fragment",
     "shader-recompile/geometry",
     "shader-source-window",
+    "indirect-draw-arguments",
     "backend/geometry-capability",
     "backend/mesh-shape",
     "backend/subgroup-features",

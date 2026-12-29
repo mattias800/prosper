@@ -103,6 +103,24 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                     scalar_spill_vgprs.insert(instruction.src[0].value);   // v_readlane_b32
             }
         }
+        // A selector that fills an address register passes on the index of the register it picks, so
+        // that register's writers count as well: `v5 += start vertex; v0 = select(v8, v5)`.
+        const auto is_index_select = [](const Rdna2Inst& instruction) {
+            return ((instruction.fmt == Rdna2Format::VOP3 && instruction.opcode == 0x101) ||
+                    (instruction.fmt == Rdna2Format::VOP2 && instruction.opcode == 0x01)) &&
+                   instruction.dst.kind == OperandKind::VGPR;
+        };
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const Rdna2Inst& instruction : decoded) {
+                if (!is_index_select(instruction) ||
+                    !fetch_vaddr_vgprs.contains(instruction.dst.value))
+                    continue;
+                for (const Operand& source : {instruction.src[0], instruction.src[1]})
+                    if (source.kind == OperandKind::VGPR)
+                        grew |= fetch_vaddr_vgprs.insert(source.value).second;
+            }
+        }
         auto retain_fold_instructions = [&](const std::vector<Rdna2Inst>& source,
                                             std::vector<Rdna2Inst>& retained) {
             retained.reserve(source.size());
@@ -113,9 +131,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                     instruction.fmt == Rdna2Format::VOP3 &&
                     (instruction.opcode == 0x360 || instruction.opcode == 0x361);
                 const bool vector_index_select =
-                    ((instruction.fmt == Rdna2Format::VOP3 && instruction.opcode == 0x101) ||
-                     (instruction.fmt == Rdna2Format::VOP2 && instruction.opcode == 0x01)) &&
-                    instruction.dst.kind == OperandKind::VGPR &&
+                    is_index_select(instruction) &&
                     fetch_vaddr_vgprs.contains(instruction.dst.value);
                 // Index provenance begins at the hardware ABI VGPRs and is killed by any later shader
                 // computation of a register used as VADDR. Keep only writes to actual fetch-address

@@ -227,6 +227,30 @@ int main() {
               instance_selected[0].index_mode == VertexFetchIndexMode::Instance,
           "NGG cselect/cndmask fold identifies an instance_id buffer fetch");
 
+    // An indirect draw's program adds the start vertex to its vertex id before it selects. The element
+    // is then the program's sum, not the draw's index (Resident Evil Requiem's text).
+    const uint32_t ngg_offset_select_fetch[] = {
+        0xD55D0005u, 0x0415000Eu,   // v_sad_u32 v5, s14, 0, v5
+        0xBF066A80u,                // s_cmp_eq_u32 0, s106
+        0x85A0807Eu,                // s_cselect_b64 s[32:33], exec, 0
+        0xD5010000u, 0x00820B08u,   // v_cndmask_b32_e64 v0, v8, v5, s[32:33]
+        0xE0082000u, 0x6B100E00u,   // buffer_load_format_xyz v[14:16], v0, s[64:67], 0 idxen
+        0xBF810000u,
+    };
+    ngg_seed[106 - 8] = 0u;   // select v5
+    const auto offset_vertex =
+        resolve_dynamic_fetch(ngg_offset_select_fetch, std::size(ngg_offset_select_fetch),
+                              ngg_seed.data(), ngg_seed.size(), 8);
+    CHECK(offset_vertex.size() == 1 && offset_vertex[0].index_mode == VertexFetchIndexMode::Shader,
+          "a selected vertex id that was changed before the selection is the shader's own index");
+    ngg_seed[106 - 8] = 1u;   // select v8, which nothing changed
+    const auto offset_instance =
+        resolve_dynamic_fetch(ngg_offset_select_fetch, std::size(ngg_offset_select_fetch),
+                              ngg_seed.data(), ngg_seed.size(), 8);
+    CHECK(offset_instance.size() == 1 &&
+              offset_instance[0].index_mode == VertexFetchIndexMode::Instance,
+          "the untouched instance id beside it is still the draw's");
+
     // R-Type Delta's AGC fetch prologue saves EXEC once (`s_mov_b64 s[16:17], exec`) and then routes
     // EVERY per-attribute vertex/instance selection through that saved copy rather than naming EXEC
     // again. `s_mov_b64 sDST, exec` is not a scalar-data move, so the fold's fail-closed erase used to

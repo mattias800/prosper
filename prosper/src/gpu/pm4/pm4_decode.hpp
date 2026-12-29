@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "gpu/pm4/indirect_draw_registers.hpp"
+
 namespace prosper::gpu {
 
 // Prosper's custom seven-dword R_DMA_DATA packet retains the two raw selector bytes in bits 0..15.
@@ -180,6 +182,7 @@ struct Pm4Command {
     uint32_t indirect_shader_type = 0;       // SetBase: 0=graphics, 1=compute
     uint64_t indirect_base = 0;              // SetBase: guest argument-buffer address
     uint32_t indirect_offset = 0;            // Draw/Dispatch: byte offset from selected base
+    IndirectDrawRegisters indirect_registers;   // Draw: where its start values go
     // R_DISPATCH_INDIRECT_ADDR only: the argument buffer's whole 64-bit guest address, with no
     // base to add. `indirect_offset` is meaningless on that form and stays zero, so a consumer
     // that reads the wrong one gets an obviously wrong address instead of a plausible one.

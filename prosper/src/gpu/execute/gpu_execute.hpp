@@ -2817,6 +2817,9 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const int32_t draw_vertex_offset = draw && draw->has_vertex_offset_override
                                            ? draw->indirect_vertex_offset
                                            : static_cast<int32_t>(rs.ge_indx_offset);
+    // What an indirect draw's program adds itself. A negative start vertex reaches back, not on.
+    const uint32_t delivered_base_vertex =
+        draw && draw->delivered_base_vertex <= INT32_MAX ? draw->delivered_base_vertex : 0u;
     // #3135 P7: an NGG VS without a GS (the VS is the primitive shader) runs through the same shell,
     // as its own program (no fetch prolog) or linked like a merged chain. A candidate the path is not
     // tried for says why: [lost-draws] prints it instead of a bare "recompile" (#4808).
@@ -2952,7 +2955,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             if (ngg.linked)
                 ngg_vrt = build_stage_table(ds, rs.es_addr, false,
                                             ngg_vertex_range +
-                                                static_cast<uint32_t>(std::max(draw_vertex_offset, 0)),
+                                                static_cast<uint32_t>(std::max(draw_vertex_offset, 0)) +
+                                                delivered_base_vertex,
                                             draw ? draw->command_order : 0, nullptr, nullptr,
                                             *ngg.linked);
             ngg.resources = ngg_vrt.get();
@@ -3516,6 +3520,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             uint64_t addressed_vertices = vertex_count;
             if (draw_vertex_offset > 0)
                 addressed_vertices += static_cast<uint32_t>(draw_vertex_offset);
+            addressed_vertices += delivered_base_vertex;
             uint64_t need = addressed_vertices * r.stride;
             if (need > 0x10000000ull) need = 0x10000000ull;   // 256 MB cap
             if ((uint64_t)r.size < need) r.size = (uint32_t)need;
