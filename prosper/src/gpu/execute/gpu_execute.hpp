@@ -142,8 +142,6 @@ struct DrawItem {
     uint32_t ngg_depth_slice_count = 0;
     uint32_t ngg_depth_first_slice = 0;
     uint32_t ngg_layer_select = 0;
-    // Ordered source authority only. Never serialized or interpreted as ready resource backing.
-    std::shared_ptr<const OrderedGraphicsReadPoint> ordered_read_point;
     std::vector<uint32_t> vs, gs, fs;                 // recompiled/generated SPIR-V
     // The live path can retain warm-cache shader modules by shared ownership instead of copying the
     // same SPIR-V words twice per draw (cache -> DrawItem -> BackendDraw). Capture/replay and direct

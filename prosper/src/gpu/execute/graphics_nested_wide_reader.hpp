@@ -1,74 +1,26 @@
 #pragma once
 
-#include "gpu/resources/fold_reader.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
-#include <map>
-#include <atomic>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace prosper::gpu {
-struct SrtUse;
-struct FragmentPacketVgprRequirements;
-// Executor-issued stale-permission authority, not resource backing or shader admission. Only the
-// ordered executor can construct one; consumers supply their expected operation/source association.
-// Its version checks do not serialize byte writers against copying. Existing submitted-input
-// stability remains required, including normal HLE submit serialization.
-class OrderedGraphicsReadPoint {
-    friend struct OrderedGraphicsReadPointIssuer;
-    friend class OrderedScalarBankReadPoint;
-    struct Epoch {
-        std::atomic<uint64_t> sequence{0};
-        std::atomic<bool> active{true};
-    };
-    struct Source {
-        uint64_t address;
-        std::shared_ptr<const std::vector<uint32_t>> words;
-        std::shared_ptr<const FragmentPacketVgprRequirements> packet_requirements;
-        bool fragment = false;
-    };
-    const uint64_t identity_, submit_, order_, failure_generation_;
-    const std::vector<Source> sources_;
-    const std::shared_ptr<Epoch> epoch_;
-    const uint64_t sequence_, execution_version_;
-    OrderedGraphicsReadPoint(uint64_t identity, uint64_t submit, uint64_t order, uint64_t failures,
-                             std::vector<Source> sources, std::shared_ptr<Epoch> epoch,
-                             uint64_t sequence, uint64_t execution_version)
-        : identity_(identity), submit_(submit), order_(order), failure_generation_(failures),
-          sources_(std::move(sources)), epoch_(std::move(epoch)), sequence_(sequence),
-          execution_version_(execution_version) {}
-
-public:
-    uint64_t identity() const { return identity_; }
-    std::shared_ptr<const std::vector<uint32_t>> source(uint64_t address) const;
-    std::shared_ptr<const std::vector<uint32_t>> packet_source(uint64_t address) const;
-    std::shared_ptr<const FragmentPacketVgprRequirements>
-    packet_requirements(uint64_t address) const;
-    bool valid_for(uint64_t submit, uint64_t order, uint64_t source_address,
-                   const std::shared_ptr<const std::vector<uint32_t>>& source) const;
-    bool valid_for_packet(uint64_t submit, uint64_t order, uint64_t source_address,
-                          const std::shared_ptr<const std::vector<uint32_t>>& source,
-                          const std::shared_ptr<const FragmentPacketVgprRequirements>&) const;
-};
-
 // Supplied only at an ordered draw or compute boundary, after successful synchronous producers and
-// retirement of deferred work. Neither this context nor a read point excludes concurrent byte
-// writers; as with other draw inputs the guest must keep submitted backing alive and stable.
+// retirement of deferred work. This context does not exclude concurrent byte writers; as with other
+// draw inputs the guest must keep submitted backing alive and stable.
 struct GraphicsRawSnapshotContext {
     bool producers_complete = false;
     // Current draw attachment (base, complete physical extent) pairs. Zero extent is unproved.
     // Even a shader with no explicit stores writes its framebuffer through exports; a same-
     // allocation scalar input cannot be a wave-invariant snapshot during that write.
     std::vector<std::pair<uint64_t, uint64_t>> output_allocations;
-    std::shared_ptr<const OrderedGraphicsReadPoint> ordered_read_point;
-    uint64_t source_submit = 0;
-    bool requires_ordered_read_point = false;
 };
 
 // The live renderer must prove that raw guest bytes are current, including physical aliases of

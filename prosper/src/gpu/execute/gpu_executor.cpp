@@ -9677,7 +9677,7 @@ OrderedSubmitResult execute_ordered_items_impl(
     const std::vector<SubmitOperation>& operations, const std::vector<DrawItem>& draws,
     const std::vector<ComputeItem>& computes, const std::vector<DmaCopyRecord>& dma_copies,
     const LiveRenderFn& render, const LiveComputeFn& compute, uint32_t width, uint32_t height,
-    uint64_t source_submit, ExecuteDma&& execute_dma, const GraphicsExecutionActivity& execution) {
+    uint64_t source_submit, ExecuteDma&& execute_dma) {
     GuestGpuWriteSubmitScope guest_gpu_write_scope;
     std::unordered_map<size_t, size_t> draw_by_index, compute_by_index;
     for (size_t i = 0; i < draws.size(); ++i) draw_by_index[draws[i].draw_index] = i;
@@ -9691,28 +9691,21 @@ OrderedSubmitResult execute_ordered_items_impl(
         uint64_t command_order;
     };
     std::vector<ExecutableOperation> executable;
-    OrderedGraphicsReadPointIssuer read_points(graphics_producer_status(), execution);
     bool explicit_dma_operations = false;
     for (const auto& operation : operations) {
         if (operation.kind == SubmitOperationKind::Draw) {
             auto it = draw_by_index.find(operation.index);
             if (it != draw_by_index.end())
                 executable.push_back({ExecutableKind::Draw, it->second, operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         } else if (operation.kind == SubmitOperationKind::Dispatch) {
             auto it = compute_by_index.find(operation.index);
             if (it != compute_by_index.end())
                 executable.push_back({ExecutableKind::Dispatch, it->second, operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         } else {
             explicit_dma_operations = true;
             if (operation.index < dma_copies.size())
                 executable.push_back({ExecutableKind::DmaCopy, operation.index,
                                       operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         }
     }
     // Compatibility for pre-v14 callers whose operation list predates the DMA kind.
@@ -9753,19 +9746,9 @@ OrderedSubmitResult execute_ordered_items_impl(
     };
     for (const auto& operation : executable) {
         if (operation.kind == ExecutableKind::Draw) {
-            read_points.advance();
-            DrawItem item = draws[operation.item];
-            // Never retain a caller/replay ticket. Only this actual ordered operation may issue
-            // one, and an earlier unsubmitted draw in the span is not completed producer work.
-            item.ordered_read_point.reset();
-            if (item.command_order == operation.command_order)
-                item.ordered_read_point =
-                    read_points.issue(source_submit, operation.command_order, span,
-                                      item.vs_guest_addr, item.fs_guest_addr);
-            span.push_back(std::move(item));
+            span.push_back(draws[operation.item]);
         } else if (operation.kind == ExecutableKind::Dispatch) {
             flush_span();
-            read_points.advance();
             if (compute) {
                 const prosper::diagnostics::perf::BackendDispatchOutcome outcome;
                 set_compute_decline_reason(nullptr);
@@ -9780,18 +9763,12 @@ OrderedSubmitResult execute_ordered_items_impl(
                         declined.launch.groups_y, declined.launch.groups_z, reason);
                 }
                 result.compute_executed |= executed;
-                read_points.dependencies_ok &= executed;
-            } else
-                read_points.dependencies_ok = false;
+            }
         } else {
             flush_span(dma_flush_authoritative(span, dma_copies[operation.item]));
-            read_points.advance();
             if (const auto observer = g_ordered_operation_observer.load(std::memory_order_relaxed))
                 observer(OrderedOperationKind::Dma, 1u);
             execute_dma(dma_copies[operation.item]);
-            // This legacy callback reports no completion outcome. Do not turn its return into
-            // successful ordered-source authority, while preserving its execution ABI.
-            read_points.dependencies_ok = false;
         }
     }
     flush_span();
@@ -9826,7 +9803,7 @@ static OrderedSubmitResult execute_ordered_guest_items(
     const std::vector<SubmitOperation>& operations, const std::vector<DrawItem>& draws,
     const std::vector<ComputeItem>& computes, const std::vector<GpuState::DmaCopy>& dma_copies,
     const LiveRenderFn& render, const LiveComputeFn& compute, uint32_t width, uint32_t height,
-    uint64_t source_submit, const GraphicsExecutionActivity& execution) {
+    uint64_t source_submit) {
     return execute_ordered_items_impl(
         operations, draws, computes, dma_copies, render, compute, width, height, source_submit,
         [](const GpuState::DmaCopy& copy) {
@@ -9840,8 +9817,7 @@ static OrderedSubmitResult execute_ordered_guest_items(
             execute_ordered_dma_copy(
                 copy, source_result == LiveTargetByteReadResult::Success
                           ? current_source.data() : nullptr);
-        },
-        execution);
+        });
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -9852,7 +9828,7 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
                                           uint32_t width, uint32_t height, uint64_t source_submit) {
     const GraphicsExecutionActivity execution;
     return execute_ordered_guest_items(operations, draws, computes, dma_copies, render, compute,
-                                       width, height, source_submit, execution);
+                                       width, height, source_submit);
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -9906,8 +9882,7 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
                 notify_guest_gpu_write(copy.dst, copy.bytes);
                 set_guest_gpu_write_origin(nullptr);
             }
-        },
-        execution);
+        });
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -11441,7 +11416,6 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 DrawItem item;
                 const GpuState& read_state =
                     use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
-                const auto read_render = extract_render_state(read_state);
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
                 auto scalar_inputs =
@@ -11457,8 +11431,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // publication: it keeps producers_complete=false and skips the authoritative
                 // readback of every prior target -- on GTA V's bank scene ~22 MiB per such draw.
                 // Realization runs as before. The stage check reads es_addr like the predicate
-                // above; for a fused front realization compiles another program, but issue()
-                // refuses fused fronts, so producers_complete was false on that path already.
+                // above; for a fused front realization compiles another program, but
+                // owned_wave_inputs_current() refuses fused fronts anyway.
                 const bool futile_waves =
                     owned_waves && owned_waves_futile(read_state, wave_needs);
                 if (owned_waves && !futile_waves) {
@@ -11483,25 +11457,11 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                                                           operation.command_order, read_state, span)
                             : OrderedScalarDrawInputs{};
                 }
-                raw_context.source_submit = submit_no;
-                raw_context.requires_ordered_read_point = true;
-                const auto scalar_requirements =
-                    scalar_inputs.point
-                        ? scalar_inputs.point->packet_requirements(read_render.ps_addr)
-                        : nullptr;
-                const bool current_scalar_source =
-                    scalar_inputs.point && scalar_requirements &&
-                    scalar_inputs.point->belongs_to_draw(
-                        read_state, submit_no, operation.command_order, read_render.ps_addr) &&
-                    (read_render.ps_wave32 || !scalar_requirements->scalar_reads.has_smem ||
-                     scalar_inputs.bank);
-                if (owned_waves || !current_scalar_source)
-                    raw_context.ordered_read_point =
-                        read_points.issue(submit_no, operation.command_order, span,
-                                          read_render.es_addr, read_render.ps_addr);
-                if (owned_waves)
-                    raw_context.producers_complete =
-                        raw_context.producers_complete && bool(raw_context.ordered_read_point);
+                if (raw_context.producers_complete) {
+                    const auto render_state = extract_render_state(read_state);
+                    raw_context.producers_complete = read_points.owned_wave_inputs_current(
+                        submit_no, span, render_state.es_addr, render_state.ps_addr);
+                }
                 bool realized = false;
                 OperationRealizationFailure failure;
                 bool failure_known = false;
@@ -11543,7 +11503,6 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     }
                 }
                 if (realized) {
-                    item.ordered_read_point = raw_context.ordered_read_point;
                     notify_compute_authority_draw_resources(item, submit_no);
                     if (menu_realized_draws)
                         menu_realized_draws->push_back({item.draw_index, item.fs_guest_addr,
@@ -12746,7 +12705,7 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
                                        menu_capture_requested ? &menu_realized_draws : nullptr)
             : execute_ordered_guest_items(operations, draws, computes,
                                           std::vector<GpuState::DmaCopy>{}, g_live, g_compute,
-                                          width, height, submit_no, execution);
+                                          width, height, submit_no);
     if (menu_capture_requested && !needs_ordered_realization)
         for (const DrawItem& draw : draws)
             menu_realized_draws.push_back({draw.draw_index, draw.fs_guest_addr,
