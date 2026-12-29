@@ -156,7 +156,8 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
 - Buffers, images and kept results that a dispatch uses live until it is complete. At most 16 are
   outstanding.
 - A dispatch is waited for as before when the CPU has to read or compare its result, when it writes
-  a buffer by way of a copy in card memory, or when its workgroup counts come from the GPU.
+  a buffer by way of a copy in card memory that the GPU cannot bring to guest memory itself
+  (`COMPUTE_IN_CARD_MEMORY.md`), or when its workgroup counts come from the GPU.
 - The exit line `[compute-waits] N dispatches were not waited for. Waits later on: ...` names what was waited
   for after all, and `[kept-result-copied]` names the bindings whose kept bytes the CPU had to copy.
 

@@ -6992,11 +6992,6 @@ endif()
         PROPERTIES TIMEOUT 180)
       # #4625: a compute binding of a renderer-claimed volume publishes it to guest memory first,
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
-      prosper_add_gtest(test_in_place_guest_buffers
-        SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
-        INCLUDES src tests frontends
-        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
-        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_constant_qword_atomic
         SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
         INCLUDES src tests frontends
@@ -8462,6 +8457,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
   if(CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")   # needs page faults; macOS writes back at once
+    prosper_add_gtest(test_in_place_guest_buffers
+      SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
+      INCLUDES src tests frontends
+      LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_live_compute_deferred_result
       SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
       INCLUDES tests frontends src

@@ -224,7 +224,8 @@ public:
                                       static_cast<DWORD>(kPhys + size), nullptr);
         all_ = static_cast<uint8_t*>(host::map_section_out_of_the_way(section_, kPhys + size));
         host::deferred_guest_results_set_backing(
-            static_cast<host::BackingHandle>(reinterpret_cast<uintptr_t>(all_)), kPhys + size);
+            static_cast<host::BackingHandle>(reinterpret_cast<uintptr_t>(all_)), kPhys + size,
+            kPhys);   // as in a game, where direct memory begins later than the section
         for (uint8_t*& view : view_) view = map();
     }
     ~DeferredResultMapping() {

@@ -93,7 +93,7 @@ void back_guest_results_with(void* section, uint64_t physical, uint64_t bytes) {
     if (void* const all = map_section_out_of_the_way(section, bytes))
         deferred_guest_results_set_backing(
             static_cast<BackingHandle>(reinterpret_cast<uintptr_t>(all) - physical),
-            physical + bytes);
+            physical + bytes, physical);
 }
 
 }   // namespace prosper::host

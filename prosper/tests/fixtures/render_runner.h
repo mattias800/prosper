@@ -1606,7 +1606,14 @@ inline const RenderVkCtx& render_vk_ctx() {
             shared.storage_image_read_without_format = feats.shaderStorageImageReadWithoutFormat;
             shared.storage_image_write_without_format = feats.shaderStorageImageWriteWithoutFormat;
             shared.texture_compression_bc = feats.textureCompressionBC == VK_TRUE;
-            shared.guest_memory_import = guest_memory_import;
+            VkPhysicalDeviceProperties device_kind{};
+            vkGetPhysicalDeviceProperties(r.phys, &device_kind);
+            const auto guest_use = prosper::gpu::guest_memory_use(
+                device_kind, prosper::host::direct_memory_export_kind());
+            shared.guest_memory_import =
+                guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Shaders;
+            shared.guest_memory_copies =
+                guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Copies;
             // Publish the third term of the storage-image contract (#3531). Same rule as the two
             // above: this is what device creation REQUESTED, so an adopting consumer can refuse the
             // recompiled storage-image path rather than execute out-of-range reads undefined.

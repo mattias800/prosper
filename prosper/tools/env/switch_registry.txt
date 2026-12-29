@@ -422,7 +422,8 @@ PROSPER_GTA5_SBUFFER_REJECT  unclassified
 PROSPER_GUEST_ARGS  unclassified
 PROSPER_GUEST_ENV  unclassified
 PROSPER_GUEST_FS  unclassified
-PROSPER_GUEST_MEMORY_IMPORT  host-capability  # bind guest memory in place although the driver was not measured
+PROSPER_GUEST_MEMORY_COPIES  host-capability  # a discrete GPU copies compute buffers from and to guest memory itself (on by default on Windows)
+PROSPER_GUEST_MEMORY_IMPORT  host-capability  # shaders bind guest memory although that was not measured on this kind of device
 PROSPER_GUEST_SLEEP_LEGACY  unclassified
 PROSPER_GUEST_WRITABLE_LOCAL_TEXT_CACHE  unclassified
 PROSPER_GUEST_WRITE_WATCH  unclassified
