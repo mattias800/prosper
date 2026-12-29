@@ -202,6 +202,11 @@ std::vector<WordQuestion>& word_questions() {
     return questions;
 }
 
+// Of a Hard word the Hard inputs are wanted: an Arbitrary one beside them is not what made it Hard.
+static Validity best_wanted(Validity found) {
+    return found == Validity::Hard ? Validity::Arbitrary : Validity::Defined;
+}
+
 void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
                            std::span<const Rdna2Inst> ins) {
     constexpr size_t kMostLosses = 200;
@@ -228,7 +233,8 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
                      validity == Validity::Defined ? "" : " reason=",
                      validity == Validity::Defined ? ""
                                                    : fact_origin(facts, cfg, ins, inst, false,
-                                                                 question.word, Validity::Defined)
+                                                                 question.word,
+                                                                 best_wanted(validity))
                                                          .c_str());
     }
 }
@@ -239,13 +245,16 @@ void answer_first_loss(const WordFacts& facts, const cfg::GuestCfg& cfg,
         const WordQuestion& question = word_questions()[i];
         const auto at = std::ranges::find(ins, question.pc, &Rdna2Inst::pc);
         const auto inst = static_cast<uint32_t>(at - ins.begin());
-        if (at == ins.end() || block_of(cfg, inst) != block || told.contains(i)) continue;
-        if (facts.validity(block, inst, question.word) == Validity::Defined) continue;
-        told.insert(i);
-        std::fprintf(stderr, "why-first pc=%u word=%s reason=%s\n", question.pc,
-                     word_name(question.word).c_str(),
-                     fact_origin(facts, cfg, ins, inst, false, question.word, Validity::Defined)
-                         .c_str());
+        if (at == ins.end() || block_of(cfg, inst) != block) continue;
+        const Validity validity = facts.validity(block, inst, question.word);
+        if (validity == Validity::Defined) continue;
+        // Arbitrary and Hard are two losses with a cause each.
+        const bool hard = validity == Validity::Hard;
+        if (!told.insert(2 * i + (hard ? 1 : 0)).second) continue;
+        std::fprintf(
+            stderr, "why-first pc=%u word=%s validity=%s reason=%s\n", question.pc,
+            word_name(question.word).c_str(), validity_name(validity),
+            fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity)).c_str());
     }
 }
 

@@ -9087,26 +9087,31 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 recompile_diagnostic,
                 program_uses_guest_gds_for_item ? nullptr : &compiled_trip_witness);
         };
-        RecompileDiagnosticAttempt portable_attempt;
+        RecompileDiagnosticAttempt first_attempt;
         item.spirv = compile(config);
         // A group of several waves gets the portable lowering unless its program is known to gain
         // from exact subgroups. What that lowering refuses may still have an exact one: it cannot
         // reduce a Wave32 lane mask to SCC, for one. No module accepted today changes.
-        ComputeShaderConfig exact = config;
-        if (item.spirv.empty() && !config.native_subgroup_size && !config.wave64_exchange_width)
-            exact.native_subgroup_size = select_native_compute_subgroup_size(
+        // The other way round, the lowering for subgroups of any size holds masks as words and takes
+        // programs that the exact one cannot.
+        ComputeShaderConfig other = config;
+        if (item.spirv.empty() && config.native_subgroup_size)
+            other.native_subgroup_size = 0;
+        else if (item.spirv.empty() && !config.wave64_exchange_width)
+            other.native_subgroup_size = select_native_compute_subgroup_size(
                 shared_vulkan, config, true, native_subgroup_disabled || native_multiwave_disabled);
-        if (exact.native_subgroup_size != config.native_subgroup_size) {
-            RecompileDiagnosticAttempt exact_attempt;
-            item.spirv = compile(exact);
+        if (other.native_subgroup_size != config.native_subgroup_size) {
+            RecompileDiagnosticAttempt other_attempt;
+            item.spirv = compile(other);
             if (item.spirv.empty()) {
-                portable_attempt.note_failed_retry("exact-subgroups", exact_attempt);
+                first_attempt.note_failed_retry(
+                    other.native_subgroup_size ? "exact-subgroups" : "any-subgroups", other_attempt);
             } else {
-                config = std::move(exact);
-                portable_attempt.replace_with(exact_attempt);
+                config = std::move(other);
+                first_attempt.replace_with(other_attempt);
             }
         }
-        portable_attempt.commit();
+        first_attempt.commit();
         item.user_sgprs = config.user_sgprs;
         item.required_subgroup_size = config.native_subgroup_size;
         item.code_dwords = static_cast<uint32_t>(shader_dwords);

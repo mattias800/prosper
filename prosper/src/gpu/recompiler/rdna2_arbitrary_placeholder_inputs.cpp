@@ -261,6 +261,20 @@ bool arbitrary_scalar_numbers(const SpirvCompute& b, const RegState& rs, const R
     });
 }
 
+bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    if (!b.is_compute) return false;
+    for (uint32_t k = 0; k < in.n_src; ++k) {
+        const Operand& source = in.src[k];
+        const bool pair = source.kind == OperandKind::SGPR ||
+                          (source.kind == OperandKind::Special && source.value == 106);
+        if (pair && (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
+            return false;
+    }
+    return admit_arbitrary_placeholder_read(
+        b, in.pc, ArbitraryPlaceholderRead::FreshMask,
+        fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get()));
+}
+
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
                                             const Rdna2Inst& in, bool& ok) {
     if (!arbitrary_placeholder_retry_active() || b.is_fragment_packet() ||

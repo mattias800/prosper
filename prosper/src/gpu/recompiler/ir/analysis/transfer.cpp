@@ -210,7 +210,7 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
     }
     WordFact fact = read_word_fact(program, state, read);
     if (read.resource) {
-        into.unproven_resource |= fact.defined_in != kAllLanes || !holds_dword(fact.domain);
+        into.unproven_resource |= fact.no_hard_in != kAllLanes || !holds_dword(fact.domain);
         if (into.unproven_resource) into.no_hard_in = into.defined_in;
         return;
     }

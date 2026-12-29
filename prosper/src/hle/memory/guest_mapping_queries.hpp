@@ -137,27 +137,15 @@ uint64_t next_committed_byte(const std::vector<Mapping>& maps, std::mutex& mappi
     return end;
 }
 
-// Whether the guest reserved all of [address, address + bytes) and has mapped nothing there. A range
-// that is in no record at all is not reserved: the guest gave it back, or never had it.
+// Whether the guest has mapped nothing in [address, address + bytes), an address it could map
+// something at. What it only reserved is not mapped.
 template <typename Mapping>
-bool range_only_reserved(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
-                         uint64_t address, uint64_t bytes) {
-    if (address < 0x1000 || !bytes || address > UINT64_MAX - bytes) return false;
-    const std::scoped_lock lock(mapping_mutex);
-    auto mapping = std::upper_bound(
-        maps.begin(), maps.end(), address,
-        [](uint64_t value, const Mapping& candidate) { return value < candidate.base; });
-    if (mapping == maps.begin()) return false;
-    --mapping;
-    const uint64_t end = address + bytes;
-    while (address < end) {
-        if (mapping == maps.end() || mapping->committed || mapping->base > address ||
-            address - mapping->base >= mapping->size)
-            return false;
-        address = std::min(end, mapping->base + mapping->size);
-        ++mapping;
-    }
-    return true;
+bool range_is_unmapped(const std::vector<Mapping>& maps, std::mutex& mapping_mutex, uint64_t address,
+                       uint64_t bytes) {
+    constexpr uint64_t kUserSpaceEnd = uint64_t{1} << 40;
+    if (address < 0x1000 || !bytes || bytes > kUserSpaceEnd || address > kUserSpaceEnd - bytes)
+        return false;
+    return next_committed_byte(maps, mapping_mutex, address, address + bytes) == address + bytes;
 }
 
 // A protection change or a partial remap splits one guest allocation into several mapping

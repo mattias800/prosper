@@ -48,6 +48,9 @@ public:
 bool refuse_arbitrary_scalar_publication(SpirvCompute&, const RegState&, const Rdna2Inst&);
 // In the retry: each scalar operand of `in` holds a number, though on some path nothing fixed which.
 bool arbitrary_scalar_numbers(const SpirvCompute&, const RegState&, const Rdna2Inst&);
+// In the retry: the scalar pair `in` turns into a lane mask holds two numbers, though on some path
+// nothing fixed which. Any lanes they name are lanes the guest could have had. Compute only.
+bool admit_arbitrary_scalar_pair_mask(SpirvCompute&, const RegState&, const Rdna2Inst&);
 bool refuse_arbitrary_placeholder_operand(SpirvCompute&, const RegState&, const Rdna2Inst&,
                                           const Operand&, bool* ok);
 bool refuse_arbitrary_placeholder_export(SpirvCompute&, const RegState&, const Rdna2Inst&,

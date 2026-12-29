@@ -88,12 +88,11 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
                             source_roots_in_exec(rs, source, rs.exec).empty());
     bool contract = arbitrary_read_form(in) && arbitrary_read_resource_genuine(rs, in);
     // A buffer atomic that returns the old value (GLC) reads memory as a load does; the data it adds
-    // is no more part of the result than an earlier store's is of a load's. A lost address is refused
-    // where the atomic is lowered.
+    // is no more part of the result than an earlier store's is of a load's. What its address owes is
+    // the trace's to follow, as for a load; a lost address is refused where the atomic is lowered.
     if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
         contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 &&
-                   arbitrary_read_resource_genuine(rs, in) &&
-                   (genuine_address || address_computed_in_lanes(*p, in));
+                   arbitrary_read_resource_genuine(rs, in);
     // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
     const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
     if (lds_atomic)

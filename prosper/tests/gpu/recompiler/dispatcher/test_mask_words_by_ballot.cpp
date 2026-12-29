@@ -120,6 +120,29 @@ constexpr Case kCases[] = {
                         "s_cmp_lg_u32 s14, 0\n"
                         "s_cbranch_scc1 L0\n"
                         "v_mov_b32_e32 v3, s30\n"},
+    // A waterfall of RE Engine counts the lanes of VCC, which held a number before.
+    {"CountsOfAMaskBesideItsWords", "s_mov_b64 s[22:23], 0\n"
+                                    "s_cbranch_scc0 L0\n"
+                                    "v_readfirstlane_b32 vcc_lo, v0\n"
+                                    "v_cmp_gt_u32_e32 vcc, 40, v0\n"
+                                    "s_bcnt1_i32_b64 s20, vcc\n"
+                                    "s_ff1_i32_b64 s21, vcc\n"
+                                    "v_xor_b32_e32 v3, vcc_lo, v3\n"
+                                    "v_cmp_lt_u32_e64 s[14:15], 35, v0\n"
+                                    "s_bcnt1_i32_b64 s22, s[14:15]\n"
+                                    "s_ff1_i32_b64 s23, s[14:15]\n"
+                                    "v_xor_b32_e32 v3, s15, v3\n"
+                                    "L0:\n"
+                                    "v_add_nc_u32_e32 v3, s20, v3\n"
+                                    "v_add_nc_u32_e32 v3, s21, v3\n"
+                                    "v_add_nc_u32_e32 v3, s22, v3\n"
+                                    "v_add_nc_u32_e32 v3, s23, v3\n"},
+    {"CountOfVccFromTwoNumbers", "s_mov_b32 vcc_lo, 9\n"
+                                 "s_mov_b32 vcc_hi, 7\n"
+                                 "s_cbranch_scc0 L0\n"
+                                 "s_bcnt1_i32_b64 vcc_lo, vcc\n"
+                                 "v_xor_b32_e32 v3, vcc_lo, v3\n"
+                                 "L0:\n"},
 };
 
 class MaskWordsByBallot : public testing::TestWithParam<Case> {};

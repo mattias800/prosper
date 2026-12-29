@@ -227,7 +227,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         // the ordinary absent-word-as-zero spelling cannot restore an overwritten saved pair.
         const bool low = rs.sreg.contains(source.value), high = rs.sreg.contains(source.value + 1);
         if (low && high) {
-            if (const auto mask = scalar_pair_lane_bit(b, rs, source)) {
+            if (const auto mask = scalar_pair_lane_bit(b, rs, in, source)) {
                 rs.exec = mask;
                 rs.exec_narrowed = true;
                 return true;
@@ -272,7 +272,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     // only from its two current unmarked words; an old complete Bool needs no new ballot.
     if (!m && uses_native_saved_mask_words(b) && b.is_compute && scalar_pair &&
         rs.sreg.contains(source.value) && rs.sreg.contains(source.value + 1))
-        m = scalar_pair_lane_bit(b, rs, source);
+        m = scalar_pair_lane_bit(b, rs, in, source);
     // Preserve the native-fragment route and its expression order. Its subgroup-local identity
     // records a required native Wave64 contract; the new owned packet route above never calls it.
     if (!m && b.is_fragment && b.wave_size == 64 &&

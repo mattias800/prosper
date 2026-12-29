@@ -111,7 +111,11 @@ void StepBuilder::read_scalar_operand(const Operand& operand, uint32_t words) {
 }
 
 void StepBuilder::write(WordWrite write) {
-    if (options_.guest_words) write.half = Domain::Data;
+    if (options_.guest_words) {
+        write.half = Domain::Data;
+        // What prosper keeps of VCC is not asked: the guest has the dword.
+        if (write.held == Held::DwordsIfDefined) write.held = Held::BySource;
+    }
     program_.words.mention(write.word);
     program_.writes.push_back(write);
 }

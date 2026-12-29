@@ -12,7 +12,7 @@
 #include <cstdio>
 #include <mutex>
 
-extern "C" bool prosper_renderer_guest_range_only_reserved(uint64_t addr, uint64_t bytes);
+extern "C" bool prosper_renderer_guest_range_is_unmapped(uint64_t addr, uint64_t bytes);
 
 namespace prosper::frontend {
 
@@ -32,13 +32,15 @@ inline bool shorten_to_mapped_run(prosper::gpu::ShaderResource& buffer) {
     return true;
 }
 
-// A buffer the guest has only reserved so far (RE Engine describes its light probes before it has any)
+// A buffer where the guest has mapped nothing (RE Engine describes its light probes before it has any)
 // is one of no records: every read gives zero and every store is dropped. Binds `zeros` in its place.
-inline bool bind_reserved_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
+// CONFIDENCE: HIGH -- the console's GPU faults on such an address, so a program that runs there goes
+// around every access. MED -- that it is the guest's doing and not a mapping prosper lost: hence the line.
+inline bool bind_unmapped_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
                                           std::array<uint32_t, 4>& zeros) {
     using prosper::gpu::ResourceClass;
     if ((buffer.cls != ResourceClass::ConstantBuffer && buffer.cls != ResourceClass::VertexBuffer) ||
-        !prosper_renderer_guest_range_only_reserved(buffer.gpu_addr, buffer.size))
+        !prosper_renderer_guest_range_is_unmapped(buffer.gpu_addr, buffer.size))
         return false;
     static std::mutex mutex;
     static std::array<uint64_t, 16> reported{};
@@ -50,7 +52,7 @@ inline bool bind_reserved_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
                 reported.begin() + count) {
             reported[count++] = buffer.gpu_addr;
             std::fprintf(stderr,
-                         "[reserved-buffer] a dispatch reads the buffer at 0x%llx (%u bytes), where the "
+                         "[unmapped-buffer] a dispatch has the buffer at 0x%llx (%u bytes), where the "
                          "guest has mapped nothing: it is bound as an empty one\n",
                          static_cast<unsigned long long>(buffer.gpu_addr), buffer.size);
         }

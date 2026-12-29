@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 #include "gpu/recompiler/rdna2_whole_quad_masks.hpp"
 #include "gpu/recompiler/rdna2_native_entry_exec_words.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
 
 namespace prosper::gpu::ir {
@@ -43,7 +44,8 @@ std::optional<bool> Sop1Lowering::route_bcnt1_b64() {
             } else {
                 const bool proven_saved_mask =
                     b.structured_wave64_mask_reduction_pcs.contains(in.pc);
-                const bool competing_data = !proven_saved_mask &&
+                // Where a mask gives its words, words beside a mask are that mask's own.
+                const bool competing_data = !proven_saved_mask && !mask_gives_words(b) &&
                     (data_word_present(source) || data_word_present(source + 1));
                 if (!competing_data && source == 106) {
                     source_mask = rs.vcc;
@@ -88,7 +90,9 @@ std::optional<bool> Sop1Lowering::route_bcnt1_b64() {
                 return false;
             };
             uint32_t lo = 0, hi = 0;
-            if (in.src[0].kind == OperandKind::SGPR) {
+            const bool vcc_words =
+                in.src[0].kind == OperandKind::Special && in.src[0].value == 106;
+            if (in.src[0].kind == OperandKind::SGPR || vcc_words) {
                 if (!scalar_half(in.src[0].value, lo) ||
                     !scalar_half(in.src[0].value + 1, hi)) {
                     ok = false; return true;
@@ -300,7 +304,7 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
             uint32_t m = packet_and_saveexec_source_mask(b, rs, in, src_mask(in.src[0]));
             // S0 may be two scalar words nobody has read as a mask yet: `vcc = -exec`, computed word
             // by word to keep only the lowest active lane.
-            if (!m) m = scalar_pair_lane_bit(b, rs, in.src[0]);
+            if (!m) m = scalar_pair_lane_bit(b, rs, in, in.src[0]);
             if (!m) {
                 if (!scalar_source_projectable(b, rs, in, 0)) {
                     b.stage_reject_pc = in.pc;

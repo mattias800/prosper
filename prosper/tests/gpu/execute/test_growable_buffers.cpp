@@ -149,12 +149,17 @@ TEST_F(GrowableBuffers, OneWithoutAnyPageIsEmpty) {
     unmap(target, kReserved, 0, 0, 0, 0);
 }
 
-// An address of no reservation is no buffer that grows. Its descriptor is more likely wrong.
-TEST_F(GrowableBuffers, AnAddressTheGuestGaveBackIsStillRefused) {
+// Requiem describes 16 MiB at an address it never reserved.
+TEST_F(GrowableBuffers, OneAtAnAddressOfNoReservationIsEmpty) {
     const HleFn unmap = Hle::lookup(nid_hash("sceKernelMunmap"));
     const uint64_t gone = from;
     ASSERT_EQ(unmap(gone, kReserved, 0, 0, 0, 0), 0u);
     put(to, 0, kOld);
+    EXPECT_TRUE(copy(0, 0));
+    EXPECT_EQ(get(to, 0), kZero);
+    // No mapping can be there, so the descriptor is no buffer's.
+    put(to, 0, kOld);
+    from = uint64_t{0x2f} << 40;
     copy(0, 0);
     EXPECT_EQ(get(to, 0), kOld);
     from = 0;

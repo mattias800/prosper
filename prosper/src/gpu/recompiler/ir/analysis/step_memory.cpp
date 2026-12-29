@@ -2,7 +2,8 @@
 //
 // A loaded lane is Defined when its address is. It is Arbitrary at an arbitrary address only for
 // a bounds-checked read without side effects whose descriptor and scalar inputs are Defined
-// (#5193); a store, an atomic, GDS and every form whose result depends on other lanes need a
+// (#5193), and for a bounds-checked atomic, whose old value is Arbitrary for every lane when any
+// active lane's input is. LDS atomics, GDS and the forms that take another lane's value need a
 // Defined address.
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
@@ -91,6 +92,12 @@ bool old_model_has_no_rule(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::DS && !in.ds_gds && in.opcode == 0x20;
 }
 
+// A buffer or image atomic: outside the resource it does nothing and returns zero, as a load does.
+static bool bounds_checked_atomic(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
+    return row.access == Rdna2MemoryAccess::Atomic &&
+           (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MIMG);
+}
+
 void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects& row,
                                   bool bounded) {
     const uint32_t count =
@@ -98,7 +105,9 @@ void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects&
     // Zero: an address shape the decoder does not describe (A16 samples and rays, compare-and-swap).
     if (!count) read_word(kUnknownWord);
     for (uint32_t i = 0; i < count; ++i)
-        read({.word = vgpr_word(rdna2_mimg_address_vgpr(in, i)), .must_be_defined = !bounded});
+        read({.word = vgpr_word(rdna2_mimg_address_vgpr(in, i)),
+              .any_active_lane = bounds_checked_atomic(in, row),
+              .must_be_defined = !bounded});
     read_resource(scalar_word(in.src[1].value), rdna2_mimg_resource_words(in));
     if (row.image_sampler) read_resource(scalar_word(in.src[2].value), 4);
 }
@@ -109,6 +118,7 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
         for (uint32_t i = 0; i < count; ++i)
             read({.word = vgpr_word(first + static_cast<int>(i)),
                   .every_lane = every_lane,
+                  .any_active_lane = bounds_checked_atomic(in, row),
                   .must_be_defined = !bounded});
     };
     if (image_address_layout(row.address)) return image_addresses(in, row, bounded);
@@ -146,8 +156,9 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
         read_defined(kM0Word, 1);
 }
 
-// The data an atomic combines: its returned old value depends on what earlier lanes and waves
-// wrote, so an input that is not Defined poisons it.
+// The data an atomic combines. The old value it returns depends on what the other lanes combined.
+// CONFIDENCE: MED -- one Arbitrary input makes the old value Arbitrary and not Hard: a load that
+// follows a store of an Arbitrary word may return it too.
 void StepBuilder::memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
     if (row.access != Rdna2MemoryAccess::Atomic || in.fmt == Rdna2Format::DS) return;
     uint32_t dwords = row.data_read_dwords;
@@ -156,7 +167,7 @@ void StepBuilder::memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row
     else if (in.fmt != Rdna2Format::MUBUF)
         return read_word(kUnknownWord);   // flat atomics and the image compare-and-swap
     for (uint32_t i = 0; i < dwords; ++i)
-        read({.word = vgpr_word(in.dst.value + static_cast<int>(i)), .must_be_defined = true});
+        read({.word = vgpr_word(in.dst.value + static_cast<int>(i)), .any_active_lane = true});
 }
 
 namespace {
@@ -254,7 +265,7 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (to_lds && status < 0) return;
     read_exec();
     if (effects.access == Rdna2MemoryAccess::Interpolate) return interpolate(in, effects);
-    memory_addresses(in, effects, arbitrary_read_form(in));
+    memory_addresses(in, effects, arbitrary_read_form(in) || bounds_checked_atomic(in, effects));
     memory_data(in, effects);
     const bool partial =
         effects.result_half != Rdna2MemoryHalf::Full || vector_write_depends_on_old_word(in, true);

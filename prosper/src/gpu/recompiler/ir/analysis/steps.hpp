@@ -29,7 +29,8 @@ struct WordRead {
     bool must_be_defined = false;
     // A descriptor or base pointer word. The emitter binds what the resource table resolved, or
     // refuses, and never reads the word, so it cannot spoil a load at a Defined address (its
-    // provenance is ADR 0027's analysis). An arbitrary address does need it Defined (#5193).
+    // provenance is ADR 0027's analysis). At an arbitrary address a Hard one does: what the
+    // access returns is then no value the guest could have had.
     bool resource = false;
     bool any_domain = false;   // the bits of half a lane mask are what the instruction wants
     // `word` is a lane slot and this the VGPR it is a lane of. What holds in every lane of the

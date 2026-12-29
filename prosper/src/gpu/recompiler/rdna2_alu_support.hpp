@@ -713,6 +713,7 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
             drop.untouched_b32_word = 213 - in.dst.value;
         return false;
     }
+    if (b.wave_size == 64 && admit_arbitrary_scalar_pair_mask(b, rs, in)) return false;
     b.stage_reject_pc = in.pc;
     b.stage_reject_reason = "scalar-fabricated-lane-mask";
     ok = false;
@@ -824,12 +825,15 @@ inline uint32_t lane_bit_of_words(SpirvCompute& b, uint32_t lo, uint32_t hi) {
                   b.uconst(0));
 }
 
-inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Operand& o) {
+inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
+                                     const Operand& o) {
     if (!(b.is_compute || b.is_fragment) || b.wave_size != 64) return 0;
     if (o.kind != OperandKind::SGPR &&
         !(o.kind == OperandKind::Special && (o.value == 106 || o.value == 107)))
         return 0;
-    if (!scalar_words_projectable(b, rs, o.value, 2)) return 0;
+    if (!scalar_words_projectable(b, rs, o.value, 2) &&
+        !admit_arbitrary_scalar_pair_mask(b, rs, in))
+        return 0;
     auto scalar_word = [&](int reg, uint32_t& value) {
         if (auto current = rs.sreg.find(reg); current != rs.sreg.end()) {
             value = current->second;
