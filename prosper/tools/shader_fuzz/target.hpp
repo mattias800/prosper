@@ -17,6 +17,9 @@ namespace prosper::shader_fuzz {
 enum class Target : uint8_t { Compute0, Compute64, Ballot64, Pixel64, Pixel32 };
 constexpr std::array kTargets{Target::Compute0, Target::Compute64, Target::Ballot64,
                               Target::Pixel64, Target::Pixel32};
+// The targets that run a program written for a wave of 64 lanes.
+constexpr std::array kWave64Targets{Target::Compute0, Target::Compute64, Target::Ballot64,
+                                    Target::Pixel64};
 std::string_view name(Target target);
 std::optional<Target> target_named(std::string_view name);
 constexpr bool is_pixel(Target target) {

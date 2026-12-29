@@ -30,7 +30,7 @@ class WholeQuadMasks : public testing::TestWithParam<Case> {};
 
 TEST_P(WholeQuadMasks, EveryLaneOfAQuadThatHasOneIsOn) {
     const Program body = read(GetParam().text);
-    for (Target target : kTargets) {
+    for (Target target : kWave64Targets) {
         const Outcome out = Harness{}.run(body, target);
         const bool refuses = GetParam().only_portable && target != Target::Compute0;
         EXPECT_EQ(name(out.verdict), name(refuses ? Verdict::Refused : Verdict::Pass))

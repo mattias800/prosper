@@ -210,7 +210,9 @@ TEST(Wave32ExecBoundary, SwappedTransportWordsCannotPreserveCurrent) {
 TEST(Wave32ExecBoundary, PhysicalLowSlotAliasEndsTheActualEquality) {
     auto code = store_code(false);
     before_read(code, {0xd7610013u, 0x00010a81u});   // lane5 overwrites physical37&31
-    missing(hard_old_v1(code), 0x5138000104ull);
+    // EXEC is reloaded from that lane, so the program stops there and never reaches the comparison.
+    EXPECT_TRUE(compile(hard_old_v1(code), false, 0x5138000104ull).empty());
+    EXPECT_NE(last_terminal_reject_reason(0x5138000104ull).find("befe040e"), std::string::npos);
 }
 TEST(Wave32ExecBoundary, PhysicalHighSlotAliasEndsTheActualEquality) {
     auto code = store_code(false);

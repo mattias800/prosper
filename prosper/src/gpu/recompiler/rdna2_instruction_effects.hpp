@@ -238,8 +238,11 @@ bool rdna2_operand_reads_scc(const Rdna2Inst& in);
 // question a caller asks before deciding it may skip computing SCC, so the safe answer is yes.
 bool rdna2_program_reads_scc(const std::vector<Rdna2Inst>& ins);
 
-// The lane a v_readlane_b32 or v_writelane_b32 names when it is a constant within the wave, or -1.
+// The lane a v_readlane_b32 or v_writelane_b32 names when it is a constant, or -1. The hardware
+// reads the selector's low five or six bits.
 int rdna2_constant_lane(const Rdna2Inst& in, uint32_t wave_size);
+// Writes that lane into every constant selector, so that two names of one lane are one spill slot.
+void rdna2_wrap_constant_lanes(std::vector<Rdna2Inst>& ins, uint32_t wave_size);
 
 // ---- SMEM questions -----------------------------------------------------------------------
 // SGPRs an SMEM load writes: its width for a load row (s_load*, s_buffer_load*), 0 for every other

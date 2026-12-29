@@ -447,6 +447,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         ins.clear();
         rdna2_walk(code, dwords, ins);
     }
+    rdna2_wrap_constant_lanes(ins, effective_wave_size);
     // Preserve every successful original module, including its instruction/id ordering. The
     // guarded retry is where the missing real entry service must replace the legacy fallback.
     const auto parameter_base =

@@ -77,7 +77,7 @@ TEST(UnreadLaneSpills, HalfOfALaneMaskMayBeSpilledWhereNobodyReadsIt) {
     const std::string mask = "v_cmp_ne_u32_e64 s[18:19], 58, v0\n";
     const std::string use = "v_add_nc_u32_e32 v3, s24, v0\n";
     const Program unread_half = read(mask + kFirst + kSecond + kReload + use);
-    for (Target target : kTargets) {
+    for (Target target : kWave64Targets) {
         const Outcome dead = Harness{}.run(unread_half, target);
         EXPECT_EQ(name(dead.verdict), name(Verdict::Pass)) << name(target) << ": " << dead.detail;
     }

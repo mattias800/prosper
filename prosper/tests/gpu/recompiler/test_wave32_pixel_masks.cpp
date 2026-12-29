@@ -48,13 +48,12 @@ std::vector<Case> cases() {
         Case{"reloaded_through_the_dispatcher", kMask + kPark + kDispatcher + kReload + kSelect},
         Case{"number_through_the_dispatcher", kMask + kPark + kDispatcher + kReload + kAdd,
              Verdict::Refused},
-        // The hardware wraps the selector to lane 4. The recompiler must refuse it or do the same.
+        // The hardware wraps a selector past the wave: 36 is lane 4 and 35 is lane 3.
         Case{"selector_past_the_wave",
-             kMask + "v_add_nc_u32_e32 v3, 47, v0\ns_mov_b32 s30, 0\ns_mov_b32 s15, 0\nL4:\n"
-                     "s_cbranch_execz L6\nv_writelane_b32 v3, s15, 36\nL6:\n"
-                     "s_add_u32 s30, s30, 28\nv_cmp_lt_u32_e32 vcc, s30, v0\n"
-                     "s_cbranch_vccnz L4\n",
-             Verdict::Refused},
+             "v_add_nc_u32_e32 v3, 47, v0\ns_mov_b32 s15, 9\nv_writelane_b32 v3, s15, 36\n"},
+        Case{"spill_past_the_wave",
+             "v_mov_b32_e32 v3, 0\ns_mov_b32 s5, 12\ns_mov_b32 s7, 9\nv_writelane_b32 v9, s5, 3\n"
+             "v_writelane_b32 v9, s7, 35\n" + kReload + kAdd},
         Case{"first_lane_of_a_mask", kMask + "s_ff1_i32_b32 s6, s4\n" + kAdd},
         Case{"first_lane_of_exec", kMask +
                                        "s_and_saveexec_b32 s8, s4\ns_ff1_i32_b32 s6, exec_lo\n"

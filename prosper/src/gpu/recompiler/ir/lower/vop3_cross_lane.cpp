@@ -15,8 +15,8 @@
 
 namespace prosper::gpu::ir {
 namespace {
-int wave_lanes(const SpirvCompute& b) {
-    return b.wave_size == 32 ? 32 : 64;
+int constant_lane(const SpirvCompute& b, const Rdna2Inst& in) {
+    return rdna2_constant_lane(in, b.wave_size == 32 ? 32 : 64);
 }
 }   // namespace
 
@@ -64,12 +64,10 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             rs.vgpr_lane_mask_slots.erase(in.dst.value);
             return true;
         }
-        // The hardware wraps a selector past the wave. The slots do not, and no compiler emits one.
-        if (in.src[1].kind != OperandKind::InlineInt || in.src[1].value < 0 ||
-            in.src[1].value >= wave_lanes(b)) {
+        const int lane = constant_lane(b, in);
+        if (lane < 0) {
             ok = false; return true;
         }
-        const int lane = in.src[1].value;
         rs.invalidated_vgpr_lane_slots.erase(in.dst.value);
         if (b.unread_lane_spill_pcs.contains(in.pc) && lane_spill_word_is_missing(rs, in)) {
             // Nothing reloads this slot before the next spill into it, so it needs no word. Silent
@@ -196,7 +194,7 @@ bool Vop3CrossLaneLowering::reads_whole_word() const {
     if (in.src[1].kind != OperandKind::InlineInt) return true;
     const auto holds = [&](const auto& slots) {
         const auto lanes = slots.find(reg);
-        return lanes != slots.end() && lanes->second.contains(in.src[1].value);
+        return lanes != slots.end() && lanes->second.contains(constant_lane(b, in));
     };
     return !holds(rs.vgpr_lane_slots) && !holds(rs.vgpr_lane_mask_slots);
 }
@@ -242,9 +240,6 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
         // path below may publish a replacement.  record_scalar_write consequently knows
         // that map presence after emission describes this instruction, not stale state.
         expire_wave64_mask_half(rs, in.dst.value);
-        if (in.src[1].kind == OperandKind::InlineInt && in.src[1].value >= wave_lanes(b)) {
-            ok = false; return true;
-        }
         auto vit = rs.vgpr_lane_slots.find(in.src[0].value);
         auto mit = rs.vgpr_lane_mask_slots.find(in.src[0].value);
         const bool vertex_shell = !b.is_compute && !b.is_fragment;
@@ -288,15 +283,14 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
             }
             return true;
         }
-        const bool static_lane = in.src[1].kind == OperandKind::InlineInt &&
-                                 in.src[1].value >= 0 && in.src[1].value <= 63;
+        const bool static_lane = constant_lane(b, in) >= 0;
         const bool dynamic_absent_ngg_peer = b.ngg_one_lane &&
             in.src[1].kind == OperandKind::Special &&
             in.src[1].value >= 106 && in.src[1].value <= 124;
         if (!static_lane && !dynamic_absent_ngg_peer) {
             ok = false; return true;
         }
-        const int lane = static_lane ? in.src[1].value : -1;
+        const int lane = constant_lane(b, in);
         if (mit != rs.vgpr_lane_mask_slots.end()) {
             auto sit = mit->second.find(lane);
             if (sit != mit->second.end()) {
