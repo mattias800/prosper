@@ -3,6 +3,7 @@
 #include "diagnostics/env_cache.hpp"
 #include "gpu/diagnostics/gpu_memory_budget_vk.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"
+#include "gpu/memory/guest_memory_mirror_vk.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 
@@ -68,9 +69,9 @@ public:
     GuestMemoryImport& operator=(const GuestMemoryImport&) = delete;
 
     // `extensions_enabled`: the device was created with guest_memory_import_extensions.
-    // `least`: what the caller cannot do without.
+    // `least`: what the caller cannot do without. `mirror_queue_family`: GuestMemoryMirrorQueue's.
     void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled,
-              GuestMemoryUse least);
+              GuestMemoryUse least, uint32_t mirror_queue_family = UINT32_MAX);
     // This device binds guest memory at all.
     bool ready() const { return device_ != VK_NULL_HANDLE; }
     // Windows are what copies read and write, not shaders.
@@ -78,8 +79,9 @@ public:
     // The device must be done with every window.
     void destroy();
 
-    // Where [addr, addr+bytes) can be bound, or an empty window: not direct memory, not one
-    // physical run, not aligned for a storage buffer, or not importable here.
+    // Where [addr, addr+bytes) can be bound, or an empty window: not direct memory, several physical
+    // runs where the device cannot put them together (guest_memory_mirror_vk.hpp), not aligned for a
+    // storage buffer, or not importable here.
     GuestMemoryWindow window(uint64_t addr, uint64_t bytes);
     // The same for physical [phys, phys+bytes).
     GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
@@ -106,6 +108,7 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
     };
     const Import* import_for(uint64_t phys, uint64_t bytes);
+    GuestMemoryWindow mirrored_window(uint64_t addr, uint64_t bytes);
     bool create(Import& import);
     void release_imports();
     GuestMemoryWindow refuse(Refusal why) {
@@ -121,6 +124,7 @@ private:
     VkDeviceSize offset_alignment_ = 0, largest_binding_ = 0;
     uint64_t imported_bytes_ = 0, import_limit_ = 0;
     std::vector<Import> imports_;
+    GuestMemoryMirror mirror_;
     static constexpr size_t kMostRefusals = 32;   // then nothing more is asked for
     std::vector<Import> refused_;
     Refusal refusal_ = Refusal::None;
@@ -160,7 +164,8 @@ guest_memory_import_extensions(const std::vector<VkExtensionProperties>& availab
 }
 
 inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
-                                    bool extensions_enabled, GuestMemoryUse least) {
+                                    bool extensions_enabled, GuestMemoryUse least,
+                                    uint32_t mirror_queue_family) {
     if (!extensions_enabled) return;
     if (host::direct_memory_export_kind() == host::DirectMemoryExportKind::Address)
         address_properties_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
@@ -185,9 +190,15 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
             system_heap =
                 std::max(system_heap, memory_.memoryHeaps[memory_.memoryTypes[i].heapIndex].size);
     import_limit_ = system_heap / 2;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
+    if (fd_properties_ && !copies_only_ && !PROSPER_ENV_ON("PROSPER_NO_GUEST_MEMORY_MIRROR"))
+        mirror_.init(physical, device, mirror_queue_family, guest_memory_import_detail::kUsage,
+                     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
     std::fprintf(stderr, "[guest-import] %s (up to %llu MiB)\n",
                  copies_only_ ? "the GPU copies compute buffers from and to guest memory itself"
-                              : "shaders bind guest memory in place",
+                 : mirror_.ready() ? "shaders bind guest memory in place, also where it is mapped in "
+                                     "pieces"
+                                   : "shaders bind guest memory in place",
                  static_cast<unsigned long long>(import_limit_ >> 20));
 }
 
@@ -201,6 +212,7 @@ inline void GuestMemoryImport::release_imports() {
 }
 
 inline void GuestMemoryImport::destroy() {
+    if (mirror_.ready()) mirror_.destroy();
     release_imports();
     device_ = VK_NULL_HANDLE;
 }
@@ -253,8 +265,10 @@ inline bool GuestMemoryImport::create(Import& import) {
     }
     VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     dedicated.buffer = import.buffer;
-    const VkImportMemoryFdInfoKHR from_fd{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, &dedicated,
-                                          handle, exported.fd};
+    // Memory that is dedicated to a buffer can be bound to no other.
+    const VkImportMemoryFdInfoKHR from_fd{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                                          mirror_.ready() ? nullptr : &dedicated, handle,
+                                          exported.fd};
     // A host pointer cannot be a dedicated allocation.
     const VkImportMemoryHostPointerInfoEXT from_address{
         VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, handle, exported.address};
@@ -308,13 +322,31 @@ inline GuestMemoryWindow GuestMemoryImport::window(uint64_t addr, uint64_t bytes
     uint64_t phys = 0;
     if (!device_ || !bytes) return refuse(Refusal::None);
     if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
-    if (!host::guest_range_in_direct_memory(addr, bytes, phys))
-    {
-        std::array<host::DirectMemoryRun, 64> pieces;
-        return refuse(host::guest_direct_memory_pieces(addr, bytes, pieces) ? Refusal::Pieces
-                                                                            : Refusal::NotDirect);
-    }
+    if (!host::guest_range_in_direct_memory(addr, bytes, phys)) return mirrored_window(addr, bytes);
     return physical_window(phys, bytes);
+}
+
+inline GuestMemoryWindow GuestMemoryImport::mirrored_window(uint64_t addr, uint64_t bytes) {
+    constexpr uint64_t kPage = 16384;   // the guest maps nothing smaller
+    std::array<host::DirectMemoryRun, 512> pieces;
+    const uint64_t begin = addr / kPage * kPage;
+    const uint64_t end = (addr + bytes + kPage - 1) / kPage * kPage;
+    const size_t count = host::guest_direct_memory_pieces(begin, end - begin, pieces);
+    if (!count) return refuse(Refusal::NotDirect);
+    if (!mirror_.ready()) return refuse(Refusal::Pieces);
+    if (addr % offset_alignment_) return refuse(Refusal::Misaligned);
+    const auto source = [&](uint64_t phys, uint64_t wanted) -> GuestMemoryMirror::Source {
+        // Within one step of the export, so that one import holds it.
+        constexpr uint64_t step = host::kDirectMemoryExportStep;
+        const uint64_t held = std::min(wanted, step - phys % step);
+        const Import* import = import_for(phys, held);
+        if (!import) return {};
+        return {import->memory, phys - import->phys, held};
+    };
+    const auto place = mirror_.place(addr, bytes, std::span(pieces).first(count),
+                                     host::direct_memory_backing().serial, source);
+    if (!place.buffer) return refuse(Refusal::Pieces);
+    return {place.buffer, place.memory, place.offset};
 }
 
 inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint64_t bytes) {

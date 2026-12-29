@@ -127,6 +127,18 @@ public:
         }
         return view;
     }
+    // Lets the 16 KiB guest page at `at` show page `shown` of the memory from now on.
+    bool remap(uint8_t* at, uint64_t shown) const {
+        const auto addr = reinterpret_cast<uint64_t>(at);
+        const uint64_t phys = kPhys + shown * kGuestPage;
+        host::guest_write_watch_notify_direct_mapping_removed(addr, kGuestPage);
+        if (mmap(at, kGuestPage, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_,
+                 static_cast<off_t>(phys)) == MAP_FAILED)
+            return false;
+        host::deferred_guest_results_map(addr, kGuestPage, phys, 3);
+        host::guest_write_watch_notify_direct_mapping_added(addr, kGuestPage, phys, 3);
+        return true;
+    }
     void unmap(uint8_t* view) const {
         if (!view) return;
         host::guest_write_watch_notify_direct_mapping_removed(reinterpret_cast<uint64_t>(view),

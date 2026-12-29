@@ -1477,6 +1477,8 @@ inline const RenderVkCtx& render_vk_ctx() {
         barycentric_device.request(r.phys, dci, dev_exts);
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
+        prosper::gpu::GuestMemoryMirrorQueue mirror_queue;
+        if (guest_memory_import) mirror_queue.request(r.phys, feats, dci);
         if (vkCreateDevice(r.phys, &dci, nullptr, &r.dev) != VK_SUCCESS || !r.dev) return r;
         r.fragment_reconvergence = reconvergence_enabled;
         r.shader_int64_enabled = feats.shaderInt64;
@@ -1614,6 +1616,7 @@ inline const RenderVkCtx& render_vk_ctx() {
                 guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Shaders;
             shared.guest_memory_copies =
                 guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Copies;
+            shared.guest_memory_mirror_family = mirror_queue.family();
             // Publish the third term of the storage-image contract (#3531). Same rule as the two
             // above: this is what device creation REQUESTED, so an adopting consumer can refuse the
             // recompiled storage-image path rather than execute out-of-range reads undefined.

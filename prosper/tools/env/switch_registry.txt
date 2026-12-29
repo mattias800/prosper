@@ -649,6 +649,7 @@ PROSPER_NO_GPU_TIME_COMPENSATION  unclassified
 PROSPER_NO_GUEST_DEPTH_LAYERS  unclassified
 PROSPER_NO_GUEST_FS  unclassified
 PROSPER_NO_GUEST_MEMORY_IMPORT  host-capability  # copy guest buffers instead of binding them in place
+PROSPER_NO_GUEST_MEMORY_MIRROR  host-capability  # copy guest buffers that are mapped in pieces instead of binding a sparse view of them
 PROSPER_NO_GUEST_READ_CACHE  unclassified
 PROSPER_NO_GUEST_RESULT_CENSUS  diagnostic
 PROSPER_NO_GUEST_WRITABLE_QUERY  unclassified

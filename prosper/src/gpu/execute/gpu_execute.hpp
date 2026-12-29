@@ -1615,6 +1615,8 @@ struct SharedVulkanContext {
     // guest_memory_import_extensions are enabled, and shaders bind guest memory where it is.
     bool guest_memory_import = false;
     bool guest_memory_copies = false;   // enabled, but across a bus: for copies only
+    // Whose queue 0 binds guest memory in pieces (GuestMemoryMirrorQueue), or UINT32_MAX.
+    uint32_t guest_memory_mirror_family = UINT32_MAX;
     // VkPhysicalDeviceImageRobustnessFeatures::robustImageAccess, ENABLED on the published device
     // (#3531). Same contract as every other field here: it reports what device creation requested,
     // never what the physical device merely supports. A recompiled storage-image kernel reads out of

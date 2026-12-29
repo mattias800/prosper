@@ -3355,7 +3355,8 @@ struct VulkanComputeContext : DispatchObjects {
             bc_formats.probe(physical, shared.texture_compression_bc);
             guest_memory.init(physical, device,
                               shared.guest_memory_import || shared.guest_memory_copies,
-                              prosper::gpu::GuestMemoryUse::Copies);
+                              prosper::gpu::GuestMemoryUse::Copies,
+                              shared.guest_memory_mirror_family);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);
@@ -3619,9 +3620,11 @@ struct VulkanComputeContext : DispatchObjects {
         }
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
+        prosper::gpu::GuestMemoryMirrorQueue mirror_queue;
+        if (!import_exts.empty()) mirror_queue.request(physical, enabled, dci);
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return false;
         guest_memory.init(physical, device, !import_exts.empty(),
-                          prosper::gpu::GuestMemoryUse::Copies);
+                          prosper::gpu::GuestMemoryUse::Copies, mirror_queue.family());
         if (prosper::gpu::breadcrumbs_requested())
             prosper::gpu::breadcrumb_arm_device(device, physical, breadcrumb_support,
                                                 breadcrumb_fault_enabled, "compute");
