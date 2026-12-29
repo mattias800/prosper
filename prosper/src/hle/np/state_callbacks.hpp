@@ -2,8 +2,9 @@
 //
 // Both libraries let a title register a function that the library calls with the console's
 // current state, from inside the title's own per-frame pump (`sceNetCtlCheckCallback`,
-// `sceNpCheckCallback`), on the calling thread. prosper's console is offline and signed out, so the
-// one state each library has to report is a constant — what is modelled here is the delivery
+// `sceNpCheckCallback`), on the calling thread. prosper's console is offline, and whether its
+// user is signed in is fixed for the run (user_sign_in.hpp), so the one state each library has to
+// report is a constant — what is modelled here is the delivery
 // contract, not a changing state: every registration is owed exactly one delivery of the state the
 // library's other entry points report, and later pumps deliver nothing because nothing changed.
 #pragma once

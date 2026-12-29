@@ -610,6 +610,9 @@ void decode_session(Session& session, std::stop_token stop) {
             pipeline.format, pipeline.format->streams[video_stream], nullptr);
         if (frame_rate.num > 0 && frame_rate.den > 0)
             stream.fps = static_cast<float>(av_q2d(frame_rate));
+        const AVRational pixel = av_guess_sample_aspect_ratio(
+            pipeline.format, pipeline.format->streams[video_stream], nullptr);
+        if (pixel.num > 0 && pixel.den > 0) stream.pixel_aspect = static_cast<float>(av_q2d(pixel));
         if (pipeline.format->duration != AV_NOPTS_VALUE && pipeline.format->duration > 0)
             stream.duration_us = static_cast<uint64_t>(pipeline.format->duration);
         else if (pipeline.format->streams[video_stream]->duration != AV_NOPTS_VALUE)

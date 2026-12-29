@@ -520,9 +520,9 @@ TEST(Tile, Contract) {
     {
         const TiledMipLevelLayout linear3 = tiled_mip_level_layout(480, 270, 4, 0, 7, 3);
         const TiledMipLevelLayout linear5 = tiled_mip_level_layout(480, 270, 4, 0, 7, 5);
-        CHECK(linear3.supported && !linear3.in_tail && linear3.byte_offset == 7680,
+        CHECK(linear3.supported && !linear3.in_tail && linear3.byte_offset == 34u * 256u,
               "Astro linear mip3 follows smaller aligned levels exactly");
-        CHECK(linear5.supported && !linear5.in_tail && linear5.byte_offset == 1536,
+        CHECK(linear5.supported && !linear5.in_tail && linear5.byte_offset == 8u * 256u,
               "Astro linear mip5 follows levels 7 and 6 exactly");
     }
 
@@ -1419,6 +1419,40 @@ TEST(Tile, Contract) {
     }
 
     EXPECT_EQ(fails, 0);
+}
+
+// A level that is not a whole number of elements is stored rounded up. Nine Sols' title logo has ten
+// levels; level 4 is 23.4x32.5 and takes two 32x32 blocks. Rounded down it took one, level 0 was read
+// one block early, and the logo came out shifted with its right edge on the left.
+TEST(Tile, StoredMipLevelsAreRoundedUp) {
+    constexpr size_t kBlock = 4096;
+    const auto level = [](uint32_t index) {
+        return tiled_mip_level_layout(374, 520, 4, static_cast<uint32_t>(TileMode::Sw4KbS), 9,
+                                      index);
+    };
+    ASSERT_TRUE(level(0).supported);
+    EXPECT_TRUE(level(5).in_tail);
+    EXPECT_FALSE(level(4).in_tail);
+    EXPECT_EQ(level(4).byte_offset, kBlock);   // after the shared tail block
+    EXPECT_EQ(level(3).byte_offset, (1 + 2) * kBlock);   // level 4: 24x33 in 1x2 blocks
+    EXPECT_EQ(level(2).byte_offset, (3 + 6) * kBlock);   // level 3: 47x65 in 2x3
+    EXPECT_EQ(level(1).byte_offset, (9 + 15) * kBlock);   // level 2: 94x130 in 3x5
+    EXPECT_EQ(level(0).byte_offset, (24 + 54) * kBlock);   // level 1: 187x260 in 6x9
+    EXPECT_EQ(tiled_mip_chain_bytes(374, 520, 4, static_cast<uint32_t>(TileMode::Sw4KbS), 9),
+              (78 + 12 * 17) * kBlock);
+
+    // The same rule decides what still fits the shared tail block, 16x32 here: level 1 of a 33 wide
+    // texture is 17 wide and stays outside.
+    EXPECT_FALSE(
+        tiled_mip_level_layout(33, 64, 4, static_cast<uint32_t>(TileMode::Sw4KbS), 1, 1).in_tail);
+    EXPECT_TRUE(
+        tiled_mip_level_layout(32, 64, 4, static_cast<uint32_t>(TileMode::Sw4KbS), 1, 1).in_tail);
+
+    // 256-byte blocks (8x8 at four bytes) and linear rows follow it too.
+    EXPECT_EQ(tiled_mip_level_layout(33, 8, 4, static_cast<uint32_t>(TileMode::Sw256BS), 1, 0)
+                  .byte_offset,
+              3u * 256u);
+    EXPECT_EQ(tiled_mip_level_layout(129, 3, 4, 0, 1, 0).byte_offset, 2u * 512u);
 }
 
 // #4457: the thin-surface bound is never below an exact size helper's answer for any mode, element

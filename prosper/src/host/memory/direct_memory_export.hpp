@@ -5,8 +5,9 @@
 
 namespace prosper::host {
 
-// Guest direct memory as the GPU driver can import it: a dma-buf over the pages of the backing
-// file, made with Linux's udmabuf. The driver then reads and writes the guest's own pages.
+// Guest direct memory as the GPU driver can import it. The driver then reads and writes the guest's
+// own pages. On Linux that is a dma-buf over the pages of the backing file, made with udmabuf; on
+// Windows the address of a view of the section, whose pages the driver locks in memory.
 //
 // An export holds its pages for as long as it is open, so those pages must stay the file's pages.
 // zero_direct_memory is therefore the one way to hand physical memory to a new tenant: it clears
@@ -25,14 +26,23 @@ struct DirectMemoryRun {
 };
 std::vector<DirectMemoryRun> direct_memory_runs();
 
-// Whether this machine lets the process export direct memory; says why not on the first call.
-bool direct_memory_export_available();
+enum class DirectMemoryExportKind : uint8_t { None, DmaBuf, Address };
+// What this machine lets the process export direct memory as; says why not on the first call.
+DirectMemoryExportKind direct_memory_export_kind();
+inline bool direct_memory_export_available() {
+    return direct_memory_export_kind() != DirectMemoryExportKind::None;
+}
 
-// A new dma-buf file descriptor for physical [phys, phys+bytes), or -1. Both must be multiples of
-// kDirectMemoryExportStep, except that the range may end where the backing ends (page-aligned).
-int export_direct_memory(uint64_t phys, uint64_t bytes);
-// For an export no driver took over; -1 is allowed.
-void close_direct_memory_export(int fd);
+struct DirectMemoryExport {
+    int fd = -1;   // DmaBuf: a new file descriptor
+    void* address = nullptr;   // Address: a view that stays mapped as long as the backing
+    explicit operator bool() const { return fd >= 0 || address; }
+};
+// Physical [phys, phys+bytes), or an empty export. Both must be multiples of kDirectMemoryExportStep,
+// except that the range may begin and end where the backing does (page-aligned).
+DirectMemoryExport export_direct_memory(uint64_t phys, uint64_t bytes);
+// For an export no driver took over.
+void close_direct_memory_export(const DirectMemoryExport& exported);
 
 // Physical [phys, phys+bytes) of the backing file `fd` reads zero from now on.
 void zero_direct_memory(int fd, uint64_t phys, uint64_t bytes);

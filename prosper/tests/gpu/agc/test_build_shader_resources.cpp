@@ -242,7 +242,7 @@ TEST(BuildShaderResources, Contract) {
         const DecodedImageDescriptor dlinear = decode_image_descriptor(tmip);
         const DecodedImageView vlinear = image_base_level_view(dlinear, mip_format);
         CHECK(vlinear.supported && !vlinear.in_mip_tail &&
-                  vlinear.base == dlinear.base + 2048 && vlinear.mip_offset == 2048 &&
+                  vlinear.base == dlinear.base + 11 * 256 && vlinear.mip_offset == 11 * 256 &&
                   vlinear.width == 16 && vlinear.height == 9,
               "linear mip view uses AddrLib's reverse, 256-byte-pitch-aligned placement");
 
@@ -718,9 +718,9 @@ TEST(BuildShaderResources, Contract) {
         sg[3] &= ~(0x1fu << 20); // same BASE_LEVEL 7, now an AddrLib linear chain
         const ShaderResourceTable linear_resources = build_shader_resources(sh, sg, 8);
         const ShaderResource* linear = linear_resources.by_sgpr_base(0);
-        CHECK(linear && linear->gpu_addr == 0x18000000ull + 2048 &&
-                  linear->width == 16 && linear->height == 9 && !linear->in_mip_tail &&
-                  linear->mip_tail_offset == 0 && linear->mip_tail_bytes == 0,
+        CHECK(linear && linear->gpu_addr == 0x18000000ull + 11 * 256 && linear->width == 16 &&
+                  linear->height == 9 && !linear->in_mip_tail && linear->mip_tail_offset == 0 &&
+                  linear->mip_tail_bytes == 0,
               "resource builder exposes a shifted linear mip view instead of dropping it");
     }
 

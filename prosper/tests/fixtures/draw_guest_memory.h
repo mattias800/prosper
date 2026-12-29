@@ -18,8 +18,8 @@ inline prosper::gpu::GuestMemoryImport& draw_guest_memory(const RenderVkCtx& ctx
         auto* made = new prosper::gpu::GuestMemoryImport();
         // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
         if (!PROSPER_ENV_ON("PROSPER_NO_IN_PLACE_DRAW_BUFFERS"))
-            made->init(ctx.phys, ctx.dev,
-                       prosper::gpu::shared_vulkan_context().guest_memory_import);
+            made->init(ctx.phys, ctx.dev, prosper::gpu::shared_vulkan_context().guest_memory_import,
+                       prosper::gpu::GuestMemoryUse::Shaders);
         return made;
     }();
     return *memory;

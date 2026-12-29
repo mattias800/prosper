@@ -1208,6 +1208,7 @@ struct VulkanComputeContext : DispatchObjects {
     bool storage_image_device_adopted = false;
     prosper::frontend::ComputeBcFormats bc_formats;
     prosper::gpu::GuestMemoryImport guest_memory;
+    prosper::frontend::ResultHistory result_history;
     // Stage 1 of the descriptor lift (#2412): true when this compute device can express an indexed
     // descriptor array. Assigned on the own-device path below, and inherited from SharedVulkanContext on
     // the adopt path -- both are real assignments. An earlier revision of this comment claimed the
@@ -3352,7 +3353,9 @@ struct VulkanComputeContext : DispatchObjects {
                 shared.storage_image_write_without_format);
             storage_image_device_adopted = true;
             bc_formats.probe(physical, shared.texture_compression_bc);
-            guest_memory.init(physical, device, shared.guest_memory_import);
+            guest_memory.init(physical, device,
+                              shared.guest_memory_import || shared.guest_memory_copies,
+                              prosper::gpu::GuestMemoryUse::Copies);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);
@@ -3617,7 +3620,8 @@ struct VulkanComputeContext : DispatchObjects {
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return false;
-        guest_memory.init(physical, device, !import_exts.empty());
+        guest_memory.init(physical, device, !import_exts.empty(),
+                          prosper::gpu::GuestMemoryUse::Copies);
         if (prosper::gpu::breadcrumbs_requested())
             prosper::gpu::breadcrumb_arm_device(device, physical, breadcrumb_support,
                                                 breadcrumb_fault_enabled, "compute");
@@ -5832,6 +5836,12 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             ComputeClock::now() - writeback_prepare_start).count();
         const auto writeback_buffers_start = ComputeClock::now();
         bool readback_ok = true;
+        const auto note_result = [&ctx](const BoundBuffer& buffer, bool unchanged) {
+            ctx.result_history.seen(buffer.resource->gpu_addr,
+                                    buffer.atomic_image ? buffer.guest_bytes
+                                                        : size_t{buffer.resource->size},
+                                    unchanged);
+        };
         for (auto& buffer : buffers) {
             if (buffer.alias_of != SIZE_MAX) continue;
             auto& timing = buffer.timing;
@@ -5853,6 +5863,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // host-visible buffer merely to rediscover equality.
             if (!buffer.output_conflict && buffer.gpu_result_unchanged) {
                 timing.writeback = "gpu-unchanged";
+                note_result(buffer, true);
                 g_buffer_gpu_result_skips.fetch_add(1, std::memory_order_relaxed);
                 if (trace)
                     std::fprintf(stderr,
@@ -5906,6 +5917,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const auto* result = static_cast<const uint8_t*>(mapped);
             if (buffer.atomic_image) {
                 timing.writeback = "atomic";
+                note_result(buffer, false);
                 if (trace) {
                     buffer.after_hash = fnv1a(result, buffer.bytes);
                     for (size_t i = 0; i < buffer.bytes; ++i)
@@ -5952,6 +5964,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             timing.result_compared_bytes = buffer.bytes;
             timing.writeback = changed ? "changed" : "unchanged";
+            note_result(buffer, !changed);
             if (trace) {
                 buffer.after_hash = fnv1a(result, buffer.bytes);
                 for (size_t i = 0; i < buffer.bytes; i++)
@@ -7798,12 +7811,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             std::ranges::any_of(buffer_resources, [](const ShaderResource& r) {
                 return prosper::gpu::guest_table_element(r).has_value();
             });
+        const bool choose_windows = ctx.guest_memory.copies_only() && !reads_all_memory;
         std::vector<InPlaceBinding> in_place(
             (trace || known_fill) && !reads_all_memory ? 0 : buffers.size());
         for (size_t k = 0; k < in_place.size(); ++k)
             in_place[k] =
                 in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],
-                                 buffer_resources[k], reads_all_memory);
+                                 buffer_resources[k], reads_all_memory, !choose_windows);
         for (size_t k = 0; k < buffers.size(); ++k) {
             ShaderResource& r = buffer_resources[k];
             if ((!in_place.empty() && in_place[k].window) || r.host_data ||
@@ -7814,9 +7828,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (!in_place.empty())
                 in_place[k] =
                     in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index], r,
-                                     reads_all_memory);
+                                     reads_all_memory, !choose_windows);
         }
         drop_overwritten_windows(in_place);
+        if (choose_windows) {
+            const auto awaited = [](uint64_t addr, uint64_t bytes) {
+                return prosper::host::pending_gpu_write(addr, bytes) != 0;
+            };
+            const auto window = [&](uint64_t addr, uint64_t bytes) {
+                return ctx.guest_memory.window(addr, bytes);
+            };
+            prosper::frontend::take_windows_worth_copying(in_place, ctx.result_history, awaited,
+                                                          window);
+        }
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere = nullptr;
         for (size_t k = 0; k < in_place.size() && reads_all_memory && !stores_elsewhere; ++k)
@@ -8105,8 +8129,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // A persistent buffer may later become writable through an exact alias binding
                     // and need to copy into its result baseline after an external guest update.
                     // Keep one canonical representation transfer-source capable from allocation.
+                    // A result comes back from the card's memory by a copy into it.
                     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
                     if (!vk_ok(vkCreateBuffer(ctx.device, &bci, nullptr, &buffers[i].buffer),
                                "buffer-create"))
                         break;
@@ -13290,14 +13316,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Before anything of this dispatch is announced: a reader waits from here on.
             for (const BoundBuffer& buffer : buffers)
                 if (running && buffer.in_place && buffer.writable && buffer.alias_of == SIZE_MAX &&
-                    !prosper::host::add_pending_gpu_write(buffer.resource->gpu_addr, buffer.bytes,
-                                                          running) &&
+                    !prosper::host::add_pending_gpu_write_in_all_views(buffer.resource->gpu_addr,
+                                                                       buffer.bytes, running) &&
                     !settle())
                     break;
             for (const BoundImage& image : images)
                 if (running && image.tail_store &&
-                    !prosper::host::add_pending_gpu_write(image.resource->gpu_addr,
-                                                          image.guest_bytes, running) &&
+                    !prosper::host::add_pending_gpu_write_in_all_views(
+                        image.resource->gpu_addr, image.guest_bytes, running) &&
                     !settle())
                     break;
             if (ctx.completion_unproven || ctx.device_lost) break;

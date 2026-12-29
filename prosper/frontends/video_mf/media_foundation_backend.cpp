@@ -19,14 +19,17 @@
 #include <mfreadwrite.h>
 #include <mftransform.h>
 #include <propvarutil.h>
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,6 +37,10 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+// Exported by mfplat (Windows 7 and later) and in its import library, but MinGW-w64's headers do not
+// declare it.
+extern "C" HRESULT WINAPI MFCreateMFByteStreamOnStream(IStream* stream, IMFByteStream** bytes);
 
 namespace prosper::video {
 namespace {
@@ -90,8 +97,11 @@ struct D3DDecodeContext {
     UINT reset_token = 0;
 };
 
-struct Session {
+} // namespace
+
+struct MfSession {
     std::string path;
+    ComPtr<IStream> media;  // set for open_memory: the stream owns its copy of the bytes
     bool allow_software = false;
 
     std::mutex mutex;
@@ -106,6 +116,16 @@ struct Session {
     bool audio_eof = false;
     bool hardware_video = false;
 
+    // seek() leaves a request here and waits; the worker owns the Source Reader and answers. The
+    // worker stays after the last frame, because a finished movie may be rewound.
+    std::mutex seek_mutex;   // one seek at a time
+    bool seek_pending = false;
+    bool seek_ok = false;
+    uint64_t seek_target_us = 0;
+    bool worker_done = false;
+    uint64_t discard_before_us =
+        0;   // worker only: a seek lands on the key frame before the target
+
     DWORD video_stream = MF_SOURCE_READER_INVALID_STREAM_INDEX;
     DWORD audio_stream = MF_SOURCE_READER_INVALID_STREAM_INDEX;
     StreamInfo stream_info;
@@ -113,10 +133,15 @@ struct Session {
 
     std::deque<VideoPacket> video_queue;
     std::deque<AudioPacket> audio_queue;
+    std::chrono::steady_clock::time_point audio_pull_at{};   // when the title last asked for sound
     VideoPacket last_video;
     AudioPacket last_audio;
     std::jthread thread;
 };
+
+namespace {
+
+using Session = MfSession;
 
 bool read_presentation_duration(IMFSourceReader* reader, uint64_t& duration_us) {
     PROPVARIANT value;
@@ -169,6 +194,8 @@ bool configure_video(IMFSourceReader* reader, Session& session) {
         width == 0 || height == 0) return false;
     UINT32 numerator = 0, denominator = 0;
     MFGetAttributeRatio(current.get(), MF_MT_FRAME_RATE, &numerator, &denominator);
+    UINT32 pixel_w = 0, pixel_h = 0;
+    MFGetAttributeRatio(current.get(), MF_MT_PIXEL_ASPECT_RATIO, &pixel_w, &pixel_h);
     UINT32 stride_bits = width;
     current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_bits);
     const int32_t signed_stride = static_cast<int32_t>(stride_bits);
@@ -177,6 +204,9 @@ bool configure_video(IMFSourceReader* reader, Session& session) {
     session.stream_info.width = width;
     session.stream_info.height = height;
     session.stream_info.fps = denominator ? static_cast<float>(numerator) / denominator : 0.0f;
+    if (pixel_w && pixel_h)
+        session.stream_info.pixel_aspect =
+            static_cast<float>(pixel_w) / static_cast<float>(pixel_h);
     session.video_stride = static_cast<uint32_t>(signed_stride);
     return true;
 }
@@ -324,7 +354,9 @@ bool copy_dxgi_video_sample(IMFMediaBuffer* buffer, D3DDecodeContext& d3d,
         for (uint32_t row = 0; row < height; ++row)
             std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width,
                         source + static_cast<size_t>(row) * mapped.RowPitch, width);
-        const auto* source_uv = source + static_cast<size_t>(mapped.RowPitch) * height;
+        // The colour rows follow ALL the surface's rows, and a 1080-row H.264 picture lies in a
+        // surface of 1088.
+        const auto* source_uv = source + static_cast<size_t>(mapped.RowPitch) * source_desc.Height;
         auto* destination_uv = packet.bytes.data() + static_cast<size_t>(width) * height;
         for (uint32_t row = 0; row < uv_rows; ++row)
             std::memcpy(destination_uv + static_cast<size_t>(row) * width,
@@ -340,10 +372,20 @@ bool copy_dxgi_video_sample(IMFMediaBuffer* buffer, D3DDecodeContext& d3d,
 bool copy_cpu_video_sample(IMFMediaBuffer* buffer, Session& session, VideoPacket& packet) {
     BYTE* data = nullptr;
     DWORD maximum = 0, current = 0;
+    // The buffer knows its own row pitch, and tells it only while locked in 2D. The media type's
+    // stride can be the picture's width instead (126 for a 126x94 picture in rows of 128).
+    size_t stride = session.video_stride;
+    ComPtr<IMF2DBuffer> rows;
+    LONG pitch = 0;
+    if (SUCCEEDED(buffer->QueryInterface(IID_IMF2DBuffer, reinterpret_cast<void**>(rows.put()))) &&
+        SUCCEEDED(rows->Lock2D(&data, &pitch))) {
+        rows->Unlock2D();
+        if (pitch >= static_cast<LONG>(session.stream_info.width))
+            stride = static_cast<size_t>(pitch);
+    }
     if (FAILED(buffer->Lock(&data, &maximum, &current))) return false;
-    const size_t y_bytes = static_cast<size_t>(session.video_stride) * session.stream_info.height;
-    const size_t uv_bytes = static_cast<size_t>(session.video_stride) *
-                            ((session.stream_info.height + 1u) / 2u);
+    const size_t y_bytes = stride * session.stream_info.height;
+    const size_t uv_bytes = stride * ((session.stream_info.height + 1u) / 2u);
     const size_t required = y_bytes + uv_bytes;
     bool ok = current >= required;
     if (ok) {
@@ -352,13 +394,15 @@ bool copy_cpu_video_sample(IMFMediaBuffer* buffer, Session& session, VideoPacket
         const uint32_t uv_rows = (height + 1u) / 2u;
         packet.bytes.resize(static_cast<size_t>(width) * (height + uv_rows));
         for (uint32_t row = 0; row < height; ++row)
-            std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width,
-                        data + static_cast<size_t>(row) * session.video_stride, width);
-        const auto* source_uv = data + static_cast<size_t>(session.video_stride) * height;
+            std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width, data + row * stride,
+                        width);
+        // As above: the buffer may hold more rows than the picture, and its size tells how many.
+        const size_t stored_rows = std::max<size_t>(height, current / stride * 2 / 3);
+        const auto* source_uv = data + stride * stored_rows;
         auto* destination_uv = packet.bytes.data() + static_cast<size_t>(width) * height;
         for (uint32_t row = 0; row < uv_rows; ++row)
-            std::memcpy(destination_uv + static_cast<size_t>(row) * width,
-                        source_uv + static_cast<size_t>(row) * session.video_stride, width);
+            std::memcpy(destination_uv + static_cast<size_t>(row) * width, source_uv + row * stride,
+                        width);
         packet.width = width;
         packet.height = height;
         packet.stride = width;
@@ -414,6 +458,63 @@ void finish_initialization(Session& session, bool ok, HRESULT error) {
     session.cv.notify_all();
 }
 
+// One worker fills both queues, so a full picture queue that nobody empties also stops the sound.
+// Unity's movie player asks for the next picture only once the sound has moved on, which makes that a
+// deadlock. A title that asked for sound within this time and has none left is waiting for it. The
+// Linux backend has the same rule and the measurement behind it (audio_consumer_is_starved, #2899).
+constexpr auto kAudioConsumerWindow = std::chrono::milliseconds(500);
+
+bool audio_consumer_is_starved(const Session& session) {
+    return session.stream_info.has_audio && !session.audio_eof && session.audio_queue.empty() &&
+           std::chrono::steady_clock::now() - session.audio_pull_at < kAudioConsumerWindow;
+}
+
+// The reader finds the container format from the bytes; the name's extension is a hint for it.
+HRESULT open_memory_reader(Session& session, IMFAttributes* attributes, IMFSourceReader** reader) {
+    ComPtr<IMFByteStream> bytes;
+    HRESULT hr = MFCreateMFByteStreamOnStream(session.media.get(), bytes.put());
+    if (FAILED(hr)) return hr;
+    ComPtr<IMFAttributes> hints;
+    const std::wstring name = utf8_to_wide(session.path);
+    if (!name.empty() &&
+        SUCCEEDED(bytes->QueryInterface(IID_IMFAttributes, reinterpret_cast<void**>(hints.put()))))
+        hints->SetString(MF_BYTESTREAM_ORIGIN_NAME, name.c_str());
+    return MFCreateSourceReaderFromByteStream(bytes.get(), attributes, reader);
+}
+
+HRESULT open_reader(Session& session, IMFAttributes* attributes, IMFSourceReader** reader) {
+    if (session.media) return open_memory_reader(session, attributes, reader);
+    const std::wstring wide_path = utf8_to_wide(session.path);
+    if (wide_path.empty()) return E_INVALIDARG;
+    return MFCreateSourceReaderFromURL(wide_path.c_str(), attributes, reader);
+}
+
+// Answer a waiting seek(). Everything decoded so far belongs to the old position. The frames handed
+// out last (last_video/last_audio) stay: their pointers live until the next pull.
+void perform_seek(Session& session, IMFSourceReader* reader) {
+    uint64_t target_us = 0;
+    {
+        std::lock_guard<std::mutex> lock(session.mutex);
+        target_us = session.seek_target_us;
+    }
+    PROPVARIANT position;
+    PropVariantInit(&position);
+    position.vt = VT_I8;
+    position.hVal.QuadPart = static_cast<LONGLONG>(target_us) * 10;
+    const HRESULT hr = reader->SetCurrentPosition(GUID_NULL, position);
+    if (FAILED(hr)) log_hresult("SetCurrentPosition", hr, session.path);
+    std::lock_guard<std::mutex> lock(session.mutex);
+    if (SUCCEEDED(hr)) {
+        session.video_queue.clear();
+        session.audio_queue.clear();
+        session.video_eof = session.audio_eof = session.decode_done = false;
+        session.discard_before_us = target_us;
+    }
+    session.seek_ok = SUCCEEDED(hr);
+    session.seek_pending = false;
+    session.cv.notify_all();
+}
+
 void decode_session_com(Session& session) {
     D3DDecodeContext d3d;
     ComPtr<IMFAttributes> attributes;
@@ -425,9 +526,7 @@ void decode_session_com(Session& session) {
     HRESULT hr = MFCreateAttributes(attributes.put(), 3);
     if (SUCCEEDED(hr)) hr = attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
     const bool d3d_ready = SUCCEEDED(hr) && create_d3d_decode_context(attributes.get(), d3d);
-    const std::wstring wide_path = utf8_to_wide(session.path);
-    if (SUCCEEDED(hr) && wide_path.empty()) hr = E_INVALIDARG;
-    if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(wide_path.c_str(), attributes.get(), reader.put());
+    if (SUCCEEDED(hr)) hr = open_reader(session, attributes.get(), reader.put());
     if (SUCCEEDED(hr) && !discover_streams(reader.get(), session, native_video_subtype)) hr = MF_E_INVALIDMEDIATYPE;
     if (SUCCEEDED(hr) && !configure_video(reader.get(), session)) hr = MF_E_INVALIDMEDIATYPE;
     if (SUCCEEDED(hr) && !configure_audio(reader.get(), session)) hr = MF_E_INVALIDMEDIATYPE;
@@ -460,9 +559,18 @@ void decode_session_com(Session& session) {
     if (!compressed_video) announce_open();
 
     while (true) {
+        bool seeking = false;
         {
-            std::lock_guard<std::mutex> lock(session.mutex);
+            std::unique_lock<std::mutex> lock(session.mutex);
+            session.cv.wait(lock, [&] {
+                return session.stopping || session.seek_pending || !session.decode_done;
+            });
             if (session.stopping) break;
+            seeking = session.seek_pending;
+        }
+        if (seeking) {
+            perform_seek(session, reader.get());
+            continue;
         }
         DWORD actual_stream = MF_SOURCE_READER_INVALID_STREAM_INDEX;
         DWORD flags = 0;
@@ -495,12 +603,16 @@ void decode_session_com(Session& session) {
                     session.cv.notify_all();
                 }
             }
-            if (all_eof && !session.initialized)
+            if (all_eof && !session.initialized) {
                 finish_initialization(session, false, MF_E_END_OF_STREAM);
-            if (all_eof) break;
+                break;
+            }
             continue;
         }
         if (!sample) continue;
+        if (session.initialized && timestamp >= 0 &&
+            static_cast<uint64_t>(timestamp) / 10 < session.discard_before_us)
+            continue;
 
         if (actual_stream == session.video_stream) {
             VideoPacket packet;
@@ -542,9 +654,14 @@ void decode_session_com(Session& session) {
             }
             std::unique_lock<std::mutex> lock(session.mutex);
             session.cv.wait(lock, [&] {
-                return session.stopping || session.video_queue.size() < kVideoQueueCapacity;
+                return session.stopping || session.seek_pending ||
+                       session.video_queue.size() < kVideoQueueCapacity ||
+                       audio_consumer_is_starved(session);
             });
             if (session.stopping) break;
+            if (session.seek_pending) continue;
+            // Only the starved case gets here with a full queue; it pays with the oldest picture.
+            if (session.video_queue.size() >= kVideoQueueCapacity) session.video_queue.pop_front();
             session.video_queue.push_back(std::move(packet));
             session.cv.notify_all();
         } else if (actual_stream == session.audio_stream) {
@@ -591,6 +708,11 @@ void decode_session(Session& session) {
     // Keep every Media Foundation/D3D COM object inside the helper's scope. They must be released
     // before CoUninitialize tears down the worker apartment, or hardware decoder shutdown can hang.
     decode_session_com(session);
+    {
+        std::lock_guard<std::mutex> lock(session.mutex);
+        session.worker_done = true;
+        session.cv.notify_all();
+    }
     if (avp_log()) std::fprintf(stderr, "[avp-mf] decode worker exiting '%s'\n", session.path.c_str());
     if (uninitialize_com) CoUninitialize();
 }
@@ -608,7 +730,7 @@ void stop_session(const std::shared_ptr<Session>& session) {
     if (avp_log()) std::fprintf(stderr, "[avp-mf] decode worker stopped '%s'\n", session->path.c_str());
 }
 
-} // namespace
+}   // namespace
 
 struct MediaFoundationBackend::Impl {
     HRESULT startup = E_FAIL;
@@ -647,6 +769,19 @@ int MediaFoundationBackend::open(const std::string& host_path) {
     if (!available() || host_path.empty()) return -1;
     auto session = std::make_shared<Session>();
     session->path = host_path;
+    return start(session);
+}
+
+int MediaFoundationBackend::open_memory(const std::string& debug_name, const uint8_t* data,
+                                        size_t bytes) {
+    if (!available() || !data || bytes == 0 || bytes > std::numeric_limits<UINT>::max()) return -1;
+    auto session = std::make_shared<Session>();
+    session->path = debug_name;
+    session->media.reset(SHCreateMemStream(data, static_cast<UINT>(bytes)));
+    return session->media ? start(session) : -1;
+}
+
+int MediaFoundationBackend::start(const std::shared_ptr<MfSession>& session) {
     session->allow_software = software_decode_allowed();
     session->thread = std::jthread([session] { decode_session(*session); });
     {
@@ -660,7 +795,7 @@ int MediaFoundationBackend::open(const std::string& host_path) {
     }
     const int id = impl_->next_id.fetch_add(1);
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->sessions.emplace(id, std::move(session));
+    impl_->sessions.emplace(id, session);
     return id;
 }
 
@@ -672,6 +807,19 @@ bool MediaFoundationBackend::info(int id, StreamInfo& out) {
     return session->init_ok;
 }
 
+namespace {
+VideoFrame frame_of(const VideoPacket& packet) {
+    VideoFrame out;
+    out.y = packet.bytes.data();
+    out.uv = packet.bytes.data() + static_cast<size_t>(packet.stride) * packet.height;
+    out.width = packet.width;
+    out.height = packet.height;
+    out.y_stride = out.uv_stride = packet.stride;
+    out.pts_us = packet.pts_us;
+    return out;
+}
+}   // namespace
+
 bool MediaFoundationBackend::next_video(int id, VideoFrame& out) {
     auto session = impl_->get(id);
     if (!session) return false;
@@ -680,22 +828,54 @@ bool MediaFoundationBackend::next_video(int id, VideoFrame& out) {
     session->last_video = std::move(session->video_queue.front());
     session->video_queue.pop_front();
     session->cv.notify_all();
-    const size_t y_bytes = static_cast<size_t>(session->last_video.stride) *
-                           session->last_video.height;
-    out.y = session->last_video.bytes.data();
-    out.uv = session->last_video.bytes.data() + y_bytes;
-    out.width = session->last_video.width;
-    out.height = session->last_video.height;
-    out.y_stride = session->last_video.stride;
-    out.uv_stride = session->last_video.stride;
-    out.pts_us = session->last_video.pts_us;
+    out = frame_of(session->last_video);
     return true;
+}
+
+// The HLE holds a frame back until its time has come, and it asks here which frame is next. A
+// backend that cannot answer has its movies played as fast as the title pulls them.
+bool MediaFoundationBackend::peek_video(int id, VideoFrame& out) {
+    auto session = impl_->get(id);
+    if (!session) return false;
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->video_queue.empty()) return false;
+    out = frame_of(session->video_queue.front());
+    return true;
+}
+
+int MediaFoundationBackend::video_queue_depth(int id) {
+    auto session = impl_->get(id);
+    if (!session) return -1;
+    std::lock_guard<std::mutex> lock(session->mutex);
+    return static_cast<int>(session->video_queue.size());
+}
+
+bool MediaFoundationBackend::seek(int id, uint64_t position_us) {
+    if (position_us > static_cast<uint64_t>(std::numeric_limits<LONGLONG>::max()) / 10)
+        return false;
+    auto session = impl_->get(id);
+    if (!session) return false;
+    std::lock_guard<std::mutex> one_at_a_time(session->seek_mutex);
+    std::unique_lock<std::mutex> lock(session->mutex);
+    if (session->stopping || session->worker_done) return false;
+    // Media Foundation refuses this one, and asking it would cost the frame the worker holds.
+    const uint64_t duration_us = session->stream_info.duration_us;
+    if (duration_us && position_us > duration_us) return false;
+    session->seek_target_us = position_us;
+    session->seek_ok = false;
+    session->seek_pending = true;
+    session->cv.notify_all();
+    session->cv.wait(lock, [&] { return !session->seek_pending || session->worker_done; });
+    return !session->seek_pending && session->seek_ok;
 }
 
 bool MediaFoundationBackend::next_audio(int id, AudioFrame& out) {
     auto session = impl_->get(id);
     if (!session) return false;
     std::lock_guard<std::mutex> lock(session->mutex);
+    // A refused request counts too: it is the title saying that it has run out.
+    session->audio_pull_at = std::chrono::steady_clock::now();
+    session->cv.notify_all();
     if (session->audio_queue.empty()) return false;
     session->last_audio = std::move(session->audio_queue.front());
     session->audio_queue.pop_front();

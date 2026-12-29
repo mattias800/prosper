@@ -37,6 +37,15 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
     set_device_heaps(type_heap, types, heap_size, heaps);
 }
 
+// Memory that exists already, so the allocation takes none.
+inline bool imports_memory(const VkMemoryAllocateInfo& info) {
+    for (auto* next = static_cast<const VkBaseInStructure*>(info.pNext); next; next = next->pNext)
+        if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR ||
+            next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)
+            return true;
+    return false;
+}
+
 // Keeps memory that only the GPU can reach when it is freed (device_memory_recycler.hpp). For a device
 // that lives as long as the process: nothing here gives the memory back before vkDestroyDevice.
 inline void recycle_device_memory(VkDevice device, const VkPhysicalDeviceMemoryProperties& props) {
@@ -94,11 +103,7 @@ inline void free_expired_device_memory(VkDevice device) {
 inline VkResult
 allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info, VkDeviceMemory* out,
                        const std::source_location& where = std::source_location::current()) {
-    bool imported = false;   // takes no new memory
-    if (info)
-        for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next;
-             next = next->pNext)
-            imported = imported || next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+    const bool imported = info && imports_memory(*info);
     // With a pNext the memory has a purpose of its own; it is neither kept nor replaced.
     const bool recycles = info && !info->pNext && recycles_memory_of(device);
     if (recycles)

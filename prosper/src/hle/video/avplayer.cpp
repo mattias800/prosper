@@ -19,6 +19,7 @@
 #include "gpu/texture/guest_texture_layout.hpp" // exact HLE-produced sampled-linear layouts
 #include "host/platform/posix_shim.hpp"   // Darwin process_vm_readv shim + asm portability
 #include "host/image/boot_program.hpp"  // guest_module_name: is a callback target guest code?
+#include "host/platform/precise_sleep.hpp"   // the frame gate's wait
 #include "host/platform/lifecycle.hpp"  // cooperative stop when the guest reports its own crash (#3119)
 #include <cinttypes>
 #include <cstddef>
@@ -249,6 +250,7 @@ struct AvpPlayer {
     int backend_id = -1;             // >=0 when a host backend is decoding
     uint32_t width = 1920, height = 1080;
     float fps = 30.0f;
+    float pixel_aspect = 1.0f;
     bool has_audio = true;
     uint32_t audio_channels = 2, audio_rate = 48000;
     uint64_t duration_ms = 0;
@@ -334,8 +336,13 @@ void avp_register_frame_layout(uint8_t* base, size_t bytes, uint32_t pitch) {
 // would argue for width=1920/crop_right=0. The real statement is that the crop fields are the only
 // ABI channel able to describe buffer padding, so that is what this contract uses them for.
 //
-// `aspect` stays the VISIBLE display ratio: it is not part of the crop arithmetic, and a consumer
-// reads it to letterbox, never to size a surface.
+// `aspect` is the shape of one PIXEL, not of the picture: 1.0 for square pixels. Unity's player hands
+// `aspect * 10,000,000 : 10,000,000` to the engine as the pixel aspect ratio, and takes 1:1 for a value
+// of 0.01 or less. The same code is in PPSA23677, PPSA12544, PPSA24651 and PPSA27038 (guest
+// disassembly; PPSA23677 eboot+0x15d7594). prosper published the picture's ratio before, and
+// PPSA23677 showed its 16:9 prologue 1.78 times too flat. CONFIDENCE: HIGH that it is the pixel's
+// shape; MED that a console says 1.0 rather than 0 for a movie that does not state one (Unity treats
+// the two alike).
 //
 // `width == pitch` is only meaningful because every path here is 8-bit (luma_bd/chroma_bd below):
 // `pitch` is a BYTE stride and `width` a PIXEL count, and they coincide only at 1 byte per luma
@@ -346,7 +353,7 @@ void avp_register_frame_layout(uint8_t* base, size_t bytes, uint32_t pitch) {
 // AvPlayerVideoEx merely EXTENDS AvPlayerVideo (whose `width` is unambiguously visible) and Sony's
 // crop fields describe bitstream cropping rather than buffer padding.
 bool avp_fill_video_ex(AvpVideoEx& out, uint32_t visible_w, uint32_t visible_h, uint32_t pitch,
-                       double framerate) {
+                       double framerate, float pixel_aspect) {
     out = {};
     // Every current caller derives `pitch` from the same width it passes, so this cannot trip today.
     // It is a guard rather than an assumption because the underflow would be silent and guest-visible:
@@ -368,7 +375,7 @@ bool avp_fill_video_ex(AvpVideoEx& out, uint32_t visible_w, uint32_t visible_h, 
     }
     out.width = pitch;                 // the extent the crop offsets trim
     out.height = visible_h;            // prosper stages no padded rows
-    out.aspect = visible_h ? static_cast<float>(visible_w) / static_cast<float>(visible_h) : 0.0f;
+    out.aspect = pixel_aspect;
     out.crop_right_offset = pitch - visible_w;
     out.pitch = pitch;
     out.luma_bd = 8;
@@ -894,7 +901,7 @@ HLE(s_avp_getstreaminfo) { // s32 sceAvPlayerGetStreamInfo(handle, stream_id, ou
         // two structs answer the same question through different field sets, and the basic path also
         // stages tight rows to match.
         out->details.video.width = p.width; out->details.video.height = p.height;
-        out->details.video.aspect = (float)p.width / (float)p.height;
+        out->details.video.aspect = p.pixel_aspect;   // see avp_fill_video_ex
     } else {
         out->details.audio.channels = (uint16_t)p.audio_channels;
         out->details.audio.sample_rate = p.audio_rate;
@@ -914,7 +921,7 @@ HLE(s_avp_getstreaminfoex) { // s32 sceAvPlayerGetStreamInfoEx(handle, stream_id
     if (a1 == 0) {
         uint32_t pitch = 0;
         if (!avp_video_pitch(p.width, pitch)) return 0x806a0001ull;
-        if (!avp_fill_video_ex(out->details.video, p.width, p.height, pitch, p.fps))
+        if (!avp_fill_video_ex(out->details.video, p.width, p.height, pitch, p.fps, p.pixel_aspect))
             return 0x806a0001ull;
     } else {
         out->details.audio.channels = (uint16_t)p.audio_channels;
@@ -1218,9 +1225,12 @@ static uint64_t avp_add_source(uint64_t handle, const char* guest_path, uint32_t
                 p.texture_frames.clear(); p.texture_frame_bytes = 0; p.next_texture_frame = 0;
                 p.backend = nullptr; p.backend_id = -1;
                 // Non-zero placeholder dims/fps: a title that queries GetStreamInfo up-front (before it
-                // discovers the immediate EOF) then gets a benign aspect (w/h) and never a 0x0 surface or
+                // discovers the immediate EOF) then gets square pixels and never a 0x0 surface or
                 // a divide-by-zero. The source still delivers zero frames and EOFs on the first poll.
-                p.width = 1920; p.height = 1080; p.fps = 30.0f;
+                p.width = 1920;
+                p.height = 1080;
+                p.fps = 30.0f;
+                p.pixel_aspect = 1.0f;
                 p.has_audio = false; p.audio_channels = 0; p.audio_rate = 0; p.duration_ms = 0;
                 obj = p.ev_obj; cb = p.ev_cb;
                 if (p.auto_start) { p.playing = true; play = true; }
@@ -1266,11 +1276,15 @@ static uint64_t avp_add_source(uint64_t handle, const char* guest_path, uint32_t
             p.backend = backend_id >= 0 ? selected_backend : nullptr;
             p.backend_id = backend_id;
             if (synthetic) {
-                p.width = 1920; p.height = 1080; p.fps = 30.0f;
+                p.width = 1920;
+                p.height = 1080;
+                p.fps = 30.0f;
+                p.pixel_aspect = 1.0f;
                 p.has_audio = true; p.audio_channels = 2; p.audio_rate = 48000;
                 p.duration_ms = avp_synth_duration_ms();
             } else {
                 p.width = stream.width; p.height = stream.height; p.fps = stream.fps;
+                p.pixel_aspect = stream.pixel_aspect > 0.0f ? stream.pixel_aspect : 1.0f;
                 p.has_audio = stream.has_audio; p.audio_channels = stream.audio_channels;
                 p.audio_rate = stream.audio_rate; p.duration_ms = stream.duration_us / 1000;
             }
@@ -1528,16 +1542,12 @@ void avp_await_due(AvpPlayer& p, uint64_t pts_ms) {
     const auto due_wall = p.play_start_wall + std::chrono::milliseconds(
         pts_ms > p.play_start_pts ? pts_ms - p.play_start_pts : 0);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    for (;;) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= due_wall || now >= deadline) return;
-        // Sleep the remaining wait, clamped: a long first sleep keeps the loop cheap, and the
-        // final steps shrink so the wakeup lands within ~1 ms of due (an 8 ms flat quantum
-        // overshot every frame by ~4 ms and cost ~10% of the playback rate).
-        const auto remaining = due_wall - now;
-        std::this_thread::sleep_for(
-            remaining > std::chrono::milliseconds(8) ? std::chrono::milliseconds(8) : remaining);
-    }
+    // Not sleep_for: on Windows it rounds up to the process timer period (15.6 ms by default), and
+    // every late frame moves the clock, so a 30 fps movie ran at about 22.
+    host::sleep_until_steady_ns(
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::min(due_wall, deadline).time_since_epoch())
+                                  .count()));
 }
 
 
@@ -1659,7 +1669,8 @@ HLE(s_avp_getvideodataex) {
                 // Publish the frame only if its metadata is publishable: a refused fill would
                 // otherwise hand the guest a staged pointer described by a zeroed AvPlayerVideoEx.
                 if (avp_stage_video(p, vf, true, staged, pitch) &&
-                    avp_fill_video_ex(fi->details.video, vf.width, vf.height, pitch, p.fps)) {
+                    avp_fill_video_ex(fi->details.video, vf.width, vf.height, pitch, p.fps,
+                                      p.pixel_aspect)) {
                     fi->p_data = staged;
                     fi->timestamp = vf.pts_us / 1000;
                     p.last_ts_ms = fi->timestamp;
@@ -1677,7 +1688,8 @@ HLE(s_avp_getvideodataex) {
             uint8_t* staged = nullptr;
             uint32_t pitch = 0;
             if (avp_stage_synthetic(p, true, staged, pitch) &&
-                avp_fill_video_ex(fi->details.video, p.width, p.height, pitch, p.fps)) {
+                avp_fill_video_ex(fi->details.video, p.width, p.height, pitch, p.fps,
+                                  p.pixel_aspect)) {
                 fi->p_data = staged; fi->timestamp = p.poll * 33ull;
                 p.last_ts_ms = fi->timestamp;
                 p.poll++; result = 1;

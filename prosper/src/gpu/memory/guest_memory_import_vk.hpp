@@ -13,14 +13,17 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string_view>
 #include <vector>
 #include <vulkan/vulkan.h>
 
 namespace prosper::gpu {
 
-// Guest direct memory as Vulkan buffers over the guest's own pages (ADR 0033): a shader that binds
-// such a window reads what the guest wrote and writes where the guest reads, with no copy between.
+// Guest direct memory as Vulkan buffers over the guest's own pages (ADR 0033). On unified memory a
+// shader binds such a window: it reads what the guest wrote and writes where the guest reads, with no
+// copy between. Across a bus every access of a shader would be slow. There the GPU copies whole ranges
+// between a window and its own memory, so the CPU neither copies nor waits.
 //
 // One object per device, used by the thread that records for it. A window stays valid until
 // `destroy`; its pages are never handed back to the system before that
@@ -36,6 +39,28 @@ struct GuestMemoryWindow {
 std::vector<const char*>
 guest_memory_import_extensions(const std::vector<VkExtensionProperties>& available);
 
+enum class GuestMemoryUse : uint8_t {
+    None,
+    Copies,   // by the GPU, between guest memory and its own
+    Shaders,   // shaders bind guest memory; copies may use it too
+};
+
+// What guest memory is good for on this device (ADR 0033). Across a bus it is wrong for shaders, which
+// would fetch every access over it (item 3). Both uses are on only where they were measured: shaders
+// on integrated GPUs on Linux, copies on a discrete GPU on Windows.
+inline GuestMemoryUse guest_memory_use(const VkPhysicalDeviceProperties& device,
+                                       host::DirectMemoryExportKind kind) {
+    if (kind == host::DirectMemoryExportKind::None) return GuestMemoryUse::None;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
+    if (PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_IMPORT")) return GuestMemoryUse::Shaders;
+    const bool by_address = kind == host::DirectMemoryExportKind::Address;
+    if (device.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        return by_address ? GuestMemoryUse::None : GuestMemoryUse::Shaders;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
+    return by_address || PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_COPIES") ? GuestMemoryUse::Copies
+                                                                       : GuestMemoryUse::None;
+}
+
 class GuestMemoryImport {
 public:
     GuestMemoryImport() = default;
@@ -43,9 +68,13 @@ public:
     GuestMemoryImport& operator=(const GuestMemoryImport&) = delete;
 
     // `extensions_enabled`: the device was created with guest_memory_import_extensions.
-    void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled);
+    // `least`: what the caller cannot do without.
+    void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled,
+              GuestMemoryUse least);
     // This device binds guest memory at all.
     bool ready() const { return device_ != VK_NULL_HANDLE; }
+    // Windows are what copies read and write, not shaders.
+    bool copies_only() const { return copies_only_; }
     // The device must be done with every window.
     void destroy();
 
@@ -85,6 +114,8 @@ private:
 
     VkDevice device_ = VK_NULL_HANDLE;
     PFN_vkGetMemoryFdPropertiesKHR fd_properties_ = nullptr;
+    PFN_vkGetMemoryHostPointerPropertiesEXT address_properties_ = nullptr;
+    bool copies_only_ = false;
     VkPhysicalDeviceMemoryProperties memory_{};
     VkDeviceSize offset_alignment_ = 0, largest_binding_ = 0;
     uint64_t imported_bytes_ = 0, import_limit_ = 0;
@@ -95,10 +126,17 @@ private:
 };
 
 namespace guest_memory_import_detail {
-inline constexpr std::array kExtensions{VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-                                        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
-inline constexpr VkExternalMemoryHandleTypeFlagBits kHandle =
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+inline constexpr std::array kDmaBufExtensions{VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+                                              VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
+inline constexpr std::array kAddressExtensions{VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+inline std::span<const char* const> extensions_for(host::DirectMemoryExportKind kind) {
+    switch (kind) {
+        case host::DirectMemoryExportKind::DmaBuf: return kDmaBufExtensions;
+        case host::DirectMemoryExportKind::Address: return kAddressExtensions;
+        case host::DirectMemoryExportKind::None: break;
+    }
+    return {};
+}
 inline constexpr VkBufferUsageFlags kUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -110,30 +148,32 @@ guest_memory_import_extensions(const std::vector<VkExtensionProperties>& availab
     std::vector<const char*> names;
     // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
     if (PROSPER_ENV_ON("PROSPER_NO_GUEST_MEMORY_IMPORT")) return names;
-    for (const char* wanted : guest_memory_import_detail::kExtensions)
+    const auto all = guest_memory_import_detail::extensions_for(host::direct_memory_export_kind());
+    for (const char* wanted : all)
         if (std::ranges::any_of(available, [&](const VkExtensionProperties& e) {
                 return std::string_view(e.extensionName) == wanted;
             }))
             names.push_back(wanted);
-    if (names.size() != guest_memory_import_detail::kExtensions.size() ||
-        !host::direct_memory_export_available())
-        names.clear();
+    if (names.size() != all.size()) names.clear();
     return names;
 }
 
 inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
-                                    bool extensions_enabled) {
+                                    bool extensions_enabled, GuestMemoryUse least) {
     if (!extensions_enabled) return;
-    fd_properties_ = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
-        vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
-    if (!fd_properties_) return;
+    if (host::direct_memory_export_kind() == host::DirectMemoryExportKind::Address)
+        address_properties_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+            vkGetDeviceProcAddr(device, "vkGetMemoryHostPointerPropertiesEXT"));
+    else
+        fd_properties_ = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
+            vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
+    if (!fd_properties_ && !address_properties_) return;
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physical, &properties);
     vkGetPhysicalDeviceMemoryProperties(physical, &memory_);
-    // Reading system memory for every access is the wrong trade across a bus (ADR 0033, item 3).
-    const bool unified = properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
-    if (!unified && !PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_IMPORT")) return;
+    const GuestMemoryUse use = guest_memory_use(properties, host::direct_memory_export_kind());
+    if (use == GuestMemoryUse::None || use < least) return;
+    copies_only_ = use == GuestMemoryUse::Copies;
     device_ = device;
     offset_alignment_ =
         std::max<VkDeviceSize>(4, properties.limits.minStorageBufferOffsetAlignment);
@@ -144,7 +184,9 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
             system_heap =
                 std::max(system_heap, memory_.memoryHeaps[memory_.memoryTypes[i].heapIndex].size);
     import_limit_ = system_heap / 2;
-    std::fprintf(stderr, "[guest-import] shaders bind guest memory in place (up to %llu MiB)\n",
+    std::fprintf(stderr, "[guest-import] %s (up to %llu MiB)\n",
+                 copies_only_ ? "the GPU copies compute buffers from and to guest memory itself"
+                              : "shaders bind guest memory in place",
                  static_cast<unsigned long long>(import_limit_ >> 20));
 }
 
@@ -163,8 +205,11 @@ inline void GuestMemoryImport::destroy() {
 }
 
 inline bool GuestMemoryImport::create(Import& import) {
-    const int fd = host::export_direct_memory(import.phys, import.bytes);
-    if (fd < 0) return false;
+    const host::DirectMemoryExport exported = host::export_direct_memory(import.phys, import.bytes);
+    if (!exported) return false;
+    const VkExternalMemoryHandleTypeFlagBits handle =
+        exported.address ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT
+                         : VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
     const auto refuse = [&](const char* step, int result) {
         std::fprintf(stderr, "[guest-import] %s refused %llu MiB of guest memory (%d)\n", step,
                      static_cast<unsigned long long>(import.bytes >> 20), result);
@@ -173,40 +218,54 @@ inline bool GuestMemoryImport::create(Import& import) {
         return false;
     };
     VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    external.handleTypes = guest_memory_import_detail::kHandle;
+    external.handleTypes = handle;
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
     info.size = import.bytes;
     info.usage = guest_memory_import_detail::kUsage;
     VkResult result = vkCreateBuffer(device_, &info, nullptr, &import.buffer);
-    VkMemoryFdPropertiesKHR importable{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    if (result == VK_SUCCESS)
-        result = fd_properties_(device_, guest_memory_import_detail::kHandle, fd, &importable);
+    uint32_t importable = 0;
+    if (result == VK_SUCCESS && exported.address) {
+        VkMemoryHostPointerPropertiesEXT found{
+            VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        result = address_properties_(device_, handle, exported.address, &found);
+        importable = found.memoryTypeBits;
+    } else if (result == VK_SUCCESS) {
+        VkMemoryFdPropertiesKHR found{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+        result = fd_properties_(device_, handle, exported.fd, &found);
+        importable = found.memoryTypeBits;
+    }
     if (result != VK_SUCCESS) {
-        host::close_direct_memory_export(fd);
+        host::close_direct_memory_export(exported);
         return refuse("the driver", result);
     }
     VkMemoryRequirements needs{};
     vkGetBufferMemoryRequirements(device_, import.buffer, &needs);
     // Coherent, so that neither side flushes: the guest does not know that anybody else looks.
-    uint32_t types = needs.memoryTypeBits & importable.memoryTypeBits;
+    uint32_t types = needs.memoryTypeBits & importable;
     for (uint32_t i = 0; i < memory_.memoryTypeCount; ++i)
         if (!(memory_.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
             memory_.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD)
             types &= ~(1u << i);
     if (!types || needs.size > import.bytes) {
-        host::close_direct_memory_export(fd);
+        host::close_direct_memory_export(exported);
         return refuse("the memory type", static_cast<int>(types));
     }
     VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     dedicated.buffer = import.buffer;
-    const VkImportMemoryFdInfoKHR from{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, &dedicated,
-                                       guest_memory_import_detail::kHandle, fd};
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &from};
+    const VkImportMemoryFdInfoKHR from_fd{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, &dedicated,
+                                          handle, exported.fd};
+    // A host pointer cannot be a dedicated allocation.
+    const VkImportMemoryHostPointerInfoEXT from_address{
+        VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, handle, exported.address};
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                  exported.address ? static_cast<const void*>(&from_address)
+                                                   : &from_fd};
     allocate.allocationSize = import.bytes;
     allocate.memoryTypeIndex = static_cast<uint32_t>(std::countr_zero(types));
     result = allocate_device_memory(device_, &allocate, &import.memory);
     if (result != VK_SUCCESS) {
-        host::close_direct_memory_export(fd);   // only a successful import owns the descriptor
+        host::close_direct_memory_export(
+            exported);   // only a successful import owns the descriptor
         return refuse("the import", result);
     }
     result = vkBindBufferMemory(device_, import.buffer, import.memory, 0);
@@ -219,7 +278,7 @@ inline bool GuestMemoryImport::create(Import& import) {
 inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t phys,
                                                                       uint64_t bytes) {
     const host::DirectMemoryBacking backing = host::direct_memory_backing();
-    if (backing.fd < 0) return nullptr;
+    if (backing.fd == host::kNoBacking || phys < backing.first) return nullptr;
     for (const Import& import : imports_)
         if (import.serial == backing.serial && phys >= import.phys &&
             phys + bytes <= import.phys + import.bytes)
@@ -227,7 +286,7 @@ inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t p
     constexpr uint64_t step = host::kDirectMemoryExportStep;
     Import import;
     import.serial = backing.serial;
-    import.phys = phys / step * step;
+    import.phys = std::max(phys / step * step, backing.first);
     import.bytes = std::min(backing.bytes, (phys + bytes + step - 1) / step * step) - import.phys;
     if (import.bytes > import_limit_ - std::min(import_limit_, imported_bytes_)) return nullptr;
     for (const Import& refused : refused_)

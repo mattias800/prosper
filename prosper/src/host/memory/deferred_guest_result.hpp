@@ -58,11 +58,12 @@ struct DeferredGuestResult {
 // The memory behind direct memory (hidden_pages.hpp says what the handle is) and its size. A guest physical address below the size is an offset
 // into it. The write watch gives other guest memory a made-up physical address above it; results
 // there have no second way in and are written back at once.
-void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size);
+void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size, uint64_t first = 0);
 // The same handle, its size and which backing of this process it is.
 struct DirectMemoryBacking {
     BackingHandle fd = kNoBacking;
-    uint64_t bytes = 0, serial = 0;
+    uint64_t bytes = 0, serial = 0;   // physical [first, bytes) is backed
+    uint64_t first = 0;
 };
 DirectMemoryBacking direct_memory_backing();
 bool deferred_guest_results_enabled();
@@ -89,6 +90,11 @@ uint64_t defer_guest_result(const DeferredGuestResult& result);
 uint64_t guest_view_serial();
 // Bytes that readers made this module copy to guest memory so far, all of them together.
 uint64_t guest_result_bytes_copied_home();
+
+// add_pending_gpu_write for [addr, addr+bytes) and for every other address at which the guest sees the
+// same memory: it may read a result through another one than it named for the dispatch. False when not
+// all of them could be noted; then the caller has to wait for the dispatch itself.
+bool add_pending_gpu_write_in_all_views(uint64_t addr, uint64_t bytes, uint64_t number);
 
 // Copy home every deferred byte in [addr, addr+bytes) and open the pages.
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader);

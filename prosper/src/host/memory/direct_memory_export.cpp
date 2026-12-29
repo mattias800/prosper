@@ -51,18 +51,18 @@ int udmabuf_device() {
 }
 }   // namespace
 
-bool direct_memory_export_available() {
-    return udmabuf_device() >= 0;
+DirectMemoryExportKind direct_memory_export_kind() {
+    return udmabuf_device() >= 0 ? DirectMemoryExportKind::DmaBuf : DirectMemoryExportKind::None;
 }
 
-int export_direct_memory(uint64_t phys, uint64_t bytes) {
+DirectMemoryExport export_direct_memory(uint64_t phys, uint64_t bytes) {
     const int device = udmabuf_device();
     const DirectMemoryBacking backing = direct_memory_backing();
     if (device < 0 || backing.fd < 0 || !bytes || phys % kDirectMemoryExportStep ||
         phys > backing.bytes || bytes > backing.bytes - phys ||
         (bytes % kDirectMemoryExportStep && phys + bytes != backing.bytes) ||
         (phys + bytes - 1) / kDirectMemoryExportStep >= kMaxSteps)
-        return -1;
+        return {};
     Exports& e = exports();
     const std::scoped_lock lock(e.mutex);
     // The kernel takes only a file that cannot get shorter. Sealing it again changes nothing.
@@ -77,16 +77,16 @@ int export_direct_memory(uint64_t phys, uint64_t bytes) {
         std::fprintf(stderr,
                      "[guest-import] exporting %llu MiB of direct memory failed (errno %d)\n",
                      static_cast<unsigned long long>(bytes >> 20), errno);
-        return -1;
+        return {};
     }
     for (uint64_t step = phys / kDirectMemoryExportStep;
          step <= (phys + bytes - 1) / kDirectMemoryExportStep; ++step)
         e.steps.set(step);
-    return fd;
+    return {fd};
 }
 
-void close_direct_memory_export(int fd) {
-    if (fd >= 0) close(fd);
+void close_direct_memory_export(const DirectMemoryExport& exported) {
+    if (exported.fd >= 0) close(exported.fd);
 }
 
 void zero_direct_memory(int fd, uint64_t phys, uint64_t bytes) {
@@ -116,13 +116,27 @@ void zero_direct_memory(int fd, uint64_t phys, uint64_t bytes) {
     }
 }
 #else
-bool direct_memory_export_available() {
-    return false;
+#ifdef _WIN32
+DirectMemoryExportKind direct_memory_export_kind() {
+    return DirectMemoryExportKind::Address;
 }
-int export_direct_memory(uint64_t, uint64_t) {
-    return -1;
+// Released memory is cleared through a view of the section, so its pages stay the section's pages.
+DirectMemoryExport export_direct_memory(uint64_t phys, uint64_t bytes) {
+    const DirectMemoryBacking backing = direct_memory_backing();
+    if (backing.fd == kNoBacking || !bytes || phys < backing.first || phys > backing.bytes ||
+        bytes > backing.bytes - phys)
+        return {};
+    return {-1, reinterpret_cast<void*>(static_cast<uintptr_t>(backing.fd) + phys)};
 }
-void close_direct_memory_export(int) {}
+#else
+DirectMemoryExportKind direct_memory_export_kind() {
+    return DirectMemoryExportKind::None;
+}
+DirectMemoryExport export_direct_memory(uint64_t, uint64_t) {
+    return {};
+}
+#endif
+void close_direct_memory_export(const DirectMemoryExport&) {}
 void zero_direct_memory(int fd, uint64_t phys, uint64_t bytes) {
 #ifndef _WIN32
     // No hole punching here: the range is cleared through a scratch mapping.

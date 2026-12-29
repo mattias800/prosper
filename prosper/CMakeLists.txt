@@ -6995,11 +6995,6 @@ endif()
         PROPERTIES TIMEOUT 180)
       # #4625: a compute binding of a renderer-claimed volume publishes it to guest memory first,
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
-      prosper_add_gtest(test_in_place_guest_buffers
-        SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
-        INCLUDES src tests frontends
-        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
-        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_growable_buffers
         SOURCES tests/gpu/execute/test_growable_buffers.cpp
         INCLUDES src tests frontends
@@ -8483,6 +8478,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
   if(CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")   # needs page faults; macOS writes back at once
+    prosper_add_gtest(test_in_place_guest_buffers
+      SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
+      INCLUDES src tests frontends
+      LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_live_compute_deferred_result
       SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
       INCLUDES tests frontends src
@@ -8723,7 +8723,7 @@ if(WIN32 AND TARGET prosper_core)
               frontends/video_mf/mf_access_unit_decoder.cpp)
   target_include_directories(prosper_video_mf PUBLIC frontends/video_mf PRIVATE src)
   target_link_libraries(prosper_video_mf PUBLIC prosper_core
-                         mfplat mfreadwrite mfuuid ole32 propsys d3d11 dxgi strmiids)
+                         mfplat mfreadwrite mfuuid ole32 propsys shlwapi d3d11 dxgi strmiids)
 
   add_executable(test_video_mf frontends/video_mf/test_video_mf.cpp)
   target_link_libraries(test_video_mf PRIVATE prosper_video_mf)
@@ -8742,6 +8742,14 @@ if(WIN32 AND TARGET prosper_core)
   # scheduling dependence in the Media Foundation drain (#4122), not a test artefact -- serial keeps
   # CI from reddening every lane while it is diagnosed, and is NOT a fix for it.
   set_tests_properties(video_media_foundation PROPERTIES RUN_SERIAL TRUE)
+
+  # sceAvPlayer's file path: rewinding, media handed over as bytes, and looking at the next frame.
+  prosper_add_gtest(test_mf_movie_position
+    SOURCES frontends/video_mf/test_mf_movie_position.cpp
+    LIBRARIES prosper_video_mf)
+  target_compile_definitions(test_mf_movie_position PRIVATE
+    PROSPER_TEST_H264_AAC_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/h264_aac_testpattern.mp4"
+    PROSPER_TEST_H264_CROP_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/h264_crop_testpattern.mp4")
 
   # The join test_video_mf and test_videodec2_decode each stop short of: the guest's own Videodec2
   # lifecycle (CreateDecoder with codec 2382845, Decode, DeleteDecoder) on the real Media Foundation
