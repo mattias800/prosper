@@ -204,11 +204,9 @@ private:
                 case 0x02:   // s_cmp_gt_i32, s_cmp_gt_u32
                 case 0x08: return holds ? std::nullopt : std::optional(EdgeBound{bound});
                 case 0x00:   // s_cmp_eq_i32, s_cmp_eq_u32
-                case 0x06:
-                    return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u, true});
+                case 0x06: return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u, true});
                 case 0x01:   // s_cmp_lg_i32, s_cmp_lg_u32
-                case 0x07:
-                    return holds ? std::optional(EdgeBound{bound - 1u, true}) : std::nullopt;
+                case 0x07: return holds ? std::optional(EdgeBound{bound - 1u, true}) : std::nullopt;
                 default: return std::nullopt;
             }
         }
@@ -236,7 +234,8 @@ private:
             bool stopped = false;
             while (at > cfg_.blocks[walk.block].first && !stopped) stopped = writes(--at, word);
             if (stopped) {
-                if (const Arrival arrival{at, walk.bound}; std::ranges::find(found, arrival) == found.end())
+                if (const Arrival arrival{at, walk.bound};
+                    std::ranges::find(found, arrival) == found.end())
                     found.push_back(arrival);
                 if (found.size() > 2) return std::nullopt;
                 continue;
@@ -245,8 +244,7 @@ private:
             for (const uint32_t pred : cfg_.preds[walk.block]) {
                 if (!cfg_.reachable[pred]) continue;
                 // The nearest branch is the last one passed, and the word has not changed since.
-                const auto bound =
-                    walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                const auto bound = walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
                 if (std::ranges::find(seen, std::pair{pred, bound}) != seen.end()) continue;
                 seen.emplace_back(pred, bound);
                 work.push_back({pred, cfg_.blocks[pred].last + 1, bound});

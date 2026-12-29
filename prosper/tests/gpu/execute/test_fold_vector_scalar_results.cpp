@@ -74,6 +74,24 @@ TEST(FoldVectorScalarResults, AMaskReplacesAsManyRegistersAsTheWaveHasWords) {
     }
 }
 
+TEST(FoldVectorScalarResults, OneBitOfAPairChangesInItsWord) {
+    // s_bitset0_b64 and s_bitset1_b64 of s[4:5], which hold 4 and 4
+    const auto with = [](uint32_t set, uint32_t bit) {
+        return std::array{0xbe840000u | (set ? 0x1eu : 0x1cu) << 8 | (0x80u + bit)};
+    };
+    for (const uint32_t set : {0u, 1u}) {
+        // Bit 34 is bit 2 of s5: already set, so only clearing it changes the offset.
+        EXPECT_TRUE(offset_known(with(set, 34), kAtS4, false));
+        EXPECT_EQ(offset_known(with(set, 34), kAtS5, false), set == 1);
+        EXPECT_EQ(offset_known(with(set, 2), kAtS4, false), set == 1);
+        EXPECT_TRUE(offset_known(with(set, 2), kAtS5, false));
+        // By a number the walk does not know: v_readfirstlane_b32 s8, v0 first.
+        const std::array unknown{0x7e100500u, 0xbe840008u | (set ? 0x1eu : 0x1cu) << 8};
+        EXPECT_FALSE(offset_known(unknown, kAtS4, false));
+        EXPECT_FALSE(offset_known(unknown, kAtS5, false));
+    }
+}
+
 // Little Nightmares III's 0x418783900 keeps a table offset in VCC_LO past such a compare.
 TEST(FoldVectorScalarResults, AWave32CompareMayNameVccHighAlone) {
     constexpr std::array kCompareVccHi{0x7d8448f9u, 0x0686eb85u};   // v_cmp_eq_u32_sdwa vcc_hi

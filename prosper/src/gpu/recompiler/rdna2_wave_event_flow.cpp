@@ -110,6 +110,8 @@ private:
             const auto& source = in.src[k];
             if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
             if (source.value == 125) continue;   // the null register
+            // POPS_EXITING_WAVE_ID, VCCZ and EXECZ belong to the wave.
+            if (source.value == 239 || source.value == 251 || source.value == 252) return true;
             if (any(state, source.value, source_words(in, k))) return true;
         }
         return false;
@@ -131,7 +133,8 @@ private:
                        (reads_dependent_word(in, state) || reads_unnamed_word(in));
             case Rdna2Format::SOP2:
             case Rdna2Format::SOPC: return reads_dependent_word(in, state);
-            case Rdna2Format::SOPK: return in.opcode == kSopkGetReg || reads_dependent_word(in, state);
+            case Rdna2Format::SOPK:
+                return in.opcode == kSopkGetReg || reads_dependent_word(in, state);
             // The timers name no memory.
             case Rdna2Format::SMEM:
                 return in.opcode >= kSmemFirstTimer || reads_dependent_word(in, state);
@@ -157,7 +160,8 @@ private:
         for_each_scalar_write(in, [&](int base, uint32_t words) {
             for (uint32_t w = 0; w < words; ++w) {
                 const int word = base + static_cast<int>(w);
-                if (word >= 0 && word < static_cast<int>(kScalars)) state.set(size_t(word), depends);
+                if (word >= 0 && word < static_cast<int>(kScalars))
+                    state.set(size_t(word), depends);
             }
         });
         if (writes_vcc_as_mask(in)) state.set(106).set(107);
@@ -181,7 +185,8 @@ std::vector<uint32_t> rdna2_wave_dependent_loads(const std::vector<Rdna2Inst>& i
         const auto pc = std::ranges::find(pcs, ins[i].pc);
         if (pc == pcs.end() || ins[i].fmt != Rdna2Format::SMEM) continue;
         // A load that nothing reaches is not proven either way.
-        if (before[i] && !flow.address_depends(ins[i], *before[i])) pcs.erase(pc);
+        const auto& reaching = before[i];
+        if (reaching && !flow.address_depends(ins[i], *reaching)) pcs.erase(pc);
     }
     return pcs;
 }

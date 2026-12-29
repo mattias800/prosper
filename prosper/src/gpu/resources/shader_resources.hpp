@@ -881,8 +881,8 @@ constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource
             : resource.img_dim == 2u ? resource.depth >= 1u && resource.declared_mip_levels <= 1u
                                      : resource.img_dim == 5u && resource.depth >= 1u) &&
            !resource.depth_compare &&
-           (!resource.in_mip_tail || (resource.img_dim != 2u && resource.tile_mode &&
-                                     !resource.compression_enabled)) &&
+           (!resource.in_mip_tail ||
+            (resource.img_dim != 2u && resource.tile_mode && !resource.compression_enabled)) &&
            (!resource.compression_enabled || shader_resource_has_one_dcc_plane(resource)) &&
            resource.width && resource.height;
 }

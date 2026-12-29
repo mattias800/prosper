@@ -93,10 +93,10 @@ std::array<int, 2> ServiceRecognizers::saved_mask_pair_compare_sources(const Rdn
     // VCC is such a pair too in a Wave64 kernel: Resident Evil Village 0x207bf9db00 asks with
     // s_cmp_lg_u64 vcc, s[4:5] whether every lane still active has the first lane's value.
     const auto pair_root = [&](const Operand& source) {
-        const bool saved = source.kind == OperandKind::SGPR && source.value >= 0 &&
-                           source.value <= 105;
-        const bool vcc = b.is_compute && b.wave_size == 64 &&
-                         source.kind == OperandKind::Special && source.value == 106;
+        const bool saved =
+            source.kind == OperandKind::SGPR && source.value >= 0 && source.value <= 105;
+        const bool vcc = b.is_compute && b.wave_size == 64 && source.kind == OperandKind::Special &&
+                         source.value == 106;
         return saved || vcc ? source.value : -1;
     };
     const std::array<int, 2> sources{pair_root(in.src[0]), pair_root(in.src[1])};

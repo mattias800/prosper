@@ -63,8 +63,7 @@ bool constant_offset_load(const Rdna2Inst& in) {
            in.dst.kind == OperandKind::SGPR && in.src[0].kind == OperandKind::SGPR &&
            ((in.words[1] >> 25u) & 0x7fu) == 125u && static_cast<int32_t>(in.literal) >= 0 &&
            (!buffer_load(in) || (in.literal & 3u) == 0u) && in.dst.value >= 0 &&
-           in.src[0].value >= 0 &&
-           in.src[0].value + static_cast<int>(base_words(in)) <= kTracked;
+           in.src[0].value >= 0 && in.src[0].value + static_cast<int>(base_words(in)) <= kTracked;
 }
 
 uint32_t load_width(const Rdna2Inst& in) {
@@ -106,7 +105,8 @@ struct SplitT8Structure {
         uint32_t pc = 0;
         uint32_t width = 0;
         uint32_t literal = 0;
-        uint32_t through = 2;   // words it reads through: a pointer's two, a buffer descriptor's four
+        uint32_t through =
+            2;   // words it reads through: a pointer's two, a buffer descriptor's four
         int entry_reg = -1;   // the untouched entry registers it reads through, or
         size_t parent = 0;   // the load whose words from `parent_word` on they are
         uint32_t parent_word = 0;
@@ -268,7 +268,8 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
             const auto from = static_cast<size_t>(in.src[0].value);
             const std::array<uint64_t, 2> tags{s[from], s[from + 1u]};
             for (size_t k = 0; k < 2; ++k)
-                s[static_cast<size_t>(in.dst.value) + k] = (tags[k] & kEntryBit) ? kUnknown : tags[k];
+                s[static_cast<size_t>(in.dst.value) + k] =
+                    (tags[k] & kEntryBit) ? kUnknown : tags[k];
             return;
         }
         const auto lane = fixed_lane(in);
@@ -530,10 +531,11 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
         const uint64_t word = address[load.parent] + load.parent_word * sizeof(uint32_t);
         const std::array sources{&read->pointer_lo, &read->pointer_hi, &read->size_lo,
                                  &read->size_hi};
-        for (uint32_t k = 0; k < load.through; ++k)
-            if (!*sources[k] || (*sources[k])->pc != parent_pc ||
-                (*sources[k])->addr != word + k * sizeof(uint32_t))
+        for (uint32_t k = 0; k < load.through; ++k) {
+            const auto& source = *sources[k];
+            if (!source || source->pc != parent_pc || source->addr != word + k * sizeof(uint32_t))
                 return false;
+        }
     }
     // Each word the fold read must be the word of its producer that reaches the use on every path.
     for (size_t lane = 0; lane < 8; ++lane) {

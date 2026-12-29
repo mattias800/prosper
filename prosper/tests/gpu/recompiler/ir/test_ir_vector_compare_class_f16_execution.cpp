@@ -80,8 +80,8 @@ TEST(IrVectorCompareClassF16Execution, TheSignIsChangedInTheRawBits) {
 TEST(IrVectorCompareClassF16Execution, SdwaTestsTheHighHalf) {
     for (const uint32_t modifiers : {0u, 3u}) {
         const uint32_t control = kVsrc0 | (5u << 16) | (modifiers << 20) | (6u << 24);
-        const std::vector<uint32_t> words = {
-            0x7c000000u | (0x9fu << 17) | (kVsrc1 << 9) | 0xf9u, control, 0x7e020281u};
+        const std::vector<uint32_t> words = {0x7c000000u | (0x9fu << 17) | (kVsrc1 << 9) | 0xf9u,
+                                             control, 0x7e020281u};
         check(words, Form::CmpxVopc, 64, true, modifiers != 0, modifiers != 0);
     }
 }

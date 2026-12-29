@@ -43,7 +43,8 @@ TEST(RawX2InVcc, APointerThenNumbersThenAFreshMask) {
                 for (uint32_t output : {0u, 1u}) {
                     const auto spv = recompile_valu(code.data(), code.size(), 2, output, &table);
                     ASSERT_FALSE(spv.empty());
-                    const auto result = prosper::test::run_compute(spv, input, 64, 64, pointer, numbers);
+                    const auto result =
+                        prosper::test::run_compute(spv, input, 64, 64, pointer, numbers);
                     ASSERT_EQ(result.size(), 64u);
                     for (float actual : result)
                         EXPECT_FLOAT_EQ(actual, output == 0         ? float(value)

@@ -3794,8 +3794,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         set_value(in.dst.value, static_cast<int32_t>(v) < 0 ? 0u - v : v);
                     else
                         forget(in.dst.value);
-                } else if ((in.opcode == 0x1c || in.opcode == 0x1d) &&
-                           in.dst.kind == OperandKind::SGPR) {  // s_bitset{0,1}_b32
+                } else if ((in.opcode == kSop1OpcodeBitset0B32 ||
+                            in.opcode == kSop1OpcodeBitset1B32) &&
+                           in.dst.kind == OperandKind::SGPR) {   // s_bitset{0,1}_b32
                     // These are in-place read/modify/write operations: SDST is both the old value
                     // and destination, while SRC0 is only the bit index. Astro sets the descriptor's
                     // SORT bit after extracting a zero BVH base, so preserve the exact null-root
@@ -3813,8 +3814,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         ? (bit_index = in.literal, true) : srcval(in.src[0], bit_index);
                     if (old_known && bit_known) {
                         const uint32_t bit = 1u << (bit_index & 31u);
-                        set_value(in.dst.value, in.opcode == 0x1c
-                            ? old_value & ~bit : old_value | bit);
+                        set_value(in.dst.value, in.opcode == kSop1OpcodeBitset0B32
+                                                    ? old_value & ~bit
+                                                    : old_value | bit);
                     } else {
                         forget(in.dst.value);
                     }
@@ -3822,11 +3824,31 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     if (in.opcode == kSop1OpcodeBitset1B32 && bit_known && bit_index == 18u &&
                         old_optional_role == OptionalNullRole::BaseHi)
                         mark_optional_null_role(in.dst.value, OptionalNullRole::BaseHi);
-                    if (in.opcode == 0x1d && bit_known && bit_index == 31u &&
+                    if (in.opcode == kSop1OpcodeBitset1B32 && bit_known && bit_index == 31u &&
                         old_bvh_role == BvhBuildRole::BaseHi)
                         mark_bvh_build(in.dst.value, old_bvh_origin,
                                        BvhBuildRole::SortedBaseHi);
-                } else if (in.opcode == 0x04 &&                 // s_mov_b64
+                } else if ((in.opcode == kSop1OpcodeBitset0B64 ||
+                            in.opcode == kSop1OpcodeBitset1B64) &&
+                           in.dst.kind == OperandKind::SGPR) {
+                    std::array<uint32_t, 2> pair{};
+                    uint32_t index = 0;
+                    const bool index_known = in.src[0].kind == OperandKind::Literal
+                                                 ? (index = in.literal, true)
+                                                 : srcval(in.src[0], index);
+                    const bool set = in.opcode == kSop1OpcodeBitset1B64;
+                    if (index_known && known(in.dst.value, pair[0]) &&
+                        known(in.dst.value + 1, pair[1])) {
+                        uint32_t& word = pair.at((index >> 5) & 1u);
+                        const uint32_t bit = 1u << (index & 31u);
+                        word = set ? word | bit : word & ~bit;
+                        set_value(in.dst.value, pair[0]);
+                        set_value(in.dst.value + 1, pair[1]);
+                    } else {
+                        forget(in.dst.value);
+                        forget(in.dst.value + 1);
+                    }
+                } else if (in.opcode == 0x04 &&   // s_mov_b64
                            in.dst.kind == OperandKind::SGPR &&
                            in.src[0].kind == OperandKind::SGPR) {
                     // Capture both source lanes before touching either destination: source and
@@ -3894,7 +3916,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     }
                     if (valid_reg(in.dst.value))
                         mask_state[(size_t)in.dst.value] = source_mask_state;
-                } else if (in.opcode == 0x04 &&                 // s_mov_b64 sDST, exec
+                } else if (in.opcode == 0x04 &&   // s_mov_b64 sDST, exec
                            in.dst.kind == OperandKind::SGPR &&
                            in.src[0].kind == OperandKind::Special &&
                            (in.src[0].value == 126 || in.src[0].value == 127)) {
@@ -4734,13 +4756,17 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         bvh_build_origin[(size_t)(sbase + 1)])
                     bvh_count_origin = bvh_build_origin[(size_t)sbase];
                 if (n >= 2 && imm_only && !is_buffer)
-                    descriptor_loads.push_back(
-                        {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1), {}, {}, {}});
+                    descriptor_loads.push_back({in.pc,
+                                                addr,
+                                                word_source_at(sbase),
+                                                word_source_at(sbase + 1),
+                                                {},
+                                                {},
+                                                {}});
                 if (n >= 2 && imm_only && live_sbase_vsharp_known && scalar_in_range_dwords == n)
-                    descriptor_loads.push_back({in.pc, addr, word_source_at(sbase),
-                                                word_source_at(sbase + 1), live_sbase_vsharp,
-                                                word_source_at(sbase + 2),
-                                                word_source_at(sbase + 3)});
+                    descriptor_loads.push_back(
+                        {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1),
+                         live_sbase_vsharp, word_source_at(sbase + 2), word_source_at(sbase + 3)});
                 for (uint32_t k = 0; k < n; k++) set_value(sdst + (int)k, mem[k]);
                 if (trc) {
                     // Report the consumed fold value; reading mem[k] again would reread the guest.

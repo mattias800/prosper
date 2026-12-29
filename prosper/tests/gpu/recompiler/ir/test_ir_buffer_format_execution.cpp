@@ -96,8 +96,7 @@ TEST(IrBufferFormatExecution, ExportsAndExecutesEveryAdmittedWitnessWithMatchedR
                    << ",\"component\":" << c.component << ",\"wave\":" << c.wave
                    << ",\"typed\":" << c.typed << ",\"dynamic\":" << c.dynamic
                    << ",\"raw_opcode\":" << c.raw_opcode << ",\"offset\":" << c.offset
-                   << ",\"stem\":\"" << stem.filename().string()
-                   << "\"}\n";
+                   << ",\"stem\":\"" << stem.filename().string() << "\"}\n";
         ++index;
     }
     attributes.close();

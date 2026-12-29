@@ -43,8 +43,7 @@ std::span<const std::span<const VectorCompareDef>> vector_compare_groups() {
     static const std::array<std::span<const VectorCompareDef>, 9> groups = {
         vector_compare_f32_defs(), vector_compare_i32_u32_defs(),   vector_compare_i16_u16_defs(),
         vector_compare_f16_defs(), vector_compare_class_f32_defs(), vector_compare_i64_u64_defs(),
-        vector_compare_f64_defs(), vector_compare_class_f64_defs(),
-        vector_compare_class_f16_defs(),
+        vector_compare_f64_defs(), vector_compare_class_f64_defs(), vector_compare_class_f16_defs(),
     };
     return groups;
 }

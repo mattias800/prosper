@@ -5,8 +5,8 @@
 #
 # Two screens need more than a tap of Cross. The licence is accepted by HOLDING Cross, and "Initial
 # Settings" is closed with OPTIONS; Cross only changes a setting there. A hold counts as one press on
-# the other dialogs. So this ladder repeats all three, OPTIONS after every tap, and does not depend on which screen a slow
-# boot has reached. It stops pressing once the menu should be up.
+# the other dialogs. So this ladder repeats all three, OPTIONS after every tap, and does not depend
+# on which screen a slow boot has reached. It stops pressing once the menu should be up.
 4-4.3:cross
 5.5-5.8:options
 8-8.3:cross

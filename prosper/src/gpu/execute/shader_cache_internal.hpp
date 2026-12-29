@@ -709,7 +709,7 @@ struct DecodedShader {
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
-    bool addresses_1d = false;     // has an image instruction of a 1D image or 1D array
+    bool addresses_1d = false;   // has an image instruction of a 1D image or 1D array
     bool loads_at_mip = false;   // issues IMAGE_LOAD_MIP
     bool terminated = false;
     uint64_t bytes = 0;

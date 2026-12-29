@@ -172,8 +172,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             rdna2_fragment_compiles_wave64(result->code.data(), result->code.size());
         result->gathers_at_lod =
             std::any_of(decoded.begin(), decoded.end(), [](const Rdna2Inst& in) {
-                return in.fmt == Rdna2Format::MIMG && (in.opcode == kMimgOpcodeGather4L ||
-                                                        in.opcode == kMimgOpcodeSampleLO);
+                return in.fmt == Rdna2Format::MIMG &&
+                       (in.opcode == kMimgOpcodeGather4L || in.opcode == kMimgOpcodeSampleLO);
             });
         result->addresses_1d = std::ranges::any_of(decoded, [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::MIMG && (in.mimg_dim == 0u || in.mimg_dim == 4u);

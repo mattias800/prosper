@@ -161,8 +161,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
     if (is_zero_mip_load && (!b.is_compute || b.ngg_workgroup_shell))
         materialized_mip_levels = std::max(materialized_mip_levels, res->declared_mip_levels);
-    if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) && res->declared_mip_levels > 1u &&
-        materialized_mip_levels == 1u) {
+    if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) &&
+        res->declared_mip_levels > 1u && materialized_mip_levels == 1u) {
         // The module is right, but the image it samples has only its base level, so every other
         // level reads the wrong texels. Say so once per program and instruction.
         static std::mutex mutex;

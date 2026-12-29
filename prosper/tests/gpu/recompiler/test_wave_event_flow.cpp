@@ -55,7 +55,8 @@ TEST(WaveEventFlow, ASpilledPointerComesBackAsItWas) {
     EXPECT_FALSE(depends({kSave, kSaveS10, kMovS10S20, kReload, kReloadLane3}));
     EXPECT_TRUE(depends({kSave, kSaveS20, kReload, kReloadLane3}));
     // A vector value replaces the lane that held the pointer.
-    EXPECT_TRUE(depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
+    EXPECT_TRUE(
+        depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
 }
 
 TEST(WaveEventFlow, EveryPathIsFollowed) {
@@ -70,6 +71,8 @@ TEST(WaveEventFlow, EveryPathIsFollowed) {
 TEST(WaveEventFlow, UnnamedReadsOfTheWaveCount) {
     // s_or_saveexec_b64 s[2:3], -1; s_ff1_i32_b64 s10, s[2:3]
     EXPECT_TRUE(depends({0xbe8225c1u, 0xbe8a1402u}));
+    EXPECT_TRUE(depends({0xbe8a03fbu}));   // s_mov_b32 s10, vccz
+    EXPECT_TRUE(depends({0xbe8a03fcu}));   // s_mov_b32 s10, execz
     EXPECT_TRUE(depends({0xbe8a2e08u}));   // s_movrels_b32 s10, s8
     EXPECT_TRUE(depends({0xbe883009u}));   // s_movreld_b32 s8, s9 may write any word
     EXPECT_TRUE(depends({0xb90af801u}));   // s_getreg_b32 s10, hwreg(1)

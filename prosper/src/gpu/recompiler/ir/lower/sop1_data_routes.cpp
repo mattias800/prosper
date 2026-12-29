@@ -220,14 +220,17 @@ std::optional<bool> Sop1Lowering::route_bitset_b64() {
     else if (const auto saved = rs.sreg_bool.find(pair); saved != rs.sreg_bool.end())
         mask = saved->second;
     if (mask && (b.wave_size != 64 || rs.sreg_bool_b32.contains(pair))) mask = 0;
+    // An ordinary vertex shader does not know its lane.
+    const bool lane_unknown = mask && b.is_vertex && !b.ngg_one_lane;
     const uint32_t bit = val(in.src[0]);
-    if (!ok || (!mask && !numeric)) {
+    if (!ok || lane_unknown || (!mask && !numeric)) {
         ok = false;
         return true;
     }
     if (mask) {
-        const uint32_t lane =
-            b.native_subgroup_size == 64 ? b.subgroup_local_id() : b.guest_lane_id();
+        const uint32_t lane = b.ngg_one_lane                 ? b.uconst(0)
+                              : b.native_subgroup_size == 64 ? b.subgroup_local_id()
+                                                             : b.guest_lane_id();
         const uint32_t named = b.ucmp(Op_IEqual, b.ibin(Op_BitwiseAnd, lane, b.uconst(63)),
                                       b.ibin(Op_BitwiseAnd, bit, b.uconst(63)));
         mask = set ? b.lor(mask, named) : b.land(mask, b.logical_not(named));

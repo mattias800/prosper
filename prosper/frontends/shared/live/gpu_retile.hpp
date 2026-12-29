@@ -67,14 +67,14 @@ inline void record_linear_result(VkCommandBuffer command, VkImage image, VkBuffe
 // Descriptor-only admission for packed byte/halfword planes. Dimensionality, selected-layer offset,
 // exact backend representation and byte/stride bounds are checked by the caller.
 // Keep this separate from layout math: a valid base-level fallback does not prove
-// that the descriptor declares only that level or sample.
+// that the descriptor declares only that level or sample. Compression (DCC) does not matter: the
+// result is stored uncompressed, and its metadata says so afterwards, whoever tiled it.
 inline bool gpu_retile_packed_descriptor_supported(const prosper::gpu::ShaderResource& resource,
                                                      uint32_t bpe, uint32_t materialized_mip_levels) {
     return !((bpe != 1 && bpe != 2) || resource.sample_count != 1 || resource.declared_mip_levels != 1 ||
         materialized_mip_levels != 1 || resource.mip_chain_base_level || resource.mip_chain_max_level ||
         resource.linear_row_pitch_bytes || resource.mip_tail_offset || resource.mip_tail_bytes ||
-        resource.mip_tail_x || resource.mip_tail_y || resource.compression_enabled ||
-        resource.write_compress_enabled || resource.metadata_addr || resource.dcc_metadata_host_data ||
+        resource.mip_tail_x || resource.mip_tail_y ||
         (resource.mip_chain_element_width && resource.mip_chain_element_width != resource.width) ||
         (resource.mip_chain_element_height && resource.mip_chain_element_height != resource.height) ||
         (resource.mip_chain_bytes_per_block && resource.mip_chain_bytes_per_block != bpe));

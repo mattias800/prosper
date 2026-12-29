@@ -184,13 +184,12 @@ TEST(AtomicImageStaging, AnImageInTheMipTailLeavesTheRestOfItsBlock) {
     block.width = block.height = 128;
     std::vector<uint32_t> plane(size_t{128} * 128);
     const size_t third = size_t{2} * r.layer_stride_bytes;
-    ASSERT_TRUE(detile_atomic_image(reinterpret_cast<uint8_t*>(plane.data()), guest.data() + third,
-                                    block, [&] {
-                                        AtomicImageStagingExtents linear =
-                                            atomic_image_staging_extents(block);
-                                        linear.guest_order = false;
-                                        return linear;
-                                    }()));
+    ASSERT_TRUE(detile_atomic_image(
+        reinterpret_cast<uint8_t*>(plane.data()), guest.data() + third, block, [&] {
+            AtomicImageStagingExtents linear = atomic_image_staging_extents(block);
+            linear.guest_order = false;
+            return linear;
+        }()));
     size_t others = 0;
     for (uint32_t y = 0; y < 128; ++y)
         for (uint32_t x = 0; x < 128; ++x) {

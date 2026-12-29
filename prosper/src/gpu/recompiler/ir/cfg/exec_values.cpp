@@ -629,7 +629,8 @@ void Builder::relate_select(uint32_t inst, uint32_t result) {
 // widens it again, and what it wrote before the second discard still covers every lane after it.
 void Builder::relate_whole_quads(uint32_t result, uint32_t source) {
     for (uint32_t holder = rep(source), hop = 0; hop < 256; ++hop) {
-        if (whole_quads(holder)) subset(result, holder);
+        if (whole_quads(holder))
+            subset(result, holder);
         else if (!out_.whole_quads_of[holder].empty())
             subset(result, out_.whole_quads_of[holder].front());
         if (out_.subset_of[rep(result)] != kNone) break;

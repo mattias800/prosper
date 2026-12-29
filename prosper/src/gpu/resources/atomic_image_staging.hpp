@@ -125,12 +125,11 @@ inline AtomicImageStagingExtents atomic_image_staging_extents(const ShaderResour
                                ? static_cast<size_t>(resource.linear_row_pitch_bytes)
                                : tight_pitch) *
                               resource.height;
-    e.guest_bytes = tiled_volume
-                        ? tiled_volume_bytes(resource.width, resource.height, resource.depth,
-                                             resource.tile_mode, texel_bytes)
-                    : resource.in_mip_tail
-                        ? e.slice_bytes * (e.layers - 1) + resource.mip_tail_bytes
-                        : e.slice_bytes * e.layers;
+    e.guest_bytes =
+        tiled_volume           ? tiled_volume_bytes(resource.width, resource.height, resource.depth,
+                                                    resource.tile_mode, texel_bytes)
+        : resource.in_mip_tail ? e.slice_bytes * (e.layers - 1) + resource.mip_tail_bytes
+                               : e.slice_bytes * e.layers;
     e.valid = !(e.linear_bytes > UINT32_MAX ||
                 (!resource.tile_mode && resource.linear_row_pitch_bytes &&
                  resource.linear_row_pitch_bytes < tight_pitch) ||

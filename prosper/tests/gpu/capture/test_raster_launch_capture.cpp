@@ -213,9 +213,9 @@ TEST(RasterLaunchCapture, AFragmentLaunchWidthDecidesWhetherReplayNeedsWaveOwner
     //  11  s_cbranch_vccz +1 ; s_branch 2
     //  13  v_readfirstlane vcc_lo, v1 ; s_endpgm
     const std::vector<uint32_t> fragment{
-        0x7e020280u, 0x7e380501u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u, 0xfa0000c0u, 0x7c1a14f9u,
-        0x86869080u, 0xbeea0410u, 0x87a87e10u, 0xbf850000u, 0xbf860001u, 0xbf82fff5u, 0x7ed40501u,
-        0xbf810000u,
+        0x7e020280u, 0x7e380501u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u,
+        0xfa0000c0u, 0x7c1a14f9u, 0x86869080u, 0xbeea0410u, 0x87a87e10u,
+        0xbf850000u, 0xbf860001u, 0xbf82fff5u, 0x7ed40501u, 0xbf810000u,
     };
     auto capture = capsule();
     capture.draws.resize(1);

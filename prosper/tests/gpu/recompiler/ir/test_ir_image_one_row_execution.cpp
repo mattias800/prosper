@@ -34,7 +34,9 @@ constexpr uint32_t mimg(uint32_t opcode, uint32_t dim, uint32_t nsa = 0) {
 // v1 = op [v2...], T# s[16:23], S# s[24:27].
 constexpr uint32_t kOperands = 0x00c40102u;
 
-float texel(uint32_t x, uint32_t layer) { return static_cast<float>(1000 * layer + x + 1); }
+float texel(uint32_t x, uint32_t layer) {
+    return static_cast<float>(1000 * layer + x + 1);
+}
 
 struct Guest {
     std::vector<uint32_t> buffer;
@@ -42,7 +44,8 @@ struct Guest {
     size_t layer_bytes = 0;
 };
 
-std::array<uint32_t, 8> descriptor(const void* image, uint32_t type, uint32_t tile, uint32_t format) {
+std::array<uint32_t, 8> descriptor(const void* image, uint32_t type, uint32_t tile,
+                                   uint32_t format) {
     const auto base = reinterpret_cast<uint64_t>(image) >> 8;
     const uint32_t width = kWidth - 1;
     const uint32_t last_layer = type == kType1dArray ? kLayers - 1 : 0u;
@@ -82,14 +85,16 @@ ShaderResource resource(const std::array<uint32_t, 8>& words, ResourceClass cls)
     r.mip_tail_x = view.mip_tail_x;
     r.mip_tail_y = view.mip_tail_y;
     r.mip_tail_bytes = view.mip_tail_bytes;
-    r.size = static_cast<uint32_t>(
-        tiled_surface_bytes(view.width, view.height, d.tile_mode, 0, 4) * d.depth);
+    r.size = static_cast<uint32_t>(tiled_surface_bytes(view.width, view.height, d.tile_mode, 0, 4) *
+                                   d.depth);
     for (uint32_t c = 0; c < 4; ++c) r.swizzle[c] = d.dst_sel[c];
     r.addr_uvw[0] = r.addr_uvw[1] = 2;   // clamp to the last texel
     return r;
 }
 
-size_t layer_bytes(uint32_t tile) { return tiled_mip_chain_bytes(kWidth, 1, 4, tile, 0); }
+size_t layer_bytes(uint32_t tile) {
+    return tiled_mip_chain_bytes(kWidth, 1, 4, tile, 0);
+}
 
 // Every texel names its place. Slack in front aligns the image to 64 KiB.
 std::unique_ptr<Guest> guest_image(uint32_t tile, bool filled, uint8_t*& image) {
@@ -102,8 +107,8 @@ std::unique_ptr<Guest> guest_image(uint32_t tile, bool filled, uint8_t*& image) 
     for (uint32_t layer = 0; layer < kLayers; ++layer) {
         std::array<float, kWidth> row{};
         for (uint32_t x = 0; x < kWidth; ++x) row[x] = texel(x, layer);
-        tile_surface(image + layer * guest->layer_bytes, reinterpret_cast<const uint8_t*>(row.data()),
-                     kWidth, 1, tile, 0, 4);
+        tile_surface(image + layer * guest->layer_bytes,
+                     reinterpret_cast<const uint8_t*>(row.data()), kWidth, 1, tile, 0, 4);
     }
     return guest;
 }
@@ -178,10 +183,10 @@ TEST(IrImageOneRow, EveryAddressOperandKeepsItsPlace) {
         for (uint32_t slot = 0; slot < count; ++slot) out[slot] = one_row_guest_slot(opcode, slot);
         return out;
     };
-    EXPECT_EQ(slots(0x00, 3), (std::vector<int>{0, kOneRowY, 1}));             // x, layer
-    EXPECT_EQ(slots(0x24, 4), (std::vector<int>{0, kOneRowY, 1, 2}));          // x, layer, level
-    EXPECT_EQ(slots(0x25, 4), (std::vector<int>{0, 1, kOneRowY, 2}));          // bias, x, layer
-    EXPECT_EQ(slots(0x2f, 3), (std::vector<int>{0, 1, kOneRowY}));             // reference, x
+    EXPECT_EQ(slots(0x00, 3), (std::vector<int>{0, kOneRowY, 1}));   // x, layer
+    EXPECT_EQ(slots(0x24, 4), (std::vector<int>{0, kOneRowY, 1, 2}));   // x, layer, level
+    EXPECT_EQ(slots(0x25, 4), (std::vector<int>{0, 1, kOneRowY, 2}));   // bias, x, layer
+    EXPECT_EQ(slots(0x2f, 3), (std::vector<int>{0, 1, kOneRowY}));   // reference, x
     EXPECT_EQ(slots(0x22, 7), (std::vector<int>{0, kOneRowGradient, 1, kOneRowGradient, 2, kOneRowY,
                                                 3}));   // dx/dh, dx/dv, x, layer
     EXPECT_EQ(slots(0xa0, 2), (std::vector<int>{0, kOneRowY}));
@@ -215,8 +220,8 @@ TEST(IrImageOneRow, AnArrayKeepsItsLayer) {
         SCOPED_TRACE(testing::Message() << "tile " << tile << " wave " << wave);
         uint8_t* image = nullptr;
         const auto guest = guest_image(tile, true, image);
-        const ShaderResource rows =
-            resource(descriptor(image, kType1dArray, tile, kFormatR32Float), ResourceClass::Texture);
+        const ShaderResource rows = resource(descriptor(image, kType1dArray, tile, kFormatR32Float),
+                                             ResourceClass::Texture);
         LaneInputs in = inputs();
         for (uint32_t lane = 0; lane < kLanes; ++lane) {
             in.s0[lane] = lane;
@@ -230,7 +235,8 @@ TEST(IrImageOneRow, AnArrayKeepsItsLayer) {
 TEST(IrImageOneRow, StoresReachTheRowAndTheLayer) {
     for (const auto [tile, wave] : kCases)
         for (const bool array : {false, true}) {
-            SCOPED_TRACE(testing::Message() << "tile " << tile << " wave " << wave << " array " << array);
+            SCOPED_TRACE(testing::Message()
+                         << "tile " << tile << " wave " << wave << " array " << array);
             uint8_t* image = nullptr;
             const auto guest = guest_image(tile, false, image);
             const ShaderResource target =
@@ -263,8 +269,8 @@ TEST(IrImageOneRow, AQueryBesideALoadAgreesOnTheView) {
     LaneInputs in = inputs();
     for (uint32_t lane = 0; lane < kLanes; ++lane) in.s0[lane] = lane;
     // v[6:7] = size at level v6 = 0; v1 = texel; v1 += width; v1 += height.
-    const auto out = run({0x7e0c0280u, mimg(0x0e, 0) | 0x300u, 0x00040606u, mimg(0x00, 0), kOperands,
-                          0x4a020306u, 0x4a020307u},
+    const auto out = run({0x7e0c0280u, mimg(0x0e, 0) | 0x300u, 0x00040606u, mimg(0x00, 0),
+                          kOperands, 0x4a020306u, 0x4a020307u},
                          in, row, 64);
     for (uint32_t lane = 0; lane < kLanes; ++lane)
         if (in.active[lane])
