@@ -1339,6 +1339,7 @@ public:
 // which wait ran, since a duration would fail on a busy machine.
 TEST(Avplayer, AFrameIsHeldUntilItsTimeWithThePreciseWait) {
     register_builtin_hle();
+    set_app0_root("C:/prosper-test-app0");   // a source outside every mount is not opened
     PeekableVideoBackend movie;
     video::set_backend(&movie);
     AvpInitData data{};

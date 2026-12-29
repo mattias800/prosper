@@ -156,7 +156,7 @@ TEST(IrImageCoordinatesExecutionWitness, ExportsReplayableWitnessPrograms) {
                                           cases::program(arm, wave));
             ++count;
         }
-    EXPECT_EQ(count, 12u);
+    EXPECT_EQ(count, 14u);
 }
 
 }   // namespace

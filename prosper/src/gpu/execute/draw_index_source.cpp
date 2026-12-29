@@ -176,6 +176,24 @@ DrawIndexSource resolve_draw_index_source(const GpuState& ds, const GpuState::Dr
     }
     return source;
 }
+
+bool topology_has_strip_cuts(uint32_t vk_topology) {
+    return vk_topology == 2u || vk_topology == 4u || vk_topology == 5u;
+}
+
+uint32_t mark_strip_cuts(std::span<uint32_t> indices, const NggIndexRestart& restart,
+                         uint32_t element_bytes) {
+    const uint32_t cut = element_bytes == 2u ? restart.value & 0xffffu : restart.value;
+    uint32_t max_index = 0;
+    for (uint32_t& index : indices) {
+        if (index == cut)
+            index = kStripCutIndex;
+        else
+            max_index = std::max(max_index, index);
+    }
+    return max_index;
+}
+
 // clang-format off: preserve the unchanged fetch body.
 NggDrawIndexFetch fetch_ngg_draw_indices(const GpuState& ds, const GpuState::Draw& draw,
                                                 uint32_t vb_records_unclamped) {

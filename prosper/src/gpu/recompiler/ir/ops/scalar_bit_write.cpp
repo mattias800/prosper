@@ -20,4 +20,19 @@ uint32_t emit_bitset_b32(SpirvCompute& b, uint32_t old, const std::function<uint
         b, block, [&](uint32_t slot) { return slot == 0 ? old : selector(); })[d.index];
 }
 
+Value bitset_b64_word(Builder& ir, Value old, Value selector, uint32_t word, bool set) {
+    const Value here = ir.ieq(ir.and_(ir.lshr(selector, ir.c32(5)), ir.c32(1)), ir.c32(word));
+    return ir.select(here, bitset_b32(ir, old, [&] { return selector; }, set), old);
+}
+
+uint32_t emit_bitset_b64_word(SpirvCompute& b, uint32_t old, uint32_t selector, uint32_t word,
+                              bool set) {
+    Block block;
+    Builder ir(block);
+    const Value was = ir.input(Type::U32), which = ir.input(Type::U32);
+    const Value d = bitset_b64_word(ir, was, which, word, set);
+    return emit_spirv_resolving_inputs(
+        b, block, [&](uint32_t slot) { return slot == 0 ? old : selector; })[d.index];
+}
+
 }   // namespace prosper::gpu::ir

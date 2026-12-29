@@ -83,7 +83,7 @@ bool RawWideLifetime::has_numeric_reader_or_uncertain_path() const {
         const uint32_t op = vopc_is_cmpx(in.opcode) ? in.opcode - 0x10u : in.opcode;
         return in.fmt == Rdna2Format::VOPC &&
                (op <= 0x0fu || (op >= 0x81u && op <= 0x86u) || op == 0x88u ||
-                (op >= 0x89u && op <= 0x8eu) || (op >= 0xa1u && op <= 0xa6u) ||
+                (op >= 0x89u && op <= 0x8fu) || (op >= 0xa1u && op <= 0xa6u) ||
                 (op >= 0xa9u && op <= 0xaeu) || (op >= 0xc1u && op <= 0xc6u) ||
                 (op >= 0xc8u && op <= 0xcfu) || (op >= 0xe1u && op <= 0xe6u) ||
                 (op >= 0xe8u && op <= 0xefu));

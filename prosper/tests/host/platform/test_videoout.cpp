@@ -408,8 +408,9 @@ TEST(Videoout, Contract) {
     cap(handle, (uint64_t)(uintptr_t)&dc, 0, 0, 0, 0);
     CHECK(dc == 0, "device capability = 0 (SDR)");
 
-    // IsOutputSupported → supported.
-    CHECK(issup(handle, 0xd000000a, 0, 0, 0, 0) == 1, "IsOutputSupported returns 1");
+    // The advertised display is no 8K one, whatever else it supports.
+    CHECK(issup(handle, 1, 0, 0, 0, 0) == 1, "IsOutputSupported returns 1 for the default mode");
+    CHECK(issup(handle, 0xd000000a, 0, 0, 0, 0) == 0, "the 8K output mode is not supported");
 
     // #394 F2: the legacy setter is an output function, not a success-returning no-op. It fills
     // the seven public fields, zeros option/reserved storage, and writes exactly 0x28 bytes.

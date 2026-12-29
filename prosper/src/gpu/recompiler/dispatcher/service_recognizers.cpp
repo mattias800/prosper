@@ -89,12 +89,24 @@ int ServiceRecognizers::exec_saved_mask_compare_source(const Rdna2Inst& in) cons
 // A numeric pair, an EXEC/VCC special pair, or a path-dependent mask/data join therefore does
 // not enter this lowering and falls back to the ordinary scalar emitter (or rejects visibly).
 std::array<int, 2> ServiceRecognizers::saved_mask_pair_compare_sources(const Rdna2Inst& in) const {
-    if (in.fmt != Rdna2Format::SOPC || (in.opcode != 0x12 && in.opcode != 0x13) ||
-        in.src[0].kind != OperandKind::SGPR || in.src[1].kind != OperandKind::SGPR ||
-        in.src[0].value < 0 || in.src[0].value > 105 || in.src[1].value < 0 ||
-        in.src[1].value > 105)
-        return {-1, -1};
-    return {in.src[0].value, in.src[1].value};
+    if (in.fmt != Rdna2Format::SOPC || (in.opcode != 0x12 && in.opcode != 0x13)) return {-1, -1};
+    // VCC is such a pair too in a Wave64 kernel: Resident Evil Village 0x207bf9db00 asks with
+    // s_cmp_lg_u64 vcc, s[4:5] whether every lane still active has the first lane's value.
+    const auto pair_root = [&](const Operand& source) {
+        const bool saved =
+            source.kind == OperandKind::SGPR && source.value >= 0 && source.value <= 105;
+        const bool vcc = b.is_compute && b.wave_size == 64 && source.kind == OperandKind::Special &&
+                         source.value == 106;
+        return saved || vcc ? source.value : -1;
+    };
+    const std::array<int, 2> sources{pair_root(in.src[0]), pair_root(in.src[1])};
+    return sources[0] < 0 || sources[1] < 0 ? std::array<int, 2>{-1, -1} : sources;
+}
+
+uint32_t saved_pair_mask(const RegState& state, int root) {
+    if (root == 106) return state.vcc;
+    const auto found = state.sreg_bool.find(root);
+    return found == state.sreg_bool.end() ? 0 : found->second;
 }
 
 // House of the Dead 2 reduces an unsigned value in place across one architectural DPP row

@@ -16,18 +16,6 @@
 namespace prosper::gpu {
 struct SrtUse;
 struct FragmentPacketVgprRequirements;
-bool raw_snapshot_storage_extent(const ShaderResource&, uint64_t& bytes);
-// Immutable facts of the full original program, cached alongside its proven x2 chains.
-// Dispatch admission below validates real descriptors, allocations and source authority.
-struct RawSnapshotWritePlan {
-    std::vector<uint32_t> descriptor_pcs;
-    std::vector<uint32_t> storage_write_pcs;
-    uint32_t required_user_words = 0;
-    bool complete = true;
-};
-RawSnapshotWritePlan raw_snapshot_write_plan(const std::vector<Rdna2Inst>&,
-                                             const std::vector<RawNestedWideChain>& = {});
-
 // Executor-issued stale-permission authority, not resource backing or shader admission. Only the
 // ordered executor can construct one; consumers supply their expected operation/source association.
 // Its version checks do not serialize byte writers against copying. Existing submitted-input
@@ -240,9 +228,6 @@ public:
     // No publication until every parent/child equation is validated. Adds code-derived capture
     // obligations even on refusal; these vectors are not serialized as admission authority.
     bool publish(ShaderResourceTable& table) const;
-    // Compute validates every original guest writer and descriptor source before publication.
-    bool publish_compute_x2(ShaderResourceTable&, const RawSnapshotWritePlan&,
-                            const std::vector<SrtUse>&) const;
 };
 
 } // namespace prosper::gpu

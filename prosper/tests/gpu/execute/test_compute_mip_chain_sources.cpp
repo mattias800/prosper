@@ -14,6 +14,8 @@
 #include <vulkan/vulkan.h>
 
 #include <gtest/gtest.h>
+#include <cmath>
+#include <array>
 
 #include <algorithm>
 #include <bit>
@@ -650,6 +652,29 @@ TEST(ComputeMipChainSources, TwoSrgbBytesAreRead) {
         const std::vector<float> read = read_levels(Chain(g), Read::Sample);
         ASSERT_FALSE(read.empty());
         EXPECT_NEAR(read[0], channel ? 0.1274f : 0.5776f, 0.005f);
+    }
+}
+
+// Dawnwalker's compute reads a 64x64 table of signed 16-bit values; its dispatch was skipped.
+TEST(ComputeMipChainSources, SignedNormalizedValuesAreRead) {
+    const auto first = [](const cases::Geometry& g) {
+        const std::vector<float> read = read_levels(Chain(g), Read::Sample);
+        return read.empty() ? std::nanf("") : read[0];
+    };
+    const std::array<float, 4> wide{-0.5f, 1.0f, -1.0f, 0.25f};
+    for (uint32_t channel = 0; channel < 4; ++channel) {
+        cases::Geometry g = geometry(4, 256, Read::Sample, channel);
+        g.format = DataFormat::Snorm16;
+        // -16384, 32767, -32768 and 8192: the smallest value reads as -1 too.
+        g.level_texels.assign(kLevels, {0x00, 0xc0, 0xff, 0x7f, 0x00, 0x80, 0x00, 0x20});
+        EXPECT_NEAR(first(g), wide[channel], 1e-4f) << "channel " << channel;
+    }
+    for (const uint32_t components : {1u, 2u}) {
+        cases::Geometry g = geometry(components, 256, Read::Sample, components - 1);
+        g.format = DataFormat::Snorm8;
+        g.texel_bytes = components;
+        g.level_texels.assign(kLevels, std::vector<uint8_t>(components, 0xc1));   // -63
+        EXPECT_NEAR(first(g), -63.0f / 127.0f, 1e-4f) << components << " components";
     }
 }
 

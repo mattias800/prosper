@@ -21,7 +21,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -220,4 +222,84 @@ TEST(SplitT8Dataflow, ALaneLeftWrongOnOneWayIsNotTheDescriptor) {
         code[18] = 0x7E000280u | (written << 17u);   // v_mov_b32 v8 or v9, 0
         EXPECT_EQ(has_use(code, static_cast<uint32_t>(code.size()) - 3u), written == 8u);
     }
+}
+
+namespace {
+
+constexpr uint32_t mov64(uint32_t dst, uint32_t src) {
+    return 0xBE800400u | (dst << 16) | src;
+}
+
+// Resident Evil Village's texture descriptor starts two words into the table: six words from
+// s_load_dwordx8 s[4:11], copied in pairs, and two from s_load_dwordx2 s[26:27]. `before_copies` runs
+// between the loads and the copies.
+std::vector<uint32_t> pairs_program(std::initializer_list<uint32_t> before_copies = {}) {
+    std::vector<uint32_t> c{kLoadX8, kLoadX8Off};
+    c.insert(c.end(), before_copies);
+    c.insert(c.end(), {mov64(20, 6), mov64(22, 8), mov64(24, 10), 0xF4040680u, 0xFA000020u,
+                       kImageLoad0, kImageLoad1, kEnd});
+    return c;
+}
+
+// Wolverine's: s_load_dwordx4 s[8:11], s[0:1], 0x20 loads a buffer descriptor,
+// s_buffer_load_dwordx16 s[16:31] reads two texture descriptors through it, and image_load takes the
+// second. `after` runs between the use and the end.
+struct Buffer {
+    uint32_t records = 64;   // bytes: the stride is 0
+    std::vector<uint32_t> before_load = {};
+};
+std::optional<SrtUse> use_through_buffer(const Buffer& buffer, uint64_t* expected = nullptr) {
+    alignas(16) static std::array<uint32_t, 16> table{}, descriptors{};
+    for (uint32_t i = 0; i < 16; ++i) descriptors[i] = 0xD1000000u + i;
+    const auto base = reinterpret_cast<uint64_t>(descriptors.data());
+    table[8] = static_cast<uint32_t>(base);
+    table[9] = static_cast<uint32_t>(base >> 32u);
+    table[10] = buffer.records;
+    table[11] = 0x00024facu;   // R32G32B32A32_FLOAT, xyzw
+    std::vector<uint32_t> c{0xF4080200u, 0xFA000020u};
+    c.insert(c.end(), buffer.before_load.begin(), buffer.before_load.end());
+    c.insert(c.end(), {0xF4300404u, 0xFA000000u});
+    const auto use_pc = static_cast<uint32_t>(c.size());
+    // A branch anywhere asks for the proof of the program's paths.
+    c.insert(c.end(), {kImageLoad0, 0x00060409u, sopp(kScc0, 0, 1), 0xBF800000u, kEnd});
+    const auto address = reinterpret_cast<uint64_t>(table.data());
+    const std::array<uint32_t, 2> seed{static_cast<uint32_t>(address),
+                                       static_cast<uint32_t>(address >> 32u)};
+    std::vector<SrtUse> uses;
+    resolve_dynamic_fetch(c.data(), c.size(), seed.data(), 2, 0, &uses);
+    if (expected) *expected = base + 32u;
+    const auto found = std::ranges::find_if(
+        uses, [&](const SrtUse& u) { return u.kind == 0 && u.use_pc == use_pc; });
+    return found == uses.end() ? std::nullopt : std::optional(*found);
+}
+
+}   // namespace
+
+TEST(SplitT8Dataflow, ADescriptorCopiedInPairsIsTheOneThatWasLoaded) {
+    const auto code = pairs_program();
+    const auto uses = uses_for(code);
+    const auto use = std::ranges::find_if(
+        uses, [&](const SrtUse& u) { return u.kind == 0 && u.use_pc == code.size() - 3u; });
+    ASSERT_NE(use, uses.end());
+    for (uint32_t k = 0; k < 8; ++k) EXPECT_EQ(use->t8[k], 0xD1000002u + k) << k;
+    // One way into the copies replaces a word: s_cbranch_scc0 over s_mov_b32 s9, 1.
+    const auto replaced = pairs_program({sopp(kScc0, 2, 4), mov_one(9)});
+    EXPECT_FALSE(has_use(replaced, static_cast<uint32_t>(replaced.size()) - 3u));
+}
+
+TEST(SplitT8Dataflow, ADescriptorIsReadThroughABufferDescriptor) {
+    uint64_t address = 0;
+    const auto use = use_through_buffer({}, &address);
+    ASSERT_TRUE(use.has_value());
+    const auto words = use.value_or(decltype(use)::value_type{}).t8;
+    for (uint32_t k = 0; k < 8; ++k) EXPECT_EQ(words[k], 0xD1000008u + k) << k;
+    // The buffer ends inside the second descriptor.
+    EXPECT_FALSE(use_through_buffer({.records = 48}).has_value());
+    // One way to the load has another address, size or format word in the buffer descriptor.
+    // The word is replaced, and loaded again on one way only: the walk in order sees it whole.
+    for (uint32_t word = 8; word < 12; ++word)
+        EXPECT_FALSE(use_through_buffer({.before_load = {mov_one(word), sopp(kScc0, 3, 6),
+                                                         0xF4080200u, 0xFA000020u}})
+                         .has_value())
+            << "s" << word;
 }

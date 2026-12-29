@@ -60,6 +60,13 @@ public:
         if (found == index_.end()) return std::nullopt;
         return found->second;
     }
+    // Calls `fn` with every slot in the lanes of `vgpr`.
+    template <typename Fn>
+    void for_each_slot_of(int vgpr, Fn&& fn) const {
+        for (auto it = index_.lower_bound({vgpr, 0}); it != index_.end() && it->first.first == vgpr;
+             ++it)
+            fn(it->second);
+    }
 
 private:
     bool constant_lane(const Rdna2Inst& in) const {

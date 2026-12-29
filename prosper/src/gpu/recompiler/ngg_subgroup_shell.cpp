@@ -179,8 +179,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     seed_smem_pointer_provenance(rs, ins, b.wave_size);
     // The whole-program raw scalar-data proofs recompile_compute seeds, so an immediate raw load
     // (Kena's ES prolog reads two words at pc 6) resolves through its own fetch-PC resource.
-    if (!retain_original_owned_raw_x2_proof(rs, rdna2_owned_raw_x2_chains(ins)) ||
-        !retain_original_owned_raw_wide_proof(rs, rdna2_owned_raw_wide_data_loads(ins))) {
+    if (!retain_original_owned_raw_wide_proof(rs, rdna2_owned_raw_wide_data_loads(ins))) {
         fail(refusal, diagnostic, "ngg-compile-rejected", "owned-raw-data-proof");
         return {};
     }

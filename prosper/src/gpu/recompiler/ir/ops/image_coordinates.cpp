@@ -32,8 +32,6 @@ Value build_normalized_image_coordinate(Builder& ir, Value coordinate, uint32_t 
 
 ImageCoordinateBlock build_image_coordinates(const ImageCoordinateShape& shape) {
     if (shape.axes < 2 || shape.axes > 3) malformed("axes must be 2 or 3");
-    if (shape.form == ImageCoordinateForm::Packed16 && shape.axes != 2)
-        malformed("A16 packed coordinates are 2D only");
     ImageCoordinateBlock out;
     Builder ir(out.block);
     const auto read = [&](uint32_t slot) {
@@ -44,6 +42,7 @@ ImageCoordinateBlock build_image_coordinates(const ImageCoordinateShape& shape) 
         const Value packed = read(0);
         out.coord[0] = ir.bfe_u(packed, ir.c32(0), ir.c32(16));
         out.coord[1] = ir.bfe_u(packed, ir.c32(16), ir.c32(16));
+        if (shape.axes == 3) out.coord[2] = ir.bfe_u(read(1), ir.c32(0), ir.c32(16));
     } else {
         for (uint32_t axis = 0; axis < shape.axes; ++axis) out.coord[axis] = read(axis);
     }

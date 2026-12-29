@@ -47,6 +47,8 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // image_gather4_l = 0x44: gather at an explicit level, the last address word. Seen on Unreal
     // Engine 5's depth-pyramid occlusion tests (Dawnwalker). Compute and plain 2D only.
     is_gather_l = in.opcode == kMimgOpcodeGather4L && b.is_compute && in.mimg_dim == 1u;
+    // image_sample_l_o = 0x34: PGA Tour 2K25 traces edges through a depth pyramid with it.
+    is_sample_l_o = in.opcode == kMimgOpcodeSampleLO && b.is_compute && in.mimg_dim == 1u;
     is_sample_c_lz = (in.opcode == 0x2f);
     // image_gather4_lz_o = 0x57 (gather at base level with the _o packed-offset operand in the
     // FIRST vaddr — llvm-mc gfx1030 round-trip on live DOLL bytes: 0xf15c0808 "image_gather4_lz_o
@@ -127,7 +129,7 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     if ((!is_sample && !is_load && !is_sample_l && !is_sample_lz && !is_sample_b &&
          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_l && !is_gather_lz_o &&
          !is_gather_c_lz && !is_gather_c_lz_o && !is_sample_lz_o && !is_sample_d && !is_sample_c &&
-         !is_sample_o) ||
+         !is_sample_o && !is_sample_l_o) ||
         (!dim2d && !dim3d && !dimcube && !dim_msaa && !single_sample_fetch)) {
         return refuse_here();
     }
@@ -159,8 +161,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
     if (is_zero_mip_load && (!b.is_compute || b.ngg_workgroup_shell))
         materialized_mip_levels = std::max(materialized_mip_levels, res->declared_mip_levels);
-    if (b.is_compute && (is_sample_l || is_gather_l) && res->declared_mip_levels > 1u &&
-        materialized_mip_levels == 1u) {
+    if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) &&
+        res->declared_mip_levels > 1u && materialized_mip_levels == 1u) {
         // The module is right, but the image it samples has only its base level, so every other
         // level reads the wrong texels. Say so once per program and instruction.
         static std::mutex mutex;
@@ -336,8 +338,11 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // addresses, and NSA/array/MSAA have different operand shapes; retain only the exact
     // integer-load contract until those forms have independent evidence. The address has the shape
     // the instruction says: a 2D load of an arrayed image gives x and y, and reads its first slice.
-    const bool planar = res->img_dim == SQ_DIM_2D || res->img_dim == 5u;
-    if (in.mimg_a16 && (in.opcode != 0x00 || in.mimg_dim != SQ_DIM_2D || !planar || nsa)) {
+    // A 3D load has z in the low half of the next VGPR (ISA 70648 8.2.4: two components a word).
+    const bool planar =
+        in.mimg_dim == SQ_DIM_2D && (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
+    const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
+    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || nsa || one_row)) {
         return refuse_here();
     }
     return std::nullopt;

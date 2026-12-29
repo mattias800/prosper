@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_pc_index.hpp"
 #include "gpu/recompiler/rdna2_raw_wide_lifetime.hpp"
+#include "gpu/recompiler/rdna2_wave_event_flow.hpp"
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include <algorithm>
 #include <array>
@@ -454,7 +455,10 @@ std::vector<uint32_t> rdna2_raw_wave_wide_data_loads(const std::vector<Rdna2Inst
     // MAY population, not an admission certificate: independently proved ordinary paths keep
     // their own owners; every remaining numeric load coexisting with a guest-wave read needs
     // logical-wave admission. Unknown instructions and certificate budgets never erase this.
-    return required;
+    // A load whose address no wave can change is an ordinary one, though: the front half follows
+    // the pointer, or the emitter refuses the load by name. Capcom's engine loads its constants
+    // that way in programs that also hold an unrelated v_readfirstlane.
+    return rdna2_wave_dependent_loads(ins, std::move(required), width);
 }
 
 std::vector<RawWaveWideCertificate>

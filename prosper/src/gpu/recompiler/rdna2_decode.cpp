@@ -497,15 +497,15 @@ void decode_operands(Rdna2Inst& i) {
                 // Astro title-ship PS uses the exact packet 7e0a0cf9 0000160b:
                 // v_cvt_f32_u32_sdwa v5, v11 src0_sel:BYTE_0. Destination is a full dword; the
                 // canonical UNUSED_PRESERVE value is immaterial because all 32 bits are written.
-                else if (((w >> 9) & 0xFFu) == 0x05u ||
-                         ((w >> 9) & 0xFFu) == 0x06u) {
+                // The output modifiers stay set for the output stage: Resident Evil Village
+                // 0x207c14e300 has v_cvt_f32_u32_sdwa v5, v0 mul:2 src0_sel:WORD_0.
+                else if (((w >> 9) & 0xFFu) == 0x05u || ((w >> 9) & 0xFFu) == 0x06u) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
                     const bool signed_cvt = ((w >> 9) & 0xFFu) == 0x05u;
                     const bool sext = ((sd >> 19) & 1u) != 0;
                     if (dsel == 6u && (dun == 0u || dun == 2u) && s0sel <= 5u &&
                         !((sd >> 20) & 0x7u) && (signed_cvt || !sext) &&
-                        !i.clamp && !i.omod &&
                         !i.src_neg[0] && !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
@@ -715,7 +715,8 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t eff =
                         vopc_is_cmpx(i.opcode) ? i.opcode - 0x10u : i.opcode;
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
-                    if (((eff >= 0xC8u && eff <= 0xCFu) || (eff >= 0xE8u && eff <= 0xEFu)) &&
+                    if (((eff >= 0xC8u && eff <= 0xCFu) || (eff >= 0xE8u && eff <= 0xEFu) ||
+                         eff == 0x8Fu) &&
                         s0sel >= 4u && s0sel <= 6u && s1sel >= 4u && s1sel <= 6u &&
                         !((sd >> 19) & 0x9u) && !((sd >> 27) & 0x9u)) {
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);

@@ -76,6 +76,7 @@ private:
     std::optional<bool> route_ff1_b64_one_lane();
     std::optional<bool> route_bit_scan();
     std::optional<bool> route_bitset();
+    std::optional<bool> route_bitset_b64();
     std::optional<bool> route_brev_exec_lo_wave32();
     std::optional<bool> route_bitreplicate_b64_b32();
     std::optional<bool> route_reject_exec_half_data();

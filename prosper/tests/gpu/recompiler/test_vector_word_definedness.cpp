@@ -430,7 +430,7 @@ TEST(VectorWordDefinedness, IncompleteQuadWritersCannotCertifyTheirResult) {
         EXPECT_TRUE(
             compile_quad_projection(prosper::test::compute_quad_or::Shape::MissingArm, native)
                 .empty());
-        EXPECT_NE(terminal_reason.find("dpp-quad-or-source-uninitialized"), std::string::npos)
+        EXPECT_NE(terminal_reason.find("dpp-quad-or-source-provenance"), std::string::npos)
             << terminal_reason;
     }
 }

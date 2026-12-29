@@ -2,6 +2,7 @@
 
 #include "gpu/recompiler/rdna2_compute_quad_init.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 
 namespace prosper::gpu {
 bool ComputeDppQuadOrService::prepare(SpirvCompute& b, const RegState& entry,
@@ -15,7 +16,7 @@ bool ComputeDppQuadOrService::prepare(SpirvCompute& b, const RegState& entry,
     const auto proof = proven_compute_quad_or_sources(b, entry, ins, code, dwords, initial_active);
     for (const auto& in : ins) {
         if (!compute_dpp_quad_or(in)) continue;
-        if (!proof.contains(in.pc)) return false;
+        if (!proof.contains(in.pc)) judged_at_emission_.insert(in.pc);
         events_.emplace(in.pc, static_cast<uint32_t>(events_.size() + 1));
         destinations_.insert(in.dst.value);
     }
@@ -43,6 +44,17 @@ bool ComputeDppQuadOrService::publish(SpirvCompute& b, RegState& rs, const Rdna2
         rs.vgpr_lane_mask_slots.contains(in.src[0].value) ||
         rs.vgpr_lane_mask_slots.contains(in.src[1].value))
         return false;
+    // The proof follows one path from the program's entry, and gives up at a loop, at the ninth
+    // new EXEC, and at memory reads. What the emitter knows of the words has no such limits: an
+    // active lane reads only active lanes here, so the words must be defined under this EXEC.
+    const bool judged = judged_at_emission_.contains(in.pc);
+    const auto defined = [&](int reg) {
+        const auto marks = rs.vreg_source_marks.find(reg);
+        return marks == rs.vreg_source_marks.end() ||
+               (marks->second.blanket_roots.empty() &&
+                vector_word_defined_in_exec(rs, marks->second, rs.exec));
+    };
+    if (judged && (!defined(in.src[0].value) || !defined(in.src[1].value))) return false;
     b.store_function(vars_[Pending], b.btrue());
     b.store_function(vars_[Active], rs.exec);
     b.store_function(vars_[Source0], a->second);
@@ -53,7 +65,7 @@ bool ComputeDppQuadOrService::publish(SpirvCompute& b, RegState& rs, const Rdna2
     // CONFIDENCE: HIGH -- prepare authenticated these exact source words on all lanes/paths,
     // including complementary writers. It also proves all old destination lanes when masked.
     // That finer proof retires coarse ordinary marks for this result, never scalar spill slots.
-    rs.vreg_source_marks.erase(in.dst.value);
+    if (!judged) rs.vreg_source_marks.erase(in.dst.value);
     return true;
 }
 bool ComputeDppQuadOrService::emit_phase(SpirvCompute& b, uint32_t value_base,

@@ -665,7 +665,7 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
     // cube face owns a complete independently aligned mip chain; the returned stride/offset lets a
     // backend gather the selected level without pretending those levels are tightly packed. 3D and
     // MSAA resources have different slice semantics and remain fail-closed for nonzero views.
-    const bool thin_2d = d.type == 9;
+    const bool thin_2d = d.type == 9 || d.type == 8;   // 1D: one row
     const bool thin_2d_layered = image_type_has_modeled_layer_stride(d.type);
     // Thick-3D (type 10) single-level views pack every level into the allocation's first
     // 64 KiB block (tiled_volume_tail_layout, proven against live Black Flag bytes).
@@ -885,6 +885,11 @@ uint32_t image_type_to_dim(uint8_t type) {
 uint32_t image_descriptor_dim(const DecodedImageDescriptor& descriptor) {
     if (descriptor.sample_count == 1u && descriptor.type == 14u) return 1u;
     if (descriptor.sample_count == 1u && descriptor.type == 15u) return 5u;
+    // One row of texels lies in memory as a 2D image of height one does, so 1D images take the 2D path
+    // (ir/lower/image_one_row.hpp). CONFIDENCE: HIGH for the linear and the 64 KiB modes, the ones a
+    // 1D image can have.
+    if (descriptor.height == 1u && descriptor.type == 8u) return 1u;
+    if (descriptor.height == 1u && descriptor.type == 12u) return 5u;
     return image_type_to_dim(descriptor.type);
 }
 

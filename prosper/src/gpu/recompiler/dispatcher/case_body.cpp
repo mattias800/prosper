@@ -41,6 +41,7 @@ ServiceKind select_lane_service(const DispatchEmission& e, const CrossLaneServic
         (mask_gives_words(b) && !e.plan.validity.at_pc.mbcnt_mask_root.contains(in.pc));
     if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&
         !mbcnt_has_intrinsic_numeric_source(in) &&
+        !e.plan.validity.at_pc.mbcnt_word.contains(in.pc) &&
         !(takes_word && mbcnt_has_scalar_numeric_source(state, in.src[0]))) {
         // Packet load_state MUST-filters scalar words before this decision. A
         // definite DATA word belongs to emit_alu's numeric prefix, not a peer
@@ -164,8 +165,8 @@ ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state
     }
     const auto saved_pair_sources = recognize.saved_mask_pair_compare_sources(in);
     if (saved_pair_sources[0] >= 0 && proofs.saved_mask_pair_compare.contains(in.pc) &&
-        state.sreg_bool.contains(saved_pair_sources[0]) &&
-        state.sreg_bool.contains(saved_pair_sources[1])) {
+        saved_pair_mask(state, saved_pair_sources[0]) &&
+        saved_pair_mask(state, saved_pair_sources[1])) {
         if (diagnostics_enabled())
             std::fprintf(stderr,
                          "[%s-saved-mask-pair-compare] "

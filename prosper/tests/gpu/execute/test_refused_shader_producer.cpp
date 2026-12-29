@@ -436,14 +436,15 @@ TEST_F(RefusedShaderProducer, OwnedWaveGateRefusalKeepsTheProgramAndItsReason) {
     // attempted. The drop is counted as shader-recompile/fragment, but nothing used to keep the
     // program: GTA V lost ~2,500 draws a run to one such program and left no copy of it.
     //   0  v_mov_b32 v1, 0
-    //   1  s_load_dwordx4 s[16:19], s[28:29], 0xf0     numeric: s18 is read by a v_mov below
-    //   3  s_buffer_load_dwordx4 s[8:11], s[16:19], 0xc0
-    //   5  v_mov_b32 v0, s18
-    //   6  v_cmp_*_sdwa s[16:17], 0, s10 ; s_mov_b64 vcc, s[16:17] ; s_cbranch_vccz +1 ; s_branch 1
-    //  11  v_readfirstlane vcc_lo, v1 ; s_endpgm
+    //   1  v_readfirstlane s28, v1                     so the pointer belongs to the wave
+    //   2  s_load_dwordx4 s[16:19], s[28:29], 0xf0     numeric: s18 is read by a v_mov below
+    //   4  s_buffer_load_dwordx4 s[8:11], s[16:19], 0xc0
+    //   6  v_mov_b32 v0, s18
+    //   7  v_cmp_*_sdwa s[16:17], 0, s10 ; s_mov_b64 vcc, s[16:17] ; s_cbranch_vccz +1 ; s_branch 2
+    //  12  v_readfirstlane vcc_lo, v1 ; s_endpgm
     alignas(256) static const uint32_t fragment[] = {
-        0x7e020280u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u, 0xfa0000c0u, 0x7e000212u, 0x7c1a14f9u,
-        0x86869080u, 0xbeea0410u, 0xbf860001u, 0xbf82fff6u, 0x7ed40501u, 0xbf810000u,
+        0x7e020280u, 0x7e380501u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u, 0xfa0000c0u, 0x7e000212u,
+        0x7c1a14f9u, 0x86869080u, 0xbeea0410u, 0xbf860001u, 0xbf82fff6u, 0x7ed40501u, 0xbf810000u,
     };
     {
         std::vector<Rdna2Inst> decoded;
@@ -517,20 +518,22 @@ TEST_F(RefusedShaderProducer, AFragmentLaunchWidthDecidesTheRouteOfAWidthSensiti
     // place; at 64 it replaces both. A fragment launch says which it is, and the fragment
     // compiler is handed the same bit, so the draw goes to the owned-wave path only at 32.
     //   0  v_mov_b32 v1, 0
-    //   1  s_load_dwordx4 s[16:19], s[28:29], 0xf0
-    //   3  s_buffer_load_dwordx4 s[8:11], s[16:19], 0xc0
-    //   5  v_cmp_*_sdwa s[16:17], 0, s10 ; s_mov_b64 vcc, s[16:17]
-    //   8  s_and_b64 s[40:41], s[16:17], exec ; s_cbranch_scc1 +0
-    //  10  s_cbranch_vccz +1 ; s_branch 1
-    //  12  v_readfirstlane vcc_lo, v1 ; s_endpgm
+    //   1  v_readfirstlane s28, v1                     so the pointer belongs to the wave
+    //   2  s_load_dwordx4 s[16:19], s[28:29], 0xf0
+    //   4  s_buffer_load_dwordx4 s[8:11], s[16:19], 0xc0
+    //   6  v_cmp_*_sdwa s[16:17], 0, s10 ; s_mov_b64 vcc, s[16:17]
+    //   9  s_and_b64 s[40:41], s[16:17], exec ; s_cbranch_scc1 +0
+    //  11  s_cbranch_vccz +1 ; s_branch 2
+    //  13  v_readfirstlane vcc_lo, v1 ; s_endpgm
     alignas(256) static const uint32_t fragment[] = {
-        0x7e020280u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u, 0xfa0000c0u, 0x7c1a14f9u, 0x86869080u,
-        0xbeea0410u, 0x87a87e10u, 0xbf850000u, 0xbf860001u, 0xbf82fff5u, 0x7ed40501u, 0xbf810000u,
+        0x7e020280u, 0x7e380501u, 0xf408040eu, 0xfa0000f0u, 0xf4280208u,
+        0xfa0000c0u, 0x7c1a14f9u, 0x86869080u, 0xbeea0410u, 0x87a87e10u,
+        0xbf850000u, 0xbf860001u, 0xbf82fff5u, 0x7ed40501u, 0xbf810000u,
     };
     {
         std::vector<Rdna2Inst> decoded;
         ASSERT_EQ(rdna2_walk(fragment, std::size(fragment), decoded), std::size(fragment));
-        ASSERT_EQ(rdna2_raw_wave_wide_data_loads(decoded), std::vector<uint32_t>{1u});
+        ASSERT_EQ(rdna2_raw_wave_wide_data_loads(decoded), std::vector<uint32_t>{2u});
         ASSERT_TRUE(rdna2_raw_wave_wide_data_loads(decoded, WaveWidth::Wave64).empty());
     }
     static ComputeShaderBlob blob;

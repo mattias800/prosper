@@ -26,8 +26,9 @@ public:
                     const std::map<std::pair<int, int>, uint32_t>& mask_lane_aliases) const;
 
 private:
-    const char* rejection_ = "dpp-quad-or-source-uninitialized";
+    const char* rejection_ = "";
     std::map<uint32_t, uint32_t> events_;
+    std::set<uint32_t> judged_at_emission_;   // events the original-program proof does not reach
     std::set<int> destinations_;
     enum Variable { Pending, Active, Source0, Source1, Control, Destination, Event, Count };
     std::array<uint32_t, Count> vars_{};

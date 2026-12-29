@@ -274,13 +274,6 @@ TEST(IrVectorCompareClassF64Execution, MissingScalarHighAndNonzeroInlineIntegerS
     p.source = kClasses[6];
     check(p, in);
 }
-TEST(IrVectorCompareClassF64Execution, HalfRemainsRefusedBesideDoubleClass) {
-    check(program(Form::VopcVcc, 64), data(8));
-    for (const Form form : kForms) {
-        const auto p = lane_program(compare_program(0x8f, form), 64, 64);
-        EXPECT_TRUE(recompile_compute(p.code.data(), p.code.size(), &p.table, p.config).empty());
-    }
-}
 TEST(IrVectorCompareClassF64Execution, ScalarPairsNeedBothGenuineUniformWords) {
     for (int local : {-1, 30, 31, 34}) {
         LoweringFixture t;

@@ -4174,6 +4174,8 @@ if(TARGET prosper_core)
           ir_vector_compare_i16_u16_execution
           ir_vector_compare_f16_execution
           ir_vector_compare_class_f32_execution
+          ir_scalar_pair_bit_write_execution
+          ir_vector_compare_class_f16_execution
           ir_vector_compare_class_f64_execution
           ir_vector_compare_i64_u64_execution
           ir_core_integer64
@@ -4859,6 +4861,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_raw_wide_disjoint_paths
     SOURCES tests/gpu/recompiler/test_raw_wide_disjoint_paths.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_wave_event_flow
+    SOURCES tests/gpu/recompiler/test_wave_event_flow.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_loop_after_load
     SOURCES tests/gpu/recompiler/test_raw_wide_loop_after_load.cpp
     INCLUDES src
@@ -4872,9 +4878,6 @@ if(TARGET prosper_core)
   add_test(NAME raw_wide_mask_lifetime COMMAND test_raw_wide_mask_lifetime)
   prosper_add_gtest(test_raw_nested_numeric_width
     SOURCES tests/gpu/recompiler/test_raw_nested_numeric_width.cpp
-    LIBRARIES prosper_core)
-  prosper_add_gtest(test_owned_raw_x2
-    SOURCES tests/gpu/execute/test_owned_raw_x2.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_read_point
     SOURCES tests/gpu/recompiler/test_raw_wide_read_point.cpp
@@ -6967,8 +6970,8 @@ endif()
         SOURCES tests/gpu/execute/test_raw_register_wide_exec.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
-      prosper_add_gtest(test_owned_raw_x2_exec
-        SOURCES tests/gpu/execute/test_owned_raw_x2_exec.cpp
+      prosper_add_gtest(test_raw_x2_vcc_exec
+        SOURCES tests/gpu/execute/test_raw_x2_vcc_exec.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
       prosper_add_gtest(test_memory_fed_raw_wide_exec
@@ -6992,6 +6995,12 @@ endif()
         PROPERTIES TIMEOUT 180)
       # #4625: a compute binding of a renderer-claimed volume publishes it to guest memory first,
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
+      prosper_add_gtest(test_growable_buffers
+        SOURCES tests/gpu/execute/test_growable_buffers.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        LABELS gpu
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_constant_qword_atomic
         SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
         INCLUDES src tests frontends
@@ -7220,6 +7229,12 @@ endif()
 
       prosper_add_gtest(test_ir_image_mip_clamp_execution
         SOURCES tests/gpu/recompiler/ir/test_ir_image_mip_clamp_execution.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 180)
+
+      prosper_add_gtest(test_ir_image_one_row_execution
+        SOURCES tests/gpu/recompiler/ir/test_ir_image_one_row_execution.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 180)
@@ -7953,6 +7968,12 @@ endif()
       # IMAGE_SAMPLE_C_LZ 2D (shadow-map compare, #1271): manual-dref lowering, end-to-end.
       # Includes a shared fixture, which resolves from the `tests` root.
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
+      # Primitive restart in strips and fans, executed.
+      prosper_add_gtest(test_strip_cut_render
+        SOURCES tests/gpu/execute/test_strip_cut_render.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        LABELS gpu)
       # Blending of two colours of one pixel into one target (SRC1 factors), executed.
       prosper_add_gtest(test_dual_source_blend
         SOURCES tests/gpu/execute/test_dual_source_blend.cpp

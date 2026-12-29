@@ -24,7 +24,8 @@ namespace prosper::gpu {
 //
 // The proof is a forward must-dataflow over the program's CFG, not a scan of index ranges. Every
 // SGPR carries a tag: the entry value of that register, word k of the scalar load at instruction i,
-// or unknown. A load at a constant offset tags its destination words, s_mov_b32 copies a tag, any other possible write makes the register unknown, and a join keeps a tag only where
+// or unknown. A load at a constant offset tags its destination words, s_mov_b32 and s_mov_b64 copy
+// tags, any other possible write makes the register unknown, and a join keeps a tag only where
 // every incoming path agrees. The consumer is admitted only if, on EVERY path that reaches it
 // (including a later loop iteration), each descriptor word still carries the tag of the load word
 // the linear fold read. That one condition covers what interval scans kept missing: a path that
@@ -45,12 +46,28 @@ constexpr int kTracked = 108;
 constexpr uint64_t kUnknown = ~0ull;
 constexpr uint64_t kEntryBit = 1ull << 63;
 
-// s_load_dword/x2/x4/x8/x16 (opcodes 0 to 4) at an address known from the encoding and the pointer.
+// s_buffer_load_dword to s_buffer_load_dwordx16.
+bool buffer_load(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SMEM && in.opcode >= 8u && in.opcode <= 12u;
+}
+
+// The words a load reads through: a pointer, or a buffer descriptor.
+uint32_t base_words(const Rdna2Inst& in) {
+    return buffer_load(in) ? 4u : 2u;
+}
+
+// s_load_dword/x2/x4/x8/x16 (opcodes 0 to 4) at an address known from the encoding and the pointer,
+// and the same through a buffer descriptor (opcodes 8 to 12).
 bool constant_offset_load(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::SMEM && in.opcode <= 4u && in.dst.kind == OperandKind::SGPR &&
-           in.src[0].kind == OperandKind::SGPR && ((in.words[1] >> 25u) & 0x7fu) == 125u &&
-           static_cast<int32_t>(in.literal) >= 0 && in.dst.value >= 0 && in.src[0].value >= 0 &&
-           in.src[0].value + 1 < kTracked;
+    return in.fmt == Rdna2Format::SMEM && (in.opcode <= 4u || buffer_load(in)) &&
+           in.dst.kind == OperandKind::SGPR && in.src[0].kind == OperandKind::SGPR &&
+           ((in.words[1] >> 25u) & 0x7fu) == 125u && static_cast<int32_t>(in.literal) >= 0 &&
+           (!buffer_load(in) || (in.literal & 3u) == 0u) && in.dst.value >= 0 &&
+           in.src[0].value >= 0 && in.src[0].value + static_cast<int>(base_words(in)) <= kTracked;
+}
+
+uint32_t load_width(const Rdna2Inst& in) {
+    return 1u << (in.opcode & 7u);
 }
 
 uint64_t load_tag(size_t producer, uint32_t word) {
@@ -88,8 +105,10 @@ struct SplitT8Structure {
         uint32_t pc = 0;
         uint32_t width = 0;
         uint32_t literal = 0;
-        int entry_reg = -1;   // the untouched entry pair it reads through, or
-        size_t parent = 0;   // the load whose words `parent_word` and the next are its pointer
+        uint32_t through =
+            2;   // words it reads through: a pointer's two, a buffer descriptor's four
+        int entry_reg = -1;   // the untouched entry registers it reads through, or
+        size_t parent = 0;   // the load whose words from `parent_word` on they are
         uint32_t parent_word = 0;
     };
     std::vector<Load> loads;
@@ -226,7 +245,7 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
     auto transfer = [&](size_t i, State& s) {
         const Rdna2Inst& in = full[i];
         if (constant_offset_load(in)) {
-            for (uint32_t k = 0; k < (1u << in.opcode); ++k) {
+            for (uint32_t k = 0; k < load_width(in); ++k) {
                 const int reg = in.dst.value + static_cast<int>(k);
                 if (reg >= kTracked) break;
                 s[static_cast<size_t>(reg)] = load_tag(i, k);
@@ -239,6 +258,18 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
                                    in.src[0].value >= 0 && in.src[0].value < kSgprs;
             const uint64_t tag = from_sgpr ? s[static_cast<size_t>(in.src[0].value)] : kUnknown;
             s[static_cast<size_t>(in.dst.value)] = (tag & kEntryBit) ? kUnknown : tag;
+            return;
+        }
+        if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
+            in.dst.kind == OperandKind::SGPR && in.src[0].kind == OperandKind::SGPR &&
+            in.dst.value >= 0 && in.dst.value + 1 < kSgprs && in.src[0].value >= 0 &&
+            in.src[0].value + 1 < kSgprs) {
+            // The pairs may overlap: the source is read first.
+            const auto from = static_cast<size_t>(in.src[0].value);
+            const std::array<uint64_t, 2> tags{s[from], s[from + 1u]};
+            for (size_t k = 0; k < 2; ++k)
+                s[static_cast<size_t>(in.dst.value) + k] =
+                    (tags[k] & kEntryBit) ? kUnknown : tags[k];
             return;
         }
         const auto lane = fixed_lane(in);
@@ -335,14 +366,15 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
         SplitT8Structure::Load load;
         load.index = index;
         load.pc = in.pc;
-        load.width = 1u << in.opcode;
+        load.width = load_width(in);
         load.literal = in.literal;
+        load.through = base_words(in);
         result->loads.push_back(load);
         return result->loads.size() - 1u;
     };
     for (size_t lane = 0; lane < 8; ++lane) {
         const auto found = by_pc.find(source_pc[lane]);
-        if (found == by_pc.end() || full[found->second].opcode < 1u) return result;
+        if (found == by_pc.end() || (full[found->second].opcode & 7u) < 1u) return result;
         const auto load = add_load(found->second);
         if (!load) return result;
         result->lanes[lane] = *load;
@@ -352,8 +384,9 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
         const size_t at = result->loads[i].index;
         const auto reg = static_cast<size_t>(full[at].src[0].value);
         const uint64_t lo = in_state[at][reg];
-        const uint64_t hi = in_state[at][reg + 1u];
-        if (lo == kUnknown || hi != lo + 1u) return result;
+        if (lo == kUnknown) return result;
+        for (uint32_t k = 1; k < result->loads[i].through; ++k)
+            if (in_state[at][reg + k] != lo + k) return result;
         if (lo & kEntryBit) {
             if (lo != (kEntryBit | reg)) return result;
             result->loads[i].entry_reg = static_cast<int>(reg);
@@ -473,13 +506,20 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
         }
         // The launch values the fold was given: s0.. from the system words, then the user words.
         const uint32_t* pair = nullptr;
-        if (static_cast<size_t>(load.entry_reg) + 1 < system_sgprs.size())
+        const int last = load.entry_reg + static_cast<int>(load.through) - 1;
+        if (static_cast<size_t>(last) < system_sgprs.size())
             pair = system_sgprs.data() + load.entry_reg;
         else if (load.entry_reg >= static_cast<int>(user_sgpr_base) &&
-                 load.entry_reg + 1 < static_cast<int>(user_sgpr_base + nsgpr) &&
-                 load.entry_reg + 1 < kSgprs)
+                 last < static_cast<int>(user_sgpr_base + nsgpr) && last < kSgprs)
             pair = user_sgprs + (load.entry_reg - static_cast<int>(user_sgpr_base));
         if (!pair) return false;
+        if (load.through == 4u) {
+            // The fold compared the load with the size in these same words.
+            const DescriptorLoad* read = fold_read(load.pc);
+            if (!read || !std::equal(read->buffer.begin(), read->buffer.end(), pair)) return false;
+            address[i] = read->addr;
+            continue;
+        }
         const uint64_t base = uint64_t{pair[0]} | (uint64_t{pair[1]} << 32u);
         if (base > UINT64_MAX - load.literal) return false;
         address[i] = base + load.literal;
@@ -489,10 +529,13 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
         const DescriptorLoad* read = fold_read(load.pc);
         const uint32_t parent_pc = structure->loads[load.parent].pc;
         const uint64_t word = address[load.parent] + load.parent_word * sizeof(uint32_t);
-        if (!read->pointer_lo || read->pointer_lo->pc != parent_pc ||
-            read->pointer_lo->addr != word || !read->pointer_hi ||
-            read->pointer_hi->pc != parent_pc || read->pointer_hi->addr != word + sizeof(uint32_t))
-            return false;
+        const std::array sources{&read->pointer_lo, &read->pointer_hi, &read->size_lo,
+                                 &read->size_hi};
+        for (uint32_t k = 0; k < load.through; ++k) {
+            const auto& source = *sources[k];
+            if (!source || source->pc != parent_pc || source->addr != word + k * sizeof(uint32_t))
+                return false;
+        }
     }
     // Each word the fold read must be the word of its producer that reaches the use on every path.
     for (size_t lane = 0; lane < 8; ++lane) {
@@ -519,7 +562,7 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
             for (const SplitT8Structure::Load& load : structure->loads) {
                 if (load.entry_reg >= 0) continue;
                 const uint64_t pointer = address[load.parent] + load.parent_word * sizeof(uint32_t);
-                if (pointer < extent.hi && extent.lo < pointer + 2u * sizeof(uint32_t))
+                if (pointer < extent.hi && extent.lo < pointer + load.through * sizeof(uint32_t))
                     return false;
             }
             return true;

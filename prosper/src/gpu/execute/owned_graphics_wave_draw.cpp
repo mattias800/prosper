@@ -2,6 +2,7 @@
 // Missing launch/entry/producer/allocation authority refuses; cached native modules are irrelevant.
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/ngg_draw_indices.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -241,12 +242,17 @@ bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
             !graphics_raw_source_is_guest_current(lease, draw->index_addr, bytes))
             return reject("draw-wave-current-index-bytes-unavailable");
         indices.resize(draw->index_count);
+        const NggIndexRestart restart = read_ngg_index_restart(state);
+        const uint32_t cut = size == 2u ? restart.value & 0xffffu : restart.value;
         for (uint32_t index = 0; index < draw->index_count; ++index) {
             uint32_t value = 0;
             std::memcpy(
                 &value,
                 reinterpret_cast<const void*>(uintptr_t(draw->index_addr + uint64_t(index) * size)),
                 size);
+            // A cut of the strip runs no vertex, and these waves are packed one lane per index.
+            if (restart.enabled && value == cut)
+                return reject("draw-wave-index-restart-unavailable");
             indices[index] = value;
         }
     }

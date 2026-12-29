@@ -18,11 +18,15 @@ struct DescriptorWordSource {
     uint32_t pc = 0;
 };
 
-// A scalar load as the fold ran it: where it read, and where its pointer pair had come from.
+// A scalar load as the fold ran it: where it read, and where its pointer pair had come from. A load
+// through a buffer descriptor reads through four words, and the fold has checked it against the
+// descriptor's size.
 struct DescriptorLoad {
     uint32_t pc = 0;
     uint64_t addr = 0;
     std::optional<DescriptorWordSource> pointer_lo, pointer_hi;
+    std::array<uint32_t, 4> buffer{};   // the descriptor's words, as they were then
+    std::optional<DescriptorWordSource> size_lo, size_hi;   // where words 2 and 3 had come from
 };
 
 // A scalar the fold follows through a V_WRITELANE slot. Its source goes with it: a T# that comes back

@@ -21,6 +21,19 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-29
 
+### Three Capcom games that used to be black
+
+*Onimusha: Way of the Sword* renders its title screen, *Resident Evil Village* its opening up to the house,
+and *Resident Evil Requiem* its menu, still without the scene behind it (trackers
+[1](https://github.com/mattias800/prosper/issues/4022), [2](https://github.com/mattias800/prosper/issues/5029), [3](https://github.com/mattias800/prosper/issues/5035)).
+
+![Onimusha: Way of the Sword, title screen](assets/screenshots/onimusha-title-20261229.webp)
+![Resident Evil Village, the opening: the drive](assets/screenshots/re-village-drive-20261229.webp)
+![Resident Evil Village, the opening: the house behind the gate](assets/screenshots/re-village-house-20261229.webp)
+![Resident Evil Requiem, choosing a game mode](assets/screenshots/re-requiem-menu-20261229.webp)
+
+### Five new games
+
 Five games tried for the first time, and all five play.
 
 ### Nine Sols

@@ -38,13 +38,7 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
 }
 
 // Memory that exists already, so the allocation takes none.
-inline bool imports_memory(const VkMemoryAllocateInfo& info) {
-    for (auto* next = static_cast<const VkBaseInStructure*>(info.pNext); next; next = next->pNext)
-        if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR ||
-            next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)
-            return true;
-    return false;
-}
+bool imports_memory(const VkMemoryAllocateInfo& info);
 
 // Keeps memory that only the GPU can reach when it is freed (device_memory_recycler.hpp). For a device
 // that lives as long as the process: nothing here gives the memory back before vkDestroyDevice.

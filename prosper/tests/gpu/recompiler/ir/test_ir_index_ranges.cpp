@@ -105,4 +105,46 @@ TEST(IrIndexRanges, ABitFieldTimesTheRowLengthIsBounded) {
     EXPECT_EQ(range_at(words, 5), std::nullopt);
 }
 
+// for (s14 = first; ...; ++s14) v8 = v[0 + s14 * 2]: the counter alone decides, in a scalar branch.
+constexpr uint32_t kCmpLtS14Four = 0xBF04840Eu;   // s_cmp_lt_i32 s14, 4
+constexpr uint32_t kBackIfScc1 = 0xBF85FFFAu, kBackIfScc0 = 0xBF84FFFAu;   // to the shift
+std::vector<uint32_t> counted_loop(uint32_t compare, uint32_t back, uint32_t first = kMovS14Zero,
+                                   uint32_t step = kIncS14) {
+    return {first, 0x8F6A810Eu, 0xBEFC036Au, kMovrelsV8V0,   // s_lshl_b32 vcc_lo; m0 = vcc_lo
+            step,  compare,     back,        kEndpgm};
+}
+
+TEST(IrIndexRanges, AScalarCounterStaysBelowItsCount) {
+    EXPECT_EQ(range_at(counted_loop(kCmpLtS14Four, kBackIfScc1), 3), (IndexRange{0, 6}));
+    EXPECT_EQ(range_at(counted_loop(0xBF0A840Eu, kBackIfScc1), 3), (IndexRange{0, 6})) << "lt_u32";
+    EXPECT_EQ(range_at(counted_loop(0xBF05840Eu, kBackIfScc1), 3), (IndexRange{0, 8})) << "le_i32";
+    EXPECT_EQ(range_at(counted_loop(0xBF03840Eu, kBackIfScc0), 3), (IndexRange{0, 6})) << "ge_i32";
+    EXPECT_EQ(range_at(counted_loop(0xBF07840Eu, kBackIfScc1), 3), (IndexRange{0, 6})) << "lg_u32";
+    // Starting at 9: the first trip reads at 18 whatever the compare says later.
+    EXPECT_EQ(range_at(counted_loop(kCmpLtS14Four, kBackIfScc1, 0xBE8E0389u), 3),
+              (IndexRange{18, 18}));
+}
+
+TEST(IrIndexRanges, AScalarCounterNeedsAStartAStepAndACompare) {
+    const auto unbounded = [](const std::vector<uint32_t>& words) {
+        return range_at(words, 3) == std::nullopt;
+    };
+    EXPECT_TRUE(unbounded(counted_loop(kCmpLtS14Four, kBackIfScc0))) << "round while it is above";
+    EXPECT_TRUE(unbounded(counted_loop(kNop, kBackIfScc1))) << "an SCC from elsewhere";
+    EXPECT_TRUE(unbounded(counted_loop(0xBF04840Fu, kBackIfScc1))) << "another register";
+    EXPECT_TRUE(unbounded(counted_loop(kCmpLtS14Four, kBackIfScc1, kNop))) << "starts anywhere";
+    EXPECT_TRUE(unbounded(counted_loop(kCmpLtS14Four, kBackIfScc1, kMovS14Zero, 0x810EC10Eu)))
+        << "s14 - 1 passes below zero";
+    EXPECT_TRUE(unbounded(counted_loop(0xBF07840Eu, kBackIfScc1, kMovS14Zero, 0x810E830Eu)))
+        << "0, 3, 6, ... is never four";
+    EXPECT_TRUE(unbounded(counted_loop(0xBF07840Eu, kBackIfScc1, 0xBE8E0389u)))
+        << "9, 10, ... is never four";
+    // The step comes after the compare, and SCC is its own.
+    EXPECT_TRUE(unbounded({kMovS14Zero, 0x8F6A810Eu, 0xBEFC036Au, kMovrelsV8V0, kCmpLtS14Four,
+                           kIncS14, kNop, 0xBF85FFF9u, kEndpgm}));
+    // A second way round the loop that passes no compare.
+    EXPECT_TRUE(unbounded({kMovS14Zero, 0x8F6A810Eu, 0xBEFC036Au, kMovrelsV8V0, kIncS14,
+                           0xBF86FFFBu, kCmpLtS14Four, 0xBF85FFF9u, kEndpgm}));
+}
+
 }   // namespace

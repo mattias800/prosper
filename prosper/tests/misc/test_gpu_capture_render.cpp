@@ -1422,6 +1422,8 @@ int main(int argc, char** argv) {
     equal_lighting.color0_base = 0x940000;
     equal_lighting.color0_width = W; equal_lighting.color0_height = H;
     equal_lighting.ps.color_write_mask = 0xF;
+    // The replayed draw names its target per slot, and that is where the renderer reads the mask.
+    equal_lighting.ps.color_targets[0].write_mask = 0xF;
     equal_lighting.ps.depth_write_enable = false;
     equal_lighting.ps.depth_compare_op = 2; // EQUAL: same VS depth must match the prepass
     std::vector<uint8_t> depth_reused = render_submit_items({depth_prepass, equal_lighting}, W, H);
