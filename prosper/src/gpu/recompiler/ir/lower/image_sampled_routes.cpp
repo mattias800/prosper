@@ -222,7 +222,9 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
         // kept refusing the whole small-texture class (Stray's 32x32 six-level pyramid is
         // smaller than one 64 KiB macroblock, so EVERY one of its levels is in the tail)
         // for a placement the backend now uploads.
-        !res->depth_compare && res->sample_count == 1u && !res->compression_enabled;
+        !res->depth_compare && res->sample_count == 1u &&
+        // The compute backend decides itself about a compressed source, whatever level is read.
+        (!res->compression_enabled || (only_level && b.is_compute && !b.ngg_workgroup_shell));
     if (dynamic_mip_load && !only_level && (!b.is_compute || b.ngg_workgroup_shell)) {
         static std::mutex draw_mutex;
         static std::set<std::pair<uint64_t, uint32_t>> draw_reported;

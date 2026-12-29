@@ -714,6 +714,71 @@ TEST(IrWordFacts, TheScanIsOfTheExecTheReaderIsWithinAndOnEveryPath) {
     EXPECT_EQ(scanned_word({sopp(kScc0, 2), s_mov32(kActing, bit(1)), sopp(kBranch, 0)}), H);
 }
 
+// A loop that serves the lanes of a mask one at a time, with every lane on for the work. v3 is
+// written in the lanes of EXEC; s[0:1] = those lanes. `enter` comes before the loop and `clear` ends
+// a pass; s8 is v3 of the lane being served.
+Validity served_word(const std::vector<uint32_t>& enter, const std::vector<uint32_t>& clear) {
+    std::vector<uint32_t> words = {v_cmpx(v(0), 0), v_mov(3, 128), s_mov64(0, kExec)};
+    words.insert(words.end(), enter.begin(), enter.end());
+    std::vector<uint32_t> loop = {sop1(0x14, kActing, 0), s_mov64(kExec, 193)};
+    const std::vector<uint32_t> read = readlane(kActing);
+    loop.insert(loop.end(), read.begin(), read.end());
+    loop.push_back(v_mov(6, 8));
+    const auto asked = static_cast<uint32_t>(words.size() + loop.size() - 2);   // readlane is two words
+    loop.insert(loop.end(), clear.begin(), clear.end());
+    words.insert(words.end(), loop.begin(), loop.end());
+    words.push_back(sopp(kScc1, -static_cast<int>(loop.size()) - 1));
+    words.push_back(kEndpgm);
+    const auto p = analyze(words, {{vgpr_word(0), D}, {12, D}, {13, D}, {kSccWord, D}});
+    return p->at(asked, 8);
+}
+
+constexpr uint32_t s_cmp_lg_64(uint32_t mask, uint32_t with = 128) {
+    return 0xBF130000u | with << 8 | mask;
+}
+
+TEST(IrWordFacts, EachLaneOfAMaskThatIsServedInTurnIsWritten) {
+    const uint32_t clear = sop1(0x1c, 0, kActing), again = s_cmp_lg_64(0);
+    const uint32_t none = sopp(kExecz, 8);
+    EXPECT_EQ(served_word({none}, {clear, again}), D);
+    // A vector instruction between the comparison and the branch leaves SCC alone.
+    EXPECT_EQ(served_word({sopp(kExecz, 9)}, {clear, again, v_mov(7, 128)}), D);
+    // S_BCNT1 of the mask says the same.
+    EXPECT_EQ(served_word({none}, {clear, sop1(0x10, 14, 0)}), D);
+    // Nothing says that there is a lane to serve: S_FF1 of zero is no lane's number.
+    EXPECT_EQ(served_word({}, {clear, again}), H);
+    EXPECT_EQ(served_word({none}, {clear, s_cmp_lg_64(12)}), H);
+    // Another mask, whose lanes need not have written v3.
+    EXPECT_EQ(served_word({none}, {s_mov64(0, 12), again}), H);
+    // A lane put back.
+    EXPECT_EQ(served_word({none}, {sop1(0x1e, 0, 14), again}), H);
+}
+
+// Minus "every lane" is lane 0, and v_readfirstlane_b32 under every lane reads it.
+TEST(IrWordFacts, MinusExecIsItsLowestLane) {
+    const auto first = [](std::vector<uint32_t> negate, bool lanes_from_zero = true) {
+        std::vector<uint32_t> words = {s_mov64(kExec, 193)};
+        words.insert(words.end(), negate.begin(), negate.end());
+        const std::vector<uint32_t> rest = {s_mov64(kExec, kVcc), v_mov(3, 128), s_mov64(kExec, 193),
+                                            0x7E100503u /* v_readfirstlane_b32 s8, v3 */, v_mov(6, 8),
+                                            kEndpgm};
+        words.insert(words.end(), rest.begin(), rest.end());
+        WordFactOptions options;
+        options.lanes_from_zero = lanes_from_zero;
+        options.guest_words = true;   // EXEC is read as two numbers
+        const auto p = analyze(words, {{12, D}, {13, D}, {kSccWord, D}}, options);
+        return p->at(static_cast<uint32_t>(words.size() - 2), 8);
+    };
+    const uint32_t low = sop2(0x01, kVcc, 128, kExec);
+    const uint32_t high = sop2(0x05, kVcc + 1, 128, kExec + 1);
+    EXPECT_EQ(first({low, high}), D);
+    EXPECT_EQ(first({low, v_mov(7, 128), high}), D);
+    EXPECT_EQ(first({low, high}, false), H);   // a stage whose lanes need not start at 0
+    EXPECT_EQ(first({low, 0xBF000000u, high}), H);   // S_CMP replaces the borrow
+    EXPECT_EQ(first({low, sop2(0x05, kVcc + 1, bit(1), kExec + 1)}), H);
+    EXPECT_EQ(first({low, sop2(0x05, kVcc + 1, 128, 12)}), H);
+}
+
 // The loop's first pass reads the lane s10 had before the program.
 TEST(IrWordFacts, AScanBehindALoopsBackEdgeIsNotTheFirstPasses) {
     std::vector<uint32_t> words = readlane(kActing);
