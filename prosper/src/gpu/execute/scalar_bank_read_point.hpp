@@ -17,9 +17,10 @@ struct AgcShaderHeader;
 struct FragmentPacketVgprRequirements;
 class RegisteredNativeGraphicsAnalysis;
 
-// A queued graphics span need not be submitted or waited here. The issuer proves complete original no-writer effects and captures every current
-// and prior output allocation before permitting the checked scalar copy. This does not exclude
-// arbitrary guest CPU writes; the submitted-input stability contract still applies.
+// A queued graphics span need not be submitted or waited here. The issuer proves complete original
+// no-writer effects and captures every current and prior output allocation before permitting the
+// checked scalar copy. This does not exclude arbitrary guest CPU writes; the submitted-input
+// stability contract still applies.
 class OrderedScalarBankReadPoint {
     friend struct OrderedGraphicsReadPointIssuer;
     // The issuer's position in its submit. An older position expires the point.

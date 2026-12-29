@@ -47,7 +47,8 @@ inline bool capture_source_gate_candidate(const ShaderResource& r) {
     return r.cls != ResourceClass::Texture && r.cls != ResourceClass::StorageImage &&
            !r.host_data && !r.host_data_size && !r.host_data_prefix_bytes && !r.table_index_count &&
            r.table_entries.empty() && !r.raw_register_snapshot && !r.owned_raw_snapshot_bytes &&
-           !r.nested_raw_snapshot_admitted && !r.indirect_buffer_contract_tag && !r.indirect_pointer_relocation.binding_bytes &&
+           !r.nested_raw_snapshot_admitted && !r.indirect_buffer_contract_tag &&
+           !r.indirect_pointer_relocation.binding_bytes &&
            !r.compression_enabled && !r.metadata_addr;
 }
 
