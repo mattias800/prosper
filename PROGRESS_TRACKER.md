@@ -140,7 +140,12 @@ of its manifest.
 | Earthion | `PPSA28061` | 3 | `123---` | - | - | none | - | [#1880](https://github.com/mattias800/prosper/issues/1880) | [`EARTHION_STATUS.md`](prosper/docs/games/EARTHION_STATUS.md) |
 | Grand Theft Auto V | `PPSA04263` | 3 | `123---` | - | - | none | [#3407](https://github.com/mattias800/prosper/issues/3407), [#2542](https://github.com/mattias800/prosper/issues/2542), [#2690](https://github.com/mattias800/prosper/issues/2690), [#2429](https://github.com/mattias800/prosper/issues/2429) | [#1873](https://github.com/mattias800/prosper/issues/1873) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
 | Kena: Bridge of Spirits | `PPSA01802` | 3 | `123---` | - | - | - | - | [#3787](https://github.com/mattias800/prosper/issues/3787) | [`KENA_STATUS.md`](prosper/docs/games/KENA_STATUS.md) |
+| Monument Valley | `PPSA27038` | 3 | `123---` | - | - | - | - | [#5751](https://github.com/mattias800/prosper/issues/5751) | - |
+| Monument Valley 2 | `PPSA27039` | 3 | `123---` | - | - | - | - | [#5752](https://github.com/mattias800/prosper/issues/5752) | - |
+| Monument Valley 3 | `PPSA28915` | 3 | `123---` | - | - | - | - | [#5758](https://github.com/mattias800/prosper/issues/5758) | - |
 | MOUSE: P.I. For Hire | `PPSA26578` | 3 | `123---` | - | - | - | [#4612](https://github.com/mattias800/prosper/issues/4612), [#4620](https://github.com/mattias800/prosper/issues/4620), [#4554](https://github.com/mattias800/prosper/issues/4554) | [#4556](https://github.com/mattias800/prosper/issues/4556) | [`MOUSE_PI_STATUS.md`](prosper/docs/games/MOUSE_PI_STATUS.md) |
+| Nine Sols | `PPSA25414` | 3 | `123---` | - | - | - | - | [#5760](https://github.com/mattias800/prosper/issues/5760) | - |
+| Planet of Lana 2 | `PPSA23677` | 3 | `123---` | - | - | - | - | [#5753](https://github.com/mattias800/prosper/issues/5753) | - |
 | R-Type Delta: HD Boosted | `PPSA26414` | 3 | `123---` | - | - | none | [#1746](https://github.com/mattias800/prosper/issues/1746), [#1591](https://github.com/mattias800/prosper/issues/1591) | [#1810](https://github.com/mattias800/prosper/issues/1810) | [`R_TYPE_DELTA_STATUS.md`](prosper/docs/games/R_TYPE_DELTA_STATUS.md) |
 | Rayman 30th Anniversary Edition | `PPSA33016` | 3 | `123---` | - | - | - | - | [#4552](https://github.com/mattias800/prosper/issues/4552) | - |
 | Sonic Frontiers | `PPSA03831` | 3 | `123---` | - | - | none | [#2206](https://github.com/mattias800/prosper/issues/2206), [#657](https://github.com/mattias800/prosper/issues/657) | [#1891](https://github.com/mattias800/prosper/issues/1891) | [`SONIC_FRONTIERS_STATUS.md`](prosper/docs/games/SONIC_FRONTIERS_STATUS.md) |
@@ -159,7 +164,9 @@ of its manifest.
 | Hi-Fi RUSH | `PPSA17168` | 2 | `12----` | **0.5** fps · 9% active · 4K · title screen, default launch, no pad · tools/screenshot · 2026-08-21 | - | none | - | [#2891](https://github.com/mattias800/prosper/issues/2891) | - |
 | Little Nightmares III | `PPSA05143` | 2 | `12----` | - | - | none | [#2014](https://github.com/mattias800/prosper/issues/2014), [#2022](https://github.com/mattias800/prosper/issues/2022), [#2028](https://github.com/mattias800/prosper/issues/2028), [#1977](https://github.com/mattias800/prosper/issues/1977) | [#1893](https://github.com/mattias800/prosper/issues/1893) | [`LITTLE_NIGHTMARES_3_STATUS.md`](prosper/docs/games/LITTLE_NIGHTMARES_3_STATUS.md) |
 | Nikoderiko: The Magical World | `PPSA23760` | 2 | `12----` | - | - | none | [#1607](https://github.com/mattias800/prosper/issues/1607) | [#1885](https://github.com/mattias800/prosper/issues/1885) | [`NIKODERIKO_STATUS.md`](prosper/docs/games/NIKODERIKO_STATUS.md) |
+| Onimusha: Way of the Sword | `PPSA27836` | 2 | `12----` | - | - | - | - | [#4022](https://github.com/mattias800/prosper/issues/4022) | - |
 | PGA TOUR 2K25 | `PPSA17952` | 2 | `12----` | none | - | none | - | [#2895](https://github.com/mattias800/prosper/issues/2895) | [`PGA_TOUR_2K25_STATUS.md`](prosper/docs/games/PGA_TOUR_2K25_STATUS.md) |
+| RESIDENT EVIL requiem | `PPSA31246` | 2 | `12----` | - | - | - | - | [#5035](https://github.com/mattias800/prosper/issues/5035) | - |
 | Sonic Origins | `PPSA05325` | 2 | `12----` | **4.7** fps · 47% active · 4K · default launch to the boot auto-save modal · tools/screenshot · 2026-08-22 | - | none | [#2919](https://github.com/mattias800/prosper/issues/2919), [#2920](https://github.com/mattias800/prosper/issues/2920), [#2267](https://github.com/mattias800/prosper/issues/2267), [#1905](https://github.com/mattias800/prosper/issues/1905), [#1720](https://github.com/mattias800/prosper/issues/1720) | [#1871](https://github.com/mattias800/prosper/issues/1871) | [`GRIS_SONIC_COBRA_BRINGUP.md`](prosper/docs/games/GRIS_SONIC_COBRA_BRINGUP.md) |
 | Stray | `PPSA02101` | 2 | `12----` | **2.4** fps · 85% active · 4K · past the calibration screen to the first map load, world a flat letterboxed clear · screenshot · 2026-08-22 | - | none | - | [#2883](https://github.com/mattias800/prosper/issues/2883) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
 | Syberia - The World Before | `PPSA02777` | 2 | `12----` | - | - | - | - | [#3501](https://github.com/mattias800/prosper/issues/3501) | - |
@@ -178,6 +185,7 @@ of its manifest.
 | METAL GEAR SOLID 4 (Master Collection) | `PPSA18194` | 1 | `1-----` | - | - | - | - | [#5032](https://github.com/mattias800/prosper/issues/5032) | - |
 | METAL GEAR SOLID: Peace Walker (Master Collection) | `PPSA18216` | 1 | `1-----` | - | - | - | - | [#5033](https://github.com/mattias800/prosper/issues/5033) | - |
 | Metaphor: ReFantazio | `PPSA20800` | 1 | `1-----` | **51.0** fps · 95% active · 4K · loading mascot then the language-selection screen, held for the whole run · screenshot · 2026-08-23 | - | none | [#2952](https://github.com/mattias800/prosper/issues/2952), [#2932](https://github.com/mattias800/prosper/issues/2932) | [#2876](https://github.com/mattias800/prosper/issues/2876) | [`METAPHOR_STATUS.md`](prosper/docs/games/METAPHOR_STATUS.md) |
+| Resident Evil Village | `PPSA01557` | 1 | `1-----` | - | - | - | - | [#5029](https://github.com/mattias800/prosper/issues/5029) | - |
 | SILENT HILL 2 | `PPSA08709` | 1 | `1-----` | - | - | none | [#4025](https://github.com/mattias800/prosper/issues/4025) | [#4024](https://github.com/mattias800/prosper/issues/4024) | - |
 | Darksiders II Deathinitive Edition | `PPSA23806` | 0 | `------` | - | - | - | - | [#3497](https://github.com/mattias800/prosper/issues/3497) | - |
 | FINAL FANTASY TACTICS - The Ivalice Chronicles | `PPSA21783` | 0 | `------` | - | - | - | - | [#3498](https://github.com/mattias800/prosper/issues/3498) | - |
@@ -186,10 +194,7 @@ of its manifest.
 | Marvel's Wolverine | `PPSA03671` | 0 | `------` | - | - | none | [#4036](https://github.com/mattias800/prosper/issues/4036) | [#4019](https://github.com/mattias800/prosper/issues/4019) | - |
 | METAL GEAR SOLID Δ: SNAKE EATER | `PPSA15304` | 0 | `------` | - | - | - | - | [#5031](https://github.com/mattias800/prosper/issues/5031) | - |
 | NINJA GAIDEN 4 | `PPSA25258` | 0 | `------` | - | - | - | - | [#3500](https://github.com/mattias800/prosper/issues/3500) | - |
-| Onimusha: Way of the Sword | `PPSA27836` | 0 | `------` | - | - | none | - | [#4022](https://github.com/mattias800/prosper/issues/4022) | - |
 | Resident Evil 4 | `PPSA07412` | 0 | `------` | - | - | - | - | [#5030](https://github.com/mattias800/prosper/issues/5030) | - |
-| RESIDENT EVIL requiem | `PPSA31246` | 0 | `------` | - | - | - | - | [#5035](https://github.com/mattias800/prosper/issues/5035) | - |
-| Resident Evil Village | `PPSA01557` | 0 | `------` | - | - | - | - | [#5029](https://github.com/mattias800/prosper/issues/5029) | - |
 | Sifu | `PPSA03001` | 0 | `------` | **0.2** fps · 5% active · 4K · flat 4K clear, no content · screenshot · 2026-08-22 | - | none | [#2908](https://github.com/mattias800/prosper/issues/2908), [#2935](https://github.com/mattias800/prosper/issues/2935) | [#2885](https://github.com/mattias800/prosper/issues/2885) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
 | Sniper Ghost Warrior Contracts 2 | `PPSA03130` | 0 | `------` | none | - | none | [#2871](https://github.com/mattias800/prosper/issues/2871) | [#2867](https://github.com/mattias800/prosper/issues/2867) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
 | Spacebase Startopia | `PPSA02846` | 0 | `------` | **--** fps · 0% active · 1080p · one black frame, then no further submit · screenshot · 2026-08-22 | - | none | [#2933](https://github.com/mattias800/prosper/issues/2933) | [#2887](https://github.com/mattias800/prosper/issues/2887) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
@@ -207,11 +212,11 @@ of its manifest.
 | 6 -- reviewed automatic gameplay snapshot guard | 14 |
 | 5 -- PS5 hardware-oracle comparison | 1 |
 | 4 -- manual visual verification | 3 |
-| 3 -- gameplay with the scene rendering | 17 |
-| 2 -- title screen | 18 |
-| 1 -- any real graphics | 11 |
-| 0 -- not started | 20 |
+| 3 -- gameplay with the scene rendering | 22 |
+| 2 -- title screen | 20 |
+| 1 -- any real graphics | 12 |
+| 0 -- not started | 17 |
 
-**4 of 84** trackers record a PS5 hardware-oracle comparison (57 carry
-`Oracle record: none`, 23 unrecorded). That ratio is the reason this column exists -- before #2730 it took a
+**4 of 89** trackers record a PS5 hardware-oracle comparison (56 carry
+`Oracle record: none`, 29 unrecorded). That ratio is the reason this column exists -- before #2730 it took a
 scan of 6,224 issue comments to establish, and it was wrong by nine titles.
