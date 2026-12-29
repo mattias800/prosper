@@ -37,7 +37,7 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     is_load = in.opcode == 0x00 || is_zero_mip_load;
     is_sample_l = (in.opcode == 0x24);
     is_sample_lz = (in.opcode == 0x27);
-    is_sample_b = (in.opcode == 0x25);
+    is_sample_b = rdna2_mimg_sample_opcode(in.opcode) == 0x25;
     is_gather_lz = (in.opcode == 0x47);
     // image_gather4 = 0x40: gather with implicit LOD. Core SPIR-V OpImageGather only samples
     // base level (LOD 0, identical to _lz). This lowering is exact when the resource has only

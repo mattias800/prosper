@@ -134,7 +134,7 @@ TEST(FoldVectorScalarResults, ALoopReadsThroughOneWindowWhateverItStartsWith) {
 TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWith) {
     alignas(16) static std::array<uint32_t, 12 * 100> records{};   // of 48 bytes
     const auto base = reinterpret_cast<uint64_t>(records.data());
-    for (const uint32_t first : {0xffffffffu, 0u, 3u}) {
+    const auto expect_the_list = [&](uint32_t first, bool loop) {
         const std::array<uint32_t, 8> user{0,
                                            0,
                                            first,
@@ -149,7 +149,7 @@ TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWi
             0xf0000108u, 0x00020000u,   // image_load v0, v[0:1], s[8:15] dmask:0x1 dim:2D
             0x81028102u,                // s_add_i32 s2, s2, 1
             0xbf0a0302u,                // s_cmp_lt_u32 s2, s3
-            0xbf85fff8u,                // s_cbranch_scc1 0
+            loop ? 0xbf85fff8u : 0xbf800000u,   // s_cbranch_scc1 0, or nothing
             0xbf810000u, 0u};
         std::vector<SrtUse> uses;
         resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
@@ -158,7 +158,10 @@ TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWi
         EXPECT_EQ(heap->use_pc, 3u);
         EXPECT_EQ(heap->table_base, base);
         EXPECT_EQ(heap->table_record_count, 100u);
-    }
+    };
+    for (const uint32_t first : {0xffffffffu, 0u, 3u}) expect_the_list(first, true);
+    // One light, without a shadow: the program skips the sample and still has to translate.
+    expect_the_list(0xffffffffu, false);
 }
 
 }   // namespace

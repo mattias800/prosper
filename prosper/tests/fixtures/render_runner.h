@@ -9919,6 +9919,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     [](const BackendDraw& draw) { return bool(draw.fragment_draw_inputs); }))
         fragment_draw_batch =
             std::make_shared<FragmentDrawBackendBatch>(ctx, draws, W, H, color_count);
+    // Every draw was refused there: they are ordinary draws, whose stores reach the guest.
+    if (fragment_draw_batch && !fragment_draw_batch->additional_sets()) fragment_draw_batch.reset();
     // Preserve the frontend's exact descriptor order while borrowing either the complete resource or
     // its compact buffer-only carrier. The references are synchronous: every pointed-to vector belongs
     // to `draws`, which outlives this call. Synthetic GDS entries are owned alongside these views.

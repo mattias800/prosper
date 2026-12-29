@@ -4265,10 +4265,6 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                                                             // for these, snapshotting a descriptor
                                                                             // from base+imm+0 instead of +m0/exec
                                                                             // -> wrong V#/T#, silently (#398).
-                // Known for the first pass of a loop only: the table is what every pass has in common.
-                if (soff_ok && n == 8u && texture_table_shape(ins, instruction_index, wave32) &&
-                    std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc))
-                    soff_ok = false;
                 // Descriptor-table use (#294): an s_buffer_load's SBASE is a V# — if that V# was
                 // snapshotted from a table load, report it as a ConstantBuffer use keyed by its load
                 // immediate (matching the recompiler's sreg_srt tag). Recorded BEFORE the dest write
@@ -4335,6 +4331,18 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         }
                     }
                 }
+                // An index that names no element of its table: Requiem's lights hold -1 where they cast no
+                // shadow. The program then skips the sample, but it has to translate all the same.
+                const auto names_no_element = [&] {
+                    if (!live_sbase_vsharp_known) return false;
+                    const uint64_t words = scalar_buffer_dword_count(live_sbase_descriptor);
+                    return words != 0u && (soff_val + in.literal) >> 2u >= words;
+                };
+                // Or one known for the first pass of a loop only. The table serves every index.
+                if (soff_ok && n == 8u && texture_table_shape(ins, instruction_index, wave32) &&
+                    (names_no_element() ||
+                     std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc)))
+                    soff_ok = false;
                 // RAW-POINTER scalar load (#2412). `s_load_dword`/`x2` (op < 8) take SBASE as a plain
                 // 64-bit pointer rather than a V#, and no use was recorded for them at all — the
                 // branch above is gated on `is_buffer`. GTA V's compute shaders read their constants
