@@ -107,7 +107,7 @@ namespace {
 // `block_bytes` 0: uncompressed, one element per texel. Nonzero: a 4x4 block-compressed format with
 // that many bytes per block, whose element grid is ceil(w/4) x ceil(h/4). Only power-of-two extents
 // are admitted for a block format: there, each level's element extent derived from its own texel
-// extent (ceil((w>>L)/4)) equals the level-zero element extent shifted (max((ew>>L),1)), so the
+// extent (ceil((w>>L)/4)) equals the level-zero element extent shifted (rounded up), so the
 // placement tiled_mip_level_layout computes and the blocks the caller detiles cannot disagree.
 MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_bytes) {
     MipChainPlan plan;
