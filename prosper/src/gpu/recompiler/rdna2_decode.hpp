@@ -65,7 +65,9 @@ inline constexpr uint32_t kSop1OpcodeFlbitI32I64 = 0x18;
 inline constexpr uint32_t kSop1OpcodeSextI32I8 = 0x19;
 inline constexpr uint32_t kSop1OpcodeSextI32I16 = 0x1a;
 inline constexpr uint32_t kSop1OpcodeBitset0B32 = 0x1b;
+inline constexpr uint32_t kSop1OpcodeBitset0B64 = 0x1c;
 inline constexpr uint32_t kSop1OpcodeBitset1B32 = 0x1d;
+inline constexpr uint32_t kSop1OpcodeBitset1B64 = 0x1e;
 inline constexpr uint32_t kSop1OpcodeGetpcB64 = 0x1f;
 inline constexpr uint32_t kSop1OpcodeBitreplicateB64B32 = 0x3b;
 
@@ -286,6 +288,7 @@ inline constexpr uint32_t kMubufOpcodeAtomicInc         = 0x3c;
 inline constexpr uint32_t kMubufOpcodeAtomicDec         = 0x3d;
 inline constexpr uint32_t kMubufOpcodeAtomicFmin        = 0x3f;
 inline constexpr uint32_t kMimgOpcodeGather4L = 0x44;
+inline constexpr uint32_t kMimgOpcodeSampleLO = 0x34;   // explicit level and a texel offset
 inline constexpr uint32_t kMimgOpcodeLoadMip = 0x01;
 inline constexpr uint32_t kMubufOpcodeAtomicFmax        = 0x40;
 inline constexpr uint32_t kMubufOpcodeAtomicSwapX2      = 0x50;

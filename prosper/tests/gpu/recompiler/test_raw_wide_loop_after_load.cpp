@@ -114,19 +114,27 @@ TEST(RawWideLoopAfterLoad, AnOwnedSnapshotNeedsNoOwnedWaves) {
     EXPECT_EQ(rdna2_owned_raw_wide_data_loads(reused), kLoad);
     EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(reused).empty());
 
-    // A store anywhere may alias the source, so no snapshot is owned and the obligation stays.
+    // A store anywhere may alias the source, so no snapshot is owned. The load reads the live memory
+    // through the launch's pointer, the same in every wave, and asks for no owned wave either.
     const auto stored =
         program(kSOffsetNull, kLoopPc, {kReadFirstLane, kBaseWrite, kStore0, kStore1});
     EXPECT_TRUE(rdna2_owned_raw_wide_data_loads(stored).empty());
-    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(stored), kLoad);
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(stored).empty());
 
-    // The same write in front of the load moves the pointer the load reads.
+    // The same write in front of the load moves the pointer the load reads, by the same constant in
+    // every wave.
     const std::vector<uint32_t> code{kBaseWrite,  0xf408040eu,    kSOffsetNull,
                                      0x7e000210u, kReadFirstLane, 0xbf810000u};
     std::vector<Rdna2Inst> moved;
     ASSERT_EQ(rdna2_walk(code.data(), code.size(), moved), code.size());
     EXPECT_TRUE(rdna2_owned_raw_wide_data_loads(moved).empty());
-    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(moved), kLoad);
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(moved).empty());
+
+    // A pointer that comes from a lane is another one in every wave.
+    auto by_lane = code;
+    by_lane.insert(by_lane.begin(), 0x7e380500u);   // v_readfirstlane_b32 s28, v0
+    ASSERT_EQ(rdna2_walk(by_lane.data(), by_lane.size(), moved), by_lane.size());
+    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(moved), std::vector<uint32_t>{kLoadPc + 1u});
 }
 
 TEST(RawWideLoopAfterLoad, BackEdgeToOrAboveTheLoadIsRefused) {

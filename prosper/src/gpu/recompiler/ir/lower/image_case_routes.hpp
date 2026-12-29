@@ -6,6 +6,7 @@
 // routes keep their own files.
 #pragma once
 
+#include "gpu/recompiler/ir/lower/image_one_row.hpp"
 #include "gpu/recompiler/ir/lower/lowering_context.hpp"
 #include "gpu/recompiler/rdna2_sampled_array.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -19,6 +20,8 @@ namespace prosper::gpu::ir {
 struct ImageCaseRoutes : LoweringContext {
     bool allow_smem;
     const ShaderResourceTable* rt;
+    // The guest's 1D instruction when `in` is its 2D form (image_one_row.hpp).
+    const Rdna2Inst* one_row = nullptr;
 
     // Filled by lower(): the resource and what its format allows.
     const ShaderResource* res = nullptr;
@@ -27,7 +30,7 @@ struct ImageCaseRoutes : LoweringContext {
     // Filled by the three sampled-image admission routes, read by the accesses.
     bool is_sample = false, is_zero_mip_load = false, is_load = false, is_sample_l = false;
     bool is_sample_lz = false, is_sample_b = false, is_gather_lz = false, is_gather = false;
-    bool is_gather_l = false;
+    bool is_gather_l = false, is_sample_l_o = false;
     bool is_sample_c_lz = false, is_gather_lz_o = false, is_sample_lz_o = false;
     bool is_gather_c_lz = false, is_gather_c_lz_o = false;
     bool is_sample_d = false, is_sample_c = false, is_sample_o = false;
@@ -46,7 +49,8 @@ struct ImageCaseRoutes : LoweringContext {
     std::optional<bool> chosen_texture(ImageResourceRequirement requirement);
 
     uint32_t vread(int r);
-    int cvg(uint32_t k) { return mimg_address_vgpr(rs, in, k); }
+    // The VGPR of address operand `k`, or a constant of image_one_row.hpp. `vread` takes both.
+    int cvg(uint32_t k);
     bool write_mimg_results(const uint32_t out[4]);
     std::optional<bool> resinfo();
     // Sampled images: three admissions in order, then one access. A value is the instruction's

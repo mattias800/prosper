@@ -224,6 +224,6 @@ TEST(IrDpp16InactiveSource, ExportsEveryChangedSourceShapeAndControl) {
     }
     attributes.close();
     EXPECT_TRUE(attributes.good());
-    EXPECT_EQ(index, 1286u);
+    EXPECT_EQ(index, 1466u);
 }
 } // namespace

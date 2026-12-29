@@ -749,7 +749,8 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.border_color_type  = (sampler[3] >> 30) & 0x3u;
 }
 
-// The sampler LOD terms IMAGE_GATHER4_L folds into its module, and so into the compile key.
+// The sampler LOD terms IMAGE_GATHER4_L and IMAGE_SAMPLE_L_O fold into their module, and so into the
+// compile key.
 // `max_lod` is infinite when it cannot clamp a level the descriptor declares. `blends_levels`: a
 // linear mip filter and a limit between two levels. The gather reads one whole level, but the
 // sampler would clamp that level to the limit and blend its two neighbours.
@@ -879,7 +880,9 @@ constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource
            (resource.img_dim == 1u   ? resource.depth == 1u
             : resource.img_dim == 2u ? resource.depth >= 1u && resource.declared_mip_levels <= 1u
                                      : resource.img_dim == 5u && resource.depth >= 1u) &&
-           !resource.depth_compare && !resource.in_mip_tail &&
+           !resource.depth_compare &&
+           (!resource.in_mip_tail ||
+            (resource.img_dim != 2u && resource.tile_mode && !resource.compression_enabled)) &&
            (!resource.compression_enabled || shader_resource_has_one_dcc_plane(resource)) &&
            resource.width && resource.height;
 }

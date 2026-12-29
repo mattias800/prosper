@@ -151,7 +151,8 @@ TEST(RawWideReplayedLoad, RealNumericReaderInTheLoopStillNeedsBacking) {
     uint32_t pc = 0;
     EXPECT_EQ(numeric_blocker(instructions, &pc), "numeric-reader");
     EXPECT_EQ(pc, 5u);
-    EXPECT_FALSE(rdna2_raw_wave_wide_data_loads(instructions).empty());
+    // Its pointer is the launch's, so one buffer serves every wave and no wave must be owned.
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(instructions).empty());
 }
 
 TEST(RawWideReplayedLoad, RegisterOffsetReplayStaysUncertain) {
@@ -909,9 +910,8 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     EXPECT_EQ(pc, 9u);
     EXPECT_FALSE(flagged(mouse, WaveWidth::Wave64))
         << numeric_blocker(mouse, nullptr, WaveWidth::Wave64);
-    // The obligation that sends a draw to the owned-wave path follows: this program has a
-    // v_readfirstlane, so by default the load needs logical-wave admission, and at 64 lanes not.
-    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(mouse), std::vector<uint32_t>{kLoadPc});
+    // At neither width does the draw need owned waves: the pointer is the launch's.
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(mouse).empty());
     EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(mouse, WaveWidth::Wave64).empty());
 
     // The same for a compare into VCC itself, whose destination no writer inventory names:
@@ -981,7 +981,6 @@ TEST(RawWideReplayedLoad, TheSixtyFourLaneAnswerIsNeverLargerAndKeepsRealReaders
     uint32_t pc = 0;
     EXPECT_EQ(numeric_blocker(reader, &pc, WaveWidth::Wave64), "numeric-reader");
     EXPECT_EQ(pc, 5u);
-    EXPECT_FALSE(rdna2_raw_wave_wide_data_loads(reader, WaveWidth::Wave64).empty());
     // And a plain copy of loaded words into EXEC is one at any width (#4574).
     const auto copied = program({.in_loop = {0xbefe0412u, 0x7e000301u, 0xbefe04c1u}});
     EXPECT_EQ(numeric_blocker(copied, &pc, WaveWidth::Wave64), "derived-value-enters-exec");

@@ -153,6 +153,14 @@
     // the nearest one after the sampler's bias and clamp, limited to the levels the view has.
     void image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits,
                              const GatherLodTerms& terms, uint32_t comp, uint32_t out[4]);
+    // The mip level, as a float, that the sampler reads for `lod_bits`: the nearest whole one.
+    uint32_t nearest_sampled_level(uint32_t image, uint32_t lod_bits, const GatherLodTerms& terms);
+    // image_sample_l_o 2D: the offset counts texels of the level that is read, so it is divided by
+    // the size of that level. CONFIDENCE: HIGH for a whole level; MED for a level between two with a
+    // linear mip filter, where the offset in the other level is off by up to a factor of two.
+    void image_sample_lod_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                    uint32_t lod_bits, const GatherLodTerms& terms,
+                                    uint32_t off_bits, uint32_t out[4]);
     // image_gather4_lz_o 2D: gather with the MIMG _o per-pixel OFFSET operand. The offset VGPR packs
     // signed 6-bit TEXEL offsets (x = bits[5:0], y = bits[13:8] — AMD RDNA2 ISA "offset" packing, the
     // same fields image_sample_*_o uses). SPIR-V's dynamic Offset image operand requires the

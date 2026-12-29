@@ -2902,13 +2902,14 @@ int main() {
                              nullptr, ComputeShaderConfig{}).empty(),
           "Plucky scalar-data s_bitset0_b32 sequence recompiles");
     const uint32_t scalar_bitset0_b64[] = {
-        0xBE8404C1u, // s_mov_b64 s[4:5], -1
-        0xBE841C9Fu, // s_bitset0_b64 s[4:5], 31 (distinct unsupported opcode 0x1c)
-        0xBF810000u, // s_endpgm
+        0xBE8404C1u,   // s_mov_b64 s[4:5], -1
+        0xBE841C9Fu,   // s_bitset0_b64 s[4:5], 31 (the pair form, opcode 0x1c)
+        0xBF810000u,   // s_endpgm
     };
-    CHECK(recompile_compute(scalar_bitset0_b64, std::size(scalar_bitset0_b64),
-                            nullptr, ComputeShaderConfig{}).empty(),
-          "unmodeled B64 bitset remains fail-visible instead of using B32 semantics");
+    CHECK(!recompile_compute(scalar_bitset0_b64, std::size(scalar_bitset0_b64), nullptr,
+                             ComputeShaderConfig{})
+               .empty(),
+          "a constant pair with one bit cleared recompiles");
     std::vector<uint32_t> compute_cfg_dispatch_scalar_shift = {
         0xBEEA0381u, // s_mov_b32 vcc_lo, 1 (scalar-data lifetime)
         0xBEEB0380u, // s_mov_b32 vcc_hi, 0

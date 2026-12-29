@@ -33,6 +33,7 @@ bool Sop1Lowering::lower() {
     if (auto routed = route_ff1_b64_one_lane()) return *routed;
     if (auto routed = route_bit_scan()) return *routed;
     if (auto routed = route_bitset()) return *routed;
+    if (auto routed = route_bitset_b64()) return *routed;
     if (auto routed = route_brev_exec_lo_wave32()) return *routed;
     if (auto routed = route_bitreplicate_b64_b32()) return *routed;
     if (auto routed = route_reject_exec_half_data()) return *routed;

@@ -1,4 +1,5 @@
-// Execute the owned pair through scalar multiplication, partial VCC reuse and a fresh mask.
+// A pointer and then a pair of numbers loaded into VCC: multiplied, half replaced, then a fresh mask.
+// Each load has the buffer the front half bound at its pc, which begins where its pointer points.
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/compute_runner.h"
@@ -7,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 using namespace prosper::gpu;
-TEST(OwnedRawX2Exec, NumericPairAndFreshPredicate) {
+TEST(RawX2InVcc, APointerThenNumbersThenAFreshMask) {
     const std::vector<uint32_t> original = {0xf4041a80u, 0xfa000004u, 0xf4041ab5u, 0xfa000038u,
                                             0x93046b6au, 0x906a8404u, 0x7e000c6au,
                                             0x7c020300u, // fresh cmp_lt_f32 v0,v1
@@ -17,7 +18,11 @@ TEST(OwnedRawX2Exec, NumericPairAndFreshPredicate) {
         for (auto words : {std::array<uint32_t, 2>{60, 68}, {7, 11}, {3, 5}}) {
             auto code = original;
             if (prior_mask) code.insert(code.begin(), 0x7c040100u); // v_cmp_eq_f32 vcc,v0,v0
-            std::array<uint32_t, 2> pointer{0x200000, 0x20};
+            constexpr uint32_t kOffset[2] = {4, 0x38};
+            const std::vector<uint32_t> pointer{0xdeadu, 0x200000u, 0x20u};
+            std::vector<uint32_t> numbers(16, 0xdeadu);
+            numbers[14] = words[0];
+            numbers[15] = words[1];
             ShaderResourceTable table;
             for (uint32_t k = 0; k < 2; ++k) {
                 ShaderResource r;
@@ -26,11 +31,8 @@ TEST(OwnedRawX2Exec, NumericPairAndFreshPredicate) {
                 r.num_components = 1;
                 r.fetch_pc = k * 2 + uint32_t(prior_mask);
                 r.binding = k + 2;
-                r.size = 8;
-                r.gpu_addr = k ? 0x2000200038ull : 0x2000100004ull;
-                r.host_data = reinterpret_cast<uint8_t*>(k ? words.data() : pointer.data());
-                r.host_data_size = 8;
-                r.owned_nested_snapshot_bytes = 8;
+                r.size = kOffset[k] + 8;
+                r.gpu_addr = k ? 0x2000200000ull : 0x2000100000ull;
                 table.resources.push_back(r);
             }
             const uint32_t value = (words[0] * words[1]) >> 4;
@@ -41,8 +43,8 @@ TEST(OwnedRawX2Exec, NumericPairAndFreshPredicate) {
                 for (uint32_t output : {0u, 1u}) {
                     const auto spv = recompile_valu(code.data(), code.size(), 2, output, &table);
                     ASSERT_FALSE(spv.empty());
-                    const auto result = prosper::test::run_compute(
-                        spv, input, 64, 64, {pointer[0], pointer[1]}, {words[0], words[1]});
+                    const auto result =
+                        prosper::test::run_compute(spv, input, 64, 64, pointer, numbers);
                     ASSERT_EQ(result.size(), 64u);
                     for (float actual : result)
                         EXPECT_FLOAT_EQ(actual, output == 0         ? float(value)

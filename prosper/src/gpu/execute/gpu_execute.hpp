@@ -3446,6 +3446,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                 const uint32_t* src = (const uint32_t*)(uintptr_t)index_addr;
                 for (uint32_t i = 0; i < n; i++) { out.indices[i] = src[i]; max_index = std::max(max_index, out.indices[i]); }
             }
+            if (topology_has_strip_cuts(resolved_pipeline.topology)) {
+                const NggIndexRestart restart = read_ngg_index_restart(ds);
+                if (restart.enabled) max_index = mark_strip_cuts(out.indices, restart, esz);
+            }
             // Vertex count = the indexed range (max index + 1). The INDEX BUFFER is authoritative for how
             // many vertices the draw touches — do NOT clamp down to the bound VB's record count: the
             // bindless per-glyph fetch resolves a tiny per-glyph V# (num_records=4 = one glyph), so clamping

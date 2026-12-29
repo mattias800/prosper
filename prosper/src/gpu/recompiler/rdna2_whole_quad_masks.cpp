@@ -39,17 +39,23 @@ uint32_t fragment_quad_any(SpirvCompute& b, uint32_t mask) {
 }
 
 // `source` is within `result`. `result` is within every mask of whole quads that holds `source`: a
-// quad that `result` turns on has a lane there, so all of it is there.
+// quad that `result` turns on has a lane there, so all of it is there. An earlier s_wqm of a mask
+// that holds `source` made such a mask too.
 void relate(SpirvCompute& b, RegState& rs, uint32_t result, uint32_t source) {
-    rs.exec_whole_quads_of[source].insert(result);
     for (uint32_t holder = source, hop = 0; holder && hop < 64; ++hop) {
         if (b.whole_quad_masks.contains(holder)) {
             rs.exec_subset_of[result] = holder;
             break;
         }
+        if (const auto quads = rs.exec_whole_quads_of.find(holder);
+            quads != rs.exec_whole_quads_of.end() && !quads->second.empty()) {
+            rs.exec_subset_of[result] = *quads->second.begin();
+            break;
+        }
         const auto next = rs.exec_subset_of.find(holder);
         holder = next == rs.exec_subset_of.end() ? 0u : next->second;
     }
+    rs.exec_whole_quads_of[source].insert(result);
     b.whole_quad_masks.insert(result);
 }
 

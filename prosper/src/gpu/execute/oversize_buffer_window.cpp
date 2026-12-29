@@ -182,9 +182,9 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps
         }
     }
     uint64_t run = 0;
-    // Cached for every kind of access, so with the largest run any of them may have.
-    const bool ok = oversized_window_mapped_run(
-        base, window_bytes, {kPlainBufferBytes, kLargestRawBufferBytes}, live_probe(), run);
+    // Cached for every kind of access, so with the smallest window and largest run any of them may have.
+    const bool ok = oversized_window_mapped_run(base, window_bytes, {0, kLargestRawBufferBytes},
+                                                live_probe(), run);
     if (!ok) log_refused_window(base, window_bytes, live_probe());
     {
         std::lock_guard<std::mutex> lock(mutex);

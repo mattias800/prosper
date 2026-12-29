@@ -306,10 +306,6 @@ struct RawNestedWideChain {
 };
 std::vector<RawNestedWideChain> rdna2_owned_nested_wide_chains(
     const std::vector<Rdna2Inst>& instructions);
-// One exact x2 pointer lifetime followed by a numeric x2 replacement. Runtime admission must
-// own both effective eight-byte observations, authenticate producers and exclude write aliases.
-std::vector<RawNestedWideChain>
-rdna2_owned_raw_x2_chains(const std::vector<Rdna2Inst>& instructions);
 bool rdna2_may_write_guest_memory(const Rdna2Inst& instruction);
 
 // Per-invocation provenance for fail-visible shader diagnostics. This is observation-only metadata:

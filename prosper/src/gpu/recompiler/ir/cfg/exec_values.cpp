@@ -604,15 +604,21 @@ void Builder::relate_select(uint32_t inst, uint32_t result) {
 }
 
 // `source` is within `result`, and `result` within every mask of whole quads that holds `source`: a
-// quad that `result` turns on has a lane there, so all of it is there.
+// quad that `result` turns on has a lane there, so all of it is there. What s_wqm made of a mask
+// that holds `source` is one of those: a pixel shader narrows its live mask at each discard and
+// widens it again, and what it wrote before the second discard still covers every lane after it.
 void Builder::relate_whole_quads(uint32_t result, uint32_t source) {
-    out_.whole_quads_of[rep(source)].push_back(result);
     for (uint32_t holder = rep(source), hop = 0; hop < 256; ++hop) {
-        if (whole_quads(holder)) return subset(result, holder);
+        if (whole_quads(holder))
+            subset(result, holder);
+        else if (!out_.whole_quads_of[holder].empty())
+            subset(result, out_.whole_quads_of[holder].front());
+        if (out_.subset_of[rep(result)] != kNone) break;
         holder = out_.subset_of[holder];
-        if (holder == kNone) return;
+        if (holder == kNone) break;
         holder = rep(holder);
     }
+    out_.whole_quads_of[rep(source)].push_back(result);
 }
 
 void Builder::relate_inst(uint32_t inst) {

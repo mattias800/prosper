@@ -449,6 +449,11 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         }
     }
     const bool scalar_alu_result = scalar_sources && implicit_scalar_source;
+    // One bit of a mask changed: still a mask, and still words where it was both.
+    const bool mask_bit_write =
+        in.fmt == Rdna2Format::SOP1 && b.wave_size == 64 && scalar_sources &&
+        (in.opcode == kSop1OpcodeBitset0B64 || in.opcode == kSop1OpcodeBitset1B64) &&
+        in.dst.value <= 106 && masks.contains(in.dst.value);
     // WQM storage may be a placeholder, so only intrinsic DATA grants a numeric proof.
     const bool numeric_wqm =
         wqm_has_numeric_destination(in) && wqm_has_intrinsic_numeric_source(in);
@@ -478,7 +483,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     if (in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode)) {
         mask_write = in.dst.kind == OperandKind::SGPR && in.dst.value <= 105 ? in.dst.value : 106;
     } else if (in.fmt == Rdna2Format::SOP1 && in.dst.value <= 107) {
-        if (packet_wqm)
+        if (packet_wqm || mask_bit_write)
             mask_write = in.dst.value;
         else if (wave64_vcc_b32_mask_not)
             mask_write = 106;
@@ -583,7 +588,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             mov_dual_domain || cselect_scalar_branch || logical_native_ballot ||
             saved_mask_write_retains_words(b, in, mask_write) || quadmask_native_ballot ||
             b32_vcc_complete_scalar_pair || vcc_pack_scalar_pair ||
-            packet_raw_masks.contains(in.pc);
+            (mask_bit_write && scalar_alu_result) || packet_raw_masks.contains(in.pc);
         if (dual_domain_scalar_write && valid_scc_read) {
             for (const auto& [base, width] : scalar_writes)
                 for (uint32_t word = 0; word < width; ++word)

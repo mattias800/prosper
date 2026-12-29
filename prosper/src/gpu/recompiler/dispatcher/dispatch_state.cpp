@@ -102,7 +102,6 @@ void CaseReload::copy_region_analyses() {
     state.smem_raw_owned_wide_data_loads = e.initial.smem_raw_owned_wide_data_loads;
     state.smem_raw_nested_wide_data_loads = e.initial.smem_raw_nested_wide_data_loads;
     state.smem_owned_nested_wide_chains = e.initial.smem_owned_nested_wide_chains;
-    state.smem_owned_raw_x2_chains = e.initial.smem_owned_raw_x2_chains;
     state.smem_raw_wide_data_loads = e.initial.smem_raw_wide_data_loads;
     state.smem_pointer_analysis_done = e.initial.smem_pointer_analysis_done;
     state.smem_x2_descriptor_fragment_loads = e.initial.smem_x2_descriptor_fragment_loads;

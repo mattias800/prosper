@@ -39,7 +39,7 @@ int alu_half(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
 bool half_source(const Rdna2Inst& in, uint32_t k) {
     const uint32_t op = in.opcode;
     const auto compare = [&] {
-        return (op >= 0x89 && op <= 0x8e) || (op >= 0x99 && op <= 0x9e) ||   // i16
+        return (op >= 0x89 && op <= 0x8f) || (op >= 0x99 && op <= 0x9f) ||   // i16, class_f16
                (op >= 0xa9 && op <= 0xae) || (op >= 0xb9 && op <= 0xbe) ||   // u16
                (op >= 0xc8 && op <= 0xcf) || (op >= 0xd8 && op <= 0xdf) ||   // f16
                (op >= 0xe8 && op <= 0xef) || (op >= 0xf8 && op <= 0xff);

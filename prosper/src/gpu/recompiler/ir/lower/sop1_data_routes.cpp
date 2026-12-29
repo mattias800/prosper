@@ -170,8 +170,7 @@ std::optional<bool> Sop1Lowering::route_bitset() {
         // s_bitset{0,1}_b32 is an in-place scalar read/modify/write. The encoded source is
         // the bit index while SDST supplies both the old value and destination. Astro's
         // world-map kernel uses `s_bitset1_b32 s5,31` in a resource-table address path;
-        // Plucky's post-Desk transition uses `s_bitset0_b32 vcc_hi,31`. Opcode 0x1c is the
-        // distinct B64 clear form and must remain fail-visible until both words are modeled.
+        // Plucky's post-Desk transition uses `s_bitset0_b32 vcc_hi,31`.
         if (in.dst.value == 126 || in.dst.value == 127) {
             ok = false; return true;
         }
@@ -195,6 +194,59 @@ std::optional<bool> Sop1Lowering::route_bitset() {
         return true;
     }
     return std::nullopt;
+}
+
+// A pair can be a number, a lane mask, or both, and each side it has is updated. Onimusha takes the
+// lanes of a mask one at a time: `s_ff1_i32_b64 s8, s[6:7]; s_bitset0_b64 s[6:7], s8`.
+std::optional<bool> Sop1Lowering::route_bitset_b64() {
+    if (in.opcode != kSop1OpcodeBitset0B64 && in.opcode != kSop1OpcodeBitset1B64)
+        return std::nullopt;
+    const int pair = in.dst.value;
+    if (pair > 106) {   // EXEC, or a pair across the end of VCC
+        ok = false;
+        return true;
+    }
+    const bool set = in.opcode == kSop1OpcodeBitset1B64;
+    const auto word_of = [&](int reg) -> uint32_t {
+        if (const auto now = rs.sreg.find(reg); now != rs.sreg.end()) return now->second;
+        const auto launch = rs.sreg_input.find(reg);
+        return launch != rs.sreg_input.end() ? launch->second : 0;
+    };
+    const uint32_t low = word_of(pair), high = word_of(pair + 1);
+    const bool numeric = low && high;
+    uint32_t mask = 0;
+    if (pair == 106)
+        mask = rs.vcc;
+    else if (const auto saved = rs.sreg_bool.find(pair); saved != rs.sreg_bool.end())
+        mask = saved->second;
+    if (mask && (b.wave_size != 64 || rs.sreg_bool_b32.contains(pair))) mask = 0;
+    // An ordinary vertex shader does not know its lane.
+    const bool lane_unknown = mask && b.is_vertex && !b.ngg_one_lane;
+    const uint32_t bit = val(in.src[0]);
+    if (!ok || lane_unknown || (!mask && !numeric)) {
+        ok = false;
+        return true;
+    }
+    if (mask) {
+        const uint32_t lane = b.ngg_one_lane                 ? b.uconst(0)
+                              : b.native_subgroup_size == 64 ? b.subgroup_local_id()
+                                                             : b.guest_lane_id();
+        const uint32_t named = b.ucmp(Op_IEqual, b.ibin(Op_BitwiseAnd, lane, b.uconst(63)),
+                                      b.ibin(Op_BitwiseAnd, bit, b.uconst(63)));
+        mask = set ? b.lor(mask, named) : b.land(mask, b.logical_not(named));
+        mask_write_clobbers_pair(rs, pair);
+        rs.sreg_bool[pair] = mask;
+        rs.sreg_bool_narrowed[pair] = true;
+        if (pair == 106) rs.vcc = mask;
+    }
+    if (numeric) {
+        rs.sreg[pair] = emit_bitset_b64_word(b, low, bit, 0, set);
+        rs.sreg[pair + 1] = emit_bitset_b64_word(b, high, bit, 1, set);
+        rs.sreg_srt.erase(pair);
+        rs.sreg_srt.erase(pair + 1);
+        if (!mask) retire_data_only_b64_mask(rs, pair);
+    }
+    return true;
 }
 
 std::optional<bool> Sop1Lowering::route_brev_exec_lo_wave32() {

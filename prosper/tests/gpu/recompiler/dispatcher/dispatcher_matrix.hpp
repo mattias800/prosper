@@ -79,6 +79,7 @@ inline std::vector<Body> bodies() {
         {"ExecSavedEq", K::ExecSavedMaskCompare, {0xbf127e08u, 0xbf850000u}},
         {"SavedPair", K::SavedMaskPairCompare, {0xbf130a08u, 0xbf840000u}},
         {"SavedPairEq", K::SavedMaskPairCompare, {0xbf120a08u, 0xbf850000u}},
+        {"SavedPairVcc", K::SavedMaskPairCompare, {0xbf13086au, 0xbf840000u}},
         {"VopcMaskZero", K::VopcMaskZeroCompare, {0xd4e4006au, 0x0001006au}},
         {"VopcMaskZeroEq", K::VopcMaskZeroCompare, {0xd4e2006au, 0x0001006au}},
         {"MaskSccVote", K::B64MaskSccVote, {0x878c6a08u, 0xbf840000u}},

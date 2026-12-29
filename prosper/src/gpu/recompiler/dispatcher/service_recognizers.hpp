@@ -46,4 +46,7 @@ struct ServiceRecognizers {
     int wave64_mbcnt_mask_root(const Rdna2Inst& in) const;
 };
 
+// This lane's bit of a mask that saved_mask_pair_compare_sources names; 0 if the state has none.
+uint32_t saved_pair_mask(const RegState& state, int root);
+
 }   // namespace prosper::gpu::dispatcher

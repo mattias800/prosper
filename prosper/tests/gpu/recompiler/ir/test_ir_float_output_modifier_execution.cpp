@@ -164,7 +164,7 @@ TEST(IrFloatOutputModifierExecution, ClampRemainsAfterAnAppliedOrIgnoredScale) {
             }
 }
 TEST(IrFloatOutputModifierExecution, Vop1Vop2AndNativeHalfVop3UseTheSameModeContract) {
-    for (int form = 0; form < 3; ++form)
+    for (int form = 0; form < 4; ++form)
         for (uint32_t wave : {32u, 64u})
             for (bool preserve : {false, true}) {
                 const bool half = form == 2;
@@ -182,6 +182,11 @@ TEST(IrFloatOutputModifierExecution, Vop1Vop2AndNativeHalfVop3UseTheSameModeCont
                     for (auto& x : in.s0) x = 0x40500000;   // 3.25+1 = 4.25
                     plain = 0x40880000;
                     scaled = 0x41080000;
+                } else if (form == 3) {   // v_cvt_f32_u32_sdwa mul:2 src0_sel:WORD_0
+                    op = {vop1(0x06, kVdst, 249), kVsrc0 | (6u << 8) | (4u << 16) | (1u << 14)};
+                    for (auto& x : in.s0) x = 0xabcd0003;
+                    plain = 0x40400000;
+                    scaled = 0x40c00000;
                 } else {
                     op = {0xd7510001, (256 + kVsrc0) | ((256 + kVsrc1) << 9) |
                                           ((256 + kVsrc2) << 18) | (1u << 27)};

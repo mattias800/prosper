@@ -109,6 +109,7 @@ struct ShaderResourceCompileKey {
     uint32_t height = 0;
     uint32_t depth = 0;
     uint32_t img_dim = 0;
+    bool one_row = false;   // only for a program that addresses 1D images
     uint32_t sample_count = 1;
     uint32_t declared_mip_levels = 1;   // set_mip_shape
     uint32_t atomic_guest_tile_mode = 0;   // of an atomic image's texel index in the module
@@ -174,7 +175,7 @@ struct ShaderResourceCompileKey {
     uint32_t addr_u = 0;
     uint32_t addr_v = 0;
     uint32_t border_color_type = 0;
-    GatherLodTerms gather_lod;   // only for a program that issues IMAGE_GATHER4_L
+    GatherLodTerms gather_lod;   // only for a program that issues IMAGE_GATHER4_L or _SAMPLE_L_O
     bool normalize_unnormalized_coordinates = false;
     // Packed T#/V# DST_SEL (3 bits per channel) for resources whose emission reads it: storage
     // image stores route VDATA through it and MUBUF format loads route returned channels. 0 for
@@ -497,6 +498,7 @@ struct ShaderCompileKeyHash {
             field(resource.height);
             field(resource.depth);
             field(resource.img_dim);
+            field(resource.one_row);
             field(resource.sample_count);
             field(resource.declared_mip_levels);
             field(resource.materialized_mip_levels);
@@ -700,14 +702,13 @@ struct DecodedShader {
     std::vector<uint32_t> raw_owned_wide_data_load_pcs;
     std::vector<uint32_t> raw_nested_wide_data_load_pcs;
     std::vector<RawNestedWideChain> owned_nested_wide_chains;
-    std::vector<RawNestedWideChain> owned_raw_x2_chains;
-    RawSnapshotWritePlan owned_raw_x2_write_plan;
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
+    bool addresses_1d = false;   // has an image instruction of a 1D image or 1D array
     bool loads_at_mip = false;   // issues IMAGE_LOAD_MIP
     bool terminated = false;
     uint64_t bytes = 0;

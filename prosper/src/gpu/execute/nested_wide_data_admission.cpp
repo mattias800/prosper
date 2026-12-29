@@ -21,9 +21,21 @@ namespace prosper::gpu {
 namespace {
 struct Range { uint64_t address, bytes; };
 
+bool storage_image_extent(const ShaderResource& r, uint64_t& bytes) {
+    if (r.cls != ResourceClass::StorageImage || !r.gpu_addr || !r.width || !r.height ||
+        r.width > 16384 || r.height > 16384 || r.depth != 1 || r.img_dim != 1 ||
+        r.sample_count != 1 || r.declared_mip_levels != 1 || r.in_mip_tail || r.metadata_addr ||
+        r.compression_enabled || r.write_compress_enabled || !tile_mode_is_tiled(r.tile_mode))
+        return false;
+    const uint64_t bpe = uint64_t(data_format_bytes(r.format)) * r.num_components;
+    if (!bpe || bpe > 16 || uint64_t(r.width) * r.height * bpe != r.size) return false;
+    bytes = tiled_surface_bytes(r.width, r.height, r.tile_mode, 0, static_cast<uint32_t>(bpe));
+    return bytes && bytes <= UINT32_MAX && r.gpu_addr <= UINT64_MAX - bytes;
+}
+
 bool exact_storage_write_range(const ShaderResource& r, Range& out) {
     uint64_t bytes = 0;
-    if (!raw_snapshot_storage_extent(r, bytes)) return false;
+    if (!storage_image_extent(r, bytes)) return false;
     out = {r.gpu_addr, bytes};
     return true;
 }

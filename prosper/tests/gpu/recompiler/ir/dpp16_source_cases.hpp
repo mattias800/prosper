@@ -2,13 +2,14 @@
 // writes, BC0 keeps the destination (measured on GFX11.5; see ir/ops/vector_dpp_source.hpp).
 #pragma once
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <vector>
 
 namespace prosper::test::ir::dpp16_source {
-enum class Op { Mov, Cvt, Add, Sub, SubRev, Mul, Min, Max, Mac, Fmac };
+enum class Op { Mov, Cvt, Add, Sub, SubRev, Mul, Min, Max, Mac, Fmac, MinU32, Or, AddU32 };
 struct Case {
     uint32_t wave, control;
     Op op;
@@ -16,6 +17,7 @@ struct Case {
 };
 inline constexpr std::array kFloatOps{Op::Add, Op::Sub, Op::SubRev, Op::Mul,
                                       Op::Min, Op::Max, Op::Mac,    Op::Fmac};
+inline constexpr std::array kIntegerOps{Op::MinU32, Op::Or, Op::AddU32};
 inline std::vector<Case> cases() {
     std::vector<Case> out;
     for (uint32_t wave : {32u, 64u}) {
@@ -23,6 +25,7 @@ inline std::vector<Case> cases() {
             for (bool bound : {false, true}) {
                 out.push_back({wave, control, Op::Mov, bound});
                 for (const auto op : kFloatOps) out.push_back({wave, control, op, bound});
+                for (const auto op : kIntegerOps) out.push_back({wave, control, op, bound});
             }
         // All 256 tables, including broadcasts and duplicates, at both wave widths.
         for (uint32_t control = 0; control < 256; ++control)
@@ -52,6 +55,9 @@ inline uint32_t opcode(Op op) {
         case Op::Max: return 0x10;
         case Op::Mac: return 0x1f;
         case Op::Fmac: return 0x2b;
+        case Op::MinU32: return 0x13;
+        case Op::Or: return 0x1c;
+        case Op::AddU32: return 0x25;
     }
     return 0;
 }
@@ -98,6 +104,13 @@ inline std::vector<uint32_t> expected(const Case& c, const LaneInputs& in) {
         const uint32_t word = has_source ? in.s0[peer] : 0;
         if (c.op == Op::Mov) {
             out.push_back(word);
+            continue;
+        }
+        if (c.op == Op::MinU32 || c.op == Op::Or || c.op == Op::AddU32) {
+            const uint32_t own = in.s1[lane];
+            out.push_back(c.op == Op::MinU32 ? std::min(word, own)
+                          : c.op == Op::Or   ? word | own
+                                             : word + own);
             continue;
         }
         const float a = std::bit_cast<float>(word), b = std::bit_cast<float>(in.s1[lane]);

@@ -196,7 +196,6 @@ TEST(IrVectorCompareI16U16Execution, MissingNumericInputsNeverBecomeAComparisonA
         EXPECT_EQ(find_vector_compare(def.opcode + 0x10u), nullptr)
             << "CMPX is normalized by lowering";
     }
-    EXPECT_EQ(find_vector_compare(0x8f), nullptr);
     EXPECT_EQ(find_vector_compare(0xaf), nullptr);
 }
 
