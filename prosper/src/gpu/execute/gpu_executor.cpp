@@ -1566,6 +1566,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;
         compiled.proven_zero_mip = (texture || storage_image) && resource.proven_zero_mip;
         compiled.cube_image = draw_samples_cube_image(resource);
+        compiled.cube_array = draw_samples_cube_array(resource);
         compiled.binding = resource.binding;
         compiled.stride = resource.stride;
         const StorageBufferTailSemantic tail = storage_buffer_tail_semantic(resource.format);

@@ -32,6 +32,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "host/tls/thread_pointer_load.hpp"
+#include "host/x86/monitorx.hpp"
 #include "host/x86/sse4a.hpp"
 #include "host/x86/x86_read_decode.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -1049,6 +1050,14 @@ namespace {
             // An unmanifested EXTRQ remains a one-shot CONTEXT emulation on every execution; never
             // turn an arbitrary #UD address into a permanent detour based on bytes alone.
             if (try_emulate_sse4a(c)) return EXCEPTION_CONTINUE_EXECUTION;
+            // An Intel host has no MONITORX/MWAITX: step over them (host/x86/monitorx.hpp).
+            if (addr_readable(c->Rip)) {
+                if (const size_t length =
+                        monitorx_mwaitx_length((const uint8_t*)(uintptr_t)c->Rip)) {
+                    c->Rip += length;
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            }
         }
         // Lazy-commit inside a guest-RESERVED range — parity with the Linux SIGSEGV handler. The guest
         // reserves a virtual range then touches pages it believes committed (its binned allocator relies

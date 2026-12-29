@@ -60,6 +60,8 @@ struct ImageCaseRoutes : LoweringContext {
     std::optional<bool> resolve_mip_operand();
     std::optional<bool> admit_address_form();
     bool msaa_address_form() const;
+    // A draw's colour cube is a real cube image (cube_sampling.hpp).
+    bool reads_cube_image() const;
     std::optional<bool> sample_cube(uint32_t (&out)[4]);
     std::optional<bool> sample_volume(uint32_t (&out)[4]);
     std::optional<bool> sample_compare(uint32_t (&out)[4]);

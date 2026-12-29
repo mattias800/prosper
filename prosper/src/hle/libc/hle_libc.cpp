@@ -946,7 +946,9 @@ HLE(h_guard_abort) {   // initializer threw: clear busy so another thread can re
 // the lock so once-inits that depend on other threads' progress can't deadlock.
 HLE(h_execute_once) {
     auto* flag = (std::atomic<uint32_t>*)P(a0);
-    auto cb = (int (*)(void*, void*, void**))P(a1);
+    // Guest code: on Windows it takes its arguments in rdi/rsi/rdx and may overwrite registers a host
+    // callee must keep, so the pointer type carries the guest's convention (as GuestComparator above).
+    auto cb = (PROSPER_GUEST_ABI int (*)(void*, void*, void**))P(a1);
     if (!flag) { void* ctx = nullptr; return (uint64_t)((!cb || cb(nullptr, (void*)P(a2), &ctx)) ? 1 : 0); }
     for (;;) {
         if (flag->load(std::memory_order_acquire) == 1) return 1;   // already executed

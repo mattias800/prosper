@@ -24,6 +24,10 @@
     uint32_t t_v3i() { if (!t_v3i_cache) { t_v3i_cache = id(); put(types, Op_TypeVector, {t_v3i_cache, t_i32, 3}); } return t_v3i_cache; }
     // Separate flags on purpose: the sampled path needs Sampled1D ONLY, so a shared flag would
     // let a sampled 1D image suppress Image1D for a storage 1D image declared afterwards.
+    void declare_cap_sampled_cube_array() {
+        if (!declared_sampled_cube_array) put(caps, Op_Capability, {Cap_SampledCubeArray});
+        declared_sampled_cube_array = true;
+    }
     void declare_cap_sampled1d() {
         if (!declared_sampled1d) { put(caps, Op_Capability, {Cap_Sampled1D}); declared_sampled1d = true; }
     }
@@ -65,9 +69,11 @@
     // image_sample 3D: (u,v,w) float-BITS coords -> RGBA. Uses the Dim_3D sampled image; same
     // implicit-LOD-only-in-Fragment rule as image_sample_2d.
     enum class CubeLevel : uint8_t { Implicit, Bias, Explicit };
-    // A direction into a real cube image. `level_bits` is the bias or the level, if there is one.
+    // A direction into a real cube image. `level_bits` is the bias or the level, if there is one;
+    // `cube_bits` is which cube of an array, as a float.
     void image_sample_cube(uint32_t binding, const std::array<uint32_t, 3>& direction,
-                           CubeLevel level, uint32_t level_bits, uint32_t out[4]);
+                           CubeLevel level, uint32_t level_bits, uint32_t out[4],
+                           uint32_t cube_bits = 0);
     void image_sample_3d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t w_bits, uint32_t out[4]);
     // image_sample_l / _lz: sample with an EXPLICIT LOD (lod_bits float). Stage-agnostic (no derivatives).
     void image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits, uint32_t out[4], uint32_t layer_bits = 0);
@@ -236,6 +242,7 @@
     std::unordered_map<uint32_t, bool> stg_img_packed_r11; // binding -> R11G11B10 packed in R32ui
     bool declared_read_wo_fmt = false, declared_write_wo_fmt = false,
          declared_storage_extended = false, declared_sampled1d = false,
+         declared_sampled_cube_array = false,
          declared_image1d = false,
          declared_ms = false, declared_msarray = false;
     static uint32_t stg_key(uint32_t dim, bool arrayed, bool ms, bool float_texel,

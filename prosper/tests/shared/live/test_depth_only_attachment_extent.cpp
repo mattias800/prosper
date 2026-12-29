@@ -139,6 +139,8 @@ int main(int argc, char** argv) {
     const uint64_t ActiveColorDepth1 = guest + 0xc0000;
     const uint64_t ActiveColorDepth2 = guest + 0xe0000;
     const uint64_t StaleColor = guest + 0x100000;
+    const uint64_t LargerDepth = guest + 0xa0000;
+    const uint64_t SmallColor = guest + 0x120000;
     const uint32_t vs_words[]{0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u,
         0x7E0A02F6u, 0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u,
         0x08040D02u, 0x7E060280u, 0x7E0802F2u, 0xF80008CFu, 0x04030201u, 0xBF810000u};
@@ -272,6 +274,31 @@ int main(int argc, char** argv) {
     check(has_depth_key(RawZeroDepth, StaleColorW, StaleColorH) &&
           !has_depth_key(RawZeroDepth, DepthW, DepthH),
           "raw zero DB extent retains the established disabled-color fallback");
+
+    // Without a DB size the viewport can make the pass larger than the color target it names. The
+    // depth image takes the larger size; the color target, which nothing drew to, stays as it was.
+    auto larger = depth_draw(LargerDepth, 0, 0.375f);
+    larger.ps.viewport_w = float(StaleColorW);
+    larger.ps.viewport_h = float(StaleColorH);
+    larger.color0_base = SmallColor;
+    larger.color0_width = DepthW;
+    larger.color0_height = DepthH;
+    auto small_seed = color_seed;
+    small_seed.color0_base = SmallColor;
+    small_seed.color0_width = DepthW;
+    small_seed.color0_height = DepthH;
+    small_seed.ps.viewport_w = float(DepthW);
+    small_seed.ps.viewport_h = float(DepthH);
+    (void)render_submit_items({small_seed}, StaleColorW, StaleColorH);
+    (void)render_submit_items({larger}, StaleColorW, StaleColorH);
+    prosper::gpu::LiveTargetSnapshot small_color;
+    check(has_depth_key(LargerDepth, StaleColorW, StaleColorH),
+          "a depth-only pass larger than its color target keeps the size of its viewport");
+    check(prosper::gpu::read_live_render_target(SmallColor, small_color) &&
+              small_color.width == DepthW && small_color.height == DepthH && small_color.pixels &&
+              (*small_color.pixels)[0] == 255 &&
+              !has_color_key(SmallColor, StaleColorW, StaleColorH),
+          "a larger depth-only pass leaves the 32x32 color target it names alone");
 
     // Test slots 1 and 2 independently with slot 0 masked. Slot 2 alone catches a predicate
     // that only inspects the legacy MRT0/MRT1 fields.

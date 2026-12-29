@@ -185,9 +185,11 @@ protected:
         return r;
     }
 
-    DrawItem sampling_draw(uint32_t face, uint32_t level, uint64_t target) const {
+    // `count` faces are an array of cubes, in which `face` is 8 * cube + face.
+    DrawItem sampling_draw(uint32_t face, uint32_t level, uint64_t target,
+                           uint32_t count = kFaces) const {
         auto table = std::make_shared<ShaderResourceTable>();
-        table->resources.push_back(faces(level));
+        table->resources.push_back(faces(level, 0, count));
         table->resources[0].sgpr_base = 8;
         table->resources[0].img_dim = 3;   // the same bytes, as a cube
         const uint32_t middle = std::bit_cast<uint32_t>(1.5f);
@@ -566,6 +568,17 @@ TEST_F(LayerWriteback, FacesDrawnAsTexturesOfTheirOwnAreInTheCube) {
     }
 }
 
+TEST_F(LayerWriteback, AFaceOfALaterCubeDrawnAsATextureOfItsOwnIsInTheArray) {
+    shape_.max_mip = 0;
+    shape_.layers = 2 * kFaces;
+    DrawItem drawn = face_draw(kFaces + 4, 0, {30, 40});
+    drawn.color_targets[0].layer_layout.one_of_several = false;
+    const auto actual =
+        render_submit_items({drawn, sampling_draw(8 + 4, 0, 0x77100000, 2 * kFaces)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {30, 40});
+}
+
 TEST_F(LayerWriteback, ATargetOfAnotherShapeIsNoFace) {
     shape_.max_mip = 0;
     ShaderResource cube = faces(0);
@@ -692,6 +705,32 @@ TEST_F(LayerWriteback, ClearMetadataFromBeforeTheDrawDoesNotHideTheFaces) {
         const auto actual = render_submit_items(draws, kSize, kSize);
         ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
         expect_colour({actual[0], actual[1]}, all ? colour_of(4, 0) : Colour{0, 0});
+    }
+}
+
+// The cubes of an array are cleared and drawn one by one.
+TEST_F(LayerWriteback, ClearMetadataCountsForEachCubeOfAnArray) {
+    for (const uint32_t drawn : {0u, 1u}) {
+        SCOPED_TRACE(drawn);
+        fill_guest(0xee);
+        shape_ = {.max_mip = 0, .layers = 2 * kFaces, .tile = 27};
+        const uint64_t metadata = guest_ + kScratch + 0x20000;
+        std::memset(reinterpret_cast<void*>(metadata), 0, 0x10000);
+        std::vector<DrawItem> draws;
+        for (uint32_t face = 0; face < kFaces; ++face)
+            draws.push_back(face_draw(drawn * kFaces + face, 0, colour_of(face, 1)));
+        for (const uint32_t cube : {drawn, 1u - drawn}) {
+            auto with_reader = draws;
+            with_reader.push_back(
+                sampling_draw(cube * 8 + 4, 0, 0x77310000 + cube * 0x10000, 2 * kFaces));
+            ShaderResource& array = with_reader.back().prt->resources[0];
+            array.compression_enabled = true;
+            array.meta_pipe_aligned = true;
+            array.metadata_addr = metadata;
+            const auto actual = render_submit_items(with_reader, kSize, kSize);
+            ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+            expect_colour({actual[0], actual[1]}, cube == drawn ? colour_of(4, 1) : Colour{0, 0});
+        }
     }
 }
 

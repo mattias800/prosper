@@ -44,6 +44,27 @@ TEST(ShaderVariants, AMipChainCountsAsOneLevelOrSeveral) {
     EXPECT_FALSE(key(kStorage, 3, false) == key(kStorage, 3, true));
 }
 
+// The same program declares another image for an array of cubes than for one cube.
+TEST(ShaderVariants, AnArrayOfCubesIsAnotherModuleThanOneCube) {
+    const auto keys = [](uint32_t faces) {
+        ShaderResourceTable table;
+        ShaderResource& cube = table.resources.emplace_back();
+        cube.cls = ResourceClass::Texture;
+        cube.img_dim = 3;
+        cube.width = cube.height = 64;
+        cube.depth = faces;
+        cube.format = DataFormat::Unorm8;
+        cube.num_components = 4;
+        std::vector<ShaderResourceCompileKey> out;
+        append_shader_resource_compile_keys(
+            ShaderProgramStage::Fragment, table,
+            std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{0xbf810000u}), out);
+        return out;
+    };
+    EXPECT_FALSE(keys(6) == keys(12));
+    EXPECT_TRUE(keys(12) == keys(102)) << "how many cubes there are is no part of the module";
+}
+
 TEST(ShaderVariants, NamesEveryKindOfDifference) {
     const auto base = vertex_key();
     EXPECT_TRUE(shader_key_differences(base, vertex_key()).empty()) << "equal words, other storage";

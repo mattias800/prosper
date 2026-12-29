@@ -1451,6 +1451,7 @@ if(TARGET prosper_core)
   # hosts). Golden bit-math vectors — header-only, no game dump required.
   # Does not link prosper_core, so it does not inherit its PUBLIC `src`.
   prosper_add_gtest(test_sse4a SOURCES tests/host/x86/test_sse4a.cpp INCLUDES src)
+  prosper_add_gtest(test_monitorx SOURCES tests/host/x86/test_monitorx.cpp LIBRARIES prosper_core)
 
   # macOS/Rosetta %fs trap-emulation decode core (guest-TLS access redirection). Golden
   # instruction vectors incl. the #727 no-REX AH/CH/DH/BH byte-register rules — header-only,
@@ -1899,6 +1900,7 @@ if(TARGET prosper_core)
 
   prosper_add_gtest(test_guard_recursion
     SOURCES tests/hle/test_guard_recursion.cpp
+    INCLUDES tests
     LIBRARIES prosper_core Threads::Threads
     PROPERTIES TIMEOUT 30)
 
@@ -6335,6 +6337,7 @@ endif()
 
     prosper_add_gtest(test_rwlock_once
       SOURCES tests/hle/test_rwlock_once.cpp
+      INCLUDES tests
       LIBRARIES prosper_core)
 
     # #2042: a destroyed guest sync object's storage is quarantined, not returned to the allocator,
@@ -6691,10 +6694,6 @@ endif()
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_compute_samples_drawn_volume
         SOURCES tests/shared/live/test_compute_samples_drawn_volume.cpp
-        INCLUDES frontends src tests
-        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
-      prosper_add_gtest(test_draw_cube_textures
-        SOURCES tests/shared/live/test_draw_cube_textures.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_srgb_render
@@ -8489,6 +8488,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     SOURCES tests/shared/live/test_live_compute_depth_stencil_copy.cpp
     INCLUDES tests frontends src
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+  prosper_add_gtest(test_draw_cube_textures
+    SOURCES tests/shared/live/test_draw_cube_textures.cpp
+    INCLUDES frontends src tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
   prosper_add_gtest(test_layer_writeback
     SOURCES tests/shared/live/test_layer_writeback.cpp
     INCLUDES frontends src tests

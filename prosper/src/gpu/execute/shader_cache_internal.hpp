@@ -169,6 +169,7 @@ struct ShaderResourceCompileKey {
     bool srgb = false;
     bool depth_compare = false;
     bool cube_image = false;   // draw_samples_cube_image
+    bool cube_array = false;   // draw_samples_cube_array
     uint32_t depth_compare_func = 0;
     uint32_t mag_filter = 0;
     uint32_t addr_u = 0;
@@ -505,6 +506,7 @@ struct ShaderCompileKeyHash {
             field(resource.compression_enabled);
             field(resource.proven_zero_mip);
             field(resource.cube_image);
+            field(resource.cube_array);
             field(resource.binding);
             field(resource.stride);
             field(resource.one_record_tail_semantic);
