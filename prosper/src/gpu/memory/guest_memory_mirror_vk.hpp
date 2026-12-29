@@ -86,11 +86,12 @@ public:
     void init(VkPhysicalDevice physical, VkDevice device, uint32_t queue_family,
               VkBufferUsageFlags usage, VkExternalMemoryHandleTypeFlagBits handle) {
         if (queue_family == UINT32_MAX) return;
-        VkPhysicalDeviceExternalBufferInfo asked{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
-        asked.flags = kFlags;
-        asked.usage = usage;
-        asked.handleType = handle;
+        const VkPhysicalDeviceExternalBufferInfo asked{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+            .pNext = nullptr,
+            .flags = kFlags,
+            .usage = usage,
+            .handleType = handle};
         VkExternalBufferProperties answer{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
         vkGetPhysicalDeviceExternalBufferProperties(physical, &asked, &answer);
         const auto can = answer.externalMemoryProperties.externalMemoryFeatures;
@@ -251,7 +252,7 @@ private:
     VkQueue queue_ = VK_NULL_HANDLE;
     VkFence bound_ = VK_NULL_HANDLE;
     VkBufferUsageFlags usage_ = 0;
-    VkExternalMemoryHandleTypeFlagBits handle_{};
+    VkExternalMemoryHandleTypeFlagBits handle_ = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     bool full_ = false;
     std::vector<Stretch> stretches_;
 };

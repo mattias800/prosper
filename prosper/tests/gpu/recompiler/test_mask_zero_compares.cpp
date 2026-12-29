@@ -26,7 +26,7 @@ TEST(MaskZeroCompares, AskTheWholeWaveUnderANarrowExec) {
                         "v_cndmask_b32_e64 v4, 4, 8, vcc\nv_or_b32_e32 v3, v3, v4\n";
                     std::string error;
                     const auto body = parse(text, error);
-                    ASSERT_TRUE(body) << error;
+                    if (!body) FAIL() << error;
                     const auto out = Harness{}.run(*body, target);
                     EXPECT_EQ(name(out.verdict), "pass")
                         << name(target) << " " << out.detail << "\n"

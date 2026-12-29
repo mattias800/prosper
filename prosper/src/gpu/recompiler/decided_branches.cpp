@@ -175,9 +175,10 @@ std::vector<uint32_t> with_decided_branches(const uint32_t* code, size_t dwords)
                 if (state.scc_is && *state.scc_is != scc) continue;
                 along.learn_scc(scc);
             }
-            const bool first = !entry[next];
-            if (first) entry[next] = std::move(along);
-            if (first || entry[next]->meet(along)) pending.insert(order[next]);
+            std::optional<State>& known = entry[next];
+            const bool changed = !known || known->meet(along);
+            if (!known) known = std::move(along);
+            if (changed) pending.insert(order[next]);
         }
     }
     std::vector<uint32_t> out;

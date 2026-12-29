@@ -59,7 +59,7 @@ std::string_view name(Verdict verdict) {
 }
 
 Program for_target(Program body, Target target) {
-    return lanes(target) == 32 ? wave32_form(body) : body;
+    return lanes(target) == 32 ? wave32_form(body) : std::move(body);
 }
 
 bool fits(const Program& body, Target target) {

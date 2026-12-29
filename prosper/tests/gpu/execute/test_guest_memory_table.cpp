@@ -399,7 +399,7 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(base),
                                        static_cast<uint32_t>(base >> 32) | 8u << 16, kRecords, 0};
     std::memcpy(memory.view(0) + kPointers, &kChosen, sizeof kChosen);
-    std::memcpy(memory.view(0) + kPointers + kChosen * 48 + 32, descriptor.data(),
+    std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, descriptor.data(),
                 sizeof descriptor);
     gpu::ShaderResourceTable table;
     table.resources = {buffer(0, memory.view(0) + kPointers, 8),
@@ -424,7 +424,7 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     for (const bool swizzles : {true, false}) {
         auto other = descriptor;
         other[swizzles ? 1 : 3] |= swizzles ? kSwizzle : kAddThreadId;
-        std::memcpy(memory.view(0) + kPointers + kChosen * 48 + 32, other.data(), sizeof other);
+        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, other.data(), sizeof other);
         run(kCode, table, std::vector<uint32_t>(16));
         EXPECT_EQ(word(kResults), 0u);
         EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both
@@ -434,7 +434,7 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
 
 // The shader might load what it stored, and a copy would not show it.
 TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
-    alignas(64) static std::array<uint8_t, kLanes * 16> outside{};   // not of direct memory
+    alignas(64) static std::array<uint8_t, size_t{kLanes} * 16> outside{};   // not of direct memory
     std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),
                 kLanes * 8ull);
     gpu::ShaderResourceTable table;

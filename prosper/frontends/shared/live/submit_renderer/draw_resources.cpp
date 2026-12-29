@@ -71,7 +71,8 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
         for (const auto& entry : r.table_entries) {
             prosper::gpu::ShaderResource element = r;
             element.gpu_addr = entry.gpu_addr;
-            fr.guest_blocks.push_back({*prosper::gpu::guest_table_element(element), entry.size});
+            if (const auto at = prosper::gpu::guest_table_element(element))
+                fr.guest_blocks.push_back({*at, entry.size});
         }
         return ResourceOutcome::Keep;
     }

@@ -472,6 +472,7 @@ static void nested_load_cases(const Program& plain_vs, const Program& plain_ps, 
             }
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape): an exception fails the test.
 int main(int argc, char** argv) {
     std::filesystem::path replay_directory;
     const bool emit_replay = argc == 3 && std::strcmp(argv[1], "--emit-owned-replay-fixtures") == 0;

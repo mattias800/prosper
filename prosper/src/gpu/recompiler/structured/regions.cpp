@@ -396,7 +396,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
     const auto dead_b32_at_merge = dead_one_word_masks(then_masks.b32, F.branch_pc, F.merge_pc);
     if (!dead_b32_at_merge) {
-        b.arms_disagree_on_a_mask = true;
+        b.structure_cannot_hold_a_mask = true;
         return false;
     }
     if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd, ins,

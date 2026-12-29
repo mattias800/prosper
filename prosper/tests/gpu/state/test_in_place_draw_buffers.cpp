@@ -210,7 +210,7 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
         ShaderResource element = table.resources[2];
         element.gpu_addr = entry.gpu_addr;
         const auto phys = guest_table_element(element);
-        ASSERT_TRUE(phys);
+        if (!phys) FAIL();
         memory.guest_blocks.push_back({*phys, entry.size});
     }
     draw.R.push_back(memory);

@@ -205,9 +205,9 @@ TEST(LostSccAtJoins, EitherExitOfALoopWithABreak) {
     EXPECT_EQ(why_two_exits_are_refused(kSccIsOne, kSccIsOne), "");
 }
 
-// Not SCC, but the same loops: a saved mask that the body makes again was refused in silence. The
-// dispatcher takes the program then, unless it reads the SCC the loop leaves; then both say why.
-TEST(LostSccAtJoins, AWave32MaskThatTheLoopCannotCarryIsNamed) {
+// Not SCC, but the same loops: a mask that the body makes again was refused in silence. Nothing reads
+// it from the loop on, so it is only a word there. The SCC the loop leaves is what stays refused.
+TEST(LostSccAtJoins, ADeadWave32MaskDoesNotKeepTheLoopFromRunning) {
     Words code{kCompare,
                kWave32.mask,
                0xbe960380u /* s22 = 0 */,
@@ -224,5 +224,5 @@ TEST(LostSccAtJoins, AWave32MaskThatTheLoopCannotCarryIsNamed) {
     code.insert(code.end(), {kSelect, kMove});
     const LaneRun refused = run(code, kWave32);
     EXPECT_TRUE(refused.d.empty());
-    EXPECT_NE(refused.error.find("live B32 lane mask"), std::string::npos) << refused.error;
+    EXPECT_NE(refused.error.find("scc is live after a per-invocation loop"), std::string::npos) << refused.error;
 }
