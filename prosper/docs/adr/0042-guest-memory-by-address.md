@@ -62,7 +62,9 @@ same module.
 - **Draws use the same table.** Vertex and pixel programs of *Onimusha* and *Resident Evil Village* load
   by address too. The pass takes the directory and the blocks as ordinary read-only buffers
   (`GuestBlock`, `submit_renderer/draw_resources.cpp`), and results that prosper keeps go home before the
-  draw. A draw through the merged geometry pipeline is still refused, and a capture has no table, so a
+  draw. A draw does not report a
+  missed address: the note is a shader write, and a pass that writes nothing is what may read in place.
+  A draw through the merged geometry pipeline is still refused, and a capture has no table, so a
   replay leaves such a draw out.
 - **A descriptor that the shader chose.** *Onimusha* keeps its descriptors in one buffer and computes which
   to load. The front end then cannot name the memory of the reads behind it. When every way to a buffer
