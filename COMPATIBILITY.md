@@ -19,7 +19,7 @@ see [`PROGRESS_TRACKER.md`](PROGRESS_TRACKER.md), which is **generated from the 
 and kept in step with them by CI. Neither file is authoritative over a tracker; when this page and
 a tracker disagree, the tracker wins.
 
-Last updated: 2026-10-12
+Last updated: 2026-12-29
 
 ## Summary
 
@@ -101,6 +101,11 @@ Last updated: 2026-10-12
 | *STAR WARS: Galactic Racer* | `PPSA28416` | — | 🔬 Rung 0 — the guest entry thread dies on a null dereference (`eboot+0x26a5149`) during boot; no frame is presented | [#5034](https://github.com/mattias800/prosper/issues/5034) |
 | *RESIDENT EVIL requiem* | `PPSA31246` | RE Engine | 🔬 Rung 0 — 60 flips/s but only about 40 frames ever reach the screen; 28k fragment draws and 170k compute dispatches are dropped in 80 s | [#5035](https://github.com/mattias800/prosper/issues/5035) |
 | *Luna Abyss* | `PPSA36257` | Unreal Engine 4 | 🔬 Rung 1 — the FMOD logo splash renders, then black; 23,453 draws dropped and 15,510 dispatches skipped in 86 s, and one of two runs hit a guest null-page fault about 50 s in | [#5038](https://github.com/mattias800/prosper/issues/5038) |
+| *Monument Valley* | `PPSA27038` | Unity / IL2CPP | ✅ First level gameplay | [#5751](https://github.com/mattias800/prosper/issues/5751) |
+| *Monument Valley 2* | `PPSA27039` | Unity / IL2CPP | ✅ First level gameplay | [#5752](https://github.com/mattias800/prosper/issues/5752) |
+| *Monument Valley 3* | `PPSA28915` | Unity 6 / IL2CPP | 🚧 First level gameplay, only with `PROSPER_NP_SIGNED_IN=1`; without it the picture stays white ([#5756](https://github.com/mattias800/prosper/issues/5756)) | [#5758](https://github.com/mattias800/prosper/issues/5758) |
+| *Planet of Lana 2* | `PPSA23677` | Unity 6 / IL2CPP | ✅ Start of the first chapter, after the prologue | [#5753](https://github.com/mattias800/prosper/issues/5753) |
+| *Nine Sols* | `PPSA25414` | Unity / IL2CPP | ✅ First playable cave, after the opening | [#5760](https://github.com/mattias800/prosper/issues/5760) |
 
 ## At a glance
 
@@ -114,12 +119,12 @@ unmeasured title is never mistaken for a failing one; newly tracked titles start
 
 | Where the title stops | Titles |
 | --- | --- |
-| **Gameplay reached**, with the scene rendering (rung 3 or better) | 34 |
+| **Gameplay reached**, with the scene rendering (rung 3 or better) | 39 |
 | **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 19 |
 | **Below a title screen** — logo or splash only (rung 1) | 7 |
 | **Boots, but no frame with content** (rung 0) | 15 |
 | **Not yet booted** — tracked, no run attempted yet | 0 |
-| Total tracked | 75 |
+| Total tracked | 80 |
 
 **2026-10-09 status sweep, applied as deltas to the counts above.** Three new titles: *Super Meat
 Boy 3D* (rung 0), *Afterdream* (rung 1) and *The Blood of Dawnwalker* (rung 2). *PGA TOUR 2K25*
@@ -131,6 +136,8 @@ are left in their recorded bucket even though they regressed on current `main`: 
 re-derived.
 
 **2026-10-12 status sweep, applied as deltas to the counts above.** Seven new titles, one default launch each on current `main`: *MGS4* and *MGS: Peace Walker* (rung 1) and *Resident Evil Village*, *Resident Evil 4*, *MGS Δ: Snake Eater*, *STAR WARS: Galactic Racer* and *RESIDENT EVIL requiem* (rung 0). On 2026-10-13 *Luna Abyss* was added at rung 1, two runs on the same `main`. The engine breakdown and the pre-existing one-row gap noted above were not re-derived.
+
+**2026-12-29, applied as deltas to the counts above.** Five new titles, all at rung 3: *Monument Valley*, *Monument Valley 2*, *Monument Valley 3* (with a switch), *Planet of Lana 2* and *Nine Sols*. The engine breakdown was not re-derived.
 
 Every figure above is re-derived from the rows each time this table is touched, and the buckets now
 sum to the total. They did not before: **rung 0 had no row at all**, so the titles that boot and
