@@ -12,6 +12,7 @@
 #include "hle/video/video_backend.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"
 #include "gpu/texture/tile.hpp"
+#include "host/platform/precise_sleep.hpp"
 #include <cstdio>
 #include <algorithm>
 #include <chrono>
@@ -86,7 +87,10 @@ public:
     }
     bool info(int id, video::StreamInfo& out) override {
         if (id != 17) return false;
-        out.width = kWidth; out.height = kHeight; out.fps = 60.0f;
+        out.width = kWidth;
+        out.height = kHeight;
+        out.fps = 60.0f;
+        out.pixel_aspect = 1.5f;
         out.has_audio = true; out.audio_channels = 2; out.audio_rate = 48'000;
         out.duration_us = 2'000'000;
         return true;
@@ -686,9 +690,7 @@ TEST(Avplayer, Contract) {
           "ArcRunner crop spelling off width yields the same 1920 visible extent as off pitch");
     float native_aspect = 0.0f;
     memcpy(&native_aspect, native_frame.details + 8, sizeof(native_aspect));
-    CHECK(native_aspect == static_cast<float>(FakeVideoBackend::kWidth) /
-                           static_cast<float>(FakeVideoBackend::kHeight),
-          "aspect stays the VISIBLE display ratio and is not widened by the coded pitch");
+    CHECK(native_aspect == 1.5f, "aspect is the shape of one pixel, as the movie states it");
     CHECK(video(native_handle, (uint64_t)(uintptr_t)&native_frame, 0, 0, 0, 0) == 0 &&
               event_count == 3 && events[2] == 1 && !fake.audio_delivered,
           "video-only consumption of an audio-bearing source reaches EOF and fires one STOP");
@@ -967,6 +969,9 @@ TEST(Avplayer, Contract) {
         CHECK(aw == AlignedVideoBackend::kWidth && ap == AlignedVideoBackend::kWidth &&
                   aw == ap,
               "aligned width publishes width == pitch == visible (an unconditional pad fails here)");
+        float aligned_aspect = 0.0f;
+        memcpy(&aligned_aspect, ai.details + 8, sizeof(aligned_aspect));
+        CHECK(aligned_aspect == 1.0f, "a movie that states no pixel shape has square pixels");
         CHECK(ap - acl - acr == AlignedVideoBackend::kWidth,
               "the pitch-based crop spelling yields the full visible width when nothing is padded");
 
@@ -1294,4 +1299,67 @@ TEST(Avplayer, Contract) {
     }
 
     EXPECT_EQ(fails, 0);
+}
+
+// A backend that can be looked into, so the frame gate runs.
+class PeekableVideoBackend final : public video::VideoBackend {
+public:
+    static constexpr uint32_t kSize = 64;
+    static constexpr uint64_t kFrameUs = 33'000;
+    uint64_t cursor = 0;
+    std::vector<uint8_t> nv12 = std::vector<uint8_t>(size_t{kSize} * kSize * 3 / 2, 0x20);
+
+    int open(const std::string&) override { return 61; }
+    bool info(int, video::StreamInfo& out) override {
+        out.width = out.height = kSize;
+        out.fps = 30.0f;
+        out.duration_us = 100 * kFrameUs;
+        return true;
+    }
+    bool can_peek_video() const override { return true; }
+    bool peek_video(int, video::VideoFrame& out) override {
+        out.y = nv12.data();
+        out.uv = nv12.data() + size_t{kSize} * kSize;
+        out.width = out.height = out.y_stride = out.uv_stride = kSize;
+        out.pts_us = cursor * kFrameUs;
+        return true;
+    }
+    bool next_video(int id, video::VideoFrame& out) override {
+        peek_video(id, out);
+        ++cursor;
+        return true;
+    }
+    bool next_audio(int, video::AudioFrame&) override { return false; }
+    bool eof(int) override { return false; }
+    void close(int) override {}
+};
+
+// A frame is held until its time with the precise wait. sleep_for rounds up to the process timer on
+// Windows, and because every late frame moves the clock a 30 fps movie ran at about 22. This asserts
+// which wait ran, since a duration would fail on a busy machine.
+TEST(Avplayer, AFrameIsHeldUntilItsTimeWithThePreciseWait) {
+    register_builtin_hle();
+    PeekableVideoBackend movie;
+    video::set_backend(&movie);
+    AvpInitData data{};
+    const uint64_t handle =
+        Hle::lookup(nid_hash("sceAvPlayerInit"))((uint64_t)(uintptr_t)&data, 0, 0, 0, 0, 0);
+    const char source[] = "peekable.mp4";
+    ASSERT_EQ(Hle::lookup(nid_hash("sceAvPlayerAddSource"))(handle, (uint64_t)(uintptr_t)source, 0,
+                                                            0, 0, 0),
+              0u);
+    ASSERT_EQ(Hle::lookup(nid_hash("sceAvPlayerStart"))(handle, 0, 0, 0, 0, 0), 0u);
+    std::thread([&] {
+        const HleFn pull = Hle::lookup(nid_hash("sceAvPlayerGetVideoDataEx"));
+        AvpFrameInfoEx frame{};
+        const auto before = std::chrono::steady_clock::now();
+        EXPECT_EQ(pull(handle, (uint64_t)(uintptr_t)&frame, 0, 0, 0, 0), 1u);
+        EXPECT_EQ(host::sleep_backend(), host::SleepBackend::None)
+            << "the first frame is due at once";
+        EXPECT_EQ(pull(handle, (uint64_t)(uintptr_t)&frame, 0, 0, 0, 0), 1u);
+        EXPECT_NE(host::sleep_backend(), host::SleepBackend::None);
+        EXPECT_GE(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(30));
+    }).join();
+    Hle::lookup(nid_hash("sceAvPlayerClose"))(handle, 0, 0, 0, 0, 0);
+    video::set_backend(nullptr);
 }
