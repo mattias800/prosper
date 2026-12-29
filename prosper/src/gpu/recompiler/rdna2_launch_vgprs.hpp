@@ -70,10 +70,9 @@ std::vector<LaunchVgpr> compute_launch_vgprs(uint32_t tidig_comp_cnt);
 
 // Whether every VGPR outside a launch inventory's loaded words is known not to be loaded (#5174).
 // Unknown: an empty pixel ENA (not a PS launch hardware performs; it is how an unrecorded mapping
-// reads), an ENA bit outside ADDR (no slot), and a partial profile -- one whose inventory binds a
-// loaded word only in part (ANCILLARY, #5160). The #5174 decision keeps all of them hard.
+// reads) and an ENA bit outside ADDR (no slot). A word that is bound only in part (ANCILLARY, #5160)
+// says nothing about the VGPRs after it.
 bool pixel_launch_profile_known(const PixelSystemInputMapping& inputs);
-bool launch_profile_complete(const std::vector<LaunchVgpr>& inventory);
 
 const char* pixel_launch_field_name(uint32_t field);
 const char* launch_vgpr_state_name(LaunchVgprState state);

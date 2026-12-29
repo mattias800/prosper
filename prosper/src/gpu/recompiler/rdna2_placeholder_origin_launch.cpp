@@ -17,7 +17,7 @@ void seed_placeholder_origins(RegState& rs, const std::vector<Rdna2Inst>& instru
     auto p = std::make_shared<PlaceholderOriginProgram>();
     p->instructions = instructions;
     if (launch) p->vectors = *launch;
-    p->vector_profile_known = launch && launch_profile_complete(*launch);
+    p->vector_profile_known = launch != nullptr;
     p->native_interpolation = native_interpolation;
     p->wave_size = rs.vector_wave_size;
     p->entry_full_exec = rs.exec && !rs.exec_narrowed;
@@ -51,7 +51,7 @@ void configure_pixel_placeholder_origins(RegState& rs, const std::vector<LaunchV
     if (!rs.placeholder_origin_program) return;
     auto p = std::make_shared<PlaceholderOriginProgram>(*rs.placeholder_origin_program);
     p->vectors = inventory;
-    p->vector_profile_known = known && launch_profile_complete(inventory);
+    p->vector_profile_known = known;
     // The user words, PRIM_MASK, and then at most these: wave count, provoking vertex, collision wave
     // and scratch offset. RSRC2 enables them, and they follow each other without a gap.
     // CONFIDENCE: HIGH -- RDNA2 ISA 3.12.2, and the margin is twice the number of those words.

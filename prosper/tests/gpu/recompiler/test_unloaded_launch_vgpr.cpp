@@ -483,12 +483,12 @@ TEST(UnloadedLaunchVgpr, PublicFragmentRefusesALoadedButUnsuppliedBarycentric) {
     accepted(compile_fragment({}, 2, &reserved));
 }
 
-TEST(UnloadedLaunchVgpr, PublicFragmentTreatsEmptyOrPartialProfilesAsUnknown) {
+TEST(UnloadedLaunchVgpr, PublicFragmentTreatsEmptyOrUnslottedProfilesAsUnknown) {
     accepted(compile_fragment({}, 3, &kPosX));
-    // ANCILLARY (v1 here) is bound only in part (#5160): a program that reads a missing part has a
-    // partial profile, which proves nothing. One that never does observes a complete launch (#5518).
+    // ANCILLARY (v1 here) is bound only in part (#5160), which says nothing about v3: hardware does
+    // not load it, whether or not the program reads the missing part.
     const PixelSystemInputMapping partial{0x2100u, 0x2100u};
-    refused(compile_fragment({mov6_v1}, 3, &partial));
+    accepted(compile_fragment({mov6_v1}, 3, &partial));
     accepted(compile_fragment({}, 3, &partial));
     // An empty ENA is no PS launch hardware performs; ENA outside ADDR has no slot.
     const PixelSystemInputMapping empty{0u, 0x100u};

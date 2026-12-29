@@ -184,6 +184,7 @@ ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state
                          vopc_mask_compare_source, in.opcode);
         return ServiceKind::VopcMaskZeroCompare;
     }
+    if (recognize.vopc_compares_two_masks(in)) return ServiceKind::VopcMaskZeroCompare;
     return ServiceKind::Count;
 }
 

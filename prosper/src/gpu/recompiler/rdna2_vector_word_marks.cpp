@@ -448,7 +448,6 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
     // and the compute thread-id components TIDIG_COMP_CNT names; every other VGPR starts with
     // whatever an earlier wave left in the register file. A word the inventory lists as loaded
     // (supplied or not) has a real hardware value and stays an ordinary hard placeholder.
-    if (launch && !launch_profile_complete(*launch)) launch = nullptr;
     std::set<int> loaded;
     if (launch)
         for (const auto& word : *launch)
@@ -875,6 +874,14 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
         // still owe their loop obligations.
         for (const auto root : marks.blanket_roots)
             if (observed(root)) b.loop_blanket_roots_read.insert(root);
+        return true;
+    }
+    // The union above keeps no owner when two words have different ones, as S and V do in
+    //     v_readfirstlane_b32 S, V ;  v_cmp_eq_u32 vcc, S, V
+    // under an EXEC within both.
+    if (const auto roots = marks.hard ? roots_of_words_defined_in_exec(rs, in) : std::nullopt) {
+        for (const auto root : *roots)
+            if (!arbitrary_outside_root(root)) b.loop_blanket_roots_read.insert(root);
         return true;
     }
     if (marks.hard || marks.blanket_roots.empty()) return false;

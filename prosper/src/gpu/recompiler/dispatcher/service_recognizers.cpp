@@ -153,6 +153,11 @@ bool ServiceRecognizers::vopc_mask_zero_compare_inverts(const Rdna2Inst& in) con
                       : in.opcode == 0xe2 || in.opcode == 0xe6;   // 0 ==/>= mask
 }
 
+bool ServiceRecognizers::vopc_compares_two_masks(const Rdna2Inst& in) const {
+    return b.is_fragment && vopc_mask_zero_compare_source(in) < 0 &&
+           b.fragment_mask_compare_pcs.contains(in.pc) && in.dst.value == 106;
+}
+
 bool ServiceRecognizers::b64_mask_logical_opcode(const Rdna2Inst& in) const {
     return in.fmt == Rdna2Format::SOP2 &&
            (in.opcode == 0x0f || in.opcode == 0x11 || in.opcode == 0x13 || in.opcode == 0x15 ||

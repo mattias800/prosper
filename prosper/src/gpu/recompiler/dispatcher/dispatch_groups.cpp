@@ -56,6 +56,7 @@ bool is_synchronized(const Rdna2Inst& in, const ServicePlan& services,
            recognize.exec_saved_mask_compare_source(in) >= 0 ||
            recognize.saved_mask_pair_compare_sources(in)[0] >= 0 ||
            recognize.vopc_mask_zero_compare_source(in) >= 0 ||
+           recognize.vopc_compares_two_masks(in) ||
            services.b64_mask_scc_vote_pcs.contains(in.pc);
 }
 
