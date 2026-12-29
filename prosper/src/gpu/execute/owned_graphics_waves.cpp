@@ -20,9 +20,10 @@ static GraphicsRawSourceAuthorityFn g_graphics_raw_source_authority;
 void set_graphics_raw_source_authority(GraphicsRawSourceAuthorityFn fn) {
     g_graphics_raw_source_authority = std::move(fn);
 }
-bool graphics_raw_source_is_guest_current(const GuestMappingLease& lease,
-                                          uint64_t address, uint32_t bytes) {
-    return g_graphics_raw_source_authority && g_graphics_raw_source_authority(lease, address, bytes);
+bool graphics_raw_source_is_guest_current(const GuestMappingLease& lease, uint64_t address,
+                                          uint32_t bytes) {
+    return g_graphics_raw_source_authority &&
+           g_graphics_raw_source_authority(lease, address, bytes);
 }
 static GraphicsProducerStatusFn g_graphics_producer_status;
 void set_graphics_producer_status_query(GraphicsProducerStatusFn fn) {
@@ -584,4 +585,4 @@ bool prepare_owned_fragment_export_commit(const GraphicsWaveStagePlan& plan,
     return true;
 }
 
-} // namespace prosper::gpu
+}   // namespace prosper::gpu

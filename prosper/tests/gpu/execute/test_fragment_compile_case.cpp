@@ -573,8 +573,10 @@ static void nested_load_tests() {
             ShaderResource r; r.cls = ResourceClass::ConstantBuffer;
             r.format = DataFormat::Uint32; r.num_components = 1;
             r.binding = pc ? 3u : 2u; r.fetch_pc = pc;
-            r.gpu_addr = pc ? 0x300000u : 0x200000u; r.size = size;
-            r.host_data = owner->data(); r.host_data_size = size;
+            r.gpu_addr = pc ? 0x300000u : 0x200000u;
+            r.size = size;
+            r.host_data = owner->data();
+            r.host_data_size = size;
             table.resources.push_back(r); table.owned_host_data.push_back(std::move(owner));
         }
         constexpr FloatTransportConfig explicit_transport{FloatTransportProfile::ExplicitNonFinite32};
@@ -633,7 +635,8 @@ static void nested_load_tests() {
         // The last word of either load lies outside its binding.
         for (uint32_t index : {0u, 1u}) {
             auto small = opaque;
-            small.resources[index].size -= 4u; small.resources[index].host_data_size -= 4u;
+            small.resources[index].size -= 4u;
+            small.resources[index].host_data_size -= 4u;
             roundtrip(small, false);
         }
         // Schema 5 files hold one word per resource that nothing reads any more. An old file with a
@@ -644,7 +647,8 @@ static void nested_load_tests() {
         for (size_t k = 0; k < table.resources.size(); ++k) marked[words + 4u * k] = uint8_t(width);
         rechecksum(marked);
         auto schema4 = wire;
-        schema4.erase(schema4.begin() + words - 4u, schema4.end() - 8); schema4[8] = 4;
+        schema4.erase(schema4.begin() + words - 4u, schema4.end() - 8);
+        schema4[8] = 4;
         rechecksum(schema4);
         for (const auto& file : {marked, schema4}) {
             const auto old = decode_fragment_compile_case(file);
@@ -1186,7 +1190,16 @@ int main(int argc, char** argv) {
         } else {
             CHECK(argc == 1 || (argc == 3 && std::string_view(argv[1]) == "--dump"));
             auto c = produce(green); CHECK(c.complete);
-            codec_tests(c); resource_tests(c); owned_marker_tests(); nested_load_tests(); cache_tests(); atomic_tests(c); mode_tests(); transport_tests(); float_flags_tests(); raw_launch_tests();
+            codec_tests(c);
+            resource_tests(c);
+            owned_marker_tests();
+            nested_load_tests();
+            cache_tests();
+            atomic_tests(c);
+            mode_tests();
+            transport_tests();
+            float_flags_tests();
+            raw_launch_tests();
             export_format_tests();
             const auto add = addition_module_tests();
             auto wave32 = produce(green, true); CHECK(wave32.complete && solid_green(wave32.source));

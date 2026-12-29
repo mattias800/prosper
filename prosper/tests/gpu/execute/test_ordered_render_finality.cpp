@@ -115,8 +115,7 @@ protected:
         ASSERT_NE(guest_, 0u);
         const uint64_t child = guest_ + 0x1000u;
         std::memcpy(reinterpret_cast<void*>(guest_ + 4u), &child, sizeof(child));
-        *child_word() =
-            0x3e800000u;   // 0.25, copied while each draw is prepared
+        *child_word() = 0x3e800000u;   // 0.25, copied while each draw is prepared
         set_graphics_producer_status_query(
             [&] { return GraphicsProducerStatus{true, pending_, 0}; });
         set_graphics_raw_source_authority(
@@ -140,7 +139,8 @@ protected:
                                     item.owned_waves->fragment_windows.size() == 1u &&
                                     item.owned_waves->fragment_windows[0].words.size() == 16u;
                 EXPECT_TRUE(copied) << "the draw must own the bytes its load reads";
-                if (copied) observed.words.push_back(item.owned_waves->fragment_windows[0].words[7]);
+                if (copied)
+                    observed.words.push_back(item.owned_waves->fragment_windows[0].words[7]);
             }
             if (observed.phase.final_span) EXPECT_FALSE(pending_);
             pending_ = observed.phase.defer_batch_completion;
@@ -373,7 +373,8 @@ TEST_F(OrderedRenderFinality, AnOwnedWaveDrawAfterAnUnprovenProducerIsRefused) {
 
     uint64_t failures = 0;
     bool busy = false;
-    set_graphics_producer_status_query([&] { return GraphicsProducerStatus{true, busy, failures}; });
+    set_graphics_producer_status_query(
+        [&] { return GraphicsProducerStatus{true, busy, failures}; });
     failures = 7;   // failures of earlier submits do not count
     EXPECT_EQ(drawn(two_draws()), both);
     busy = true;

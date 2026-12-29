@@ -56,9 +56,8 @@ class OrderedScalarBankReadPoint {
         uint64_t identity, uint64_t submit, uint64_t order, uint64_t failures,
         const GpuState& state, FragmentEntryFacts entry, std::vector<Source> sources,
         std::shared_ptr<const std::vector<prosper::GuestDirectAllocation>> outputs,
-        std::shared_ptr<const PendingDraw> prior_effects,
-        std::shared_ptr<Epoch> epoch, uint64_t sequence,
-        uint64_t execution_version)
+        std::shared_ptr<const PendingDraw> prior_effects, std::shared_ptr<Epoch> epoch,
+        uint64_t sequence, uint64_t execution_version)
         : identity_(identity), submit_(submit), order_(order), failure_generation_(failures),
           draw_state_(&state), entry_(std::move(entry)), sources_(std::move(sources)),
           outputs_(std::move(outputs)), prior_effects_(std::move(prior_effects)),

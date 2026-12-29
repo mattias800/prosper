@@ -2465,12 +2465,12 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     }
     std::shared_ptr<const DecodedShader> vertex_code, chain_code, pixel_code;
     std::shared_ptr<ShaderResourceTable> vrt =
-        owned_vertex ? nullptr
-                     : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false,
-                                         vcount_hint, draw ? draw->command_order : 0,
-                                         checked_vertex.get(),
-                                         checked_vertex ? &out.original_vs_source : nullptr, {},
-                                         &vertex_code);
+        owned_vertex
+            ? nullptr
+            : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false, vcount_hint,
+                                draw ? draw->command_order : 0, checked_vertex.get(),
+                                checked_vertex ? &out.original_vs_source : nullptr, {},
+                                &vertex_code);
     std::shared_ptr<ShaderResourceTable> chain_vrt;
     if (vertex_chain) {
         const size_t prolog_resource_count = vrt ? vrt->resources.size() : 0;

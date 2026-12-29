@@ -1771,7 +1771,10 @@ bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& 
         // One word per resource, of a snapshot kind no shader has any more.
         uint32_t ignored = 0;
         for (size_t k = 0; k < expected; ++k)
-            if (!r.u32(ignored)) { error = "truncated nested snapshot words"; return false; }
+            if (!r.u32(ignored)) {
+                error = "truncated nested snapshot words";
+                return false;
+            }
     }
     if (version >= 69u) {
         uint32_t count = 0;

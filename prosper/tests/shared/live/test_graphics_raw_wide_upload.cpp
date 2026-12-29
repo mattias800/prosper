@@ -61,7 +61,8 @@ struct Program {
 using ProgramOwners = std::array<Program, 40>;
 static ProgramOwners* programs = nullptr;
 static size_t next_program = 0;
-static Program& register_program(bool vertex, Load load, bool wide8, uint32_t nested_destination = 44u) {
+static Program& register_program(bool vertex, Load load, bool wide8,
+                                 uint32_t nested_destination = 44u) {
     Program& p = programs->at(next_program++);
     std::vector<uint32_t> code;
     const uint32_t base = vertex ? 8u : 0u;
@@ -331,14 +332,15 @@ static void emit_owned_replay_fixture(const std::filesystem::path& directory, Dr
     if (child && child->host_data && child->host_data_size >= size)
         std::memcpy(&child_high, child->host_data + last * 4u, 4u);
     check(materialized && parent_reads == 0u && parent &&
-          parent->owned_raw_snapshot_bytes == size && parent_high == 2u &&
-          child && child->size == size && child_high == std::bit_cast<uint32_t>(child_value) &&
-          replay.items[0].vs_words() == draw.vs_words() &&
-          replay.items[0].fs_words() == draw.fs_words() &&
-          replay.items[0].fragment_wave_config_available &&
-          replay.items[0].ps_wave32 == draw.ps_wave32 &&
-          decoded.draws[0].float_transport == draw.float_transport &&
-          replay.items[0].float_transport == draw.float_transport, arm,
+              parent->owned_raw_snapshot_bytes == size && parent_high == 2u && child &&
+              child->size == size && child_high == std::bit_cast<uint32_t>(child_value) &&
+              replay.items[0].vs_words() == draw.vs_words() &&
+              replay.items[0].fs_words() == draw.fs_words() &&
+              replay.items[0].fragment_wave_config_available &&
+              replay.items[0].ps_wave32 == draw.ps_wave32 &&
+              decoded.draws[0].float_transport == draw.float_transport &&
+              replay.items[0].float_transport == draw.float_transport,
+          arm,
           "optional owned replay preserves old highest parent and separate highest child bytes");
     if (vertex) {
         const float translation = child_value + 1.0f;
@@ -398,27 +400,31 @@ static void publication_failure_cases(uint64_t source_address, uint64_t output_a
     };
     const bool batched = false, timed = false;
     std::vector<DrawItem> items(1);
-    items[0].color0_base = source_address; items[0].color1_base = output_address;
+    items[0].color0_base = source_address;
+    items[0].color1_base = output_address;
     items[0].color_targets[1].raw_snapshot_footprint_bytes = linear_sampled_surface_bytes(W, H, 4u);
     prosper::frontend::submit_renderer::RenderTiming timing;
     prosper::frontend::RttCache cache;
     size_t pass_i = items.size();
     prosper::test::BackendSubmissionBatch batch;
     std::vector<const DrawItem*> pass{&items[0]};
-    prosper::frontend::submit_renderer::ResolvePassContext ctx{
-        batched, items, timing, timed, cache, pass_i, batch, pass};
+    prosper::frontend::submit_renderer::ResolvePassContext ctx{batched, items,  timing, timed,
+                                                               cache,   pass_i, batch,  pass};
     const auto before = failures_seen();
     prosper::frontend::submit_renderer::resolve_pass(ctx);
     check(failures_seen() == before + 1u && cache.find(output_address) == cache.end(),
           "resolve-publication", "a resolve without its source refuses and counts a failure");
-    auto& source = cache[source_address]; source.w = W; source.h = H;
+    auto& source = cache[source_address];
+    source.w = W;
+    source.h = H;
     source.rgba = std::make_shared<const std::vector<uint8_t>>(W * H * 4u, 0x5au);
     prosper::frontend::submit_renderer::resolve_pass(ctx);
     check(failures_seen() == before + 1u && cache.at(output_address).rgba == source.rgba,
           "resolve-publication", "a complete CPU resolve publishes without a failure");
     prosper::test::BackendDraw bad;
     prosper::test::FrameResource invalid;
-    invalid.is_storage_image = true; invalid.storage_image_contract_valid = false;
+    invalid.is_storage_image = true;
+    invalid.storage_image_contract_valid = false;
     bad.R.push_back(invalid);
     const auto generation = failures_seen();
     check(prosper::test::render_draws_rgba({bad}, W, H).empty() && failures_seen() > generation,
@@ -428,33 +434,42 @@ static void publication_failure_cases(uint64_t source_address, uint64_t output_a
 // The program loads a pointer and then x4/x8 words behind it. Each draw reads what the pointer names
 // when the draw is realized.
 static void nested_load_cases(const Program& plain_vs, const Program& plain_ps, uint64_t guest) {
-    for (bool vertex : {true, false}) for (bool wide8 : {false, true}) for (bool vcc : {false, true}) {
-        const char* arm = vertex ? "nested-VS" : "nested-PS";
-        const uint32_t width = wide8 ? 32u : 16u, last = wide8 ? 7u : 3u;
-        // The highest destination that is all ordinary registers, or the one that ends in VCC.
-        const auto& program = register_program(vertex, Load::Nested, wide8,
-                                               (wide8 ? 98u : 102u) + (vcc ? 2u : 0u));
-        auto* parent = reinterpret_cast<uint32_t*>(guest + 0x1000u);
-        auto* child_a = reinterpret_cast<uint32_t*>(guest + 0x3000u);
-        auto* child_b = reinterpret_cast<uint32_t*>(guest + 0x4000u);
-        const uint64_t a = reinterpret_cast<uint64_t>(child_a), b = reinterpret_cast<uint64_t>(child_b);
-        std::fill_n(parent, 16, 0u); std::fill_n(child_a, 16, 0u); std::fill_n(child_b, 16, 0u);
-        std::memcpy(parent + 1, &a, sizeof(a));
-        child_a[4u + last] = std::bit_cast<uint32_t>(0.25f);
-        child_b[4u + last] = std::bit_cast<uint32_t>(0.75f);
-        notify_guest_gpu_write(guest, 0x5000u);
-        const auto state = state_for(vertex ? program : plain_vs, vertex ? plain_ps : program,
-                                     guest + 0x1000u, 0, guest + 0x2000u);
-        DrawItem first, second;
-        const bool first_made = realize_draw_item(state, &state.draws[0], 3u, 64u, false, first);
-        check(first_made, arm, "a load through a loaded pointer realizes without an ordered context");
-        if (first_made) observe_pixels(first, vertex, 0.25f, arm);
-        std::memcpy(parent + 1, &b, sizeof(b));
-        notify_guest_gpu_write(guest + 0x1004u, width);
-        const bool second_made = realize_draw_item(state, &state.draws[0], 3u, 64u, false, second);
-        check(second_made, arm, "the next draw realizes with the changed pointer");
-        if (second_made) observe_pixels(second, vertex, 0.75f, arm);
-    }
+    for (bool vertex : {true, false})
+        for (bool wide8 : {false, true})
+            for (bool vcc : {false, true}) {
+                const char* arm = vertex ? "nested-VS" : "nested-PS";
+                const uint32_t width = wide8 ? 32u : 16u, last = wide8 ? 7u : 3u;
+                // The highest destination that is all ordinary registers, or the one that ends in VCC.
+                const auto& program = register_program(vertex, Load::Nested, wide8,
+                                                       (wide8 ? 98u : 102u) + (vcc ? 2u : 0u));
+                auto* parent = reinterpret_cast<uint32_t*>(guest + 0x1000u);
+                auto* child_a = reinterpret_cast<uint32_t*>(guest + 0x3000u);
+                auto* child_b = reinterpret_cast<uint32_t*>(guest + 0x4000u);
+                const uint64_t a = reinterpret_cast<uint64_t>(child_a),
+                               b = reinterpret_cast<uint64_t>(child_b);
+                std::fill_n(parent, 16, 0u);
+                std::fill_n(child_a, 16, 0u);
+                std::fill_n(child_b, 16, 0u);
+                std::memcpy(parent + 1, &a, sizeof(a));
+                child_a[4u + last] = std::bit_cast<uint32_t>(0.25f);
+                child_b[4u + last] = std::bit_cast<uint32_t>(0.75f);
+                notify_guest_gpu_write(guest, 0x5000u);
+                const auto state =
+                    state_for(vertex ? program : plain_vs, vertex ? plain_ps : program,
+                              guest + 0x1000u, 0, guest + 0x2000u);
+                DrawItem first, second;
+                const bool first_made =
+                    realize_draw_item(state, &state.draws[0], 3u, 64u, false, first);
+                check(first_made, arm,
+                      "a load through a loaded pointer realizes without an ordered context");
+                if (first_made) observe_pixels(first, vertex, 0.25f, arm);
+                std::memcpy(parent + 1, &b, sizeof(b));
+                notify_guest_gpu_write(guest + 0x1004u, width);
+                const bool second_made =
+                    realize_draw_item(state, &state.draws[0], 3u, 64u, false, second);
+                check(second_made, arm, "the next draw realizes with the changed pointer");
+                if (second_made) observe_pixels(second, vertex, 0.75f, arm);
+            }
 }
 
 int main(int argc, char** argv) {

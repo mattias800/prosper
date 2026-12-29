@@ -4348,10 +4348,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     static_cast<int32_t>(in.literal) >= 0 && (in.literal & 3u) == 0u &&
                     std::binary_search(decoded->raw_offset_scalar_source_pcs.begin(),
                                        decoded->raw_offset_scalar_source_pcs.end(), in.pc);
-                const bool owned_wide_source = !is_buffer && (n == 4u || n == 8u) &&
-                    soff_field == 125u && std::binary_search(
-                        decoded->raw_owned_wide_data_load_pcs.begin(),
-                        decoded->raw_owned_wide_data_load_pcs.end(), in.pc);
+                const bool owned_wide_source =
+                    !is_buffer && (n == 4u || n == 8u) && soff_field == 125u &&
+                    std::binary_search(decoded->raw_owned_wide_data_load_pcs.begin(),
+                                       decoded->raw_owned_wide_data_load_pcs.end(), in.pc);
                 if (srt_uses && !is_buffer && raw_scalar_data && !latched_offset_source &&
                     !owned_wide_source &&
                     valid_reg(sbase) && valid_reg(sbase + 1) &&
@@ -6968,8 +6968,8 @@ bool owned_waves_are_futile(const GpuState& state, const OrderedScalarBankReadPo
 std::shared_ptr<ShaderResourceTable>
 build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t draw_vertex_count,
                   uint64_t draw_command_order, const CheckedGraphicsSource* checked_source,
-                  GraphicsReadSource* original_source,
-                  std::span<const uint32_t> linked, std::shared_ptr<const DecodedShader>* decoded) {
+                  GraphicsReadSource* original_source, std::span<const uint32_t> linked,
+                  std::shared_ptr<const DecodedShader>* decoded) {
     if (original_source) *original_source = {};
     std::shared_ptr<const DecodedShader> unshared;
     auto& source_slot = decoded ? *decoded : unshared;
@@ -7436,8 +7436,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         if ((hdr->type == 6 || !linked.empty()) && read_ngg_user_data_address(st, system_sgprs))
             system_count = 2u;
         dyn_vb = resolve_dynamic_fetch(code, shader_dwords, primary_sgprs, kUserSgprs, 8, &srt_uses,
-                                       UINT32_MAX, nullptr, system_sgprs, system_count,
-                                       nullptr, checked_source, wave32);
+                                       UINT32_MAX, nullptr, system_sgprs, system_count, nullptr,
+                                       checked_source, wave32);
         if (log || PROSPER_ENV_ON("PROSPER_RESDUMP")) {
             fprintf(stderr, "[dynvb] VS resolved %zu dynamic vertex-fetch descriptor(s):\n", dyn_vb.size());
             for (auto& kv : dyn_vb) {
@@ -11433,8 +11433,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // Realization runs as before. The stage check reads es_addr like the predicate
                 // above; for a fused front realization compiles another program, but
                 // owned_wave_inputs_current() refuses fused fronts anyway.
-                const bool futile_waves =
-                    owned_waves && owned_waves_futile(read_state, wave_needs);
+                const bool futile_waves = owned_waves && owned_waves_futile(read_state, wave_needs);
                 if (owned_waves && !futile_waves) {
                     // Prior render spans must publish before their bytes are copied. Retained
                     // images remain excluded by the physical-alias-aware raw authority provider.

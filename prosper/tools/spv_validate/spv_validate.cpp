@@ -1030,8 +1030,8 @@ int main(int argc, char** argv) {
           0x7e000200u | (wide8 ? 51u : 47u),
           0x7e020280u, 0x7e0402f2u, 0x7e0602f2u,
           fragment ? 0xf800180fu : 0xf80008cfu, 0x03020100u, 0xbf810000u};
-      const std::string name = std::string("nested_load_") +
-          (fragment ? "fragment_" : "vertex_") + (wide8 ? "x8" : "x4");
+      const std::string name = std::string("nested_load_") + (fragment ? "fragment_" : "vertex_") +
+                               (wide8 ? "x8" : "x4");
       ShaderResourceTable table;
       for (uint32_t pc : {0u, 2u}) {
           ShaderResource resource;
