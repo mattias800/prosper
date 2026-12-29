@@ -4,10 +4,12 @@
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_populated_exec.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace prosper::gpu::dispatcher {
 
@@ -33,6 +35,16 @@ void enter_packet(const RegState& initial, RegionEntry& entry) {
         if (initial.vcc) entry.words[word] = uniform_fact(Validity::Defined);
 }
 
+// CONFIDENCE: HIGH -- a pixel or compute wave is launched with a lane on.
+std::vector<uint32_t> readfirsts_with_a_lane_on(const SpirvCompute& b,
+                                                std::span<const Rdna2Inst> ins) {
+    const bool launched = ins.front().pc == 0 && (b.is_compute || b.is_fragment);
+    const auto found = readfirst_with_a_lane_on(ins, launched);
+    std::vector<uint32_t> pcs(found.begin(), found.end());
+    std::ranges::sort(pcs);
+    return pcs;
+}
+
 }   // namespace
 
 RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
@@ -52,6 +64,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     options.guest_words = true;   // DispatchTags says what prosper holds
     options.allocated_vgprs = b.allocated_vgprs;
     options.chosen_buffer_reads.assign(b.chosen_buffer_reads.begin(), b.chosen_buffer_reads.end());
+    options.never_empty_readfirsts = readfirsts_with_a_lane_on(b, ins);
     options.followed_slots = options.entry_slots;
     for (const auto& in : ins)
         if (const int lane = constant_lane(in, b.wave_size); lane >= 0 && in.opcode == 0x361)

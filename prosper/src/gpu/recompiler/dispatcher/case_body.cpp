@@ -307,10 +307,12 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     if (handled && ok) retain_saved_mask_words(b, state, in);
     // The word lost before this case is gone, whether or not a dword stands for the new one
     // (s_getpc_b64 leaves none, and its table load needs none).
-    if (handled && ok && !state.lost_scalars.empty())
+    if (handled && ok && !(state.lost_scalars.empty() && state.arbitrary_scalars.empty()))
         for_each_scalar_write(in, [&](int base, uint32_t width) {
-            for (uint32_t k = 0; k < width; ++k)
+            for (uint32_t k = 0; k < width; ++k) {
                 state.lost_scalars.erase(base + static_cast<int>(k));
+                state.arbitrary_scalars.erase(base + static_cast<int>(k));
+            }
         });
     if (handled && ok) restore_active_vector_instruction(validity.exec_vectors_after, in, state);
     if (const auto scoped = validity.exec_scalars_after.find(in.pc);

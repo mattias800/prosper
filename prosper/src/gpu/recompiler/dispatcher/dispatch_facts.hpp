@@ -86,6 +86,8 @@ struct EntryValidity {
     // SGPRs among missing_scalars that are genuine while EXEC enables a lane here, as the result of
     // v_readfirstlane_b32 is. A reader that uses the word in EXEC's lanes alone may have it.
     std::set<int> exec_scalars;
+    // SGPRs among missing_scalars whose dword prosper holds and hardware could have had.
+    std::set<int> arbitrary_scalars;
     std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
     // Of those: nothing says which of its two variables, if it has two, holds the value.

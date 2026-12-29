@@ -16,6 +16,11 @@ using namespace ir::analysis;
 
 namespace {
 
+// v_readfirstlane_b32, whether or not it is known to find a lane on.
+bool one_lane(WriteRule rule) {
+    return rule == WriteRule::FirstLane || rule == WriteRule::SureFirstLane;
+}
+
 // The set EXEC enables where a branch on it leads to `block` and to nowhere else because a lane is
 // on: some lane is in that set from here on. kNoLanes for any other way in.
 LaneSet nonempty_on_entry(const ir::cfg::GuestCfg& cfg, const WordFacts& facts, uint32_t block) {
@@ -163,7 +168,7 @@ void GuestValidity::replay_block(uint32_t block) {
                 const WordFact& fact = state[program.words.index(write.word)];
                 if (scalar_scoped(fact, block, after))
                     exec_scalars_after_[ins_[inst].pc].insert(register_number(write.word));
-                if (write.rule == WriteRule::FirstLane && holds_dword(fact.domain)) {
+                if (one_lane(write.rule) && holds_dword(fact.domain)) {
                     if (scalar_defined(fact, block))
                         first_lanes_defined_.insert(ins_[inst].pc);
                     else if (facts.lanes().validity(fact, kAllLanes) == Validity::Arbitrary)
@@ -203,6 +208,9 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
             result.missing_scalars.insert(reg);
             if (tags.scalar_words.contains(reg) && scalar_scoped(fact, block, exec))
                 result.exec_scalars.insert(reg);
+            if (tags.scalar_words.contains(reg) && holds_dword(fact.domain) &&
+                facts.lanes().validity(fact, kAllLanes) == Validity::Arbitrary)
+                result.arbitrary_scalars.insert(reg);
         }
         if (fact.loaded) result.loaded_scalars.insert(reg);
     };
