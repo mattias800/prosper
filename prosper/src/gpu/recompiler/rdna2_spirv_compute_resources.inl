@@ -228,7 +228,7 @@
                                  uint32_t lod_bits, uint32_t out[4]);
 
     void image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
-                              uint32_t layer_bits, uint32_t out[4]);
+                              uint32_t layer_bits, uint32_t out[4], uint32_t lod_bits = 0);
 
     // image_load from a 3D texture (integer texel fetch through the combined sampler — DOLL's
     // color-grade LUT, #273): OpImage strips the sampler; OpImageFetch with (x,y,z) integer coords.

@@ -398,6 +398,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 rs.sreg_bool_b32.contains(o.value)) {
                 auto mask = rs.sreg_bool.find(o.value);
                 if (mask != rs.sreg_bool.end()) {
+                    if (!ballot_sees_every_lane(b, rs, mask->second))
+                        return refuse_unavailable_saved_mask_word(b, in, ok);
                     const uint32_t word = b.native_wave_ballot_half(mask->second, 0);
                     if (word) return word;
                 }
@@ -429,6 +431,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (b.wave_size == 64 &&
                     (b.is_fragment ||
                      (b.is_compute && b.native_subgroup_size == 64))) {
+                    if (!ballot_sees_every_lane(b, rs, rs.sreg_bool.at(mask_base)))
+                        return refuse_unavailable_saved_mask_word(b, in, ok);
                     const uint32_t half = b.is_fragment
                         ? b.fragment_wave_ballot_half(
                               rs.sreg_bool.at(mask_base),
@@ -513,7 +517,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
             if (own_mask && !mask && b.native_subgroup_size == b.wave_size)
                 return refuse_unavailable_saved_mask_word(b, in, ok);
             if (mask && b.native_subgroup_size && b.native_subgroup_size == b.wave_size) {
-                if (reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in))
+                if ((reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in)) ||
+                    !ballot_sees_every_lane(b, rs, mask))
                     return refuse_unavailable_saved_mask_word(b, in, ok);
                 const uint32_t half = b.native_wave_ballot_half(
                     mask, (o.value == 106 || o.value == 126 || own_mask) ? 0u : 1u);

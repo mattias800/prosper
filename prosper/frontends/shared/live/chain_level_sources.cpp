@@ -29,6 +29,10 @@ uint64_t level_address(const ShaderResource& resource, const MipChainPlan& plan,
     return prosper::gpu::mip_chain_level_target_address(resource, plan, level);
 }
 
+ShaderResource layer_of(const ShaderResource& resource, uint32_t layer) {
+    return prosper::gpu::shader_resource_layer(resource, layer);
+}
+
 enum class RendererLevel : uint8_t {
     None,
     Copied,
@@ -94,8 +98,11 @@ void announce_stale_level(const ShaderResource& resource, uint32_t level, const 
 
 bool renderer_holds_chain_level(const ShaderResource& resource, const MipChainPlan& plan) {
     if (prosper::gpu::mip_chain_plan_is_volume(plan)) return false;
-    for (uint32_t level = 1; level < plan.level_count; ++level)
-        if (prosper::gpu::is_live_render_target(level_address(resource, plan, level))) return true;
+    for (uint32_t layer = 0; layer < plan.layers; ++layer) {
+        const ShaderResource one = plan.layers > 1u ? layer_of(resource, layer) : resource;
+        for (uint32_t level = 1; level < plan.level_count; ++level)
+            if (prosper::gpu::is_live_render_target(level_address(one, plan, level))) return true;
+    }
     return false;
 }
 
@@ -124,7 +131,7 @@ std::vector<ChainNeed> chain_needs(std::span<const prosper::gpu::SpirvDescriptor
 }
 
 const uint8_t* chain_allocation(const ShaderResource& resource, const MipChainPlan& plan) {
-    const uint64_t below = plan.levels[0].byte_offset;
+    const uint64_t below = prosper::gpu::mip_chain_prefix_bytes(plan);
     if (resource.host_data)
         return prosper::gpu::shader_resource_host_data_covers_mip_chain(resource, plan)
                    ? resource.host_data - below
@@ -166,15 +173,17 @@ const char* fill_guest_levels(const ShaderResource& resource, const MipChainPlan
     return nullptr;
 }
 
-const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan& plan,
-                              std::span<const uint64_t> staging_offsets, ChainNeed need,
-                              uint8_t* upload) {
-    const uint8_t* allocation_base = chain_allocation(resource, plan);
-    if (!allocation_base) return "declared mip chain allocation unreadable";
-    if (staging_offsets.size() != plan.level_count) return "mip chain has no staging layout";
+namespace {
+// Levels 1.. of one 2D chain; `layer` says which part of a level's staging bytes is its own.
+const char* fill_one_chain(const ShaderResource& resource, const MipChainPlan& plan,
+                           const uint8_t* allocation_base,
+                           std::span<const uint64_t> staging_offsets, uint32_t layer,
+                           ChainNeed need, uint8_t* upload) {
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
-        uint8_t* destination = upload + staging_offsets[level];
+        uint8_t* destination = upload + staging_offsets[level] +
+                               size_t{layer} * source.width * source.height *
+                                   resource.mip_chain_bytes_per_block;
         const RendererLevel held = copy_renderer_level(resource, plan, level, destination);
         if (held == RendererLevel::Copied) continue;
         if (held == RendererLevel::Unusable) {
@@ -184,6 +193,25 @@ const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan
         }
         detile_level(resource, source, allocation_base, destination);
     }
+    return nullptr;
+}
+
+}   // namespace
+
+const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan& plan,
+                              std::span<const uint64_t> staging_offsets, ChainNeed need,
+                              uint8_t* upload) {
+    const uint8_t* allocation_base = chain_allocation(resource, plan);
+    if (!allocation_base) return "declared mip chain allocation unreadable";
+    if (staging_offsets.size() != plan.level_count) return "mip chain has no staging layout";
+    if (plan.layers == 1u)
+        return fill_one_chain(resource, plan, allocation_base, staging_offsets, 0, need, upload);
+    for (uint32_t layer = 0; layer < plan.layers; ++layer)
+        if (const char* reason = fill_one_chain(
+                layer_of(resource, layer), plan,
+                allocation_base + uint64_t{resource.layer_stride_bytes} * layer, staging_offsets,
+                layer, need, upload))
+            return reason;
     return nullptr;
 }
 

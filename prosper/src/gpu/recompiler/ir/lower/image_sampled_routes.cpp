@@ -147,8 +147,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     //
     // That agreement is about the COUNT ONLY, and reading it as more is a documented
     // mistake (#2818): live_compute applies a SECOND, independent SHAPE test that this
-    // lowering never consults -- `compute_binding_mip_chain_materializable`, which still
-    // refuses `img_dim != 1` -- so a resource admitted here can still have its dispatch
+    // lowering never consults -- `compute_binding_mip_chain_materializable` and the realized
+    // binding's own terms -- so a resource admitted here can still have its dispatch
     // dropped downstream at `[compute-mip-chain]`. A non-zero level count from this
     // function is NOT a promise that the backend will build the chain.
     // This is the only honest answer for the
@@ -183,10 +183,15 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     // A texture that declares one level has no other to choose: every requested level clamps to it
     // (Silent Hill 2's 1x1 placeholder textures).
     const bool only_level = res->declared_mip_levels == 1u && !res->in_mip_tail;
+    // Compute binds an array with every layer's chain, and its address names the layer.
+    const bool compute_array = b.is_compute && !b.ngg_workgroup_shell && in.mimg_dim == 5u &&
+                               res->img_dim == 5u && res->depth > 1u;
     dynamic_mip_load =
         is_zero_mip_load && (materialized_mip_levels > 1u || only_level) &&
-        rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) && in.mimg_dim == SQ_DIM_2D &&
-        prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false) &&
+        rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) &&
+        (compute_array ||
+         (in.mimg_dim == SQ_DIM_2D &&
+          prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false))) &&
         // `res->unnormalized` used to be refused here. It is NOT a property of this
         // operation (#2818). FORCE_UNNORMALIZED is S# WORD0[15] -- a SAMPLER bit that
         // decides how a sample's coordinates are interpreted -- and `IMAGE_LOAD_MIP`

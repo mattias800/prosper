@@ -784,3 +784,86 @@ TEST(ComputeMipChainSources, APackedLevelIsConvertedFromWhatTheRendererHolds) {
     EXPECT_EQ(out[1], 205.0f / 1023.0f);
     EXPECT_EQ(out[2], 300.0f / 1023.0f);
 }
+
+namespace {
+constexpr uint32_t kArrayLayers = 5;
+
+// `layers` chains, one after the other as a guest 2D array holds them.
+struct ArrayOfChains {
+    cases::Geometry g;
+    size_t stride = 0;
+    std::vector<uint8_t> bytes;
+
+    explicit ArrayOfChains(cases::Geometry geometry) : g(std::move(geometry)) {
+        g.coordinates = true;
+        g.format = DataFormat::Float32;
+        for (uint32_t layer = 0; layer < kArrayLayers; ++layer) {
+            g.place_base = static_cast<float>(layer * 32768);
+            const std::vector<uint8_t> one = cases::image_bytes(g);
+            stride = one.size();
+            bytes.insert(bytes.end(), one.begin(), one.end());
+        }
+        // v1 = image_load_mip [v2, v2, v3, v5], a 2D array
+        g.op = {0xf004012au, 0x00040102u, 0x00050302u};
+    }
+
+    ShaderResource texture(uint32_t levels) const {
+        const auto base = reinterpret_cast<uint64_t>(bytes.data());
+        ShaderResource r = cases::texture(levels, base, g);
+        r.layer_mip_offset_bytes = static_cast<uint32_t>(r.gpu_addr - base);
+        r.gpu_addr = base;
+        r.img_dim = 5;
+        r.depth = kArrayLayers;
+        r.layer_stride_bytes = static_cast<uint32_t>(stride);
+        return r;
+    }
+};
+
+// Lane n reads texel (n, n) of level n % 8 in layer n % 5, within the level's extent.
+void expect_array_levels(const ArrayOfChains& array) {
+    const uint32_t held = array.g.max_mip + 1;
+    LaneInputs in = lane_inputs(0x1a730001u);
+    in.s2.resize(cases::kLanes);
+    for (uint32_t lane = 0; lane < cases::kLanes; ++lane) {
+        in.s2[lane] = lane % 8;
+        in.s0[lane] = lane % (array.g.width >> std::min(lane % 8, held - 1));
+        in.s1[lane] = lane % kArrayLayers;
+        in.active[lane] = true;
+    }
+    const auto& buffer = chain_lanes(in);
+    const auto image = reinterpret_cast<uint64_t>(array.bytes.data());
+    LaneProgram p = cases::program(true, array.g.max_mip + 1, 64,
+                                   reinterpret_cast<uint64_t>(buffer.data()), image, array.g);
+    p.table.resources.back() = array.texture(held);
+    ASSERT_EQ(shader_resource_compute_mip_chain_levels(p.table.resources.back()), held);
+    const auto out = run(p, buffer);
+    ASSERT_EQ(out.size(), cases::kLanes);
+    for (uint32_t lane = 0; lane < cases::kLanes; ++lane) {
+        const uint32_t level = std::min(lane % 8, held - 1);
+        const uint32_t place = lane % (array.g.width >> level);
+        EXPECT_EQ(out[lane], static_cast<float>(place * 65 + level * 4096 +
+                                                (lane % kArrayLayers) * 32768))
+            << "lane " << lane;
+    }
+}
+}   // namespace
+
+TEST(ComputeMipChainSources, EveryLevelOfEveryLayerIsRead) {
+    for (const cases::Geometry& g :
+         {cases::kAllTail64R32, cases::kAllTail32R32, cases::kNonTail256R32}) {
+        SCOPED_TRACE(g.width);
+        expect_array_levels(ArrayOfChains(g));
+    }
+}
+
+TEST(ComputeMipChainSources, AnArrayWhoseLayersCannotHoldTheirChainsReadsOneLevel) {
+    const ArrayOfChains array(cases::kNonTail256R32);
+    ShaderResource r = array.texture(7);
+    EXPECT_EQ(shader_resource_compute_mip_chain_levels(r), 7u);
+    EXPECT_EQ(shader_resource_compute_mip_chain_plan(r).allocation_bytes, array.bytes.size());
+    r.layer_stride_bytes /= 2;
+    EXPECT_EQ(shader_resource_compute_mip_chain_levels(r), 1u);
+    r = array.texture(7);
+    r.layer_mip_offset_bytes += 256;
+    EXPECT_EQ(shader_resource_compute_mip_chain_levels(r), 1u);
+}

@@ -169,6 +169,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
             ok = false;
             return true;
         }
+        if (b.is_compute && !ballot_sees_every_lane(b, rs, mask))
+            return refuse_unavailable_saved_mask_word(b, in, ok);
 
         const uint32_t result = b.native_wave_first_active(mask);
         rs.sreg[in.dst.value] = result;
@@ -278,6 +280,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_wave32() {
             ok = false;
             return true;
         }
+        if (b.is_compute && !ballot_sees_every_lane(b, rs, mask))
+            return refuse_unavailable_saved_mask_word(b, in, ok);
 
         // A pixel program gets its 32-lane subgroup from the ballot.
         const uint32_t result = compute ? b.native_wave_first_active(mask)

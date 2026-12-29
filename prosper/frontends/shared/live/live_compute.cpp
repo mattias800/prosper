@@ -9373,7 +9373,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             prosper::gpu::MipChainPlan mip_chain;
             VkDeviceSize mip_chain_extra_bytes = 0;
             if (declared_chain_levels > 1u) {
-                mip_chain = prosper::gpu::shader_resource_mip_chain_plan(*r);
+                mip_chain = prosper::gpu::shader_resource_compute_mip_chain_plan(*r);
                 // Volume chains (#4842, #5561) carry the same independent terms, except the
                 // texel count folds the depth axis and dim_3d is the admitted shape rather
                 // than an exclusion. sampled_layers/array_layers are 1 for these through
@@ -9383,7 +9383,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                           !r->layer_stride_bytes && !r->layer_mip_offset_bytes;
                 const uint64_t chain_texels =
                     volume_chain ? static_cast<uint64_t>(r->width) * r->height * r->depth
-                                 : static_cast<uint64_t>(r->width) * r->height;
+                                 : static_cast<uint64_t>(r->width) * r->height * mip_chain.layers;
                 const bool chain_width_agrees =
                     volume_chain ? prosper::gpu::volume_chain_backend_width_agrees(
                                        mip_chain, r->mip_chain_bytes_per_block, texel_bytes, false)
@@ -9393,7 +9393,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !bi.storage && !bi.imported && !bi.depth_bits_source && !bi.color_bits_source &&
                     (!renderer_owned || fetches_chain) && !bi.unorm_rtt_value_reuse &&
                     !bi.depth_view && !dim_1d && (!dim_3d || volume_chain) && !dim_cube_stacked &&
-                    !cube_face_as_2d && sampled_layers == 1u && bi.array_layers == 1u &&
+                    !cube_face_as_2d && sampled_layers == mip_chain.layers &&
+                    bi.array_layers == mip_chain.layers &&
                     !bi.stacked_cube && volume_texels == chain_texels && chain_width_agrees &&
                     (r->format != DataFormat::Float16 || sampled_float16_native);
                 // A volume always gets its chain: that a base level alone is laid out right was not
@@ -9452,7 +9453,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             bi.mip_staging_offsets[level] = offset;
                             const VkDeviceSize level_bytes =
                                 static_cast<VkDeviceSize>(mip_chain.levels[level].width) *
-                                mip_chain.levels[level].height * texel_bytes;
+                                mip_chain.levels[level].height * mip_chain.layers * texel_bytes;
                             offset =
                                 (offset + level_bytes + alignment - 1u) / alignment * alignment;
                         }
@@ -9824,7 +9825,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (bi.cache_candidate) {
                     const auto cache_lookup_start = ComputeClock::now();
                     const uint64_t level_zero_offset =
-                        (bi.mip_levels > 1u && mip_chain.valid) ? mip_chain.levels[0].byte_offset : 0u;
+                        (bi.mip_levels > 1u && mip_chain.valid)
+                            ? prosper::gpu::mip_chain_prefix_bytes(mip_chain) : 0u;
                     const uint8_t* cache_guest_source = sampled_guest_source - level_zero_offset;
                     bi.cache_key = {
                         cache_span.gpu_addr, reinterpret_cast<uintptr_t>(r->host_data),
@@ -13695,64 +13697,24 @@ bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource
     const uint32_t declared_chain_levels =
         prosper::gpu::shader_resource_compute_mip_chain_levels(r);
     if (declared_chain_levels <= 1u) return true;
-    const auto mip_chain = prosper::gpu::shader_resource_mip_chain_plan(r);
+    const auto mip_chain = prosper::gpu::shader_resource_compute_mip_chain_plan(r);
     if (!mip_chain.valid || mip_chain.level_count != declared_chain_levels) return false;
-    // A ONE-LAYER 2D_ARRAY is admitted alongside plain 2D (#2818). It is not a widening of what the
-    // backend can actually build: its level layout, its staging arithmetic and its copy regions are
-    // byte-identical to the 2D case, because every one of them is driven by the LAYER COUNT rather
-    // than by `img_dim`.
-    //
-    //   * `shader_resource_mip_chain_plan` already admits `img_dim == 5`, and independently requires
-    //     `depth == 1` with no `layer_stride_bytes` / `layer_mip_offset_bytes` -- so the plan this
-    //     function just validated was computed for exactly this shape.
-    //   * the image-creation guard (`chain_binding_shape`) never tested `img_dim` at all. It tests
-    //     the real Vulkan shape -- `sampled_layers == 1 && bi.array_layers == 1 &&
-    //     volume_texels == width * height` -- so it ALREADY accepts a one-layer array and was only
-    //     ever unreachable for one because this predicate refused first.
-    //   * the per-level copy builds `imageExtent.depth = 1` with `layerCount = bi.array_layers`,
-    //     against `mip_staging_offsets` computed as `width * height * texel_bytes` per level with no
-    //     layer multiplication. That is correct for exactly one layer and wrong for more.
-    //
-    // WHAT ACTUALLY BOUNDS THE LAYER COUNT IS THE PLAN, NOT THE CREATION GUARD. An earlier draft of
-    // this comment said `chain_binding_shape` would still decline a resource admitted here that is
-    // not really one layer. That is WRONG and was corrected in review. Every layer term that guard
-    // tests derives from the same `r->depth` this function already relied on:
-    //   `sampled_layers`    = dim_cube_stacked ? 6 : dim_2d_array ? r->depth : 1
-    //   `bi.array_layers`   = img_dim == 5 && reflected-2D-arrayed ? r->depth : 1
-    //   `volume_texels == width * height`  reduces to `sampled_layers == 1`
-    // so it has no independent input and cannot catch a layer error this line let through. The real
-    // reason a multi-layer or per-slice array never arrives here is `shader_resource_mip_chain_plan`
-    // (mip_chain_plan.cpp), which refuses `depth != 1`, `layer_stride_bytes` and
-    // `layer_mip_offset_bytes` -- so such a shape plans NO chain, takes the
-    // `declared_chain_levels <= 1` early return above, and never reaches this branch.
-    // Do not remove the plan's `depth != 1` check believing this guard covers it; it does not.
-    // `chain_binding_shape` IS a genuine independent second gate -- for its other terms
-    // (`!bi.storage`, `!bi.imported`, `!bi.depth_view`, the dim exclusions, and
-    // `texel_bytes == mip_chain_bytes_per_block`), which come from reflected descriptor and realized
-    // binding state. Just not for layers.
-    //
-    // The `depth == 1` / no-stride terms below are therefore UNREACHABLE today -- and kept because
-    // they are the FORWARD guard, not decoration. If the plan is ever widened to multi-layer chains
-    // (a contemplated change), they become the only thing keeping a multi-layer array out of this
-    // one-layer branch, precisely because the creation guard cannot. Being unreachable, **no test
-    // arm can redden if they are deleted** -- which is why that is said here rather than left for a
-    // reader to assume the arms cover it.
-    //
-    // (Three arms asserting these shapes return FALSE were written and failed: they return true,
-    // because "no chain declared" is trivially materializable. The arms now assert the real bound --
-    // that such a shape plans one level. Nothing asserts the LINK between the two, because the
-    // assertion would be `== true`, which is also what a bug would produce.)
+    // Placement, staging arithmetic and copy regions are driven by the plan's layer and level counts,
+    // never by `img_dim`, so an array of one layer is the 2D case (#2818) and one of several is a
+    // chain per layer. The plan is what bounds the layers: the image-creation guard
+    // (`chain_binding_shape`) derives its own layer terms from the same `r.depth` and could not catch
+    // an error this lets through. That guard is a second gate for its other terms, which come from
+    // the reflected descriptor and the realized binding.
     const bool ordinary_2d = (r.img_dim == 1);
-    const bool one_layer_2d_array =
-        (r.img_dim == 5 && r.depth == 1u && !r.layer_stride_bytes && !r.layer_mip_offset_bytes);
+    const bool array_chain = r.img_dim == 5 && mip_chain.layers == r.depth;
     // A thick-3D chain (#4842, #5561) materializes alongside plain 2D for the same
-    // reason the one-layer array does: every term below (level layout, staging arithmetic,
+    // reason an array does: every term below (level layout, staging arithmetic,
     // copy regions) is volume-aware through the plan's per-level depths, and the plan
     // itself refuses every shape whose levels it cannot place. As with layers, the
     // depth bound lives in the plan, not here.
     const bool volume_chain =
         (r.img_dim == 2 && !r.layer_stride_bytes && !r.layer_mip_offset_bytes);
-    if ((!ordinary_2d && !one_layer_2d_array && !volume_chain) || r.depth_compare) return false;
+    if ((!ordinary_2d && !array_chain && !volume_chain) || r.depth_compare) return false;
     return true;
 }
 
@@ -13765,10 +13727,10 @@ ComputeSampledCacheSpan compute_sampled_cache_span(
         const bool chain_cache_valid =
             mip_chain.valid && mip_chain.allocation_bytes > 0 &&
             mip_chain.allocation_bytes <= UINT32_MAX &&
-            mip_chain.levels[0].byte_offset <= r.gpu_addr;
+            prosper::gpu::mip_chain_prefix_bytes(mip_chain) <= r.gpu_addr;
         if (!chain_cache_valid) return {};
         return {
-            .gpu_addr = r.gpu_addr - mip_chain.levels[0].byte_offset,
+            .gpu_addr = r.gpu_addr - prosper::gpu::mip_chain_prefix_bytes(mip_chain),
             .guest_bytes = static_cast<uint32_t>(mip_chain.allocation_bytes),
             .eligible = true,
         };

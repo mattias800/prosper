@@ -24,12 +24,7 @@ using prosper::gpu::ShaderResource;
 
 // One layer as the 2D texture that it is.
 ShaderResource layer_of(const ShaderResource& resource) {
-    ShaderResource layer = resource;
-    layer.img_dim = 1u;
-    layer.depth = 1u;
-    if (!resource.in_mip_tail) layer.gpu_addr += resource.layer_mip_offset_bytes;
-    layer.layer_stride_bytes = 0;
-    layer.layer_mip_offset_bytes = 0;
+    ShaderResource layer = prosper::gpu::shader_resource_layer(resource, 0);
     layer.compression_enabled = false;
     layer.metadata_addr = 0;
     return layer;

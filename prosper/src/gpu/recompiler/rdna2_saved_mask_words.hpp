@@ -57,5 +57,13 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
 // A refusal that an attempt with those ballots may answer: a mask's dword was wanted as a number.
 bool refused_for_mask_words(const std::string& reason);
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok);
+inline bool refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool& ok) {
+    refuse_unavailable_saved_mask_word(b, in, &ok);
+    return true;   // handled
+}
+
+// Whether a ballot on `mask` here names every guest lane whose bit is set. A structured compute loop
+// runs its body without the lanes that have left, and a mask from before may still hold their bits.
+bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask);
 
 } // namespace prosper::gpu

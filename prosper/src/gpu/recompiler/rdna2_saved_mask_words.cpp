@@ -577,6 +577,10 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
             return;
         }
         const uint32_t mask = rs.sreg_bool.at(root);
+        if (!ballot_sees_every_lane(b, rs, mask)) {
+            rs.unavailable_saved_mask_words.insert({root, root + 1});
+            return;
+        }
         if (b.native_participating_mask_pcs.contains(in.pc)) b.mark_subgroup_min64();
         for (uint32_t half = 0; half < 2; ++half) {
             const int word = root + static_cast<int>(half);
@@ -587,6 +591,10 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
             rs.unavailable_saved_mask_words.erase(word);
         }
     });
+}
+
+bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask) {
+    return !b.is_compute || !b.lost_scalars.loops_lanes_leave || exec_within(rs, mask, rs.exec);
 }
 
 bool mask_gives_words(const SpirvCompute& b) {

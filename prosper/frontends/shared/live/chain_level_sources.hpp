@@ -31,7 +31,8 @@ enum class ChainNeed : uint8_t {
 std::vector<ChainNeed> chain_needs(std::span<const prosper::gpu::SpirvDescriptorBinding> images,
                                    const prosper::gpu::ShaderResourceTable* resources);
 
-// Writes levels 1.. of a 2D chain into `upload` at `staging_offsets`. A level the renderer holds at
+// Writes levels 1.. of a 2D chain, or of every layer of an array of them (a level's layers one after
+// the other), into `upload` at `staging_offsets`. A level the renderer holds at
 // the same extent comes from its pixels, every other level from guest memory. The levels keep the
 // guest's texels, so the image must have the guest's own format. Returns why a level cannot be
 // filled, or null.

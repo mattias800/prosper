@@ -56,6 +56,8 @@ std::optional<bool> Sop1Lowering::route_bcnt1_b64() {
                 }
             }
             if (source_mask) {
+                if (!ballot_sees_every_lane(b, rs, source_mask))
+                    return refuse_unavailable_saved_mask_word(b, in, ok);
                 result = b.native_wave_popcount(source_mask);
                 reduced_wave_mask = true;
             }
@@ -277,7 +279,8 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
                 }
                 // A fresh entry-site mask may publish its native ballot words. Older saved
                 // pairs copy retained words; a late ballot cannot recover departed lanes.
-                if (m && !data_copied && saved_mask_mov_defines_words(b, in, false, true)) {
+                if (m && !data_copied && ballot_sees_every_lane(b, rs, m) &&
+                    saved_mask_mov_defines_words(b, in, false, true)) {
                     const auto entry = native_entry_exec_words(b, in);
                     rs.sreg[in.dst.value] = entry ? (*entry)[0] : b.native_wave_ballot_half(m, 0);
                     rs.sreg[in.dst.value + 1] =

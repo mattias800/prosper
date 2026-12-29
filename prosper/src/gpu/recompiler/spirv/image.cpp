@@ -436,14 +436,14 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
     }
 
 void SpirvCompute::image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
-                              uint32_t layer_bits, uint32_t out[4]) {
+                              uint32_t layer_bits, uint32_t out[4], uint32_t lod_bits) {
         uint32_t si    = load_sampled_image(binding);
         uint32_t img   = id(); put(code, Op_Image, {tex_binding_img[binding], img, si});
         uint32_t coord = id(); put(code, Op_CompositeConstruct,
                                    {t_v3u_fetch(), coord, x_bits, y_bits, layer_bits});
         uint32_t res   = id(); put(code, Op_ImageFetch,
                                    {texture_vec4(binding), res, img, coord,
-                                    ImgOp_Lod, uconst(0)});
+                                    ImgOp_Lod, lod_bits ? lod_bits : uconst(0)});
         unpack_texture_result(binding, res, out);
     }
 

@@ -280,7 +280,14 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
     // The layer of a DIM=2D_ARRAY address; any other instruction reads layer 0.
     const auto slice_at = [&](int address) { return in.mimg_dim == 5u ? vread(cvg(address)) : 0u; };
     if (msaa_array_fetch || load_2d_array || mip_load_2d_array) {
-        b.image_fetch_2d_array(res->binding, vread(cvg(0)), vread(cvg(1)), vread(cvg(2)), out);
+        // The level that IMAGE_LOAD_MIP names behind the layer, as in the plain 2D fetch below.
+        const uint32_t level =
+            mip_load_2d_array && dynamic_mip_load && materialized_mip_levels > 1u
+                ? ir::lower_image_mip_clamp(b, vread(static_cast<int>(dynamic_mip_vgpr)),
+                                            materialized_mip_levels)
+                : 0u;
+        b.image_fetch_2d_array(res->binding, vread(cvg(0)), vread(cvg(1)), vread(cvg(2)), out,
+                               level);
     } else if (array_sample) {
         // All three retain the 2D-array slice in the SPIR-V coordinate. SAMPLE_LZ
         // resolves level zero and SAMPLE_L carries its own LOD, so both take the
