@@ -20,7 +20,6 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
-#include <optional>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -74,7 +73,8 @@ protected:
     void SetUp() override {
         ASSERT_NE(memory_, nullptr);
         if (!render_vk_ctx().texture_heap) GTEST_SKIP() << "this device cannot index the images";
-        contents_.emplace(*render_vk_ctx().texture_heap, &backend_native_bc_sampled_supported);
+        contents_ = std::make_unique<TextureHeapContents>(*render_vk_ctx().texture_heap,
+                                                          &backend_native_bc_sampled_supported);
         state_.topology = 3;
     }
     uint8_t* at(uint64_t offset) const { return memory_ + offset; }
@@ -176,7 +176,7 @@ protected:
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, clear);
         Colour middle{};
         if (image.size() < size_t{kSide} * kSide * 4) return {1, 2, 3, 4};
-        std::copy_n(image.begin() + (kSide / 2 * kSide + kSide / 2) * 4, 4, middle.begin());
+        std::copy_n(image.begin() + ptrdiff_t{kSide / 2 * (kSide + 1)} * 4, 4, middle.begin());
         return middle;
     }
 
@@ -230,7 +230,7 @@ protected:
     }
 
     uint8_t* memory_ = guest_memory(0x100000);
-    std::optional<TextureHeapContents> contents_;
+    std::unique_ptr<TextureHeapContents> contents_;
     ResolvedPipelineState state_;
     uint64_t span_ = 0;
 };

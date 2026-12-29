@@ -303,7 +303,7 @@ TEST(MaskMadeInOneArmOfALoop, LeavesNoWordsBehindTheJoin) {
                             "s_add_i32 s30, s30, 33\nv_cmpx_lt_u32_e32 s30, v0\n"
                             "s_cbranch_execnz L0\n",
                             error);
-    ASSERT_TRUE(body) << error;
+    if (!body) FAIL() << error;
     const Outcome out = Harness{}.run(*body, Target::Pixel64);
     EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
 }

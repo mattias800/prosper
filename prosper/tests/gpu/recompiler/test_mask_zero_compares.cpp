@@ -60,7 +60,7 @@ TEST(MaskPairCompares, TellWhetherAPixelProgramsLanesAgree) {
                         "v_or_b32_e32 v3, v3, v4\ns_mov_b64 exec, s[16:17]\n";
                     std::string error;
                     const auto body = parse(text, error);
-                    ASSERT_TRUE(body) << error;
+                    if (!body) FAIL() << error;
                     const auto out = Harness{}.run(*body, Target::Pixel64);
                     EXPECT_EQ(name(out.verdict), "pass") << out.detail << "\n" << text;
                 }
