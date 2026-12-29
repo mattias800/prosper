@@ -152,7 +152,7 @@ TEST_F(FragmentScalarBank, TwoAdjacentOriginalReadsSealOncePerDrawWithoutAnExtra
     add_draw(state, state, 200);
     run(state);
     ASSERT_EQ(observed.size(), 2u);
-    EXPECT_EQ(render_calls, 1u) << "a pending unsubmitted disjoint span is not a nested-read flush";
+    EXPECT_EQ(render_calls, 1u) << "a pending unsubmitted disjoint span needs no flush";
     for (const auto& draw : observed) {
         const auto value = bank(draw);
         ASSERT_TRUE(value);
@@ -172,11 +172,6 @@ TEST_F(FragmentScalarBank, TwoAdjacentOriginalReadsSealOncePerDrawWithoutAnExtra
         EXPECT_TRUE(draw.fragment_draw_inputs->original_fragment_producer->matches(
             *draw.fragment_draw_inputs));
         EXPECT_TRUE(draw.fs_words().empty()) << "no fake normalized FS module/reflection";
-        EXPECT_FALSE(
-            draw.ordered_read_point &&
-            draw.ordered_read_point->valid_for(4801, draw.command_order, draw.fs_guest_addr,
-                                               draw.ordered_read_point->source(draw.fs_guest_addr)))
-            << "legacy RAW remains separate/expired";
     }
 }
 TEST_F(FragmentScalarBank,

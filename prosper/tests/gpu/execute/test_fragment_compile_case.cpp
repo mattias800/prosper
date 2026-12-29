@@ -374,7 +374,6 @@ static void resource_tests(const FragmentCompileCase& produced) {
     FIELD(table_index_sgpr, 3u); FIELD(table_selector_mode, BufferTableSelectorMode::DynamicSbufferByteOffset);
     FIELD(table_load_pc, 17u); FIELD(direct_vsharp_sh_register_base, 77u); FIELD(fetch_pc, 11u);
     FIELD(nested_raw_snapshot_admitted, true); FIELD(fetch_index_mode, VertexFetchIndexMode::Instance);
-    FIELD(owned_nested_snapshot_bytes, UINT32_MAX);
     FIELD(bvh_box_grow, 8u); FIELD(bvh_sort_enabled, true); FIELD(flat_base_sgpr, 28u);
     FIELD(img_dim, 2u); FIELD(width, 64u); FIELD(height, 48u); FIELD(depth, 3u); FIELD(sample_count, 4u);
     FIELD(tile_mode, 5u); FIELD(linear_row_pitch_bytes, 512u); FIELD(declared_mip_levels, 3u);
@@ -557,7 +556,8 @@ static void owned_marker_tests() {
         CHECK(error([&] { replay_fragment_compile_case(decoded_v1, true); }).find("INCOMPLETE") != std::string::npos);
     }
 }
-static void nested_marker_tests() {
+// A load through a pointer that an earlier load produced reads the binding at its own pc.
+static void nested_load_tests() {
     for (bool wide8 : {false, true}) {
         const uint32_t width = wide8 ? 32u : 16u;
         const std::vector<uint32_t> code{
@@ -566,20 +566,15 @@ static void nested_marker_tests() {
             0x7e000200u | (wide8 ? 51u : 47u),
             0x7e0202f0u, 0x7e0402f2u, 0x7e0602f2u,
             0xf800180fu, 0x03020100u, 0xbf810000u};
-        std::vector<Rdna2Inst> ins; rdna2_walk(code.data(), code.size(), ins);
-        CHECK((rdna2_owned_nested_wide_chains(ins) ==
-            std::vector<RawNestedWideChain>{{0u, 2u, width, width, 4u, 16u}}));
         ShaderResourceTable table;
         for (uint32_t pc : {0u, 2u}) {
-            auto owner = std::make_shared<std::vector<uint8_t>>(width, 0x5a);
-            const uint64_t pointer = 0x300000u;
-            if (pc == 0u) std::memcpy(owner->data(), &pointer, sizeof(pointer));
+            const uint32_t size = (pc ? 16u : 4u) + width;   // the load's literal, then its words
+            auto owner = std::make_shared<std::vector<uint8_t>>(size, 0x5a);
             ShaderResource r; r.cls = ResourceClass::ConstantBuffer;
             r.format = DataFormat::Uint32; r.num_components = 1;
             r.binding = pc ? 3u : 2u; r.fetch_pc = pc;
-            r.gpu_addr = pc ? 0x300010u : 0x200004u; r.size = width;
-            r.host_data = owner->data(); r.host_data_size = width;
-            r.owned_nested_snapshot_bytes = width;
+            r.gpu_addr = pc ? 0x300000u : 0x200000u; r.size = size;
+            r.host_data = owner->data(); r.host_data_size = size;
             table.resources.push_back(r); table.owned_host_data.push_back(std::move(owner));
         }
         constexpr FloatTransportConfig explicit_transport{FloatTransportProfile::ExplicitNonFinite32};
@@ -593,10 +588,6 @@ static void nested_marker_tests() {
             const auto decoded = decode_fragment_compile_case(wire);
             CHECK(wire[8] == 5u && decoded.float_transport == transport &&
                   decoded.float_flags == launch_flags && decoded.launch_rsrc1 == launch_word);
-            CHECK(decoded.resources.owned_nested_snapshot_requirements.empty());
-            for (size_t k = 0; k < input.resources.size(); ++k)
-                CHECK(decoded.resources.resources[k].owned_nested_snapshot_bytes ==
-                      input.resources[k].owned_nested_snapshot_bytes);
             for (size_t k = 0; k < c.blobs.size(); ++k)
                 CHECK(decoded.blobs[k].opaque == c.blobs[k].opaque &&
                       (c.blobs[k].opaque ? !decoded.blobs[k].bytes :
@@ -639,38 +630,28 @@ static void nested_marker_tests() {
           CompilerResourceScope scope({{&resource, true, false, {}}});
           CHECK(compiler_resource_has_host_data(resource));
           CHECK(error([&] { compiler_resource_data(resource, width); }).find("opaque") != std::string::npos); }
+        // The last word of either load lies outside its binding.
         for (uint32_t index : {0u, 1u}) {
-            for (uint32_t marker : {0u, wide8 ? 16u : 32u, UINT32_MAX}) {
-                auto bad = table; bad.resources[index].owned_nested_snapshot_bytes = marker;
-                roundtrip(bad, false);
-                auto opaque_bad = opaque; opaque_bad.resources[index].owned_nested_snapshot_bytes = marker;
-                roundtrip(opaque_bad, false);
-            }
-            auto short_source = opaque; short_source.resources[index].host_data_size = width - 4u;
-            roundtrip(short_source, false);
-            auto missing = opaque; missing.resources[index].host_data = nullptr;
-            missing.resources[index].host_data_size = 0;
-            roundtrip(missing, false);
+            auto small = opaque;
+            small.resources[index].size -= 4u; small.resources[index].host_data_size -= 4u;
+            roundtrip(small, false);
         }
-        auto duplicate = table; duplicate.resources.push_back(table.resources[0]);
-        roundtrip(duplicate, false);
-        // A genuine main schema 4 retains profile, launch context and SOURCE without a nested obligation.
-        // It decodes completely but cannot replay the schema-5 owned result.
-        auto legacy = encode_v5(positive);
-        const size_t tail = legacy.size() - 8u - 4u * (1u + table.resources.size());
-        legacy.erase(legacy.begin() + tail, legacy.end() - 8); legacy[8] = 4; rechecksum(legacy);
-        const auto old = decode_fragment_compile_case(legacy);
-        CHECK(old.complete && old.float_transport == explicit_transport &&
-              old.float_flags == launch_flags && old.launch_rsrc1 == launch_word && old.source == positive.source &&
-              old.resources.resources[0].owned_nested_snapshot_bytes == 0u);
-        CHECK(!error([&] { replay_fragment_compile_case(old, true); }).empty());
-        std::string legacy_refusal;
-        CHECK(replay_fragment_compile_case(old, false, &legacy_refusal).empty() && !legacy_refusal.empty());
-        auto writer = code; writer.insert(writer.end() - 1, {0xe0700000u, 0x80000100u});
-        std::vector<Rdna2Inst> with_writer; rdna2_walk(writer.data(), writer.size(), with_writer);
-        CHECK(rdna2_owned_nested_wide_chains(with_writer).empty());
-        const auto refused = produce(writer, false, &table);
-        CHECK(refused.complete && !refused.expected_produced && refused.source.empty());
+        // Schema 5 files hold one word per resource that nothing reads any more. An old file with a
+        // value in them, and a schema 4 file without them, replay the same module.
+        const auto wire = encode_v5(positive);
+        const size_t words = wire.size() - 8u - 4u * table.resources.size();
+        auto marked = wire;
+        for (size_t k = 0; k < table.resources.size(); ++k) marked[words + 4u * k] = uint8_t(width);
+        rechecksum(marked);
+        auto schema4 = wire;
+        schema4.erase(schema4.begin() + words - 4u, schema4.end() - 8); schema4[8] = 4;
+        rechecksum(schema4);
+        for (const auto& file : {marked, schema4}) {
+            const auto old = decode_fragment_compile_case(file);
+            CHECK(old.complete && old.float_transport == explicit_transport &&
+                  old.float_flags == launch_flags && old.launch_rsrc1 == launch_word);
+            CHECK(replay_fragment_compile_case(old, true) == positive.source);
+        }
     }
 }
 
@@ -1205,7 +1186,7 @@ int main(int argc, char** argv) {
         } else {
             CHECK(argc == 1 || (argc == 3 && std::string_view(argv[1]) == "--dump"));
             auto c = produce(green); CHECK(c.complete);
-            codec_tests(c); resource_tests(c); owned_marker_tests(); nested_marker_tests(); cache_tests(); atomic_tests(c); mode_tests(); transport_tests(); float_flags_tests(); raw_launch_tests();
+            codec_tests(c); resource_tests(c); owned_marker_tests(); nested_load_tests(); cache_tests(); atomic_tests(c); mode_tests(); transport_tests(); float_flags_tests(); raw_launch_tests();
             export_format_tests();
             const auto add = addition_module_tests();
             auto wave32 = produce(green, true); CHECK(wave32.complete && solid_green(wave32.source));

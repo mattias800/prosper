@@ -613,14 +613,14 @@ TEST_F(RefusedShaderProducer, AFragmentLaunchWidthDecidesTheRouteOfAWidthSensiti
         EXPECT_EQ(lines.find("refusal="), std::string::npos) << lines;
         EXPECT_FALSE(item.owned_waves);
         EXPECT_EQ(preparation_refusal(state), "prepared") << "neither stage is owned";
-        EXPECT_FALSE(draw_requires_owned_nested_snapshot(state));
+        EXPECT_FALSE(draw_requires_owned_waves(state));
         // The width is the fragment launch's. The same code as a VERTEX program keeps the
         // default answer whatever the fragment launch says: the vertex width is not plumbed.
         auto as_vertex = state;
         as_vertex.sh[P::SPI_SHADER_PGM_LO_ES] = static_cast<uint32_t>(address >> 8);
         as_vertex.sh[P::SPI_SHADER_PGM_HI_ES] = static_cast<uint32_t>((address >> 40) & 0xffu);
         as_vertex.sh[P::SPI_SHADER_PGM_LO_PS] = as_vertex.sh[P::SPI_SHADER_PGM_HI_PS] = 0;
-        EXPECT_TRUE(draw_requires_owned_nested_snapshot(as_vertex));
+        EXPECT_TRUE(draw_requires_owned_waves(as_vertex));
     }
     // PS_W32_EN set: the same program, the same draw, and the owned-wave gate refuses it (it only
     // takes 64-lane fragment launches).
@@ -631,7 +631,7 @@ TEST_F(RefusedShaderProducer, AFragmentLaunchWidthDecidesTheRouteOfAWidthSensiti
         state.cx[P::SPI_PS_IN_CONTROL] = P::SPI_PS_IN_CONTROL_PS_W32_EN_MASK
                                          << P::SPI_PS_IN_CONTROL_PS_W32_EN_SHIFT;
         EXPECT_EQ(preparation_refusal(state), "draw-wave-known-fragment64-launch-unavailable");
-        EXPECT_TRUE(draw_requires_owned_nested_snapshot(state));
+        EXPECT_TRUE(draw_requires_owned_waves(state));
         DrawItem item;
         OperationRealizationFailure failure;
         ASSERT_FALSE(

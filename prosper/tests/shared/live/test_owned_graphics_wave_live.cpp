@@ -4,7 +4,7 @@
 #include <gtest/gtest.h>
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -12,6 +12,7 @@
 #include "hle/dispatch/nid.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
 #include "shared/live/live_renderer.hpp"
+#include "shared/live/submit_renderer/callback_state.hpp"
 #include "fixtures/render_runner.h"
 #include <algorithm>
 #include <array>
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,7 +43,7 @@ struct Program {
     AgcShaderHeader header{};
 };
 struct Owners {
-    std::array<Program, 32> programs;
+    std::array<Program, 64> programs;
 };
 static Owners* owners;
 static size_t next_program;
@@ -589,19 +591,19 @@ TEST_P(OwnedGraphicsWaveLive, StateRefusedOwnedWavesSkipThePublication) {
     };
 
     auto admitted = state(*vs, *ps, false);
-    ASSERT_TRUE(draw_requires_owned_nested_snapshot(admitted));
+    ASSERT_TRUE(draw_requires_owned_waves(admitted));
     EXPECT_EQ(owned_wave_draw_state_refusal(admitted, true), nullptr);
-    EXPECT_FALSE(owned_nested_snapshot_is_futile(admitted, nullptr, 0))
+    EXPECT_FALSE(owned_waves_are_futile(admitted, nullptr, 0))
         << "a draw that may still be admitted must keep its publication";
     EXPECT_EQ(refusal(admitted), "draw-wave-prior-producers-incomplete");
 
     auto metadata = state(*vs, *ps, false);
     metadata.cx[P::CB_COLOR0_CMASK] = 0x1234u;
-    ASSERT_TRUE(draw_requires_owned_nested_snapshot(metadata));
+    ASSERT_TRUE(draw_requires_owned_waves(metadata));
     ASSERT_NE(owned_wave_draw_state_refusal(metadata, true), nullptr);
     EXPECT_STREQ(owned_wave_draw_state_refusal(metadata, true),
                  "draw-wave-output-metadata-extent-unavailable");
-    EXPECT_TRUE(owned_nested_snapshot_is_futile(metadata, nullptr, 0));
+    EXPECT_TRUE(owned_waves_are_futile(metadata, nullptr, 0));
     EXPECT_EQ(refusal(metadata), "draw-wave-output-metadata-extent-unavailable")
         << "the state refusal must win over the unpublished-producer refusal";
 
@@ -643,22 +645,147 @@ TEST_P(OwnedGraphicsWaveLive, StateRefusedOwnedWavesSkipThePublication) {
     ASSERT_NE(plain_fs, nullptr);
     auto vertex_only = state(*owned_vs, *plain_fs, true);
     vertex_only.sh.erase(P::SPI_SHADER_PGM_RSRC1_PS);
-    ASSERT_TRUE(draw_requires_owned_nested_snapshot(vertex_only));
+    ASSERT_TRUE(draw_requires_owned_waves(vertex_only));
     ASSERT_NE(owned_wave_draw_state_refusal(vertex_only, true), nullptr)
         << "fixture: the fragment launch refusal must be armed for this arm to discriminate";
     EXPECT_EQ(owned_wave_draw_state_refusal(vertex_only, false), nullptr);
-    EXPECT_FALSE(owned_nested_snapshot_is_futile(vertex_only, nullptr, 0))
+    EXPECT_FALSE(owned_waves_are_futile(vertex_only, nullptr, 0))
         << "a vertex-only owned draw is not refused by the fragment launch";
 
-    // A plain pair needs no snapshot at all, so there is nothing to call futile.
+    // A plain pair needs no owned waves at all, so there is nothing to call futile.
     auto* plain_vs = register_program(true, vertex_code(false, GetParam()));
     auto* plain_ps = register_program(false, fragment_code(false, GetParam()));
     ASSERT_NE(plain_vs, nullptr);
     ASSERT_NE(plain_ps, nullptr);
     auto plain = state(*plain_vs, *plain_ps, false);
     plain.cx[P::CB_COLOR0_CMASK] = 0x1234u;
-    EXPECT_FALSE(draw_requires_owned_nested_snapshot(plain));
-    EXPECT_FALSE(owned_nested_snapshot_is_futile(plain, nullptr, 0));
+    EXPECT_FALSE(draw_requires_owned_waves(plain));
+    EXPECT_FALSE(owned_waves_are_futile(plain, nullptr, 0));
+}
+// A rendered image is newer than the guest bytes of the memory it was drawn to, and that memory may
+// be mapped elsewhere, freed, or handed out again while the renderer still holds the image. No wave
+// may read any of it as current guest bytes.
+TEST_P(OwnedGraphicsWaveLive, MemoryBehindARetainedTargetIsNeverReadAsCurrent) {
+    auto* vs = register_program(true, vertex_code(false, GetParam()));
+    auto* ps = register_program(false, fragment_code(true, GetParam()));
+    ASSERT_NE(vs, nullptr);
+    ASSERT_NE(ps, nullptr);
+    const auto call = [](const char* name) { return Hle::lookup(nid_hash(name)); };
+    const auto map = call("sceKernelMapDirectMemory"), unmap = call("sceKernelMunmap");
+    const auto allocate = call("sceKernelAllocateDirectMemory");
+    const auto release = call("sceKernelReleaseDirectMemory");
+    const auto current = [](uint64_t address) {
+        GuestMappingLease lease;
+        return graphics_raw_source_is_guest_current(lease, address, 16u);
+    };
+    const auto map_at = [&](uint64_t& address, uint64_t physical, uint64_t flags = 0u) {
+        return map(reinterpret_cast<uint64_t>(&address), Page, 3u, flags, physical, Page) == 0;
+    };
+    const auto allocate_in = [&](uint64_t begin, uint64_t end, uint64_t& physical) {
+        return allocate(begin, end, Page, Page, 0, reinterpret_cast<uint64_t>(&physical)) == 0;
+    };
+    auto drawn = state(*vs, *ps, false);
+    DrawItem draw;
+    ASSERT_TRUE(realize(drawn, draw));
+    pixels(render_submit_items({draw}, W, H), true);
+    GuestDirectAllocation target;
+    {
+        GuestMappingLease lease;
+        target = guest_memory_direct_allocation(lease, output, 1u);
+    }
+    ASSERT_NE(target.identity, 0u);
+    EXPECT_TRUE(current(source));
+    EXPECT_FALSE(current(output + 0x4000u)) << "past the image, in the same allocation";
+
+    uint64_t alias = 0;
+    ASSERT_TRUE(map_at(alias, target.physical_begin));
+    EXPECT_FALSE(current(alias + 0x1000u));
+    auto aliased = state(*vs, *ps, false);
+    aliased.sh[P::SPI_SHADER_USER_DATA_PS_0] = uint32_t(alias);
+    aliased.sh[P::SPI_SHADER_USER_DATA_PS_0 + 1u] = uint32_t(alias >> 32u);
+    const uint64_t other_output = direct_page();
+    ASSERT_NE(other_output, 0u);
+    aliased.cx[P::CB_COLOR0_BASE] = uint32_t(other_output >> 8u);
+    aliased.cx[P::CB_COLOR0_BASE_EXT] = uint32_t(other_output >> 40u);
+    DrawItem refused;
+    EXPECT_FALSE(realize(aliased, refused)) << "the load reads the target's memory";
+    aliased.sh[P::SPI_SHADER_USER_DATA_PS_0] = uint32_t(source);
+    aliased.sh[P::SPI_SHADER_USER_DATA_PS_0 + 1u] = uint32_t(source >> 32u);
+    EXPECT_TRUE(realize(aliased, refused)) << "control: the same draw reading other memory";
+    EXPECT_EQ(unmap(alias, Page, 0, 0, 0, 0), 0u);
+
+    // The same physical memory in a new allocation.
+    ASSERT_EQ(unmap(output, Page, 0, 0, 0, 0), 0u);
+    ASSERT_EQ(release(target.physical_begin, Page, 0, 0, 0, 0), 0u);
+    uint64_t reused_physical = 0, reused = 0;
+    ASSERT_TRUE(allocate_in(target.physical_begin, target.physical_end, reused_physical));
+    ASSERT_EQ(reused_physical, target.physical_begin);
+    ASSERT_TRUE(map_at(reused, reused_physical));
+    EXPECT_FALSE(current(reused + 0x1000u));
+    EXPECT_TRUE(current(source));
+
+    // Draw again to the old address, now with other memory behind it: both memories stay excluded.
+    // That second target stays mapped for as long as the renderer holds the image.
+    uint64_t second_physical = 0, rebound = output;
+    ASSERT_TRUE(allocate_in(target.physical_end, 0x200000000ull, second_physical));
+    ASSERT_TRUE(map_at(rebound, second_physical, 0x10u));
+    ASSERT_EQ(rebound, output);
+    DrawItem again;
+    ASSERT_TRUE(realize(drawn, again));
+    pixels(render_submit_items({again}, W, H), true);
+    EXPECT_FALSE(current(reused + 0x1000u));
+    EXPECT_FALSE(current(rebound + 0x4000u));
+    EXPECT_TRUE(current(source));
+    EXPECT_EQ(unmap(reused, Page, 0, 0, 0, 0), 0u);
+    EXPECT_EQ(release(reused_physical, Page, 0, 0, 0, 0), 0u);
+}
+// A draw that the renderer leaves out (PROSPER_RENDER_FIRST/LAST) never wrote its target, so a later
+// owned-wave draw of the same submit must not read guest memory as if it had.
+TEST_P(OwnedGraphicsWaveLive, ADrawLeftOutByTheRenderWindowRefusesTheNextOwnedWaves) {
+    auto* vs = register_program(true, vertex_code(false, GetParam()));
+    auto* ps = register_program(false, fragment_code(true, GetParam()));
+    ASSERT_NE(vs, nullptr);
+    ASSERT_NE(ps, nullptr);
+    auto submit = state(*vs, *ps, false);
+    submit.draws[0].command_order = 10u;
+    submit.draws.push_back(submit.draws[0]);
+    submit.draws[1].command_order = 30u;
+    auto& window = prosper::frontend::submit_renderer::CallbackState::instance();
+    struct RestoreWindow {
+        int &first, &last;
+        int saved_first = first, saved_last = last;
+        ~RestoreWindow() {
+            first = saved_first;
+            last = saved_last;
+        }
+    } render{window.g_render_first(), window.g_render_last()};
+    const auto failed = [] {
+        return prosper::test::backend_failed_publication_generation().load();
+    };
+    const auto dropped = [] {
+        namespace perf = prosper::diagnostics::perf;
+        uint64_t total = 0;
+        for (const auto& reason : perf::ledger().drop_reasons) total += reason.load();
+        return total;
+    };
+    uint64_t submit_number = 5700u + uint64_t(GetParam()) * 10u;
+    for (const bool past_the_last : {false, true}) {
+        SCOPED_TRACE(past_the_last ? "after the window" : "before the window");
+        render.first = past_the_last ? 0 : std::numeric_limits<int>::max();
+        render.last = past_the_last ? -1 : std::numeric_limits<int>::max();
+        const auto failures = failed(), drops = dropped();
+        (void)render_submit_items({}, W, H);
+        EXPECT_EQ(failed(), failures) << "nothing was left out";
+        (void)execute_ordered_and_present(submit, W, H, submit_number++, false);
+        EXPECT_EQ(failed(), failures + 1u);
+        EXPECT_EQ(dropped(), drops + 1u) << "only the second draw is refused";
+    }
+    render.first = 0;
+    render.last = std::numeric_limits<int>::max();
+    const auto failures = failed(), drops = dropped();
+    (void)execute_ordered_and_present(submit, W, H, submit_number, false);
+    EXPECT_EQ(failed(), failures) << "a new submit starts clean";
+    EXPECT_EQ(dropped(), drops);
 }
 INSTANTIATE_TEST_SUITE_P(RawWidths, OwnedGraphicsWaveLive, ::testing::Values(false, true));
 

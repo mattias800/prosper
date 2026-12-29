@@ -1,8 +1,9 @@
-// Internal snapshot flushes are producer boundaries, not submit ends. A premature final callback
-// can publish an earlier draw and suppress the terminal scanout/timing callback for later work.
+// The flush before an owned-wave draw is a producer boundary, not a submit end. A premature final
+// callback can publish an earlier draw and suppress the terminal scanout/timing callback for later
+// work.
 #include "diagnostics/env_submit.hpp"
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/present/videoout_present.hpp"
 #include "hle/dispatch/dispatch.hpp"
@@ -26,6 +27,7 @@ namespace P = prosper::agc::Pm4;
 struct Program {
     alignas(256) std::array<uint32_t, 32> code{};
     AgcShaderHeader header{};
+    AgcShaderSpecials specials{};
     std::array<ShaderReg, 2> registers{};
 };
 
@@ -38,14 +40,16 @@ protected:
             0x7e0c02f2u, 0x10020b01u, 0x08020d01u, 0x10040b02u, 0x08040d02u,
             0x7e060280u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u,
         };
+        // The load's offset comes from the first live lane, so this program runs as owned waves: its
+        // guest bytes are copied while the draw is prepared, after the earlier draws have finished.
         const std::vector<uint32_t> ps{
-            0xf4080a00u, 0xfa000004u, // parent s[40:43] from entry s[0:1]+4
-            0xf4080b14u, 0xfa000010u, // child s[44:47] from s[40:41]+16
-            0x7e00022fu,             // numeric consumer of the final child word s47
+            0x7e280501u, 0x90149714u, 0x87148314u, 0x8f148414u,   // s20 = 16 * (v1's exponent & 3)
+            0xf4080600u, 0x28000000u,   // s[24:27] from entry s[0:1] + s20
+            0x7e00021bu,   // numeric consumer of the final word s27
             0x7e0202f2u, 0x7e040280u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u,
         };
-        // The same export with no scalar loads: v0 = 1.0 instead of the nested child word, so a draw
-        // using it has no owned nested input and can take the graphics-only (unordered) path.
+        // The same export with no scalar loads: v0 = 1.0 instead of the loaded word, so a draw
+        // using it needs no owned waves and can take the graphics-only (unordered) path.
         const std::vector<uint32_t> flat_ps{
             0x7e0002f2u, 0x7e0202f2u, 0x7e040280u, 0x7e0602f2u,
             0xf800180fu, 0x03020100u, 0xbf810000u,
@@ -53,7 +57,7 @@ protected:
         const std::vector<uint32_t> cs{0x7e000280u, 0xbf810000u};
         const std::vector<uint32_t> nested_cs{
             0xf40c0600u, 0xfa000040u,   // T# s[24:31] from entry s[0:1]+64
-            0xf4080a00u, 0xfa000004u,   // the pixel program's two loads
+            0xf4080a00u, 0xfa000004u,   // the child's address, then its words
             0xf4080b14u, 0xfa000010u, 0x7e00022fu, 0x7e020280u, 0x7e040280u,
             0x7e060280u,   // v0 = s47
             0x7e080280u, 0x7e0a0280u, 0xf0200f08u, 0x00060004u, 0xbf810000u};   // image_store 0,0
@@ -73,6 +77,10 @@ protected:
                 reinterpret_cast<uintptr_t>(program.registers.data()) -
                 reinterpret_cast<uintptr_t>(&program.header.sh_registers));
             program.header.num_sh_registers = 2;
+            program.specials.user_data_range_end = 2u;
+            program.header.specials = reinterpret_cast<AgcShaderSpecials*>(
+                reinterpret_cast<uintptr_t>(&program.specials) -
+                reinterpret_cast<uintptr_t>(&program.header.specials));
             void* registered = nullptr;
             EXPECT_EQ(create(reinterpret_cast<uint64_t>(&registered),
                              reinterpret_cast<uint64_t>(&program.header),
@@ -80,6 +88,7 @@ protected:
                       0u);
             EXPECT_EQ(registered, &program.header);
             EXPECT_EQ(program.header.sh_registers, program.registers.data());
+            EXPECT_EQ(program.header.specials, &program.specials);
             const uint64_t address = reinterpret_cast<uint64_t>(program.code.data());
             EXPECT_EQ(program.registers[0].value, static_cast<uint32_t>(address >> 8u));
             EXPECT_EQ(program.registers[1].value, static_cast<uint32_t>((address >> 40u) & 0xffu));
@@ -107,7 +116,7 @@ protected:
         const uint64_t child = guest_ + 0x1000u;
         std::memcpy(reinterpret_cast<void*>(guest_ + 4u), &child, sizeof(child));
         *child_word() =
-            0x3e800000u;   // 0.25, copied into an immutable snapshot before each callback
+            0x3e800000u;   // 0.25, copied while each draw is prepared
         set_graphics_producer_status_query(
             [&] { return GraphicsProducerStatus{true, pending_, 0}; });
         set_graphics_raw_source_authority(
@@ -127,14 +136,11 @@ protected:
             single_frame_.begin_span(observed.phase.first_span, observed.phase.source_submit, w, h);
             for (const auto& item : items) {
                 observed.draws.push_back(item.draw_index);
-                const auto* child =
-                    item.prt ? owned_nested_snapshot_at(*item.prt, 2u, 16u) : nullptr;
-                EXPECT_NE(child, nullptr) << "the real registered child load must be admitted";
-                if (child && child->host_data && child->host_data_size == 16u) {
-                    uint32_t word = 0;
-                    std::memcpy(&word, child->host_data + 12u, sizeof(word));
-                    observed.words.push_back(word);
-                }
+                const bool copied = item.owned_waves &&
+                                    item.owned_waves->fragment_windows.size() == 1u &&
+                                    item.owned_waves->fragment_windows[0].words.size() == 16u;
+                EXPECT_TRUE(copied) << "the draw must own the bytes its load reads";
+                if (copied) observed.words.push_back(item.owned_waves->fragment_windows[0].words[7]);
             }
             if (observed.phase.final_span) EXPECT_FALSE(pending_);
             pending_ = observed.phase.defer_batch_completion;
@@ -195,8 +201,10 @@ protected:
             for (const auto& reg : program->registers) state.sh[reg.offset] = reg.value;
         state.uc[P::VGT_PRIMITIVE_TYPE] = 4;
         state.cx[P::CB_TARGET_MASK] = state.cx[P::CB_SHADER_MASK] = 15;
-        state.sh[P::SPI_SHADER_USER_DATA_PS_0] = static_cast<uint32_t>(guest_);
-        state.sh[P::SPI_SHADER_USER_DATA_PS_0 + 1u] = static_cast<uint32_t>(guest_ >> 32u);
+        const uint64_t child = guest_ + 0x1000u;
+        state.sh[P::SPI_SHADER_USER_DATA_PS_0] = static_cast<uint32_t>(child);
+        state.sh[P::SPI_SHADER_USER_DATA_PS_0 + 1u] = static_cast<uint32_t>(child >> 32u);
+        state.sh[P::SPI_SHADER_PGM_RSRC1_PS] = 0;
         state.sh[P::SPI_SHADER_PGM_RSRC2_PS] = 2u << P::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_SHIFT;
         for (uint64_t order : {100u, 200u}) {
             GpuState::Draw draw;
@@ -209,7 +217,7 @@ protected:
     }
 
     void execute(const GpuState& state) {
-        EXPECT_TRUE(draw_requires_owned_nested_snapshot(state));
+        EXPECT_TRUE(draw_requires_owned_waves(state));
         EXPECT_TRUE(execute_ordered_and_present(state, 1, 1, submit_, true));
         ASSERT_FALSE(observations_.empty());
         EXPECT_TRUE(observations_.front().phase.first_span);
@@ -262,7 +270,7 @@ TEST_F(OrderedRenderFinality, AnUnpublishedPictureIsHandedToTheCaller) {
     EXPECT_EQ(held.storage, produced_pixels_.back());
 }
 
-TEST_F(OrderedRenderFinality, AdjacentSnapshotDrawsFinalizeTheSecondDraw) {
+TEST_F(OrderedRenderFinality, AdjacentOwnedWaveDrawsFinalizeTheSecondDraw) {
     mutate_after_first_ = true;
     execute(two_draws());
     ASSERT_EQ(observations_.size(), 2u);
@@ -324,6 +332,52 @@ TEST_F(OrderedRenderFinality, DispatchTailRetiresBeforeEmptyFinalPublication) {
     const auto final = std::find(events_.begin(), events_.end(), 'F');
     ASSERT_NE(final, events_.end());
     EXPECT_LT(retired, final);
+}
+
+// An owned-wave draw copies guest bytes while it is prepared. When an earlier producer of the same
+// submit failed, is still running, or cannot report a result, those bytes may be old.
+TEST_F(OrderedRenderFinality, AnOwnedWaveDrawAfterAnUnprovenProducerIsRefused) {
+    const auto drawn = [&](const GpuState& state) {
+        observations_.clear();
+        (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+        std::vector<uint32_t> draws;
+        for (const auto& observed : observations_)
+            draws.insert(draws.end(), observed.draws.begin(), observed.draws.end());
+        return draws;
+    };
+    const std::vector<uint32_t> both{0, 1}, first{0};
+
+    auto dispatched = two_draws();
+    GpuState::Dispatch dispatch;
+    dispatch.threads_x = dispatch.threads_y = dispatch.threads_z = 1;
+    dispatch.command_order = 150;
+    dispatched.dispatches.push_back(dispatch);
+    EXPECT_EQ(drawn(dispatched), both);
+    compute_succeeds_ = false;
+    EXPECT_EQ(drawn(dispatched), first) << "the dispatch before the second draw was declined";
+    compute_succeeds_ = true;
+
+    // A memory write in the command stream has no result to report.
+    auto written = two_draws();
+    const uint32_t word = 0x3f400000u;
+    Pm4Command write{};
+    write.kind = Pm4Command::Kind::WriteData;
+    write.wd_addr = reinterpret_cast<uint64_t>(child_word());
+    write.wd_declared_num = write.wd_num = 1;
+    write.wd_data = &word;
+    write.wd_valid = true;
+    written.ordered_memory_effects.emplace_back(write, 150);
+    written.parser_stalls.push_back({175});
+    EXPECT_EQ(drawn(written), first);
+    EXPECT_EQ(*child_word(), word) << "the write itself still runs";
+
+    uint64_t failures = 0;
+    bool busy = false;
+    set_graphics_producer_status_query([&] { return GraphicsProducerStatus{true, busy, failures}; });
+    failures = 7;   // failures of earlier submits do not count
+    EXPECT_EQ(drawn(two_draws()), both);
+    busy = true;
+    EXPECT_TRUE(drawn(two_draws()).empty()) << "work that is still running after the wait";
 }
 
 // Such a program is answered from bytes copied while its dispatch is prepared, and the draws before
@@ -402,7 +456,7 @@ TEST_F(OrderedRenderFinality, DmaTailRetainsAuthoritativeReadbackBeforeFinalizin
     auto state = two_draws();
     // #4439: the tail copy lands inside the span's 16x8 RGBA8 colour target, so the span before
     // it must still be published authoritatively. The target gets its own direct allocation: the
-    // owned snapshot refuses an output that shares the allocation of its scalar inputs.
+    // owned waves refuse an output that shares the allocation of their scalar inputs.
     struct TargetPage {
         uint64_t physical = 0, address = 0;
         ~TargetPage() {
@@ -461,7 +515,7 @@ TEST_F(OrderedRenderFinality, NoSuccessfulDrawDoesNotPublishAnEmptyFinalCallback
 }
 
 // #4677: execute_ordered_and_present opens ONE per-submit env window around both branches. A
-// graphics-only submit (no dispatch, DMA, indirect, nested or scalar-bank input) renders through
+// graphics-only submit (no dispatch, DMA, indirect, owned-wave or scalar-bank input) renders through
 // execute_ordered_guest_items, outside the window realize_gpustate_draws opens and closes, so
 // without the outer scope every PROSPER_ENV_ON_PER_SUBMIT site in the backend read getenv live per
 // pass. Mutation: delete that scope and the window observed inside the render callback is 0.
@@ -479,7 +533,7 @@ TEST_F(OrderedRenderFinality, GraphicsOnlySubmitRendersInsideOneEnvWindow) {
     draw.command_order = 100;
     state.draws.push_back(draw);
     // Preconditions for the graphics-only branch (needs_ordered_realization false).
-    ASSERT_FALSE(draw_requires_owned_nested_snapshot(state));
+    ASSERT_FALSE(draw_requires_owned_waves(state));
     ASSERT_FALSE(draw_requires_original_scalar_bank(state));
     ASSERT_EQ(prosper::diag::submit_env_window(), 0u) << "no submit may be open before the call";
 
@@ -620,7 +674,7 @@ TEST_F(OrderedDrawRuns, ADispatchThatWritesTheirInputSeparatesTwoRuns) {
     EXPECT_EQ(realized_on_pool(), 2 * kRun);
 }
 
-TEST_F(OrderedDrawRuns, ASnapshotDrawEndsTheRunBecauseItsFlushPublishesTheEarlierDraws) {
+TEST_F(OrderedDrawRuns, AnOwnedWaveDrawEndsTheRunBecauseItsFlushPublishesTheEarlierDraws) {
     // An indirect draw is never part of a run, and its flush ends the run all the same.
     for (const bool indirect : {false, true}) {
         SCOPED_TRACE(indirect ? "indirect" : "direct");
@@ -630,25 +684,25 @@ TEST_F(OrderedDrawRuns, ASnapshotDrawEndsTheRunBecauseItsFlushPublishesTheEarlie
         const uint64_t before = realized_on_pool();
         auto state = flat_state();
         add_run(state, 100);
-        GpuState::Draw nested;
-        nested.index_count = 3;
-        nested.instance_count = 1;
-        nested.command_order = 200;
-        nested.state = std::make_shared<GpuState>(two_draws());
-        nested.indirect = indirect;
-        nested.indirect_args_addr = guest_ + 0x3000u;
+        GpuState::Draw owned;
+        owned.index_count = 3;
+        owned.instance_count = 1;
+        owned.command_order = 200;
+        owned.state = std::make_shared<GpuState>(two_draws());
+        owned.indirect = indirect;
+        owned.indirect_args_addr = guest_ + 0x3000u;
         const std::array<uint32_t, 4> arguments{3, 1, 0, 0};
-        std::memcpy(reinterpret_cast<void*>(nested.indirect_args_addr), arguments.data(),
+        std::memcpy(reinterpret_cast<void*>(owned.indirect_args_addr), arguments.data(),
                     sizeof(arguments));
-        ASSERT_TRUE(draw_requires_owned_nested_snapshot(*nested.state));
-        state.draws.push_back(nested);
+        ASSERT_TRUE(draw_requires_owned_waves(*owned.state));
+        state.draws.push_back(owned);
         add_run(state, 300);
         on_span_ = [&] { write_indices({2, 1, 0}); };
         execute_ordered_and_present(state, 1, 1, submit_, false);
         ASSERT_EQ(indices_.size(), 2 * kRun + 1);
         for (size_t i = 0; i < indices_.size(); ++i) {
             EXPECT_EQ(order_[i], i);
-            if (i == kRun) continue;   // the snapshot draw itself has no index buffer
+            if (i == kRun) continue;   // the owned-wave draw itself has no index buffer
             EXPECT_EQ(indices_[i], i < kRun ? (std::vector<uint32_t>{0, 1, 2})
                                             : (std::vector<uint32_t>{2, 1, 0}))
                 << "draw " << i;

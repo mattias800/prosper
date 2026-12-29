@@ -6714,10 +6714,6 @@ endif()
       target_include_directories(test_graphics_raw_wide_upload PRIVATE frontends src tests)
       target_link_libraries(test_graphics_raw_wide_upload PRIVATE prosper_core prosper_live_renderer Vulkan::Vulkan)
       add_test(NAME graphics_raw_wide_upload COMMAND test_graphics_raw_wide_upload)
-      add_test(NAME graphics_nested_wide_cpu COMMAND test_graphics_raw_wide_upload --nested-cpu-only)
-      add_test(NAME graphics_nested_wide_upload COMMAND test_graphics_raw_wide_upload --nested-only)
-      set_tests_properties(graphics_nested_wide_cpu graphics_nested_wide_upload PROPERTIES
-        SKIP_RETURN_CODE 77 TIMEOUT 60)
       add_executable(test_decoder_source_snapshot tests/shared/live/test_decoder_source_snapshot.cpp)
       target_include_directories(test_decoder_source_snapshot PRIVATE frontends src tests)
       target_link_libraries(test_decoder_source_snapshot PRIVATE prosper_core prosper_live_renderer Vulkan::Vulkan)
@@ -9486,11 +9482,6 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
-  prosper_add_gtest(test_ordered_graphics_read_point
-    SOURCES tests/shared/live/test_ordered_graphics_read_point.cpp
-    INCLUDES frontends src tests
-    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
-    LABELS unit PROPERTIES TIMEOUT 30)
 endif()
 
 # ---------------------------------------------------------------------------
