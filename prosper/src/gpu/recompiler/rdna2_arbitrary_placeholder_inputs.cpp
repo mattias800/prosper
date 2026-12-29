@@ -210,10 +210,6 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     if (!proven && !missing && operand.kind == OperandKind::VGPR &&
         arbitrary_at_worst(b, rs, in).contains(operand.value))
         return false;
-    // The same answer for a scalar. The trace takes a loaded word for the memory's, whatever its
-    // address was, and so finds no root to admit.
-    if (!missing && word.file == PlaceholderFile::Scalar && rs.arbitrary_scalars.contains(word.reg))
-        return false;
     const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                         : b.placeholder_origin_program.get();
     PlaceholderRoots roots;
@@ -282,10 +278,6 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
                            (!rs.vreg.contains(reg) && trace.writelane_destinations.contains(reg));
         const int lane = in.src[1].kind == OperandKind::InlineInt ? in.src[1].value : -1;
         if (spill) word = {PlaceholderFile::Spill, reg, lane};
-        const auto lanes = rs.vgpr_lane_slots.find(reg);
-        if (spill && rs.arbitrary_slots.contains({reg, lane}) &&
-            lanes != rs.vgpr_lane_slots.end() && lanes->second.contains(lane))
-            return false;
         roots = trace.before(in.pc, {word});
     } else {
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});

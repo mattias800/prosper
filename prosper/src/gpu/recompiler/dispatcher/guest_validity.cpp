@@ -96,12 +96,6 @@ void GuestValidity::name_addtid_slots() {
     addtid_m0_ = m0;
 }
 
-namespace {
-std::pair<int, int> lane_slot(WordId word) {
-    return {static_cast<int>((word - kLaneSlots) / 64), static_cast<int>((word - kLaneSlots) % 64)};
-}
-}   // namespace
-
 int GuestValidity::slot_word(WordId slot) const {
     return addtid_spill_word((slot - kAddtidSlots) * 4u - addtid_m0_.value_or(0));
 }
@@ -170,17 +164,6 @@ void GuestValidity::replay_block(uint32_t block) {
         };
         for (const WordWrite& write : program.writes_of(step)) {
             scalars |= write.word <= kSccWord;
-            if (write.word <= kVccWord + 1 || is_lane_slot(write.word)) {
-                const WordFact& fact = state[program.words.index(write.word)];
-                if (holds_dword(fact.domain) &&
-                    facts.lanes().validity(fact, kAllLanes) == Validity::Arbitrary) {
-                    auto& written = arbitrary_after_[ins_[inst].pc];
-                    if (is_lane_slot(write.word))
-                        written.slots.insert(lane_slot(write.word));
-                    else
-                        written.scalars.insert(register_number(write.word));
-                }
-            }
             if (before == after && write.word <= kVccWord + 1) {
                 const WordFact& fact = state[program.words.index(write.word)];
                 if (scalar_scoped(fact, block, after))
@@ -225,9 +208,6 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
             result.missing_scalars.insert(reg);
             if (tags.scalar_words.contains(reg) && scalar_scoped(fact, block, exec))
                 result.exec_scalars.insert(reg);
-            if (tags.scalar_words.contains(reg) && holds_dword(fact.domain) &&
-                facts.lanes().validity(fact, kAllLanes) == Validity::Arbitrary)
-                result.arbitrary_scalars.insert(reg);
         }
         if (fact.loaded) result.loaded_scalars.insert(reg);
     };
@@ -276,17 +256,13 @@ void GuestValidity::add_slots(const FactState& state, uint32_t block, const Bloc
                 result.full_addtid_slots.insert(slot_word(word));
         }
         if (!is_lane_slot(word)) continue;
-        const std::pair slot = lane_slot(word);
+        const std::pair slot((word - kLaneSlots) / 64, (word - kLaneSlots) % 64);
         const auto tag = tags.slot_domains.find(slot);
         const bool typed = tag != tags.slot_domains.end() && tag->second != SpillSlotDomain::Other;
         if ((!typed || tag->second != SpillSlotDomain::Conflict) &&
             scalar_defined(state[i], block)) {
             result.defined_slots.insert(slot);
             if (!typed) result.untyped_slots.insert(slot);
-        } else if ((!typed || tag->second == SpillSlotDomain::Data) &&
-                   holds_dword(state[i].domain) &&
-                   facts.lanes().validity(state[i], kAllLanes) == Validity::Arbitrary) {
-            result.arbitrary_slots.insert(slot);
         }
         // A slot typed as a mask holds a predicate of this wave, even one computed from loaded words.
         if (state[i].loaded && !(typed && is_mask_domain(tag->second)))
@@ -298,7 +274,6 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
     validity.exec_vectors_after = exec_vectors_after_;
     validity.exec_scalars_after = exec_scalars_after_;
-    validity.arbitrary_after = arbitrary_after_;
     validity.at_pc.first_lane_defined = first_lanes_defined_;
     validity.at_pc.first_lane_arbitrary = first_lanes_arbitrary_;
     validity.at_pc.addtid_reload = addtid_reloads_;

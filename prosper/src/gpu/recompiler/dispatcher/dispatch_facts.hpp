@@ -86,14 +86,10 @@ struct EntryValidity {
     // SGPRs among missing_scalars that are genuine while EXEC enables a lane here, as the result of
     // v_readfirstlane_b32 is. A reader that uses the word in EXEC's lanes alone may have it.
     std::set<int> exec_scalars;
-    // SGPRs among missing_scalars whose dword prosper holds and hardware could have had.
-    std::set<int> arbitrary_scalars;
     std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
     // Of those: nothing says which of its two variables, if it has two, holds the value.
     std::set<std::pair<int, int>> untyped_slots;
-    // Slots that are not defined, whose dword prosper holds and hardware could have had.
-    std::set<std::pair<int, int>> arbitrary_slots;
     // Provenance: the value, or an operand of it, came from memory (#4787).
     std::set<int> loaded_vectors, loaded_scalars;
     std::set<std::pair<int, int>> loaded_slots;
@@ -140,13 +136,6 @@ struct DispatchValidity {
     std::map<uint32_t, std::set<int>> exec_vectors_after;
     // EntryValidity::exec_scalars that an instruction wrote, by pc.
     std::map<uint32_t, std::set<int>> exec_scalars_after;
-    // Scalar and spill words an instruction wrote that hardware could have had (EntryValidity's
-    // arbitrary_scalars and arbitrary_slots), by pc.
-    struct ArbitraryWrites {
-        std::set<int> scalars;
-        std::set<std::pair<int, int>> slots;
-    };
-    std::map<uint32_t, ArbitraryWrites> arbitrary_after;
     // The constant that M0 holds at every ADDTID access of the program, where there is one. M0 may
     // hold something else between them.
     std::optional<uint32_t> addtid_m0;
