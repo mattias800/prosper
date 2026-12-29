@@ -53,7 +53,8 @@ std::vector<Case> cases() {
              "v_add_nc_u32_e32 v3, 47, v0\ns_mov_b32 s15, 9\nv_writelane_b32 v3, s15, 36\n"},
         Case{"spill_past_the_wave",
              "v_mov_b32_e32 v3, 0\ns_mov_b32 s5, 12\ns_mov_b32 s7, 9\nv_writelane_b32 v9, s5, 3\n"
-             "v_writelane_b32 v9, s7, 35\n" + kReload + kAdd},
+             "v_writelane_b32 v9, s7, 35\n" +
+                 kReload + kAdd},
         Case{"first_lane_of_a_mask", kMask + "s_ff1_i32_b32 s6, s4\n" + kAdd},
         Case{"first_lane_of_exec", kMask +
                                        "s_and_saveexec_b32 s8, s4\ns_ff1_i32_b32 s6, exec_lo\n"
