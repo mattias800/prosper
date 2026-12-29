@@ -287,8 +287,14 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
                 ? ir::lower_image_mip_clamp(b, vread(static_cast<int>(dynamic_mip_vgpr)),
                                             materialized_mip_levels)
                 : 0u;
-        b.image_fetch_2d_array(res->binding, vread(cvg(0)), vread(cvg(1)), vread(cvg(2)), out,
-                               level);
+        const auto at = ir::lower_image_coordinates(
+            b, ok,
+            {3,
+             in.mimg_a16 ? ir::ImageCoordinateForm::Packed16 : ir::ImageCoordinateForm::Separate,
+             false,
+             {}},
+            [&](uint32_t k) { return vread(cvg(k)); });
+        b.image_fetch_2d_array(res->binding, at[0], at[1], at[2], out, level);
     } else if (array_sample) {
         // All three retain the 2D-array slice in the SPIR-V coordinate. SAMPLE_LZ
         // resolves level zero and SAMPLE_L carries its own LOD, so both take the

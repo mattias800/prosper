@@ -98,4 +98,34 @@ TEST(FoldVectorScalarResults, AWave32CompareMayNameVccHighAlone) {
     EXPECT_FALSE(offset_known(kCompareVccHi, kAtVccHi, true));
     EXPECT_TRUE(offset_known(kCompareVccHi, kAtVccLo, true));
 }
+// Onimusha's 0x2106b66900 reads record `s2 * 48` of a list in a loop. The number its loop starts
+// with comes from memory, and the window for the records must not depend on it.
+TEST(FoldVectorScalarResults, ALoopReadsThroughOneWindowWhateverItStartsWith) {
+    static std::array<uint32_t, 4096> records{};
+    const auto base = reinterpret_cast<uint64_t>(records.data());
+    const auto window = [&](uint32_t load, uint32_t first) {
+        const std::array<uint32_t, 4> user{static_cast<uint32_t>(base),
+                                           static_cast<uint32_t>(base >> 32), first, 100};
+        const std::array<uint32_t, 9> code{
+            0x9304b002u,                // s_mul_i32 s4, s2, 48
+            load,        0x08000000u,   // s_load_* s6, s[0:1], s4
+            0x7e000206u,                // v_mov_b32 v0, s6
+            0x81028102u,                // s_add_i32 s2, s2, 1
+            0xbf0a0302u,                // s_cmp_lt_u32 s2, s3
+            0xbf85fff9u,                // s_cbranch_scc1 0
+            0xbf810000u, 0u};
+        std::vector<SrtUse> uses;
+        resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
+        for (const auto& use : uses)
+            if (use.use_pc == 1u) return use.required_size;
+        return 0u;
+    };
+    for (const uint32_t load : {0xf4000180u, 0xf4040180u}) {   // one word, two words
+        const uint32_t bytes = window(load, 0);
+        EXPECT_GE(bytes, sizeof(records) / 2);
+        EXPECT_LE(bytes, 1u << 20);
+        EXPECT_EQ(window(load, 1'000'000), bytes);
+    }
+}
+
 }   // namespace

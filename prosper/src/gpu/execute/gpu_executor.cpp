@@ -4500,7 +4500,12 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 if (have_pending_srt_use) {
                     const int64_t required = byte_off + (int64_t)n * 4;
                     bool measured_required_size = false;
-                    if (required > 0 && required <= (int64_t)UINT32_MAX) {
+                    if (!is_buffer && pending_srt_use.required_size != 0u) {
+                        // The use already has a window for all passes of a loop. How far the first
+                        // one reads says nothing about the others, and a number the guest has not
+                        // written yet made the window too large to bind.
+                        measured_required_size = true;
+                    } else if (required > 0 && required <= (int64_t)UINT32_MAX) {
                         pending_srt_use.required_size =
                             std::max(pending_srt_use.required_size, (uint32_t)required);
                         measured_required_size = true;
