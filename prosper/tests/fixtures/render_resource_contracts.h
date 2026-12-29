@@ -52,6 +52,12 @@ struct FrameBufferResource {
     // state any producer creates today -- means an ordinary single descriptor and every path below
     // behaves exactly as before.
     std::vector<std::vector<uint32_t>> table_entries;
+    // All of guest memory, for loads by address (ADR 0042): the physical blocks, each bound where it
+    // is. Nothing is uploaded.
+    struct GuestBlock {
+        uint64_t phys = 0, bytes = 0;
+    };
+    std::vector<GuestBlock> guest_blocks;
     // Internal immutable device-local transaction plane. No host/guest payload is uploaded for
     // this binding. Its private owner prevents pool reuse until the ordered replay completes.
     std::shared_ptr<const FragmentDrawGpuBuffer> fragment_draw_buffer;
@@ -63,6 +69,7 @@ struct FrameBufferResource {
         return dwords_view && dwords_view_count ? dwords_view_count : dwords.size();
     }
     uint32_t descriptor_arity() const {
+        if (!guest_blocks.empty()) return static_cast<uint32_t>(guest_blocks.size());
         return table_entries.empty() ? 1u : static_cast<uint32_t>(table_entries.size());
     }
     uint32_t written_descriptor_count() const {

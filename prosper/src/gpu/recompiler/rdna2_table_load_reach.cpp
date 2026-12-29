@@ -4,6 +4,8 @@
 #include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <algorithm>
+#include <optional>
+#include <set>
 
 namespace prosper::gpu {
 namespace {
@@ -15,6 +17,44 @@ bool writes_descriptor(const Rdna2Inst& in, int descriptor, int words, bool wave
     for_each_scalar_write(in, visit, wave32);
     for (const auto& result : vector_scalar_results(in, wave32)) visit(result.base, result.width);
     return writes;
+}
+
+struct DescriptorWrites {
+    std::set<uint32_t> pcs;   // the last writers of any of the words, over all paths
+    bool launch = false;   // some path has none
+};
+
+// Looks backwards from `read`, the index of a reachable instruction.
+DescriptorWrites last_writes(const std::vector<Rdna2Inst>& program, const ir::cfg::GuestCfg& cfg,
+                             uint32_t read, int descriptor, int words, bool wave32) {
+    DescriptorWrites found;
+    std::vector<uint32_t> before{read};   // look at what stands in front of these instructions
+    std::vector<uint32_t> block_of(program.size(), 0);
+    for (uint32_t b = 0; b < cfg.blocks.size(); ++b)
+        for (uint32_t i = cfg.blocks[b].first; i <= cfg.blocks[b].last; ++i) block_of[i] = b;
+    std::vector<bool> done(cfg.blocks.size(), false);   // searched from its end
+    while (!before.empty()) {
+        uint32_t at = before.back();
+        before.pop_back();
+        const uint32_t block = block_of[at];
+        const uint32_t first = cfg.blocks[block].first;
+        while (at > first && !writes_descriptor(program[at - 1], descriptor, words, wave32)) --at;
+        if (at > first) {
+            found.pcs.insert(program[at - 1].pc);
+            continue;
+        }
+        if (block == 0) found.launch = true;
+        for (const uint32_t from : cfg.preds[block]) {
+            if (done[from] || !cfg.reachable[from]) continue;
+            done[from] = true;
+            const uint32_t last = cfg.blocks[from].last;
+            if (writes_descriptor(program[last], descriptor, words, wave32))
+                found.pcs.insert(program[last].pc);
+            else
+                before.push_back(last);
+        }
+    }
+    return found;
 }
 }   // namespace
 
@@ -32,36 +72,43 @@ bool table_load_reaches_read(const std::vector<Rdna2Inst>& program, uint32_t loa
         return true;
     const int descriptor = program[read].src[1].value, words = image ? 8 : 4;
 
-    std::vector<uint32_t> before{read};   // look at what stands in front of these instructions
-    std::vector<uint32_t> block_of(program.size(), 0);
-    for (uint32_t b = 0; b < cfg.blocks.size(); ++b)
-        for (uint32_t i = cfg.blocks[b].first; i <= cfg.blocks[b].last; ++i) block_of[i] = b;
-    std::vector<bool> done(cfg.blocks.size(), false);   // searched from its end
-    while (!before.empty()) {
-        uint32_t at = before.back();
-        before.pop_back();
-        const uint32_t block = block_of[at];
-        const uint32_t first = cfg.blocks[block].first;
-        while (at > first && !writes_descriptor(program[at - 1], descriptor, words, wave32)) --at;
-        if (at > first) {
-            const Rdna2Inst& writer = program[at - 1];
-            if (writer.pc != load_pc || writer.dst.value != descriptor) return false;
-            continue;
-        }
-        if (block == 0) return false;   // the launch
-        for (const uint32_t from : cfg.preds[block]) {
-            if (done[from] || !cfg.reachable[from]) continue;
-            done[from] = true;
-            const uint32_t last = cfg.blocks[from].last;
-            if (writes_descriptor(program[last], descriptor, words, wave32)) {
-                if (program[last].pc != load_pc || program[last].dst.value != descriptor)
-                    return false;
-                continue;
-            }
-            before.push_back(last);
+    const auto writes = last_writes(program, cfg, read, descriptor, words, wave32);
+    const auto load = std::ranges::find(program, load_pc, &Rdna2Inst::pc);
+    return !writes.launch && writes.pcs == std::set{load_pc} && load != program.end() &&
+           load->dst.value == descriptor;
+}
+
+std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& program,
+                                                const ShaderResourceTable& resources, bool wave32) {
+    std::map<uint32_t, uint32_t> keys;
+    const auto descriptor_of = [&](const Rdna2Inst& in) -> std::optional<int> {
+        const bool scalar = in.fmt == Rdna2Format::SMEM && in.opcode >= 0x08 && in.opcode <= 0x0c;
+        if (!scalar && in.fmt != Rdna2Format::MUBUF) return std::nullopt;
+        const Operand& descriptor = in.src[scalar ? 0 : 1];
+        if (descriptor.kind != OperandKind::SGPR || resources.by_fetch_pc(in.pc))
+            return std::nullopt;
+        return descriptor.value;
+    };
+    if (std::ranges::none_of(program, [&](const auto& in) { return descriptor_of(in).has_value(); }))
+        return keys;
+    const auto cfg = ir::cfg::build_guest_cfg(program, {});
+    for (uint32_t b = 0; b < cfg.blocks.size(); ++b) {
+        if (!cfg.reachable[b]) continue;
+        for (uint32_t i = cfg.blocks[b].first; i <= cfg.blocks[b].last; ++i) {
+            const auto descriptor = descriptor_of(program[i]);
+            if (!descriptor) continue;
+            const auto writes = last_writes(program, cfg, i, *descriptor, 4, wave32);
+            if (writes.launch || writes.pcs.size() != 1) continue;
+            const auto load = std::ranges::find(program, *writes.pcs.begin(), &Rdna2Inst::pc);
+            const bool immediate = load->src[1].kind == OperandKind::Special &&
+                                   load->src[1].value == 125;
+            if (load->fmt == Rdna2Format::SMEM && (load->opcode == 0x02 || load->opcode == 0x03) &&
+                immediate && load->dst.value == *descriptor &&
+                resources.by_srt_offset(load->literal))
+                keys.emplace(program[i].pc, load->literal);
         }
     }
-    return true;
+    return keys;
 }
 
 bool chosen_buffers_have_one_load(const std::vector<Rdna2Inst>& program,

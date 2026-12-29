@@ -21,8 +21,9 @@ std::optional<GuestTableReader> GuestTableReader::of(SpirvCompute& b,
     const auto* directory = guest_table_resource(resources, GuestTableResource::Directory);
     const auto* memory = guest_table_resource(resources, GuestTableResource::Memory);
     const auto* misses = guest_table_resource(resources, GuestTableResource::Misses);
-    if (!b.is_compute || !directory || !memory || !misses) return std::nullopt;
-    return GuestTableReader{b, directory->binding, memory->binding, misses->binding};
+    if (!directory || !memory) return std::nullopt;
+    return GuestTableReader{b, directory->binding, memory->binding,
+                            misses ? std::optional(misses->binding) : std::nullopt};
 }
 
 GuestTableReader::Place GuestTableReader::find(GuestAddress at) const {
@@ -65,16 +66,17 @@ uint32_t GuestTableReader::load(const Place& place, uint32_t dword, bool coheren
 
 void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
                             uint32_t pc) const {
+    if (!misses) return;
     // Lanes that do not run may hold anything as an address.
     const uint32_t noted = rs.exec_narrowed ? b.land(rs.exec, when) : when;
     const std::array<uint32_t, 4> words{b.uconst(static_cast<uint32_t>(what)), at.lo, at.hi,
                                         b.uconst(pc)};
     for (uint32_t i = 0; i < words.size(); ++i)
-        b.cbuf_store(b.uconst(i), words[i], misses, true, noted);
+        b.cbuf_store(b.uconst(i), words[i], *misses, true, noted);
 }
 
 std::optional<bool> FlatCaseRoutes::guest_table() {
-    if (!rt || !b.is_compute || !access.valid || access.store || in.flat_lds ||
+    if (!rt || !access.valid || access.store || in.flat_lds ||
         in.src[0].kind != OperandKind::VGPR)
         return std::nullopt;
     const bool global = in.flat_segment == 2u;

@@ -2,6 +2,7 @@
 // then, and which passes still work on a copy.
 #include "fixtures/deferred_result_mapping.hpp"
 #include "fixtures/render_runner.h"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/compute/host_buffer_census.hpp"
@@ -164,4 +165,63 @@ TEST_F(InPlaceDrawBuffers, ALargeBufferHasNoCeiling) {
     EXPECT_GT(in_place(), before);
     // A pass that stores works on copies, and says that it cut this one.
     EXPECT_FALSE(green(true, kPastTheCopy / sizeof(float[2])));
+}
+
+// The colour's address is data: the pixel program loads it from a buffer (ADR 0042).
+TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
+    constexpr uint64_t kColour = 0x20010, kPointer = 0x24000;
+    // v_mov_b32 v5, 0; buffer_load_dwordx2 v[6:7], v5, s[8:11], 0 idxen;
+    // global_load_dwordx4 v[0:3], v[6:7]; exp mrt0 v0, v1, v2, v3
+    const uint32_t code[]{0x7e0a0280u, 0xe0342000u, 0x80020605u, 0xbf8c3f70u, 0xdc388000u,
+                          0x007d0006u, 0xbf8c3f70u, 0xf800180fu, 0x03020100u, 0xbf810000u};
+    ShaderResourceTable table;
+    ShaderResource pointer{};
+    pointer.cls = ResourceClass::ConstantBuffer;
+    pointer.format = DataFormat::Uint32;
+    pointer.num_components = 1;
+    pointer.stride = 8;
+    pointer.size = 8;
+    pointer.sgpr_base = 8;
+    table.resources = {pointer};
+    const auto all = current_guest_memory_table();
+    ASSERT_TRUE(all);
+    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = 4 + i;
+
+    BackendDraw draw;
+    draw.vs = vs_;
+    draw.fs = recompile_fragment(code, std::size(code), &table);
+    ASSERT_FALSE(draw.fs.empty());
+    EXPECT_TRUE(module_only_reads_guest_buffers(draw.fs));
+    draw.ps = &state_;
+    draw.vcount = 4;
+    draw.indices = {0, 1, 2, 2, 3, 0};
+    draw.R = {whole(0, 3, at(kVertices)), whole(1, 4, at(kPointer), 8)};
+    FrameResource directory;
+    directory.set = 1;
+    directory.binding = 5;
+    directory.dwords_view = reinterpret_cast<const uint32_t*>(all->directory->data());
+    directory.dwords_view_count = all->directory->size() / 4;
+    draw.R.push_back(directory);
+    FrameResource memory;
+    memory.set = 1;
+    memory.binding = 6;
+    for (const auto& entry : table.resources[2].table_entries) {
+        ShaderResource element = table.resources[2];
+        element.gpu_addr = entry.gpu_addr;
+        const auto phys = guest_table_element(element);
+        ASSERT_TRUE(phys);
+        memory.guest_blocks.push_back({*phys, entry.size});
+    }
+    draw.R.push_back(memory);
+
+    const auto address = reinterpret_cast<uint64_t>(at(kColour));
+    std::memcpy(at(kPointer), &address, sizeof address);
+    for (const auto& colour : {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
+        std::memcpy(at(kColour), colour.data(), sizeof colour);
+        const float blue[4]{0, 0, 1, 1};
+        const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
+        ASSERT_EQ(image.size(), size_t{kSide} * kSide * 4);
+        for (size_t c = 0; c < 4; ++c) EXPECT_EQ(image[c], colour.at(c) * 255.0f) << c;
+    }
 }

@@ -112,7 +112,8 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
     return table;
 }
 
-void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table) {
+void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
+                            bool with_misses) {
     resources.owned_host_data.push_back(table.directory);
     resources.resources.push_back(
         raw_words(table.directory->data(), table.directory->size(), GuestTableResource::Directory));
@@ -145,6 +146,7 @@ void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTab
     memory.size = first.size;
     resources.resources.push_back(std::move(memory));
 
+    if (!with_misses) return;
     resources.resources.push_back(
         raw_words(miss_note().data(), miss_note().size(), GuestTableResource::Misses));
 }

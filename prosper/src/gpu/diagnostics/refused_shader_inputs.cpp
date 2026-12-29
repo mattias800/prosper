@@ -396,10 +396,9 @@ bool write_refused_compute_inputs(const std::filesystem::path& path, uint64_t pr
     return installed;
 }
 
-namespace {
-// What the live front end offers a program that loads by address (ADR 0042), over one made-up page:
-// the module does not depend on what is mapped.
-void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources) {
+// The module does not depend on what is mapped, so one made-up page will do.
+void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources,
+                              bool draw) {
     std::vector<Rdna2Inst> program;
     rdna2_walk(code.data(), code.size(), program);
     if (!has_unresolved_address_load(program, resources)) return;
@@ -407,11 +406,10 @@ void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceT
     uint32_t binding = 4;
     for (const ShaderResource& r : resources.resources) binding = std::max(binding, r.binding + 1);
     const size_t first = resources.resources.size();
-    add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000));
+    add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000), !draw);
     for (size_t i = first; i < resources.resources.size(); ++i)
         resources.resources[i].binding = binding++;
 }
-}   // namespace
 
 RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& code,
                                                  const RefusedShaderInputs& inputs,

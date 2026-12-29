@@ -102,7 +102,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
         contract = contract && (b.lds_bounded || address_in_lanes);
     if (in.fmt == Rdna2Format::FLAT)
         contract = !rdna2_instruction_may_write_memory(in) &&
-                   (genuine_address ||
+                   (address_in_lanes ||
                     dispatcher_arbitrary_read(in, {}, {}, false, b.indirect_pointer_proof));
     ++p->observations->revision;
     auto [at, inserted] = p->observations->arbitrary_memory_results.emplace(in.pc, contract);

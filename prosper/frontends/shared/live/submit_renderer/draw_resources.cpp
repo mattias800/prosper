@@ -1,6 +1,7 @@
 // build_draw_frame_resources -- see draw_resources.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/draw_resources.hpp"
 
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/resources/graphics_user_data.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
@@ -65,6 +66,15 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     auto& resource_buffer_copy_ms = ctx.resource_buffer_copy_ms;
     auto& buffer_resource = ctx.buffer_resource;
     auto& fr = buffer_resource;
+    if (prosper::gpu::guest_table_element(r)) {
+        fr.guest_blocks.reserve(r.table_entries.size());
+        for (const auto& entry : r.table_entries) {
+            prosper::gpu::ShaderResource element = r;
+            element.gpu_addr = entry.gpu_addr;
+            fr.guest_blocks.push_back({*prosper::gpu::guest_table_element(element), entry.size});
+        }
+        return ResourceOutcome::Keep;
+    }
     fr.buffer_identity = r.gpu_addr;
     const prosper::gpu::StorageBufferMaterializationPlan materialization =
         prosper::gpu::plan_storage_buffer_materialization(

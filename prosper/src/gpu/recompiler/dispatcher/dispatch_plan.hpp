@@ -209,6 +209,8 @@ struct DispatchPlan {
     DispatchGroups groups;
     MaskStorage storage;
     AddtidSlots addtid_slots;
+    // loaded_buffer_keys: what a case's own code cannot tell, since the load may be in another case.
+    std::map<uint32_t, uint32_t> buffer_keys;
 };
 
 inline bool is_guest_barrier(const Rdna2Inst& in) {

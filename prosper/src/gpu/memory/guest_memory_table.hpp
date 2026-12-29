@@ -42,9 +42,11 @@ build_guest_memory_table(std::span<const host::DirectMemoryRun> runs, uint64_t m
 // address of the guest's.
 std::optional<uint64_t> guest_table_element(const ShaderResource& element);
 
-// The three resources a module needs: the directory, the memory, and where a miss is noted.
+// The three resources a module needs: the directory, the memory, and where a miss is noted. A draw
+// does without the last.
 enum class GuestTableResource : uint32_t { Directory, Memory, Misses };
-void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table);
+void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
+                            bool with_misses = true);
 const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
                                            GuestTableResource which);
 

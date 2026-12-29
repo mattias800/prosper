@@ -9925,7 +9925,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     };
     auto direct_range_eligible = [](const FrameBufferResource& r) {
-        return !r.is_internal_gds && r.table_entries.empty() &&
+        return !r.is_internal_gds && r.descriptor_arity() == 1 &&
             r.dwords.empty() && r.direct_guest_buffer_addr != 0 &&
             r.direct_guest_buffer_addr == r.buffer_identity &&
             r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
@@ -12509,6 +12509,18 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         draw_wr[i].dstBinding = r.binding; draw_wr[i].descriptorCount = 1;
                         draw_wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                         draw_wr[i].pBufferInfo = &draw_dbi[i];
+                        continue;
+                    }
+                    if (!r.guest_blocks.empty()) {
+                        if (!bind_guest_blocks(ctx, r, &draw_dbi[draw_dbi_offset[i]])) {
+                            buffer_resources_ready = false;
+                            break;
+                        }
+                        draw_wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                        draw_wr[i].dstBinding = r.binding;
+                        draw_wr[i].descriptorCount = r.descriptor_arity();
+                        draw_wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                        draw_wr[i].pBufferInfo = &draw_dbi[draw_dbi_offset[i]];
                         continue;
                     }
                     // One upload per descriptor this binding occupies. Uniform over entries on

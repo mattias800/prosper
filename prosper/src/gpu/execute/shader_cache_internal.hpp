@@ -705,6 +705,7 @@ struct DecodedShader {
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order
+    std::vector<Rdna2Inst> address_accesses;   // full stream: FLAT and GLOBAL accesses, ray tests
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L

@@ -274,6 +274,9 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
         return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
     if (validity.at_pc.addtid_reload.contains(in.pc)) state.proven_addtid_reload = in.pc;
     if (reads_lost_word(b, state, in)) return reject_cfg(b, in.pc, "defined-word-not-kept");
+    if (const auto key = e.plan.buffer_keys.find(in.pc); key != e.plan.buffer_keys.end())
+        for (int word = 0; word < 4; ++word)
+            state.sreg_srt[in.src[in.fmt == Rdna2Format::SMEM ? 0 : 1].value + word] = key->second;
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
     // records the post-instruction VGPR under the entry EXEC, not the new mask.

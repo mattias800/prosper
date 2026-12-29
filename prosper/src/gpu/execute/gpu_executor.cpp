@@ -8054,6 +8054,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         if (t.resources.empty() && !nested_reader) continue;
         t.vertices_per_instance = is_ps ? 0u : draw_vertex_count;
         t.vertex_wave64 = !is_ps && vertex_launch_width(st) == LaunchWidth::Vertex64;
+        if (is_ps && has_unresolved_address_load(full_source->address_accesses, t))
+            offer_guest_memory_table_to_draw(t);
         assign_convention_bindings(t, is_ps ? kPsBindingBase : 2u);
         if (log) {
             fprintf(stderr, "[restab] %s code=0x%llx base=0x%x -> %zu resources:\n",

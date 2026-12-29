@@ -91,3 +91,19 @@ inline void note_truncated_draw_buffer(uint32_t set, uint32_t binding, uint64_t 
                  static_cast<unsigned long long>(declared),
                  static_cast<unsigned long long>(kLargestCopiedDrawBuffer));
 }
+
+// The blocks of guest memory that a draw loads from by address. Any compute result that is kept
+// elsewhere may be what it looks for.
+inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource& resource,
+                              VkDescriptorBufferInfo* infos) {
+    prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);
+    if (!memory.ready()) return false;
+    prosper::host::bring_all_guest_results_home();
+    for (size_t i = 0; i < resource.guest_blocks.size(); ++i) {
+        const auto& block = resource.guest_blocks[i];
+        const auto window = memory.physical_window(block.phys, block.bytes);
+        if (!window) return false;
+        infos[i] = {window.buffer, window.offset, block.bytes};
+    }
+    return true;
+}

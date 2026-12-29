@@ -455,6 +455,8 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
     try {
         auto owned = c;
         restore_fragment_compile_case_backing(owned);
+        if (fragment && use_inputs && c.has_resources)
+            offer_replay_guest_table(c.code, owned.resources, /*draw*/ true);
         std::vector<CompilerResourceAccess> access;
         for (size_t k = 0; k < owned.backing.size(); ++k) {
             const auto& r = owned.resources.resources[k];
@@ -466,6 +468,8 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
                                   ? std::span<const uint8_t>(r.host_data, size_t(r.host_data_size))
                                   : std::span<const uint8_t>()});
         }
+        for (size_t k = owned.backing.size(); k < owned.resources.resources.size(); ++k)
+            access.push_back({&owned.resources.resources[k], true, false, {}});
         std::optional<CompilerResourceScope> resource_scope;
         std::optional<CompilerChoiceScope> choices;
         if (use_inputs) {

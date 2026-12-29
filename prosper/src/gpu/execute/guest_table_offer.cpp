@@ -29,4 +29,11 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
     }
 }
 
+
+void offer_guest_memory_table_to_draw(ShaderResourceTable& resources) {
+    if (!shared_vulkan_context().guest_memory_import) return;
+    if (const auto table = current_guest_memory_table())
+        add_guest_memory_table(resources, *table, /*with_misses*/ false);
+}
+
 }   // namespace prosper::gpu
