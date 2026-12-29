@@ -60,7 +60,7 @@ std::optional<Asked> asked_by(const Rdna2Inst& in) {
     };
     using Kind = Question::Kind;
     const auto same = [&](Kind kind, bool opposite) {
-        const auto [low, high] = std::minmax(operand(a), operand(b));
+        const auto [low, high] = std::minmax({operand(a), operand(b)});
         return Asked{{kind, low, high}, opposite};
     };
     const auto less = [&](Kind kind, bool swapped, bool opposite) {

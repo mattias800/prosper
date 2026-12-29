@@ -4865,6 +4865,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_wave_event_flow.cpp
     INCLUDES src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_decided_branches
+    SOURCES tests/gpu/recompiler/test_decided_branches.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_loop_after_load
     SOURCES tests/gpu/recompiler/test_raw_wide_loop_after_load.cpp
     INCLUDES src

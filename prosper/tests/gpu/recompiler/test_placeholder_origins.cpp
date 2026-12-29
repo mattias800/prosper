@@ -255,6 +255,28 @@ TEST(PlaceholderOrigins, AnUnrecordedOptionalScalarLaunchWordRemainsUnknown) {
     EXPECT_EQ(roots(p, 0, {PlaceholderFile::Scalar, 3}), "origin=unloaded word=s3 at=entry");
 }
 
+// The user words and a few system words are all that the hardware puts into a pixel wave's SGPRs.
+TEST(PlaceholderOrigins, APixelLaunchLoadsNoSgprFarBehindItsUserWords) {
+    constexpr uint32_t kEnd[] = {0xbf810000u};
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(kEnd, 1, ins);
+    const auto root = [&](const PixelParameterLaunch* launch, int reg) {
+        RegState rs;
+        seed_placeholder_origins(rs, ins, nullptr, true);
+        configure_pixel_placeholder_origins(rs, {}, true, launch);
+        return roots(*rs.placeholder_origin_program, 0, {PlaceholderFile::Scalar, reg});
+    };
+    EXPECT_EQ(root(nullptr, 40), "origin=unknown-launch word=s40 at=entry");
+    EXPECT_EQ(root(nullptr, 41), "origin=unloaded word=s41 at=entry");
+    EXPECT_EQ(root(nullptr, 106), "origin=unloaded word=s106 at=entry");
+    PixelParameterLaunch two_words;
+    two_words.available = true;
+    two_words.value = 2u << 1u;   // USER_SGPR = 2, so PRIM_MASK is s2
+    EXPECT_EQ(root(&two_words, 2), "origin=launch-input word=s2 at=entry");
+    EXPECT_EQ(root(&two_words, 10), "origin=unknown-launch word=s10 at=entry");
+    EXPECT_EQ(root(&two_words, 11), "origin=unloaded word=s11 at=entry");
+}
+
 TEST(PlaceholderOrigins, AWave32CarryDoesNotReadTheNumericVccHighWord) {
     auto p = program({0x500c0108u, 0xbf810000u});
     ASSERT_EQ(p.instructions.front().opcode, 0x28u);
