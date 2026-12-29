@@ -35,9 +35,7 @@ bool VopcLowering::lower() {
     if (allow_wave && b.is_compute && !b.ngg_workgroup_shell && b.wave_size == 64)
         if (const int source = vopc_mask_zero_compare_source(in); source >= 0) {
             const auto held = rs.sreg_bool.find(source);
-            uint32_t mask = source == 106                ? rs.vcc
-                            : held != rs.sreg_bool.end() ? held->second
-                                                         : 0;
+            uint32_t mask = source == 106 ? rs.vcc : held != rs.sreg_bool.end() ? held->second : 0;
             if (mask) mask = vopc_mask_zero_compare_lanes(b, rs, in, mask);
             if (const uint32_t any = !mask                    ? 0
                                      : b.native_subgroup_size ? b.native_wave_any(mask)

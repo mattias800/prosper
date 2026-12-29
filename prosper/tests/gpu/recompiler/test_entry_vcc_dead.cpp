@@ -207,18 +207,27 @@ TEST(EntryVccDead, Contract) {
     // region. Here phase B's entry block is only the compare and its branch; the `v_cmp` sits in the
     // fall-through successor, so the taken edge leaves the entry block without passing a define.
     const uint32_t define_after_entry_block[] = {
-        0xBE800385u, 0xBF068004u, 0xBF84000Fu, 0xBF8A0000u,
-        0xBEEA0385u, 0xBF068004u, 0xBF840001u, 0x7E040281u,
-        0xd7600002u, 0x00010100u, 0xBF8A0000u,
-        0xBF068005u,                            // pc11: s_cmp_eq_u32 s5, 0     entry block starts
-                                                //       (not s4: pc1 has answered that already)
-        0xBF840001u,                            // pc12: s_cbranch_scc0 -> pc14 entry block ends
-        0x7D860080u,                            // pc13: v_cmp_le_u32 vcc, 0, v0  (successor block)
-        0x7E040281u,                            // pc14: v_mov_b32 v2, 1
-        0xd7600002u, 0x00010100u,               // pc15: v_readlane_b32 s2, v0, 0
-        0x02060300u,                            // pc17: v_cndmask_b32_e32 — the taken edge from
-                                                //       pc12 reaches this read WITHOUT the define
-        0xBF810000u,                            // pc18: s_endpgm
+        0xBE800385u,
+        0xBF068004u,
+        0xBF84000Fu,
+        0xBF8A0000u,
+        0xBEEA0385u,
+        0xBF068004u,
+        0xBF840001u,
+        0x7E040281u,
+        0xd7600002u,
+        0x00010100u,
+        0xBF8A0000u,
+        0xBF068005u,   // pc11: s_cmp_eq_u32 s5, 0     entry block starts
+        //       (not s4: pc1 has answered that already)
+        0xBF840001u,   // pc12: s_cbranch_scc0 -> pc14 entry block ends
+        0x7D860080u,   // pc13: v_cmp_le_u32 vcc, 0, v0  (successor block)
+        0x7E040281u,   // pc14: v_mov_b32 v2, 1
+        0xd7600002u,
+        0x00010100u,   // pc15: v_readlane_b32 s2, v0, 0
+        0x02060300u,   // pc17: v_cndmask_b32_e32 — the taken edge from
+        //       pc12 reaches this read WITHOUT the define
+        0xBF810000u,   // pc18: s_endpgm
     };
 
     // #2952 POSITIVE ARM — a define in a SUCCESSOR block that DOMINATES every read. The entry block

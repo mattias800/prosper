@@ -469,8 +469,7 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
             operands.left = value_of(in.src[2]);   // v_cndmask_b32: the lanes that take src1
         if (options_.ancestor_relations && in.fmt == Rdna2Format::VOP2 && in.opcode == 0x01)
             operands.left = lookup(state, kVccLocation);
-        if (options_.ancestor_relations && forms_.measures(in))
-            operands.left = value_of(in.src[0]);
+        if (options_.ancestor_relations && forms_.measures(in)) operands.left = value_of(in.src[0]);
         if (options_.mask_halves) move_half(in, state);
         // A carry names no SGPR for the VCC it writes, so the list below leaves it out.
         if (writes_vcc_as_mask(in)) define(kVccLocation);

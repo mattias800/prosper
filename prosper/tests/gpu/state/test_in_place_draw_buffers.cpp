@@ -217,7 +217,8 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
 
     const auto address = reinterpret_cast<uint64_t>(at(kColour));
     std::memcpy(at(kPointer), &address, sizeof address);
-    for (const auto& colour : {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
+    for (const auto& colour :
+         {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
         std::memcpy(at(kColour), colour.data(), sizeof colour);
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);

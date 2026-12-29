@@ -18,7 +18,7 @@ struct GuestAddress {
 
 struct GuestTableReader {
     SpirvCompute& b;
-    uint32_t directory, memory;       // bindings
+    uint32_t directory, memory;   // bindings
     std::optional<uint32_t> misses;   // a draw has none: a store would cost it the early depth test
 
     // Empty when the module was not offered the table.

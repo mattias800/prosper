@@ -522,19 +522,19 @@ size_t guest_direct_memory_pieces(uint64_t addr, uint64_t bytes, std::span<Direc
     uint64_t cursor = addr;
     size_t count = 0;
     bool whole = true;
-    for_guest_range(
-        s, addr, addr + bytes, [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
-            whole = whole && at == cursor && phys + size <= s.backing_bytes;
-            cursor = at + size;
-            if (!whole) return;
-            DirectMemoryRun* last = count ? &out[count - 1] : nullptr;
-            if (last && last->phys + last->bytes == phys)
-                last->bytes += size;
-            else if (count < out.size())
-                out[count++] = {at, size, phys};
-            else
-                whole = false;
-        });
+    for_guest_range(s, addr, addr + bytes,
+                    [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
+                        whole = whole && at == cursor && phys + size <= s.backing_bytes;
+                        cursor = at + size;
+                        if (!whole) return;
+                        DirectMemoryRun* last = count ? &out[count - 1] : nullptr;
+                        if (last && last->phys + last->bytes == phys)
+                            last->bytes += size;
+                        else if (count < out.size())
+                            out[count++] = {at, size, phys};
+                        else
+                            whole = false;
+                    });
     return whole && cursor == addr + bytes ? count : 0;
 }
 

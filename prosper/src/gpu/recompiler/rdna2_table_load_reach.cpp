@@ -89,7 +89,8 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
             return std::nullopt;
         return descriptor.value;
     };
-    if (std::ranges::none_of(program, [&](const auto& in) { return descriptor_of(in).has_value(); }))
+    if (std::ranges::none_of(program,
+                             [&](const auto& in) { return descriptor_of(in).has_value(); }))
         return keys;
     const auto cfg = ir::cfg::build_guest_cfg(program, {});
     for (uint32_t b = 0; b < cfg.blocks.size(); ++b) {
@@ -100,8 +101,8 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
             const auto writes = last_writes(program, cfg, i, *descriptor, 4, wave32);
             if (writes.launch || writes.pcs.size() != 1) continue;
             const auto load = std::ranges::find(program, *writes.pcs.begin(), &Rdna2Inst::pc);
-            const bool immediate = load->src[1].kind == OperandKind::Special &&
-                                   load->src[1].value == 125;
+            const bool immediate =
+                load->src[1].kind == OperandKind::Special && load->src[1].value == 125;
             if (load->fmt == Rdna2Format::SMEM && (load->opcode == 0x02 || load->opcode == 0x03) &&
                 immediate && load->dst.value == *descriptor &&
                 resources.by_srt_offset(load->literal))

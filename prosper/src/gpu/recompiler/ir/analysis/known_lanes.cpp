@@ -222,9 +222,8 @@ LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t lo
 }
 
 std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                                    const cfg::ExecValues& values,
-                                    const std::vector<bool>& full, uint32_t wave_size,
-                                    LaneNumberInV0 v0) {
+                                    const cfg::ExecValues& values, const std::vector<bool>& full,
+                                    uint32_t wave_size, LaneNumberInV0 v0) {
     const uint64_t wave = wave_size == 32 ? 0xffffffffull : ~0ull;
     std::vector<KnownLanes> known(values.values.size());
     const auto of = [&](uint32_t id) {
@@ -234,8 +233,7 @@ std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rd
     };
     const auto operand = [&](uint32_t inst, const Operand& source, uint32_t value) {
         if (value != kNone) return of(value);
-        if (const uint32_t exec =
-                negated_exec(cfg, ins, values, inst, source, wave_size == 32);
+        if (const uint32_t exec = negated_exec(cfg, ins, values, inst, source, wave_size == 32);
             exec != kNone)
             return negative(of(exec), wave);
         if (source.kind != OperandKind::InlineInt) return KnownLanes{};
@@ -250,8 +248,9 @@ std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rd
         // A saveexec's own destination is the old EXEC, which has its own name.
         if (op.with_exec && value.location != cfg::kExecLocation) return known[id];
         const KnownLanes a = operand(value.inst, in.src[0], values.operands[value.inst].left);
-        const KnownLanes b = op.with_exec ? of(values.exec_before[value.inst])
-                                          : operand(value.inst, in.src[1], values.operands[value.inst].right);
+        const KnownLanes b =
+            op.with_exec ? of(values.exec_before[value.inst])
+                         : operand(value.inst, in.src[1], values.operands[value.inst].right);
         switch (op.kind) {
             case Operation::Kind::Copy: return a;
             case Operation::Kind::And: return both(a, b);
