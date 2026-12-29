@@ -38,7 +38,7 @@ void sort_saves(std::vector<FoundSave>& saves, uint32_t key, bool descending) {
         return a.name <=> b.name;
     };
     std::ranges::stable_sort(saves, [&](const FoundSave& a, const FoundSave& b) {
-        return descending ? order(b, a) < 0 : order(a, b) < 0;
+        return std::is_lt(descending ? order(b, a) : order(a, b));
     });
 }
 

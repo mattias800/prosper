@@ -131,7 +131,7 @@ TEST(FoldVectorScalarResults, ALoopReadsThroughOneWindowWhateverItStartsWith) {
 // Requiem's lights name their shadow maps by a place in the list of all textures, or by -1. The first
 // light says nothing about the others, whichever it names.
 TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWith) {
-    alignas(16) static std::array<uint32_t, 12 * 100> records{};   // of 48 bytes
+    alignas(16) static std::array<uint32_t, 1200> records{};   // of 48 bytes
     const auto base = reinterpret_cast<uint64_t>(records.data());
     const auto expect_the_list = [&](uint32_t first, bool loop) {
         const std::array<uint32_t, 8> user{0,

@@ -6,7 +6,7 @@ namespace prosper::gpu {
 // test_fragment_parked_masks, test_fragment_empty_vcc_words and test_fragment_mask_branches.
 class FragmentMaskWordsOff {
 public:
-    FragmentMaskWordsOff();
+    FragmentMaskWordsOff() noexcept;
     ~FragmentMaskWordsOff();
     FragmentMaskWordsOff(const FragmentMaskWordsOff&) = delete;
     FragmentMaskWordsOff& operator=(const FragmentMaskWordsOff&) = delete;

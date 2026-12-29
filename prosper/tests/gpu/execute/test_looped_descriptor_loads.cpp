@@ -35,23 +35,28 @@ std::vector<uint32_t> found(std::initializer_list<uint32_t> before,
     for (uint32_t& pc : pcs) pc -= load;   // 0: the one load
     return pcs;
 }
-const std::vector<uint32_t> kIt{0u}, kNone{};
+std::vector<uint32_t> it() {
+    return {0u};
+}
+std::vector<uint32_t> none() {
+    return {};
+}
 }   // namespace
 
 // Requiem's lights: the record of pass s2 names the shadow map.
 TEST(LoopedDescriptorLoads, AnIndexFromThePassesOwnRecordChanges) {
     EXPECT_EQ(found({}, {0x93048602u, 0xf4200296u, 0x08000000u}),
-              kIt);   // s4 = s2*6; s10 = buf[s4]
-    EXPECT_EQ(found({}, {0xbe8a0302u}), kIt);   // s10 = s2, counted after the load
-    EXPECT_EQ(found({}, {0x810a810au}), kIt);   // s10 += 1
-    EXPECT_EQ(found({}, {0xb78a0001u}), kIt);   // s_addk_i32 s10, 1
-    EXPECT_EQ(found({}, {0x7e140500u}), kIt);   // v_readfirstlane_b32 s10, v0
-    EXPECT_EQ(found({}, {0x850a8180u}), kIt);   // s_cselect_b32 s10, 0, 1
+              it());   // s4 = s2*6; s10 = buf[s4]
+    EXPECT_EQ(found({}, {0xbe8a0302u}), it());   // s10 = s2, counted after the load
+    EXPECT_EQ(found({}, {0x810a810au}), it());   // s10 += 1
+    EXPECT_EQ(found({}, {0xb78a0001u}), it());   // s_addk_i32 s10, 1
+    EXPECT_EQ(found({}, {0x7e140500u}), it());   // v_readfirstlane_b32 s10, v0
+    EXPECT_EQ(found({}, {0x850a8180u}), it());   // s_cselect_b32 s10, 0, 1
 }
 TEST(LoopedDescriptorLoads, OneThatEveryPassSharesDoesNot) {
-    EXPECT_EQ(found({0xbe8a0302u}, {}), kNone);   // s10 = s2 before the loop
-    EXPECT_EQ(found({}, {0xbe8a0305u}), kNone);   // s10 = s5
-    EXPECT_EQ(found({}, {0xb00a0007u}), kNone);   // s_movk_i32 s10, 7
-    EXPECT_EQ(found({}, {0xf4200296u, 0xfa000020u}), kNone);   // s10 = buf[0x20]
-    EXPECT_EQ(found({}, {0xbe8a0302u}, false), kNone) << "no loop";
+    EXPECT_EQ(found({0xbe8a0302u}, {}), none());   // s10 = s2 before the loop
+    EXPECT_EQ(found({}, {0xbe8a0305u}), none());   // s10 = s5
+    EXPECT_EQ(found({}, {0xb00a0007u}), none());   // s_movk_i32 s10, 7
+    EXPECT_EQ(found({}, {0xf4200296u, 0xfa000020u}), none());   // s10 = buf[0x20]
+    EXPECT_EQ(found({}, {0xbe8a0302u}, false), none()) << "no loop";
 }

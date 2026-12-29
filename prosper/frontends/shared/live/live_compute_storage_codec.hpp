@@ -302,7 +302,7 @@ inline void pack_unorm5_6_5(const uint32_t in[4], uint8_t* dst) {
     const auto steps = [](uint32_t bits, float scale) {
         const auto value = std::bit_cast<float>(bits);
         const float clamped = !(value > 0.0f) ? 0.0f : std::min(value, 1.0f);   // NaN stores 0
-        return static_cast<uint32_t>(clamped * scale + 0.5f);
+        return static_cast<uint32_t>(std::lround(clamped * scale));
     };
     const auto packed = static_cast<uint16_t>(steps(in[0], 31.0f) | (steps(in[1], 63.0f) << 5) |
                                               (steps(in[2], 31.0f) << 11));

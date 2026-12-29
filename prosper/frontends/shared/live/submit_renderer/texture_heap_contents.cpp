@@ -157,6 +157,7 @@ struct TextureHeapContents::State {
 
 // The slot of the texture as guest memory holds it now.
 uint32_t TextureHeapContents::State::upload(TextureHeapShape shape, Texture& texture) {
+    if (!texture.source) return 0;   // the element that reads as no texture
     const LayeredSource& source = *texture.source;
     watch_again(texture.watch, source.base, source.bytes());
     const auto pixels = read_layers(texture.resource, source,

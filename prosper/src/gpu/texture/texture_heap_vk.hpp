@@ -364,7 +364,8 @@ private:
     bool make_image(TextureHeapShape shape, const TextureHeapImage& in, Held& out) {
         const uint32_t levels = std::min(
             in.levels, static_cast<uint32_t>(std::bit_width(std::max(in.width, in.height))));
-        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        VkImageCreateInfo info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .samples = VK_SAMPLE_COUNT_1_BIT};
         if (shape == TextureHeapShape::Cube) info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = in.format;

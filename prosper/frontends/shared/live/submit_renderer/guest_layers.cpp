@@ -159,12 +159,12 @@ read_layers(const ShaderResource& resource, const LayeredSource& source,
     std::vector<uint8_t> pixels(layer_bytes * source.layers);
     const uint32_t block = prosper::gpu::bc_block_bytes(source.layer.format) ? 4u : 1u;
     for (uint32_t layer = 0; layer < source.layers; ++layer) {
-        if (cleared[layer]) {
+        if (const auto& clear = cleared[layer]) {
             size_t out = 0;
             for (const MipChainLevel& level : source.plan.levels) {
                 std::vector<uint8_t> texels(
                     level_bytes(level, format.block, format.image_element_bytes));
-                fill_cleared_native_texels(format.format, *cleared[layer], texels);
+                fill_cleared_native_texels(format.format, *clear, texels);
                 std::ranges::copy(texels, pixels.begin() +
                                               static_cast<ptrdiff_t>(out + layer * texels.size()));
                 out += texels.size() * source.layers;

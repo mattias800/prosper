@@ -867,7 +867,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
 namespace {
 std::atomic<int> mask_words_off{0};
 }
-FragmentMaskWordsOff::FragmentMaskWordsOff() {
+FragmentMaskWordsOff::FragmentMaskWordsOff() noexcept {
     ++mask_words_off;
 }
 FragmentMaskWordsOff::~FragmentMaskWordsOff() {

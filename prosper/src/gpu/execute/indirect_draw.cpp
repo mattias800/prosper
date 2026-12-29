@@ -124,6 +124,7 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
         if (registers.base_vertex) resolved.delivered_base_vertex = args.base_vertex;
     }
     resolved.indirect = false;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nobody edits the environment concurrently
     if (PROSPER_ENV_ON("PROSPER_INDIRECTLOG")) {
         // Most draws start at zero; the ones that do not are the ones worth a line of their own.
         static std::array<std::atomic<int>, 2> logged{};
