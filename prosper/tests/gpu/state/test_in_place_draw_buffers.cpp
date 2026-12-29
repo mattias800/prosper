@@ -233,14 +233,15 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
         ShaderResource element = table.resources[2];
         element.gpu_addr = entry.gpu_addr;
         const auto phys = guest_table_element(element);
-        ASSERT_TRUE(phys);
+        if (!phys) FAIL();
         memory.guest_blocks.push_back({*phys, entry.size});
     }
     draw.R.push_back(memory);
 
     const auto address = reinterpret_cast<uint64_t>(at(kColour));
     std::memcpy(at(kPointer), &address, sizeof address);
-    for (const auto& colour : {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
+    for (const auto& colour :
+         {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
         std::memcpy(at(kColour), colour.data(), sizeof colour);
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);

@@ -26,7 +26,7 @@ class SavedMaskCopyFragmentDispatchScope {
         uint32_t, const FragmentInterpolationLayout*, uint32_t, const RecompileDiagnosticContext&,
         FragmentFloatMode, FloatTransportConfig, FragmentFloatFlags, FragmentExportFormats,
         FragmentLaunchRsrc1, InterpolationWordUse::Lanes, BranchRoute,
-        bool* arms_disagree_on_a_mask);
+        bool* structure_cannot_hold_a_mask);
     SpirvCompute& builder_;
     std::shared_ptr<SavedMaskCopyFrame> frame_, previous_;
     SavedMaskCopyFragmentDispatchScope(SpirvCompute&, RegState&, const std::vector<Rdna2Inst>&,

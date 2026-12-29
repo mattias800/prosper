@@ -648,14 +648,13 @@ TEST(FragmentLoopVccScratch, DoWhileCountedLoopExitDoesNotHandOnThePlaceholder) 
 }
 
 TEST(FragmentLoopVccScratch, CountedLoopWithAVccHiCounterInWave32) {
-    // In Wave32 the compare before the loop leaves VCC_LO a live B32 lane mask, and the body
-    // overwrites it with scalar data. The counted emitter refuses that before the placeholder is
-    // ever considered -- conservative, and now with a reason instead of in silence. (Without the
+    // In Wave32 the compare before the loop leaves VCC_LO a B32 lane mask, dead from there on. The
+    // body overwrites it with scalar data and makes a mask of its own, which the counted emitter
+    // cannot carry: conservative, and with a reason instead of in silence. (Without the
     // compare, the Wave32 form is still refused with no logged reason at all; that is separate and
     // filed as #4693.)
     const Compiled masked = compile(kCountedVccHiLoop, 0x4680A009ull, /*wave32=*/true);
     EXPECT_TRUE(masked.spirv.empty());
-    EXPECT_NE(masked.reason.find("scalar-writes s106 while it holds a live B32 lane mask"),
-              std::string::npos)
+    EXPECT_NE(masked.reason.find("loop B32 mask lifetime is not persisted"), std::string::npos)
         << masked.reason;
 }

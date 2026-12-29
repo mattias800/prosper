@@ -3,6 +3,7 @@
 
 #include "gpu/recompiler/rdna2_cfg_scalar_merge.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
+#include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
@@ -165,12 +166,37 @@ bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backe
     return false;
 }
 
-bool refuse_loop_b32_masks(const RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
+namespace {
+// A mask that nothing reads from the header on is no longer one: the loop may reuse its word.
+void forget_dead_loop_masks(RangeEmitter& walk, uint32_t header_pc,
+                            const std::set<int>& scalar_may_writes) {
+    auto& rs = walk.rs;
+    const auto& b = walk.b;
+    // A branch to the discard behind the first END is part of the program too.
+    const auto& whole = b.saved_mask_liveness_instructions.empty()
+                            ? walk.q.ins
+                            : b.saved_mask_liveness_instructions;
+    const ScalarMergeMaskWriteWidths widths = structured_mask_widths(b);
+    for (int reg : scalar_may_writes) {
+        if (!rs.sreg_bool_b32.contains(reg) ||
+            !sgpr_dead_at_merge(whole, header_pc, reg, ScalarMergeProof::AnyRead, nullptr,
+                                widths.carry_pair, widths))
+            continue;
+        rs.sreg_bool_b32.erase(reg);
+        rs.sreg_bool.erase(reg);
+        rs.sreg_bool_narrowed.erase(reg);
+    }
+}
+}   // namespace
+
+bool refuse_loop_b32_masks(RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
                            const std::set<int>& scalar_may_writes) {
+    forget_dead_loop_masks(walk, header_pc, scalar_may_writes);
     const auto& rs = walk.rs;
     const auto& diagnostic = walk.b.diagnostic;
     for (int reg : rs.sreg_bool_b32)
         if (scalar_may_writes.contains(reg)) {
+            walk.b.structure_cannot_hold_a_mask = true;
             log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                      "loop body scalar-writes s%d while it holds a live B32 lane "
                                      "mask (header pc=%u)",
@@ -180,6 +206,7 @@ bool refuse_loop_b32_masks(const RangeEmitter& walk, uint32_t header_pc, uint32_
     if (!walk.b.allow_b32_masks ||
         !has_unpersisted_b32_mask_lifetime(walk.q.ins, header_pc, backedge_pc, rs))
         return false;
+    walk.b.structure_cannot_hold_a_mask = true;
     log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                              "loop B32 mask lifetime is not persisted across the loop "
                              "(header pc=%u)",

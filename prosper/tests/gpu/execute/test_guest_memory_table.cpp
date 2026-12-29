@@ -390,16 +390,16 @@ TEST_F(GuestMemoryLoads, AddAScalarBaseAndLeaveInactiveLanesAlone) {
 //   v_mov_b32_e32 v7, s25
 //   buffer_store_dwordx4 v[4:7], v0, s[8:11], 0 idxen
 TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
-    constexpr uint32_t kCode[] = {
-        0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u, 0xf42c0400u, 0x30000010u,
-        0xbf8c0000u, 0xe0302004u, 0x80050400u, 0xe0342000u, 0x80050500u, 0xf420064au,
-        0xfa000014u, 0xbf8c0000u, 0x7e0e0219u, 0xe0782000u, 0x80020400u, 0xbf810000u};
+    constexpr uint32_t kCode[] = {0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u, 0xf42c0400u,
+                                  0x30000010u, 0xbf8c0000u, 0xe0302004u, 0x80050400u, 0xe0342000u,
+                                  0x80050500u, 0xf420064au, 0xfa000014u, 0xbf8c0000u, 0x7e0e0219u,
+                                  0xe0782000u, 0x80020400u, 0xbf810000u};
     constexpr uint32_t kChosen = 2, kRecords = 40, kSwizzle = 1u << 31, kAddThreadId = 1u << 23;
     const uint64_t base = address(0x3000);
-    std::array<uint32_t, 4> descriptor{
-        static_cast<uint32_t>(base), static_cast<uint32_t>(base >> 32) | 8u << 16, kRecords, 0};
+    std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(base),
+                                       static_cast<uint32_t>(base >> 32) | 8u << 16, kRecords, 0};
     std::memcpy(memory.view(0) + kPointers, &kChosen, sizeof kChosen);
-    std::memcpy(memory.view(0) + kPointers + kChosen * 48 + 32, descriptor.data(),
+    std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, descriptor.data(),
                 sizeof descriptor);
     gpu::ShaderResourceTable table;
     table.resources = {buffer(0, memory.view(0) + kPointers, 8),
@@ -424,7 +424,8 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     for (const bool swizzles : {true, false}) {
         auto other = descriptor;
         other[swizzles ? 1 : 3] |= swizzles ? kSwizzle : kAddThreadId;
-        std::memcpy(memory.view(0) + kPointers + kChosen * 48 + 32, other.data(), sizeof other);
+        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, other.data(),
+                    sizeof other);
         run(kCode, table, std::vector<uint32_t>(16));
         EXPECT_EQ(word(kResults), 0u);
         EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both
@@ -434,12 +435,11 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
 
 // The shader might load what it stored, and a copy would not show it.
 TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
-    alignas(64) static std::array<uint8_t, kLanes * 16> outside{};   // not of direct memory
+    alignas(64) static std::array<uint8_t, size_t{kLanes} * 16> outside{};   // not of direct memory
     std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),
                 kLanes * 8ull);
     gpu::ShaderResourceTable table;
-    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
-                       buffer(8, outside.data(), 16)};
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8), buffer(8, outside.data(), 16)};
     runs = false;
     run(kFollowPointers, table, std::vector<uint32_t>(16));
 }

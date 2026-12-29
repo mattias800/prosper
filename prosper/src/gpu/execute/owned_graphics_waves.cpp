@@ -73,7 +73,7 @@ bool observe_graphics_raw_wave_windows(
         const uint64_t bytes = uint64_t(proof.offset_max) - proof.offset_min + proof.bytes;
         if (base <= 0x10000u || (base & 3u) || base > UINT64_MAX - begin ||
             base + begin > UINT64_MAX - bytes || !bytes || bytes > UINT32_MAX ||
-            certificates.size() > 8u || total + bytes > 64u * 1024u * 1024u)
+            certificates.size() > 8u || total + bytes > uint64_t{64} << 20u)
             return reject("wave-window-domain-unrepresentable");
         const uint64_t address = base + begin;
         const auto allocation = guest_memory_direct_readable_window(lease, address);
@@ -146,7 +146,7 @@ bool validate_graphics_raw_wave_windows(
             window.words.size() != bytes / 4u)
             return reject("wave-window-complete-owner-shape-invalid");
         total_words += window.words.size();
-        if (total_words > 16u * 1024u * 1024u) return reject("wave-window-owner-budget");
+        if (total_words > size_t{16} << 20u) return reject("wave-window-owner-budget");
     }
     return true;
 }
@@ -177,7 +177,7 @@ bool prepare_owned_vertex_waves(const std::vector<uint32_t>& original,
         return false;
     uint64_t window_bytes = 0;
     for (const auto& window : windows) window_bytes += window.words.size() * uint64_t(4);
-    if (window_bytes * (vertices * instance_count / kFragmentPacketLanes) > 64u * 1024u * 1024u)
+    if (window_bytes * (vertices * instance_count / kFragmentPacketLanes) > uint64_t{64} << 20u)
         return reject("vertex-wave-owned-input-budget");
     GraphicsWaveStagePlan pending;
     pending.assembly = GraphicsWaveAssembly::VertexDrawOrder;
@@ -207,7 +207,7 @@ bool prepare_owned_vertex_waves(const std::vector<uint32_t>& original,
             identities[lane].instance_index = instance.words[lane] =
                 uint32_t((ordinal + lane) / vertices);
         }
-        packet.vgprs = {std::move(vertex), std::move(instance)};
+        packet.vgprs = {vertex, instance};
         if (!complete_graphics_packet_locals(packet, refusal, false)) return false;
         const auto program =
             recompile_fragment_packet(packet, {RecompileDiagnosticStage::Vertex, 0});
@@ -277,12 +277,12 @@ bool prepare_owned_fragment_waves(const RasterQuadInputs& inputs, const RasterQu
         return reject("fragment-wave-complete-quad-domain-unavailable");
     uint64_t window_bytes = 0;
     for (const auto& window : observed_windows) {
-        if (window.words.size() > 16u * 1024u * 1024u)
+        if (window.words.size() > size_t{16} << 20u)
             return reject("fragment-wave-owned-input-budget");
         window_bytes += window.words.size() * uint64_t(4);
     }
-    if (observed_windows.size() > 8u ||
-        window_bytes * (raster.quads.size() / 16u) > 64u * 1024u * 1024u)
+    if (observed_windows.size() > 8u || window_bytes * (raster.quads.size() / 16u) > uint64_t{64}
+                                                                                         << 20u)
         return reject("fragment-wave-owned-input-budget");
     std::vector<std::vector<uint32_t>> quads = raster.quads;
     for (const auto& quad : quads)
@@ -345,7 +345,7 @@ bool prepare_owned_fragment_waves(const RasterQuadInputs& inputs, const RasterQu
         }
         for (auto& [reg, column] : columns) {
             (void)reg;
-            packet.vgprs.push_back(std::move(column));
+            packet.vgprs.push_back(column);
         }
         if (!complete_graphics_packet_locals(packet, refusal, false)) return false;
         const auto program = recompile_fragment_packet(packet);
@@ -510,7 +510,7 @@ bool prepare_owned_vertex_export_commit(const GraphicsWaveStagePlan& plan,
                 if (record[4] != 15u || field >= available.size())
                     return reject("vertex-wave-commit-component-unavailable");
                 available[field] = true;
-                std::copy_n(record + 8u, 4u, output.begin() + field * 4u);
+                std::copy_n(record + 8u, 4u, output.begin() + size_t{field} * 4u);
             }
             if (!std::all_of(available.begin(), available.end(), [](bool ready) { return ready; }))
                 return reject("vertex-wave-commit-output-uninitialized");
@@ -568,7 +568,8 @@ bool prepare_owned_fragment_export_commit(const GraphicsWaveStagePlan& plan,
                                               identity.fragcoord[1]};
             if (!keys.insert(key).second)
                 return reject("fragment-wave-commit-invocation-duplicate");
-            const auto* record = checked.records[wave].data() + lane * kFragmentPacketExportWords;
+            const auto* record =
+                checked.records[wave].data() + size_t{lane} * kFragmentPacketExportWords;
             const uint32_t enabled = record[0] && record[1] && record[2];
             pending.words.insert(pending.words.end(),
                                  {key[0], key[1], key[2], enabled, enabled ? record[8] : 0u,

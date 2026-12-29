@@ -120,10 +120,9 @@ Words recompile(const Words& code, Target target, std::string& reason) {
     const uint64_t address = 0x5f00000000ull + (static_cast<uint64_t>(target) << 8);
     Words module;
     if (is_pixel(target)) {
-        module =
-            gpu::recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr,
-                                    lanes(target) == 32,
-                                    {gpu::RecompileDiagnosticStage::Fragment, address});
+        module = gpu::recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
+                                         nullptr, lanes(target) == 32,
+                                         {gpu::RecompileDiagnosticStage::Fragment, address});
     } else {
         auto resources = test::arbitrary_placeholder::table();
         resources.resources.at(0).size = size_t{kSlots} * kLanes * sizeof(uint32_t);

@@ -46,8 +46,7 @@ bool ends_unread(const uint32_t* code, size_t dwords, size_t pc) {
                                  (in.opcode == 0x03 || in.opcode == kSop1OpcodeMovB64) &&
                                  in.src[0].kind == OperandKind::InlineInt;
         const bool exports_nothing = in.fmt == Rdna2Format::EXP && in.exp_en == 0;
-        return clears_exec || exports_nothing ||
-               (in.fmt == Rdna2Format::SOPP && in.opcode == 0x00);
+        return clears_exec || exports_nothing || (in.fmt == Rdna2Format::SOPP && in.opcode == 0x00);
     });
 }
 
@@ -100,9 +99,9 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
 std::vector<uint32_t> reduced_program(const uint32_t* code, size_t dwords, uint32_t wave_size) {
     if (as_written.load(std::memory_order_relaxed)) return {};
     std::vector<uint32_t> decided = with_decided_branches(code, dwords);
-    std::vector<uint32_t> useful = decided.empty()
-                                       ? without_unused_scalars(code, dwords, wave_size)
-                                       : without_unused_scalars(decided.data(), decided.size(), wave_size);
+    std::vector<uint32_t> useful =
+        decided.empty() ? without_unused_scalars(code, dwords, wave_size)
+                        : without_unused_scalars(decided.data(), decided.size(), wave_size);
     return useful.empty() ? decided : useful;
 }
 

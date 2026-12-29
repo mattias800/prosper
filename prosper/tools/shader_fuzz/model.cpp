@@ -153,11 +153,10 @@ private:
         const bool one_word = inst.op >= Op::SAndSave32 && inst.op <= Op::SOrn1Save32;
         if (one_word || (inst.op >= Op::SAndSave && inst.op <= Op::SOrn1Save)) {
             if (op.dst != mask_words()) throw Undefined{};   // no compiler mixes the two forms
-            const auto wide_form =
-                one_word ? static_cast<Op>(static_cast<int>(inst.op) -
-                                           static_cast<int>(Op::SAndSave32) +
-                                           static_cast<int>(Op::SAndSave))
-                         : inst.op;
+            const auto wide_form = one_word ? static_cast<Op>(static_cast<int>(inst.op) -
+                                                              static_cast<int>(Op::SAndSave32) +
+                                                              static_cast<int>(Op::SAndSave))
+                                            : inst.op;
             const uint64_t before = exec();
             const uint64_t after =
                 saveexec(wide_form, a, before) & (one_word ? 0xffffffffull : ~0ull);

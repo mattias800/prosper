@@ -101,8 +101,7 @@ struct State {
         return answered != before.answered || scc != before.scc || scc_is != before.scc_is;
     }
     void overwrite(int base, uint32_t width) {
-        std::erase_if(answered,
-                      [&](const auto& known) { return known.first.reads(base, width); });
+        std::erase_if(answered, [&](const auto& known) { return known.first.reads(base, width); });
         if (scc && scc->question.reads(base, width)) scc.reset();
     }
     void learn_scc(bool value) {
@@ -113,8 +112,7 @@ struct State {
 
 bool writes_scc(const Rdna2Inst& in) {
     if (in.fmt == Rdna2Format::SOPC) return true;
-    if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 &&
-        in.fmt != Rdna2Format::SOPK)
+    if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 && in.fmt != Rdna2Format::SOPK)
         return false;
     const auto& row = rdna2_instruction_effects(in);
     return !row.known() || (row.implicit_writes & kRdna2ImplicitScc) != 0;
@@ -177,9 +175,10 @@ std::vector<uint32_t> with_decided_branches(const uint32_t* code, size_t dwords)
                 if (state.scc_is && *state.scc_is != scc) continue;
                 along.learn_scc(scc);
             }
-            const bool first = !entry[next];
-            if (first) entry[next] = std::move(along);
-            if (first || entry[next]->meet(along)) pending.insert(order[next]);
+            std::optional<State>& known = entry[next];
+            const bool changed = !known || known->meet(along);
+            if (!known) known = std::move(along);
+            if (changed) pending.insert(order[next]);
         }
     }
     std::vector<uint32_t> out;

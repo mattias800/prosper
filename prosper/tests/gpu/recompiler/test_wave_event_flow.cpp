@@ -62,9 +62,9 @@ TEST(WaveEventFlow, ASpilledPointerComesBackAsItWas) {
 TEST(WaveEventFlow, ASpilledPointerMayShareItsRegisterWithAMask) {
     // v_writelane_b32 v23, exec_lo, 12 and, much later, s_mov_b64 exec back from it: prosper then
     // keeps v23 as a vector value. Lane 3 of it is the pointer all the same.
-    const std::vector<uint32_t> parked{kSave,       0x0001187eu, kSave,         kSaveS10,
-                                       kReload,     kReloadLane3, 0xd760007eu, 0x00011917u,
-                                       0x7e2c0317u};   // v_mov_b32 v22, v23
+    const std::vector<uint32_t> parked{
+        kSave,        0x0001187eu, kSave,       kSaveS10,   kReload,
+        kReloadLane3, 0xd760007eu, 0x00011917u, 0x7e2c0317u};   // v_mov_b32 v22, v23
     EXPECT_FALSE(depends(parked));
     EXPECT_FALSE(depends(parked, WaveWidth::Wave32));
 }

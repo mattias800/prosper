@@ -1581,8 +1581,7 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
         // then took the untracked SGPR's silent 0 (#4607). V_READLANE sets the marker, and outside
         // of compute it ends one that is older.
         // Within one block: the Wave32 dispatcher still loses the reload at an edge (#4613).
-        const bool keeps_b32_reload =
-            publishes_reloaded_mask && rs.sreg_bool_b32.contains(base);
+        const bool keeps_b32_reload = publishes_reloaded_mask && rs.sreg_bool_b32.contains(base);
         for (uint32_t word = 0; word < effective_width; ++word) {
             const int reg = base + static_cast<int>(word);
             if (!publishes_wave64_mask_half || reg != base) {

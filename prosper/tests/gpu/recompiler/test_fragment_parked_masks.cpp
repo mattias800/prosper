@@ -313,7 +313,7 @@ TEST(MaskLostInADispatcher, IsNotAnEmptyMask) {
 // has a bit in some lanes, in none, or in lane 40 alone, and only some lanes ask.
 TEST(MaskAgainstZero, IsTheAnswerOfAWholeWave) {
     const std::string kStart = "v_mov_b32_e32 v3, 0\n";
-    for (const Target target : kTargets)
+    for (const Target target : kWave64Targets)
         for (const char* set :
              {"v_cmp_le_u32_e64 s[4:5], 5, v0\n", "v_cmp_gt_u32_e64 s[4:5], 0, v0\n",
               "v_cmp_eq_u32_e64 s[4:5], 40, v0\n"})
