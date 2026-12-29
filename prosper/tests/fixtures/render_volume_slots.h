@@ -85,18 +85,13 @@ inline prosper::gpu::DrawDrop backend_volume_pass_shape(const BackendColorTarget
     return DD::Count;
 }
 
-// True when a split of this pass carries every colour slot on the GPU: each later segment LOADs
-// the retained image and no segment reads a slot back for the next one to seed from (CLAUDE.md
-// P1). One persistent attachment always does. A multi-target pass does when every slot is a volume
-// with an identity, because a volume slot is retained or its pass refused -- it has no transient
-// fallback that would need its pixels carried through the CPU.
+// True when a split of this pass carries its colour on the GPU: each later segment LOADs the retained
+// images and no segment reads a slot back for the next one to seed from (CLAUDE.md P1). That takes an
+// identity. In a pass that names some of its slots the others are unbound, and nothing is in them.
 inline bool backend_split_carries_on_gpu(const BackendColorTarget* target, uint32_t colors) {
-    if (!target) return false;
-    if (colors <= 1u) return target->persistent_id != 0;
-    for (uint32_t slot = 0; slot < colors && slot < prosper::gpu::kColorTargetCount; ++slot)
-        if (!backend_color_volume_slot(target, slot).depth || !backend_color_slot_id(target, slot))
-            return false;
-    return true;
+    for (uint32_t slot = 0; slot < colors; ++slot)
+        if (backend_color_slot_id(target, slot)) return true;
+    return false;
 }
 
 // Can the device hold this slot's volume as a colour attachment it can also sample and copy?

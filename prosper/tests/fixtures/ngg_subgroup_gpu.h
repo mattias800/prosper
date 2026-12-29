@@ -861,9 +861,7 @@ inline size_t ngg_segment_split_index(std::span<const BackendDraw> draws) {
 }
 
 // Why render_draws_rgba cannot run `draw` (an NGG draw) in a call of `draws` draws, or null.
-// `colors` is the call's attachment count: a split of an MRT call carries 2D slots 1+ between its
-// segments by readback whatever their identities (split_segment_contract), so only a single
-// persistent attachment, or a pass whose every slot is a retained volume (#4643), splits without a
+// `colors` is the call's attachment count: only a call that names its colour targets splits without a
 // CPU wait (backend_split_carries_on_gpu). Everything the expansion can refuse except a
 // scratch allocation (device memory exhaustion) is asked here, before the split, so it never lands
 // inside a segment and loses that segment's clear: the structure, and the shell pipelines (created

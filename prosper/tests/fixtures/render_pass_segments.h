@@ -113,26 +113,19 @@ inline SplitSegmentContract split_segment_contract(
         out.target.readback1 = false;
         out.target.readback_slots.fill(false);
         if (colour_unwritten) return out;   // nothing to carry: the next segment restarts
-        // ...but every slot this segment may have to CARRY must be copied out, or there is nothing
-        // to seed the next segment with. That is slot 1 (which the live renderer takes through
-        // BackendMrtOutputs) and every active slot 2+, unconditionally: whether a slot's image
-        // actually survives depends on persistent_color_targets_enabled and on a cache/budget
-        // allocation that can fall back to a transient image while leaving the identity non-zero,
-        // and none of that is visible from here.
-        //
-        // Decided HERE rather than by the caller amending the result. It was written as an
-        // override immediately after this function returned, which left the helper's own test
-        // asserting `non-final segments read back no slot` -- the exact opposite of the effective
-        // contract, in the test whose job is to document it.
-        for (uint32_t slot = 2; slot < out.color_count; ++slot)
-            out.target.readback_slots[slot] = true;
-        if (out.color_count > 1) out.target.readback1 = true;
-        // ...except a volume slot (#4643). It has no transient fallback -- it is retained or its
-        // pass is refused -- so the next segment's LOAD carries it, and reading a whole volume back
-        // per segment would be a CPU wait for nothing (CLAUDE.md P1).
-        for (uint32_t slot = 1; slot < out.color_count; ++slot)
-            if (backend_color_volume_slot(whole, slot).depth)
-                (slot == 1 ? out.target.readback1 : out.target.readback_slots[slot]) = false;
+        // The next segment LOADs a slot with an identity from its retained image. Where the backend
+        // could not retain it (no budget, switched off, one allocation in two slots) the slot is
+        // read back without being asked to (ColorReadbackReason::BoundNonPersistent) and seeds the
+        // next segment. A slot without an identity beside slots with one is unbound: it holds
+        // nothing. A caller that names no slot at all gets everything read back, or there would be
+        // nothing to seed the next segment with. Measured: read back whatever their identities,
+        // the slots of Requiem's G-buffer cost it every merged mesh of a mixed pass.
+        if (!backend_split_carries_on_gpu(whole, out.color_count)) {
+            out.target.readback = true;
+            out.target.readback1 = out.color_count > 1;
+            for (uint32_t slot = 2; slot < out.color_count; ++slot)
+                out.target.readback_slots[slot] = true;
+        }
     } else if (!whole) {
         // A synthesised carrier target on the final segment represents a caller with whole == nullptr.
         // It must read back the requested outputs just as a whole == nullptr non-split pass does.

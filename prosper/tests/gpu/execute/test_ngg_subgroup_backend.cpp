@@ -763,14 +763,16 @@ TEST(NggSubgroupBackend, UnsafeSplitsDropTheNggDraw) {
     EXPECT_EQ(ngg_backend_draw_refusal(lut, host, 2, true, &target), nullptr);
     EXPECT_EQ(ngg_backend_draw_refusal(lut, host, 1, false, nullptr), nullptr) << "no split";
     EXPECT_EQ(ngg_backend_draw_refusal(a, host, 2, false, nullptr), nullptr) << "not NGG";
-    // An MRT call carries slots 1+ across a split by readback whatever their identities.
-    EXPECT_STREQ(ngg_backend_draw_refusal(lut, host, 2, true, &target, 2),
-                 "ngg-backend-readback-split");
+    // Every slot of an MRT call with an identity is LOADed across a split; the others are unbound.
+    EXPECT_EQ(ngg_backend_draw_refusal(lut, host, 2, true, &target, 2), nullptr);
     BackendMrtOutputs mrt;
     mrt.color_count = 3;
-    EXPECT_EQ(ngg_admit_backend_draws(pair, true, &target, &mrt, nullptr, kept).size(), 1u);
+    EXPECT_EQ(ngg_admit_backend_draws(pair, true, &target, &mrt, nullptr, kept).size(), 2u);
+    BackendColorTarget nameless = target;
+    nameless.persistent_id = 0;
+    EXPECT_EQ(ngg_admit_backend_draws(pair, true, &nameless, &mrt, nullptr, kept).size(), 1u);
     std::vector<uint8_t> out1;
-    EXPECT_EQ(ngg_admit_backend_draws(pair, true, &target, nullptr, &out1, kept).size(), 1u);
+    EXPECT_EQ(ngg_admit_backend_draws(pair, true, &nameless, nullptr, &out1, kept).size(), 1u);
     mrt.color_count = 1;
     EXPECT_EQ(ngg_admit_backend_draws(pair, true, &target, &mrt, nullptr, kept).data(),
               pair.data());
@@ -802,7 +804,7 @@ TEST(NggSubgroupBackend, UnsafeSplitsDropTheNggDraw) {
 
 // #4643: a merged-NGG draw in a two-target VOLUME pass splits with both slots on the GPU. Each slot
 // is a retained volume -- it has no transient fallback -- so the later segment LOADs it and no
-// segment reads a slot back (CLAUDE.md P1); the same pass with a 2D slot 1 keeps the refusal.
+// segment reads a slot back (CLAUDE.md P1).
 TEST(NggSubgroupBackend, VolumeMrtSplitKeepsTheNggDrawAndBothSlots) {
     const RenderVkCtx* ctx = backend();
     if (!ctx) GTEST_SKIP() << "no backend device";
@@ -823,11 +825,6 @@ TEST(NggSubgroupBackend, VolumeMrtSplitKeepsTheNggDrawAndBothSlots) {
     target.volume_slots[1] = {4, 0, 4, 0};
     const auto host = ngg_host_capabilities(*ctx);
     EXPECT_EQ(ngg_backend_draw_refusal(lut, host, 2, true, &target, 2), nullptr);
-    BackendColorTarget flat = target;
-    flat.volume_slots[1] = {};
-    EXPECT_STREQ(ngg_backend_draw_refusal(lut, host, 2, true, &flat, 2),
-                 "ngg-backend-readback-split")
-        << "a 2D slot 1 may be transient, so it would be carried by readback";
 
     const StatsSnapshot before = stats_now();
     BackendMrtOutputs mrt;
@@ -1294,6 +1291,68 @@ TEST(NggSubgroupBackend, VsOnlyPrimitiveShaderDrawsItsTriangleIntoA2DTarget) {
     triangle.vertex_count = 3;
     EXPECT_EQ(plan_ngg_subgroups(triangle, merged).refusal, "ngg-limits-unusable")
         << "control: the same registers read as merged cannot be planned";
+}
+
+// Requiem's G-buffer: a merged mesh between two ordinary draws, into two 2D targets. What each draw
+// leaves in slot 1 lasts, whether the backend keeps that slot's image or has to carry its pixels.
+TEST(NggSubgroupBackend, AMixedPassIntoTwoTargetsKeepsEveryDraw) {
+    const RenderVkCtx* ctx = backend();
+    if (!ctx) GTEST_SKIP() << "no backend device";
+    std::string why;
+    const auto ngg = vs_only_draw({1, 3, 2}, &why);
+    if (!ngg) FAIL() << why;
+    // v_mov_b32 v0, <a> ; v_mov_b32 v1, 1.0 ; exp mrt0 v0, v0, v0, v1 ; exp mrt1 v0, v0, v0, v1 done
+    const auto both = [](uint32_t value) {
+        const uint32_t code[]{0x7e0002ffu, value, 0x7e0202f2u, 0xf800000fu,
+                              0x01000000u, 0xf800181fu, 0x01000000u, 0xbf810000u};
+        return recompile_fragment(code, std::size(code));
+    };
+    ResolvedPipelineState state = flipped_state();
+    state.color_targets[0].write_mask = state.color_targets[1].write_mask = 0xfu;
+    state.color1_write_mask = 0xfu;
+    ResolvedPipelineState corner = state;   // the last draw covers the upper left quarter only
+    corner.has_scissor = true;
+    corner.scissor_right = corner.scissor_bottom = kSize / 2;
+    BackendDraw floor, mesh, last;
+    floor.vs = last.vs = full_screen_vertex();
+    floor.ps = mesh.ps = &state;
+    last.ps = &corner;
+    floor.fs = both(0x3e800000u);   // 0.25
+    mesh.fs = both(0x3f000000u);    // 0.5
+    last.fs = both(0x3f400000u);    // 0.75
+    ASSERT_FALSE(floor.fs.empty());
+    mesh.ngg_subgroup = ngg;
+    for (const bool retained : {true, false}) {
+        SCOPED_TRACE(retained);
+        BackendColorTarget target;
+        target.persistent_id = retained ? 0x4e4747340081ull : 0x4e4747340083ull;
+        // One allocation in two slots is what the backend does not retain twice.
+        target.persistent_id1 = retained ? 0x4e4747340082ull : target.persistent_id;
+        target.load_existing = target.load_existing1 = false;
+        target.readback = target.readback1 = false;
+        target.format = target.format1 = VK_FORMAT_R32G32B32A32_SFLOAT;
+        BackendMrtOutputs mrt;
+        mrt.color_count = 2;
+        const StatsSnapshot before = stats_now();
+        const auto slot0 = render_draws_rgba({floor, mesh, last}, kSize, kSize, nullptr, kClear,
+                                             true, &target, nullptr, nullptr, nullptr, nullptr,
+                                             false, &mrt);
+        EXPECT_EQ(stats_now().draws - before.draws, 1u) << "the merged mesh is not dropped";
+        std::vector<uint8_t> slot1 = mrt.colors[1];
+        std::string error;
+        if (retained) {
+            EXPECT_TRUE(slot0.empty());
+            EXPECT_TRUE(slot1.empty()) << "nothing was read back";
+            EXPECT_EQ(backend_color_target_stats().readbacks, 0u);
+            ASSERT_TRUE(readback_persistent_color_target(target.persistent_id1, kSize, kSize,
+                                                         target.format1, slot1, error))
+                << error;
+        }
+        ASSERT_EQ(slot1.size(), static_cast<size_t>(kSize) * kSize * 16u);
+        EXPECT_EQ(texel(slot1, 0, 1, 1)[0], 0.75f) << "the last draw";
+        EXPECT_EQ(texel(slot1, 0, kSize - 1, 1)[0], 0.5f) << "the merged mesh";
+        EXPECT_EQ(texel(slot1, 0, 1, kSize - 1)[0], 0.25f) << "the first draw";
+    }
 }
 
 // The shell samples a texture (Astro Bot's particles): PARAM0.x is a texel instead of 0.25.
@@ -1901,8 +1960,9 @@ TEST(NggSubgroupBackend, OnlyAMaskedCallSplitsWithoutCarryingColour) {
     EXPECT_TRUE(last.target.readback) << "the final segment answers the caller";
     EXPECT_FALSE(last.target.load_existing);
     const auto coloured = split_segment_contract(&target, &mrt, false, false, {}, false);
-    EXPECT_TRUE(coloured.target.load_existing && coloured.target.readback1)
-        << "control: a coloured split loads and carries";
+    EXPECT_TRUE(coloured.target.load_existing) << "control: a coloured split loads";
+    EXPECT_TRUE(split_segment_contract(nullptr, &mrt, false, false, {}, false).target.readback1)
+        << "control: and carries what has no identity";
 }
 
 }   // namespace
