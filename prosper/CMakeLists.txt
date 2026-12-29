@@ -7664,6 +7664,11 @@ endif()
         ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=0 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=0)
 
       # A sampled image whose DCC plane says "cleared" reads as its clear value, not its base bytes.
+      prosper_add_gtest(test_draw_compressed_storage
+        SOURCES tests/shared/live/test_draw_compressed_storage.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        LABELS gpu)
       prosper_add_gtest(test_cleared_sampled_images
         SOURCES tests/shared/live/test_cleared_sampled_images.cpp
         INCLUDES tests frontends src

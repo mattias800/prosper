@@ -20,6 +20,7 @@
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
 #include "shared/live/layer_writeback.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "diagnostics/readback_refusal.hpp"
 
@@ -1531,8 +1532,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       ? storage_image_guest_texel_bytes(
                             r.format, r.num_components ? r.num_components : 1u)
                       : 0u;
+              // A compressed one is read and written as plain texels, as a dispatch does. A clear to a
+              // colour stands only in the plane, whose texels this route does not make.
+              StorageDccPlane storage_dcc;
+              const bool storage_dcc_served =
+                  !portable_raw_uvec4_storage || !r.compression_enabled ||
+                  (!resolve_storage_dcc_plane(r, storage_dcc) &&
+                   !storage_dcc_plane_is_colour_clear(storage_dcc));
               const bool portable_storage_shape =
-                  !r.compression_enabled && !reflected_binding->image_multisampled &&
+                  storage_dcc_served && !reflected_binding->image_multisampled &&
                   // An array gets here with one layer (plain_storage_image).
                   ((reflected_binding->image_dim == 1u && r.img_dim == 1u) ||
                    (reflected_binding->image_dim == 2u && !reflected_binding->image_arrayed &&
@@ -4263,6 +4271,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   } else if (decoded && source_bytes) {
                       got = copy_resource(source.data(), sampled_source_addr, source_bytes);
                   }
+                  if (storage_dcc_plane_is_zero_clear(storage_dcc)) std::ranges::fill(source, 0);
                   const bool materialized = decoded && got == source_bytes &&
                       storage_image_materialize_raw_uvec4(
                           source.data(), got, r.format,
@@ -5255,8 +5264,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const uint32_t mip_tail_x = r.mip_tail_x;
                       const uint32_t mip_tail_y = r.mip_tail_y;
                       fr.storage_image_writeback =
-                          [guest_addr, replay_data, guest_bytes, expanded_bytes, format, components,
-                           tw, th, writeback_depth, writeback_tile_mode, in_mip_tail,
+                          [dcc_resource = r, storage_dcc, guest_addr, replay_data, guest_bytes,
+                           expanded_bytes, format, components, tw, th, writeback_depth, writeback_tile_mode, in_mip_tail,
                            mip_tail_bytes, mip_tail_x, mip_tail_y,
                            writeback_row_pitch](const uint8_t* pixels, size_t bytes) {
                               if (!pixels || bytes != expanded_bytes) return;
@@ -5278,6 +5287,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                       mip_tail_bytes, mip_tail_x, mip_tail_y, destination,
                                       guest_bytes, writeback_row_pitch))
                                   return;
+                              mark_storage_dcc_uncompressed(dcc_resource, storage_dcc,
+                                                            "renderer-writeback(metadata-reset)");
                               if (guest_addr) {
                                   prosper::gpu::set_guest_gpu_write_origin(
                                       "renderer-writeback(portable-uvec4)");

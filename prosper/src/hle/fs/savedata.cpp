@@ -6,6 +6,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/kernel_guest_buffer.hpp"
 #include "hle/fs/save_capacity.hpp"   // GetMountInfo accounting (#3654)
+#include "hle/fs/save_search.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/hle_addcontent.hpp"
 #include "hle/fs/save_paths.hpp"   // per-title save roots (#2734)
@@ -920,6 +921,16 @@ static void savedata_param_write_text(uint8_t* field, size_t capacity, const std
     const size_t n = value.size() < capacity - 1 ? value.size() : capacity - 1;
     memcpy(field, value.data(), n);
 }
+static void savedata_param_write_all(uint8_t* out, const SaveDataParam& param) {
+    memset(out, 0, SAVE_DATA_PARAM_ALL_SIZE);
+    savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_TITLE, SAVE_DATA_TITLE_MAXSIZE, param.title);
+    savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_SUBTITLE, SAVE_DATA_SUBTITLE_MAXSIZE,
+                              param.sub_title);
+    savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_DETAIL, SAVE_DATA_DETAIL_MAXSIZE,
+                              param.detail);
+    memcpy(out + SAVE_DATA_PARAM_OFF_USER_PARAM, &param.user_param, sizeof(uint32_t));
+    memcpy(out + SAVE_DATA_PARAM_OFF_MTIME, &param.mtime, sizeof(int64_t));
+}
 HLE(s_savedata_setparam) {
     svc_log("sceSaveDataSetParam", a0,a1,a2,a3,a4,a5);
     const uint32_t type = (uint32_t)a1;
@@ -1094,15 +1105,7 @@ HLE(s_savedata_getparam) {
     uint8_t* out = (uint8_t*)PW(a2);
     switch (type) {
         case SAVE_DATA_PARAM_TYPE_ALL:
-            memset(out, 0, SAVE_DATA_PARAM_ALL_SIZE);
-            savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_TITLE, SAVE_DATA_TITLE_MAXSIZE,
-                                      param.title);
-            savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_SUBTITLE,
-                                      SAVE_DATA_SUBTITLE_MAXSIZE, param.sub_title);
-            savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_DETAIL, SAVE_DATA_DETAIL_MAXSIZE,
-                                      param.detail);
-            memcpy(out + SAVE_DATA_PARAM_OFF_USER_PARAM, &param.user_param, sizeof(uint32_t));
-            memcpy(out + SAVE_DATA_PARAM_OFF_MTIME, &param.mtime, sizeof(int64_t));
+            savedata_param_write_all(out, param);
             break;
         case SAVE_DATA_PARAM_TYPE_TITLE:
             savedata_param_write_text(out, SAVE_DATA_TITLE_MAXSIZE, param.title); break;
@@ -1174,24 +1177,66 @@ HLE(s_savedata_dirsearch) {
     if (!a1) return 0x809F0000ull;        // SAVE_DATA_ERROR_PARAMETER
     uint8_t* res = (uint8_t*)PW(a1);
     // Enumerate the save dirs on disk so a prior session's saves show up in the load/continue list (#299).
-    // Was hard-coded to 0 hits, so persisted saves were invisible. Optional cond->dirName filter @cond+0x10.
+    // Was hard-coded to 0 hits, so persisted saves were invisible. Optional cond->dirName pattern @cond+0x10,
+    // then u32 sort key and u32 order (1 = descending).
     const char* filter = nullptr;
-    if (a0) { uint64_t dnp = *(uint64_t*)((uint8_t*)PW(a0) + 0x10); if (dnp) filter = (const char*)PW(dnp); }
-    std::vector<std::string> dirs = savedata0_list_dirs();
+    uint32_t sort_key = 0, sort_order = 0;
+    if (a0) {
+        const uint8_t* cond = (const uint8_t*)PW(a0);
+        uint64_t dnp = 0;
+        memcpy(&dnp, cond + 0x10, sizeof dnp);
+        if (dnp) filter = (const char*)PW(dnp);
+        memcpy(&sort_key, cond + 0x18, sizeof sort_key);
+        memcpy(&sort_order, cond + 0x1c, sizeof sort_order);
+    }
+    const std::vector<std::string> dirs = savedata0_list_dirs();
+    std::vector<FoundSave> found;
+    for (const std::string& name : dirs) {
+        if (filter && !save_name_matches(filter, name)) continue;
+        FoundSave save;
+        save.name = name;
+        const std::string dir = savedata0_dir_path(name);
+        save_param_load(dir, save.param);
+        int64_t nanoseconds = 0;
+        if (!save.param.mtime && savedata0_dir_mtime(name, nanoseconds))
+            save.param.mtime = nanoseconds / 1'000'000'000;
+        const std::filesystem::path path(dir);
+        uint64_t used = 0, allocation = 0;
+        save_usage_blocks(dir, used);
+        const bool known = save_allocation_read(path.parent_path().string(), name, allocation) ==
+                           SaveAllocationState::Present;
+        save.capacity = save_capacity_from(known, allocation, used);
+        found.push_back(std::move(save));
+    }
+    sort_saves(found, sort_key, sort_order == 1u);
     uint32_t cap = *(uint32_t*)(res + 0x10);            // dirNamesNum (caller buffer capacity, entries)
     if (cap > 0x400) cap = 0x400;                        // clamp to the documented buffer size
     uint64_t buf = *(uint64_t*)(res + 0x08);            // DirName* dirNames (caller buffer)
-    uint32_t total = 0;
-    for (const std::string& name : dirs) {
-        if (filter && name != filter) continue;
-        if (buf && (!cap || total < cap)) {              // SceSaveDataDirName = char dirName[32]
-            char* entry = (char*)PW(buf) + (size_t)total * 32;
+    // Optional arrays beside the names, one SceSaveDataParam and one SceSaveDataSearchInfo { u64 blocks,
+    // freeBlocks; u8 reserved[32] } per hit. CONFIDENCE: MED -- the published PS4 layout; Requiem passes
+    // both, and its name array ends where its info array's allocation begins.
+    uint64_t params = 0, infos = 0;
+    memcpy(&params, res + 0x18, sizeof params);
+    memcpy(&infos, res + 0x20, sizeof infos);
+    const uint32_t hit =
+        cap ? std::min<uint32_t>(cap, (uint32_t)found.size()) : (uint32_t)found.size();
+    for (uint32_t i = 0; i < hit; ++i) {
+        const FoundSave& save = found[i];
+        if (buf) {                                       // SceSaveDataDirName = char dirName[32]
+            char* entry = (char*)PW(buf) + (size_t)i * 32;
             memset(entry, 0, 32);
-            strncpy(entry, name.c_str(), 31);
+            strncpy(entry, save.name.c_str(), 31);
         }
-        total++;
+        if (svc_ptrish(params))
+            savedata_param_write_all((uint8_t*)PW(params) + (size_t)i * SAVE_DATA_PARAM_ALL_SIZE,
+                                     save.param);
+        if (svc_ptrish(infos)) {
+            uint8_t* info = (uint8_t*)PW(infos) + (size_t)i * SAVE_DATA_MOUNT_INFO_SIZE;
+            memset(info, 0, SAVE_DATA_MOUNT_INFO_SIZE);
+            memcpy(info + SAVE_DATA_MOUNT_INFO_OFF_BLOCKS, &save.capacity.blocks, sizeof(uint64_t));
+            memcpy(info + SAVE_DATA_MOUNT_INFO_OFF_FREE, &save.capacity.free_blocks, sizeof(uint64_t));
+        }
     }
-    uint32_t hit = (cap && total > cap) ? cap : total;
     *(uint32_t*)(res + 0x00) = hit;        // hitNum
     *(uint32_t*)(res + 0x14) = hit;        // setNum
     // The ANSWER, which svc_log above cannot show (it dumps the arguments on entry). "0 hits" is what
