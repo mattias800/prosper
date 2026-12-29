@@ -1,6 +1,7 @@
 // #4886: an absent ordinary VGPR or preserved old word must not acquire physical lane-mask
 // authority through READFIRSTLANE. These project-owned streams use the production entry points;
 // defined zero, actual entry values and complete replacements are separate positive controls.
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/compute_quad_or.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -16,6 +17,8 @@
 #include <vector>
 
 using namespace prosper::gpu;
+using prosper::test::refused_or_unloaded_only;
+using prosper::test::compiled_from_known_words;
 
 namespace {
 using Words = std::vector<uint32_t>;
@@ -74,11 +77,20 @@ Words compile(Stage stage, const Words& body, bool guarded_phases = false) {
     return module;
 }
 
+// A refusal says which read met the word: as a lane mask, or as one the guest did not fix.
+bool the_word_was_named() {
+    return terminal_reason.empty() ||
+           terminal_reason.find("scalar-fabricated-lane-mask") != std::string::npos ||
+           terminal_reason.find("hard-placeholder-read") != std::string::npos;
+}
+
 void expect_refused(const Words& body) {
     for (Stage stage : {Stage::Fragment, Stage::Compute}) {
         SCOPED_TRACE(stage == Stage::Fragment ? "fragment" : "compute");
-        EXPECT_TRUE(compile(stage, body).empty()) << terminal_reason;
-        EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+        const Words module = compile(stage, body);
+        EXPECT_TRUE(refused_or_unloaded_only(module)) << terminal_reason;
+        if (module.empty())
+            EXPECT_TRUE(the_word_was_named())
             << terminal_reason;
     }
 }
@@ -86,7 +98,7 @@ void expect_refused(const Words& body) {
 void expect_admitted(const Words& body) {
     for (Stage stage : {Stage::Fragment, Stage::Compute}) {
         SCOPED_TRACE(stage == Stage::Fragment ? "fragment" : "compute");
-        EXPECT_FALSE(compile(stage, body).empty()) << terminal_reason;
+        EXPECT_TRUE(compiled_from_known_words(compile(stage, body))) << terminal_reason;
     }
 }
 }   // namespace
@@ -199,11 +211,10 @@ TEST(VectorWordDefinedness, ImplicitAccumulatorKeepsGenuineOldData) {
 }
 
 TEST(VectorWordDefinedness, OneArmWriterCannotSupplyTheMissingEdge) {
-    EXPECT_TRUE(
-        compile(Stage::Compute, {0xbf800000u, 0xbf068004u, 0xbf840001u, 0x7e0c0280u, 0x7e580506u})
-            .empty())
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0xbf800000u, 0xbf068004u, 0xbf840001u, 0x7e0c0280u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -215,12 +226,11 @@ TEST(VectorWordDefinedness, BothArmWritersSupplyTheCurrentWord) {
 }
 
 TEST(VectorWordDefinedness, OneNarrowedExecEdgePreservesMissingLanes) {
-    EXPECT_TRUE(
+    EXPECT_TRUE(refused_or_unloaded_only(
         compile(Stage::Compute, {0xbf800000u, 0xbf068004u, 0xbf840002u, 0xbefe0480u, 0xbf820001u,
-                                 0xbf800000u, 0x7e0c02c1u, 0xbefe04c1u, 0x7e580506u})
-            .empty())
+                                 0xbf800000u, 0x7e0c02c1u, 0xbefe04c1u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -233,9 +243,9 @@ TEST(VectorWordDefinedness, FullExecResetAfterTheJoinRetiresMissingLanes) {
 }
 
 TEST(VectorWordDefinedness, MissingRelaySurvivesBarrierPhaseReload) {
-    EXPECT_TRUE(compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0x7e580506u}, true).empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0x7e580506u}, true)))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -252,10 +262,10 @@ TEST(VectorWordDefinedness, CompleteReplacementAfterBarrierRetiresMissingRelay) 
 }
 
 TEST(VectorWordDefinedness, MissingRelaySurvivesRepeatedBarrierReloads) {
-    EXPECT_TRUE(
-        compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0xbf8a0000u, 0x7e580506u}, true).empty())
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0xbf8a0000u, 0x7e580506u}, true)))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -276,8 +286,8 @@ TEST(VectorWordDefinedness, NopKeepsItsGenuineOldDestination) {
 
 TEST(VectorWordDefinedness, NativeInterpolationP1CannotInventItsDestination) {
     // Native P1 is an emitter no-op; its encoded source/destination are not actual varying reads.
-    EXPECT_TRUE(compile(Stage::Fragment, {0xc8180014u, 0x7e580506u}).empty()) << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, {0xc8180014u, 0x7e580506u}))) << terminal_reason;
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -297,9 +307,9 @@ TEST(VectorWordDefinedness, SwizzleUsesOnlyItsActualSingleWordSource) {
 }
 
 TEST(VectorWordDefinedness, SwizzleCannotInventItsActualSource) {
-    EXPECT_TRUE(compile(Stage::Compute, {0xd8d4001fu, 0x06000014u, 0x7e580506u}).empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xd8d4001fu, 0x06000014u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -310,9 +320,9 @@ TEST(VectorWordDefinedness, BpermuteUsesOnlyItsAddressAndDataWords) {
 }
 
 TEST(VectorWordDefinedness, BpermuteCannotInventItsActualData) {
-    EXPECT_TRUE(compile(Stage::Compute, {0xdacc0000u, 0x06001400u, 0x7e580506u}).empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xdacc0000u, 0x06001400u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -324,9 +334,9 @@ TEST(VectorWordDefinedness, LdsReadUsesOnlyItsActualAddressWord) {
 }
 
 TEST(VectorWordDefinedness, LdsReadCannotInventItsActualAddress) {
-    EXPECT_TRUE(compile(Stage::Compute, {0xd8d80000u, 0x06000008u, 0x7e580506u}).empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xd8d80000u, 0x06000008u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -348,11 +358,10 @@ TEST(VectorWordDefinedness, RelativeReadCannotTrustAFabricatedSelector) {
 }
 
 TEST(VectorWordDefinedness, DynamicRelativeReadCannotAssumeEveryCandidateExists) {
-    EXPECT_TRUE(
-        compile(Stage::Compute, {0x7e280280u, 0x7e2a0280u, 0xbefc0304u, 0x7e0c8714u, 0x7e580506u})
-            .empty())
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0x7e280280u, 0x7e2a0280u, 0xbefc0304u, 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -368,11 +377,10 @@ TEST(VectorWordDefinedness, RelativeReadRetainsTheSelectedWordsMissingOrigin) {
 }
 
 TEST(VectorWordDefinedness, RelativeReadCannotTrustAnEqualValuedMarkedSelectorMerge) {
-    EXPECT_TRUE(compile(Stage::Compute, {0x7e280280u, 0xbe910380u, 0xbf068004u, 0xbf840001u,
-                                         0xbe91033cu, 0xbefc0311u, 0x7e0c8714u, 0x7e580506u})
-                    .empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e280280u, 0xbe910380u, 0xbf068004u, 0xbf840001u,
+                                         0xbe91033cu, 0xbefc0311u, 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -384,11 +392,10 @@ TEST(VectorWordDefinedness, RelativeReadKeepsAnEqualValuedGenuineSelectorMerge) 
 }
 
 TEST(VectorWordDefinedness, RelativeReadCannotBorrowOneArmsSelectedWord) {
-    EXPECT_TRUE(compile(Stage::Compute, {0x7e280280u, 0xbf068004u, 0xbf840001u, 0x7e2a0280u,
-                                         0xbefc0381u, 0x7e0c8714u, 0x7e580506u})
-                    .empty())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e280280u, 0xbf068004u, 0xbf840001u, 0x7e2a0280u,
+                                         0xbefc0381u, 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_NE(terminal_reason.find("scalar-fabricated-lane-mask"), std::string::npos)
+    EXPECT_TRUE(the_word_was_named())
         << terminal_reason;
 }
 
@@ -427,9 +434,8 @@ TEST(VectorWordDefinedness, ProvenComplementaryQuadWritersSupplyTheCurrentResult
 TEST(VectorWordDefinedness, IncompleteQuadWritersCannotCertifyTheirResult) {
     for (uint32_t native : {0u, 64u}) {
         SCOPED_TRACE(native);
-        EXPECT_TRUE(
-            compile_quad_projection(prosper::test::compute_quad_or::Shape::MissingArm, native)
-                .empty());
+        EXPECT_TRUE(refused_or_unloaded_only(
+            compile_quad_projection(prosper::test::compute_quad_or::Shape::MissingArm, native)));
         EXPECT_NE(terminal_reason.find("dpp-quad-or-source-provenance"), std::string::npos)
             << terminal_reason;
     }

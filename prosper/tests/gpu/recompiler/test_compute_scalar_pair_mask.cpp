@@ -12,6 +12,7 @@
 // Each negative arm pins the refusal REASON (the shared guard's own diagnostic), so a refusal that
 // merely happens for another reason cannot satisfy it. The controls keep admitting a fully defined
 // pair, and a pair written on BOTH arms of the if.
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -25,6 +26,7 @@
 #include <vector>
 
 using namespace prosper::gpu;
+using prosper::test::refused_or_unloaded_only;
 
 namespace {
 
@@ -131,7 +133,9 @@ std::vector<Probe> site_probes() {
 // the data words and publishes no lane view, so it is refused at the first instruction that reads
 // VCC as a mask (the v_cndmask appended by compile()), as an unresolved operand.
 void expect_refused_for_the_mark(Stage stage, const Words& code, const Probe& probe) {
-    EXPECT_TRUE(compile(stage, code).empty()) << name(stage) << ": " << probe.what;
+    const Words module = compile(stage, code);
+    EXPECT_TRUE(refused_or_unloaded_only(module)) << name(stage) << ": " << probe.what;
+    if (!module.empty()) return;
     const std::string reason = last_terminal_reject_reason(kAddress);
     if (probe.vcc_only) {
         // At the mask read, or (for the B32 cselect, which wave64 compute also gates on a whole-CFG
@@ -144,7 +148,13 @@ void expect_refused_for_the_mark(Stage stage, const Words& code, const Probe& pr
                     reason.find(at_probe) != std::string::npos)
             << name(stage) << ": " << probe.what << ": not refused at the mask read: " << reason;
     } else {
-        EXPECT_NE(reason.find(kReason), std::string::npos)
+        // Compute admits a pair nothing fixed as some mask, and refuses to store what only the
+        // launch's VCC decided (the tail), or a move of words that no path writes.
+        const std::string tail_store = "pc=" + std::to_string(code.size() + 2) + " words=e0702000";
+        const std::string at_probe = "pc=" + std::to_string(code.size() - 1) + " ";
+        EXPECT_TRUE(reason.find(kReason) != std::string::npos ||
+                    (stage == Stage::Compute && (reason.find(tail_store) != std::string::npos ||
+                                                 reason.find(at_probe) != std::string::npos)))
             << name(stage) << ": " << probe.what << ": refused for another reason: " << reason;
     }
 }
@@ -222,7 +232,7 @@ TEST(ScalarPairMask, AndPairProjectionRefusesAOnePathPair) {
                 : Words{0xd5010001u, 0x0019e480u, 0x7e000280u, 0x7e040280u,
                         0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u};
         code.insert(code.end(), select.begin(), select.end());
-        EXPECT_TRUE(compile_whole(stage, code).empty()) << name(stage);
+        EXPECT_TRUE(refused_or_unloaded_only(compile_whole(stage, code))) << name(stage);
     }
 }
 

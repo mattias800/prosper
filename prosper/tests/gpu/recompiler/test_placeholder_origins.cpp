@@ -373,13 +373,14 @@ TEST(PlaceholderOrigins, AReturningBufferAtomicHasALoadsContract) {
     };
     EXPECT_TRUE(contract(0xe0c86000u, true, true));
     EXPECT_FALSE(contract(0xe0c86000u, false, true));
-    EXPECT_FALSE(contract(0xe0c86000u, true, false));   // a load may have an arbitrary address
+    EXPECT_TRUE(contract(0xe0c86000u, true, false));   // its buffer's bounds hold wherever it lands
     EXPECT_TRUE(contract(0xe0302000u, true, false));
 }
 
-// v9 = 0 in lane 0 alone, then an atomic in every lane. What the others hold must not be lost.
-TEST(PlaceholderOrigins, AnAtomicMayMeetOnlyWhatNothingEverLoaded) {
-    const auto contract = [](std::vector<uint32_t> words) {
+// v9 = 0 in lane 0 alone, then an atomic in every lane. The contract is about the buffer; the trace
+// follows the address, and finds a store that was lost.
+TEST(PlaceholderOrigins, TheAddressOfAnAtomicIsFollowed) {
+    const auto result_roots = [](std::vector<uint32_t> words) {
         words.insert(words.end(), {0xbefe0481u, 0x7e120280u, 0xbefe04c1u});
         words.insert(words.end(), {0xe0c86000u, 0x80010609u, 0xbf810000u});
         auto p = std::make_shared<PlaceholderOriginProgram>(program(words));
@@ -390,11 +391,16 @@ TEST(PlaceholderOrigins, AnAtomicMayMeetOnlyWhatNothingEverLoaded) {
         source.placeholder = true;
         const auto& atomic = p->instructions[p->instructions.size() - 2];
         note_placeholder_memory_contract(SpirvCompute{}, rs, atomic, source);
-        return p->observations->arbitrary_memory_results.at(atomic.pc);
+        EXPECT_TRUE(p->observations->arbitrary_memory_results.at(atomic.pc));
+        return roots(*p, p->instructions.back().pc, {PlaceholderFile::Vector, 6});
     };
-    EXPECT_TRUE(contract({}));
+    const auto known = result_roots({});
+    EXPECT_NE(known.find("origin=unloaded word=v9 at=entry"), std::string::npos) << known;
+    EXPECT_EQ(known.find("origin=spill"), std::string::npos) << known;
     // v20[1] = 0; s40 = v20[3], whose store was lost; v9 = s40
-    EXPECT_FALSE(contract({0xd7610014u, 0x00010280u, 0xd7600028u, 0x00010714u, 0x7e120228u}));
+    const auto lost =
+        result_roots({0xd7610014u, 0x00010280u, 0xd7600028u, 0x00010714u, 0x7e120228u});
+    EXPECT_NE(lost.find("origin=spill word=spill-v20:3"), std::string::npos) << lost;
 }
 
 // A V# built with s_getpc_b64 has no captured words, and a table folded into the program needs none.

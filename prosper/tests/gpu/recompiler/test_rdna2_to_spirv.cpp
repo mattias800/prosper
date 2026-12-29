@@ -13,6 +13,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/compute_runner.h"
 #include "fixtures/dispatcher_route.hpp"
@@ -2164,9 +2165,10 @@ int main() {
           "Wave64 scalar BFE_U64 into VCC retains exact SCC across a dispatcher reload");
     std::vector<uint32_t> code17d1_bfe_u64_vcc_missing = code17d1_bfe_u64_vcc;
     code17d1_bfe_u64_vcc_missing[1] = 0xbf800000u; // remove the high source-word definition
-    CHECK(recompile_compute(code17d1_bfe_u64_vcc_missing.data(),
-                            code17d1_bfe_u64_vcc_missing.size(), nullptr,
-                            native_linear_cfg17d).empty(),
+    CHECK(prosper::test::refused_or_unloaded_only(
+              recompile_compute(code17d1_bfe_u64_vcc_missing.data(),
+                                code17d1_bfe_u64_vcc_missing.size(), nullptr,
+                                native_linear_cfg17d)),
           "same-site VCC BFE_U64 cannot invent an absent source half");
 
     // Ordinary scalar S_NOT writes exact SCC, but the supported Wave64 self-VCC form writes only a

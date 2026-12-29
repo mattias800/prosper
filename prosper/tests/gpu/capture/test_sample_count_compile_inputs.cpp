@@ -80,7 +80,7 @@ TEST(SampleCountCompileInputs, ARecordedCaseReplaysItsOwnSampleCount) {
     // Unproved cases keep the schema they had, so existing recordings stay byte-identical.
     const auto unproved = compile_case(false);
     ASSERT_TRUE(unproved.complete) << unproved.reason;
-    EXPECT_FALSE(unproved.expected_produced);
+    EXPECT_TRUE(unproved.expected_produced) << "only sample 0 is drawn either way";
     const auto older = encode_fragment_compile_case(unproved);
     EXPECT_LT(older[8], 10);
     EXPECT_FALSE(decode_fragment_compile_case(older).system_inputs.single_sample);

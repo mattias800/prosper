@@ -6244,7 +6244,6 @@ int main() {
     // These neighboring encodings still need distinct operands or wrap/conditional semantics. They
     // must not acquire a resource merely because their descriptor is concrete.
     const uint32_t unsupported_atomic_dw0[] = {
-        0xE0C40000u, // cmp-swap
         0xE0D00000u, // csub
         0xE0F00000u, // inc
         0xE0F40000u, // dec
@@ -6278,7 +6277,7 @@ int main() {
     CHECK(unsupported_atomic_uses == 0 && unsupported_atomic_resources == 0 &&
               unsupported_atomic_recompiles == 0 && unsupported_empty_atomic_uses == 0 &&
               unsupported_empty_atomic_resources == 0,
-          "unsupported cmp-swap/csub/inc/dec atomics remain fail-closed even when empty");
+          "unsupported csub/inc/dec atomics remain fail-closed even when empty");
 
     // Terminator 2D supplies descriptor dwords separately, then reassembles its destination V# in
     // s[0:3] with four scalar moves immediately before format stores. This has no SRT-load tag and

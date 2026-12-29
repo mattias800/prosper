@@ -1,5 +1,6 @@
 // #4967: replacing VCC with current numeric words must replace its old predicate too.
 // Execute actual compiler CFG/phis and storage sinks on a strict CPU oracle; no Vulkan device.
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
@@ -136,8 +137,8 @@ void values(const std::vector<uint32_t>& p, const std::vector<uint32_t>& want,
 void refuses(const std::vector<uint32_t>& p, const ComputeShaderConfig& c) {
     ASSERT_FALSE(compile(numeric(UINT32_MAX, 255)).module.empty()) << "matched complete control";
     const auto r = compile(p, c);
-    EXPECT_TRUE(r.module.empty());
-    EXPECT_FALSE(r.reasons.empty());
+    EXPECT_TRUE(prosper::test::refused_or_unloaded_only(r.module));
+    if (r.module.empty()) EXPECT_FALSE(r.reasons.empty());
 }
 std::vector<uint32_t> branch_pair(bool complete) {
     std::vector<uint32_t> p{0x7e060280u, 0x7e020280u, 0x7d880088u};

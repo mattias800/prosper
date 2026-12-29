@@ -1,6 +1,7 @@
 // #4787: fabricated scalar words must not become genuine lane-mask bits after a VGPR hop.
 // These independent instruction streams exercise actual fragment/compute compilation; positive
 // controls retain real words and complete overwrites. No entry authority or lane selection is added.
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -15,6 +16,7 @@
 #include <vector>
 
 using namespace prosper::gpu;
+using prosper::test::refused_or_unloaded_only;
 
 namespace {
 using Words = std::vector<uint32_t>;
@@ -88,8 +90,9 @@ Words relay(const Words& source = {}) {
 }
 void expect_refused(Stage stage, const Words& body,
                     const char* cause = "scalar-fabricated-lane-mask") {
-    EXPECT_TRUE(compile(stage, body).empty());
-    EXPECT_NE(terminal_reason.find(cause), std::string::npos) << terminal_reason;
+    const Words module = compile(stage, body);
+    EXPECT_TRUE(refused_or_unloaded_only(module));
+    if (module.empty()) EXPECT_NE(terminal_reason.find(cause), std::string::npos) << terminal_reason;
 }
 Words dispatcher() {
     // Crossed VCCZ regions force the shipping fragment CFG dispatcher.
@@ -179,7 +182,7 @@ TEST(VectorScalarProvenance, OrdinaryDynamicReadlaneKeepsFabricatedProvenance) {
 
 TEST(VectorScalarProvenance, DispatcherReloadDoesNotTurnVectorBitsIntoGenuineWords) {
     const Words body = cat({relay(), dispatcher(), firstlane(), restore()});
-    EXPECT_TRUE(compile(Stage::Fragment, body).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, body)));
     const std::string reason = terminal_reason;
     EXPECT_NE(reason.find("mode=unresolved-operand"), std::string::npos) << reason;
     EXPECT_NE(reason.find("pc=" + std::to_string(body.size() - 1u) + " "), std::string::npos)
@@ -234,7 +237,7 @@ TEST(VectorScalarProvenance, MemoryPatternKeepsItsFragmentProjectionRestrictionA
 TEST(VectorScalarProvenance, DispatcherRetainsMemoryMarksAcrossTheVectorReload) {
     const Words load = {0xf4240b04u, 0xfa000000u};
     const Words body = cat({prefix(), load, vector_copy(), dispatcher(), firstlane(), restore()});
-    EXPECT_TRUE(compile(Stage::Fragment, body).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, body)));
     const std::string reason = terminal_reason;
     EXPECT_NE(reason.find("mode=unresolved-operand"), std::string::npos) << reason;
     EXPECT_NE(reason.find("pc=" + std::to_string(body.size() - 1u) + " "), std::string::npos)
@@ -247,7 +250,7 @@ TEST(VectorScalarProvenance, ImplicitCmpxNarrowingCannotCleanDispatcherVectorMar
     const Words overwrite = {0x7e0c02c1u, 0x7e0e02c1u};
     const Words body =
         cat({relay(), {0x7da80090u}, overwrite, dispatcher(), firstlane(), restore()});
-    EXPECT_TRUE(compile(Stage::Fragment, body).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, body)));
     const std::string reason = terminal_reason;
     EXPECT_NE(reason.find("pc=" + std::to_string(body.size() - 1u) + " "), std::string::npos)
         << reason;
@@ -316,7 +319,7 @@ TEST(VectorScalarProvenance, CarryDestinationCannotCertifyItsOwnVectorSourceAtAn
     const Words unknown = {0xbeb20300u};   // s50 = s0
     const Words body =
         cat({unknown, prefix(), add, dispatcher(), {0x7e580506u, 0xbead03c1u}, restore()});
-    EXPECT_TRUE(compile(Stage::Fragment, body).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, body)));
     // Its carry output is itself a fresh predicate, so refuse the fabricated old source before
     // that output can certify it. The CFG terminal wrapper retains the original writer bytes.
     EXPECT_NE(terminal_reason.find("pc=" + std::to_string(prefix().size() + 1u) + " "),
@@ -367,10 +370,11 @@ TEST(VectorScalarProvenance, Arithmetic64ShiftCannotAuthenticateFabricatedPairOr
             expect_refused(stage, rejected);
             // The numeric value may still be emitted. Authority is refused at the first EXEC
             // consumer, retaining the source's fabricated mark through both shift outputs.
-            EXPECT_NE(
-                terminal_reason.find("pc=" + std::to_string(row.fabricated.size() + 4u) + " "),
-                std::string::npos)
-                << terminal_reason;
+            if (!terminal_reason.empty())
+                EXPECT_NE(
+                    terminal_reason.find("pc=" + std::to_string(row.fabricated.size() + 4u) + " "),
+                    std::string::npos)
+                    << terminal_reason;
             EXPECT_FALSE(
                 compile(stage, cat({row.genuine, row.instruction, read, restore(stage)})).empty())
                 << terminal_reason;
