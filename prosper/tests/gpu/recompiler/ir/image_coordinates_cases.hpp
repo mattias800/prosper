@@ -25,18 +25,20 @@ enum class Arm : uint32_t {
     SampleLz3dTexel,   // image_sample_lz v1, [v2, v3, v5], s[16:23], s[24:27] dmask:0x1 dim:3D,
     // on a FORCE_UNNORMALIZED S#                               (normalize, 3 axes)
     Load3dA16,   // image_load v1, v[2:3], s[16:23] dmask:0x1 dim:3D a16     (Packed16, 3 axes)
+    Load3dA16Nsa,   // image_load v1, [v2, v5], s[16:23] dmask:0x1 dim:3D a16  (z in a word of its own)
 };
 inline constexpr Arm kArms[] = {Arm::Load2d,    Arm::Load2dNsa,       Arm::Load2dA16,
                                 Arm::Load3dNsa, Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
-                                Arm::Load3dA16};
+                                Arm::Load3dA16, Arm::Load3dA16Nsa};
 inline const char* name(Arm a) {
     constexpr const char* names[] = {"Load2d",    "Load2dNsa",       "Load2dA16",
                                      "Load3dNsa", "SampleLz2dTexel", "SampleLz3dTexel",
-                                     "Load3dA16"};
+                                     "Load3dA16", "Load3dA16Nsa"};
     return names[static_cast<uint32_t>(a)];
 }
 inline bool three_d(Arm a) {
-    return a == Arm::Load3dNsa || a == Arm::SampleLz3dTexel || a == Arm::Load3dA16;
+    return a == Arm::Load3dNsa || a == Arm::SampleLz3dTexel || a == Arm::Load3dA16 ||
+           a == Arm::Load3dA16Nsa;
 }
 inline bool sampled(Arm a) {
     return a == Arm::SampleLz2dTexel || a == Arm::SampleLz3dTexel;
@@ -54,6 +56,7 @@ inline std::vector<uint32_t> words(Arm a) {
         case Arm::SampleLz2dTexel: return {0xf09c0108u, 0x00c40102u};
         case Arm::SampleLz3dTexel: return {0xf09c0112u, 0x00c40102u, 0x00000503u};
         case Arm::Load3dA16: return {0xf0000110u, 0x40040102u};
+        case Arm::Load3dA16Nsa: return {0xf0000112u, 0x40040102u, 0x00000005u};
     }
     return {};
 }
@@ -97,6 +100,10 @@ inline LaneInputs inputs(Arm a) {
         } else if (a == Arm::Load3dA16) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = c.z | 0x5a5a0000u;   // the high half is no coordinate
+        } else if (a == Arm::Load3dA16Nsa) {
+            in.s0[lane] = c.x | (c.y << 16);
+            in.s1[lane] = 0xdead0000u | lane;   // unread: NSA names v5 for z
+            in.s2[lane] = c.z | 0x5a5a0000u;
         } else if (a == Arm::Load2dNsa) {
             in.s0[lane] = c.x;
             in.s1[lane] = 0xdead0000u | lane;   // unread: NSA names v5 for y

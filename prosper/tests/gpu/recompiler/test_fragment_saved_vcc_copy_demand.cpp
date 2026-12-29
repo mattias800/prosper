@@ -183,6 +183,17 @@ TEST(FragmentSavedVccCopyDemand, CurrentLowAndHighReadsStillRefuse) {
     }
 }
 
+TEST(FragmentSavedVccCopyDemand, AnAddressReadsOnlyItsOwnTwoWords) {
+    {
+        Emitter e;   // global_load_dword v1, v0, s[68:69]
+        EXPECT_TRUE(e.copy(program({0xdc308000u, 0x01440000u})));
+        EXPECT_EQ(e.b.stage_reject_reason, "");
+    }
+    Emitter e;   // global_load_dword v1, v0, vcc: the copy is the address
+    EXPECT_FALSE(e.copy(program({0xdc308000u, 0x016a0000u})));
+    e.expect_copy_refusal();
+}
+
 TEST(FragmentSavedVccCopyDemand, NumericCndmaskDataOperandsStillRefuse) {
     for (bool left : {true, false}) {
         Emitter e;

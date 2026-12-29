@@ -350,6 +350,32 @@ TEST(LoadedArbitrary, TheDispatcherAnswersTheSameForms) {
     EXPECT_FALSE(dispatcher_arbitrary_read(load, {}, {13}, true, nullptr)) << "a relayed V# word";
 }
 
+// global_load_dword v6, v7, s[12:13]; the same with v[7:8] alone; then what may not hand on a value it
+// read anywhere: a store and a scratch load.
+TEST(LoadedArbitrary, ALoadFromAnAddressIsArbitraryThroughAGenuineBase) {
+    const auto in = decode({0xdc308000u, 0x060c0007u, 0xdc308000u, 0x067d0007u, 0xdc708000u,
+                            0x000c0607u, 0xdc304000u, 0x060c0007u, 0xbf810000u});
+    ASSERT_GE(in.size(), 4u);
+    EXPECT_EQ(rdna2_flat_saddr_words(in[0]), 2u);
+    EXPECT_EQ(rdna2_flat_saddr_words(in[1]), 0u);
+    EXPECT_EQ(rdna2_flat_saddr_words(in[3]), 1u);
+    EXPECT_EQ(rdna2_vgpr_source_span(in[0], 0), 1u) << "an offset beside a base";
+    EXPECT_EQ(rdna2_vgpr_source_span(in[1], 0), 2u) << "the whole address";
+    EXPECT_TRUE(arbitrary_read_form(in[0]));
+    EXPECT_TRUE(arbitrary_read_form(in[1]));
+    EXPECT_FALSE(arbitrary_read_form(in[2]));
+    EXPECT_FALSE(arbitrary_read_form(in[3]));
+    EXPECT_TRUE(dispatcher_arbitrary_read(in[0], {}, {}, true, nullptr));
+    EXPECT_FALSE(dispatcher_arbitrary_read(in[0], {}, {13}, true, nullptr)) << "a relayed base";
+    EXPECT_TRUE(dispatcher_arbitrary_read(in[1], {}, {13}, true, nullptr)) << "no base to relay";
+
+    Emitter e;
+    const auto marks = vector_source_marks(e.rs, in[0]);
+    EXPECT_TRUE(marks.placeholder && marks.hard && marks.arbitrary);
+    e.rs.sreg_merge_placeholder.insert(13);
+    EXPECT_FALSE(vector_source_marks(e.rs, in[0]).arbitrary);
+}
+
 // ---- The loop header (companion rule) ----------------------------------------------------------
 
 TEST(LoadedArbitrary, AHeaderKeepsAnArbitraryWordWhoseBackEdgeIsArbitraryOrDefined) {

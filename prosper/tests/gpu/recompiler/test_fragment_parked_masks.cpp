@@ -95,6 +95,17 @@ std::vector<Case> cases() {
                  "s_mov_b32 s6, exec_lo\ns_mov_b32 s7, exec_hi\ns_mov_b64 exec, s[10:11]\n" +
                  kSelect},
         Case{"copied_in_a_loop", kLoop + kCopy + kNewMask + kSum + kLoopEnd},
+        // Parked and taken back on every trip, from an EXEC that was not a reload on the first.
+        Case{"exec_parked_in_a_loop",
+             "v_mov_b32_e32 v9, 0\nv_mov_b32_e32 v3, 0\ns_mov_b32 s12, 0\n"
+             "s_mov_b64 s[16:17], exec\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc1 L5\n"
+             "L1:\nv_add_nc_u32_e32 v3, 1, v3\nL5:\n"
+             "v_writelane_b32 v9, exec_hi, 4\nv_add_nc_u32_e32 v4, s12, v0\n"
+             "v_writelane_b32 v9, exec_lo, 3\nv_cmpx_le_u32_e32 5, v4\n"
+             "v_add_nc_u32_e32 v3, 2, v3\n" +
+                 kReload +
+                 "s_mov_b64 exec, s[6:7]\ns_add_u32 s12, s12, 1\ns_cmp_lt_u32 s12, 3\n"
+                 "s_cbranch_scc0 L2\ns_branch L1\nL2:\ns_mov_b64 exec, s[16:17]\n"},
         Case{"copied_on_one_way", kMask + kCopy +
                                       "s_mov_b32 s12, 0\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc1 L1\n" +
                                       kNewMask + kCopy + "L1:\n" + kSelect},
