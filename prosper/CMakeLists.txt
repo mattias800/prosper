@@ -8531,6 +8531,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   endforeach()
   add_test(NAME gpu_retile_subword_cpu COMMAND ${CMAKE_COMMAND} -E env
     PROSPER_NO_GPU_RETILE=1 $<TARGET_FILE:test_gpu_retile> --subword-cpu)
+  add_test(NAME gpu_retile_subword_compressed COMMAND test_gpu_retile --subword-compressed)
+  add_test(NAME gpu_retile_array16_compressed COMMAND test_gpu_retile --array16-compressed)
+  set_tests_properties(gpu_retile_subword_compressed gpu_retile_array16_compressed
+                       PROPERTIES TIMEOUT 120)
   add_test(NAME gpu_retile_subword_allocation_fallback COMMAND test_gpu_retile --subword-alloc-oom)
   add_test(NAME gpu_retile_subword_mapping_loss COMMAND test_gpu_retile --subword-map-loss)
   add_test(NAME gpu_retile_array16 COMMAND test_gpu_retile --array16)
