@@ -98,6 +98,10 @@ PlaceholderRoots placeholder_roots_before(const PlaceholderOriginProgram&, uint3
 std::string format_placeholder_origins(const PlaceholderRoots&);
 // `not_hard`: VGPRs for which something better than this walk has shown that the lanes `in` reads hold
 // at worst what a register that was never loaded holds. Each is its own unloaded root.
+// A trace that ends in no root says that each definition reaching the read is the guest's. What may be
+// unfixed all the same is which lanes took part in them. Where the word analysis says that the scalar
+// words and spill slots read at `pc` are Arbitrary at worst, the roots become one unloaded word.
+void name_arbitrary_scalars(PlaceholderRoots& roots, const PlaceholderOriginProgram&, uint32_t pc);
 PlaceholderRoots fresh_placeholder_roots(const RegState&, const Rdna2Inst&,
                                          const PlaceholderOriginProgram* fallback = nullptr,
                                          const std::set<int>& not_hard = {});

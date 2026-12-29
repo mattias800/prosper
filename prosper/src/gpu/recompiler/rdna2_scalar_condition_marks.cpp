@@ -40,7 +40,9 @@ PlaceholderRoots scalar_condition_roots(const SpirvCompute& b, const RegState& r
     const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                         : b.placeholder_origin_program.get();
     if (!program) return {};
-    return detail::PlaceholderOriginTrace(*program).before(pc, {{PlaceholderFile::Scc}});
+    auto roots = detail::PlaceholderOriginTrace(*program).before(pc, {{PlaceholderFile::Scc}});
+    name_arbitrary_scalars(roots, *program, pc);
+    return roots;
 }
 bool scalar_condition_source_defined(const SpirvCompute& b, const RegState& rs, uint32_t pc) {
     if (!(b.is_compute || b.is_fragment) || (b.wave_size != 32 && !rs.track_scc_definition))

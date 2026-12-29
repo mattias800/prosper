@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -29,6 +30,20 @@ PlaceholderRoots describe(const PlaceholderOriginProgram* program, uint32_t pc,
     return roots;
 }
 } // namespace
+
+void name_arbitrary_scalars(PlaceholderRoots& roots, const PlaceholderOriginProgram& program,
+                            uint32_t pc) {
+    if (roots.empty() || !program.observations ||
+        !program.observations->arbitrary_scalar_reads.contains(pc))
+        return;
+    if (!std::ranges::all_of(roots, [&](const PlaceholderRoot& root) {
+            return root.origin == PlaceholderOrigin::LostDefinition && root.pc == pc &&
+                   root.word.file != PlaceholderFile::Vector;
+        }))
+        return;
+    const PlaceholderWord word = roots.begin()->word;
+    roots = {{PlaceholderOrigin::Unloaded, word, pc}};
+}
 
 PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in,
                                          const PlaceholderOriginProgram* fallback,
