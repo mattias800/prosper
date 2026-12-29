@@ -31,13 +31,14 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
                 b.is_fragment && b.wave_size == 64 && in.src[0].kind == OperandKind::SGPR &&
                 (registers.static_mask_keys.count(in.src[0].value) ||
                  (in.src[0].value > 0 && registers.static_mask_keys.count(in.src[0].value - 1)));
-            // A compute spill whose source the Wave64 analysis proves is scalar data AT THIS WRITE is
-            // a data slot, even when the same physical SGPR holds a mask elsewhere in the program
+            // A compute or Wave32 pixel spill whose source is proved scalar data AT THIS WRITE is a
+            // data slot, even when the same physical SGPR holds a mask elsewhere in the program
             // (Kena 0x5008ec0000 spills s30 at pc451 and saves EXEC into s[30:31] at pc1246). The
             // static rule below would give it only a Bool variable and lose the value at the next
             // dispatcher block. Undecided sources keep the static rule.
             const bool proven_data_spill =
-                b.is_compute && plan.validity.at_pc.scalar_data_writelane.contains(in.pc) &&
+                (b.is_compute || (b.is_fragment && b.wave_size == 32)) &&
+                plan.validity.at_pc.scalar_data_writelane.contains(in.pc) &&
                 !plan.tags.writelane_alias_pcs.contains(in.pc);
             // A write the slot-domain analysis proves stores a Bool is a mask slot, including a
             // re-spill of a reloaded mask whose SGPR is not otherwise a mask key (#4600).
