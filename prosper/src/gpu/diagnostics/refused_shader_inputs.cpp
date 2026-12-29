@@ -401,7 +401,7 @@ void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceT
                               bool draw) {
     std::vector<Rdna2Inst> program;
     rdna2_walk(code.data(), code.size(), program);
-    if (!has_unresolved_address_load(program, resources)) return;
+    if (!has_unresolved_address_load(address_load_pcs(program), resources)) return;
     const std::array<host::DirectMemoryRun, 1> page{{{0x4000000000ull, 0x4000, 0}}};
     uint32_t binding = 4;
     for (const ShaderResource& r : resources.resources) binding = std::max(binding, r.binding + 1);

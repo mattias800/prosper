@@ -152,7 +152,7 @@ struct GuestMemoryLoads : testing::Test {
              const std::vector<uint32_t>& user_sgprs) {
         std::vector<gpu::Rdna2Inst> program;
         gpu::rdna2_walk(code.data(), code.size(), program);
-        EXPECT_TRUE(gpu::has_unresolved_address_load(program, table));
+        EXPECT_TRUE(gpu::has_unresolved_address_load(gpu::address_load_pcs(program), table));
         const auto all = gpu::current_guest_memory_table();
         EXPECT_TRUE(all);
         if (!all) return;

@@ -1,5 +1,6 @@
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
 #include <atomic>
+#include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -448,16 +449,22 @@ bool compute_shader_prefers_native_multiwave(const uint32_t* code, size_t dwords
 // (the address adds sit in the same block immediately before the load) and the base is a loop-invariant
 // kernel-arg pointer, so the resolved base is stable across loop iterations; the executor's
 // guest_readable_mapping_containing validation is the runtime backstop against a bogus base.
-bool has_unresolved_address_load(const std::vector<Rdna2Inst>& ins,
-                                 const ShaderResourceTable& resources) {
-    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+std::vector<uint32_t> address_load_pcs(const std::vector<Rdna2Inst>& program) {
+    std::vector<uint32_t> pcs = reads_through_loaded_descriptor(program);
+    for (const Rdna2Inst& in : program) {
         const FlatAccessInfo access = flat_access_info(in.opcode);
-        const bool by_address =
-            in.fmt == Rdna2Format::FLAT
+        if (in.fmt == Rdna2Format::FLAT
                 ? in.flat_segment != 1u && access.valid && !access.store && !in.flat_lds
-                : rdna2_mimg_is_bvh(in);
-        return by_address && !resources.by_fetch_pc(in.pc);
-    });
+                : rdna2_mimg_is_bvh(in))
+            pcs.push_back(in.pc);
+    }
+    return pcs;
+}
+
+bool has_unresolved_address_load(const std::vector<uint32_t>& address_loads,
+                                 const ShaderResourceTable& resources) {
+    return std::ranges::any_of(address_loads,
+                               [&](uint32_t pc) { return !resources.by_fetch_pc(pc); });
 }
 
 FlatLoadAnalysis analyze_flat_loads(const uint32_t* code, size_t dwords, uint32_t user_sgpr_count) {

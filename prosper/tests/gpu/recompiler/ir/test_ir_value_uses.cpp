@@ -221,6 +221,16 @@ TEST(IrValueUses, ScalarWorkThatNothingUsesIsLeftOut) {
     // A branch past the first s_endpgm: s13 may be used there.
     EXPECT_TRUE(
         reduced(program({{s_cmp_eq(20, 128), sopp(kScc1, 9), sop2(0x0e, 13, 4, 5)}})).empty());
+    // The exit of a discard stands there too, and reads nothing: s_mov_b64 exec, 0; exp null done.
+    Words discards = program({{s_cmp_eq(20, 128), sopp(kScc1, 2), sop2(0x0e, 13, 4, 5)}});
+    const Words exit{0xbefe0480u, 0xf8001890u, 0u, sopp(0x01, 0)};
+    discards.insert(discards.end(), exit.begin(), exit.end());
+    Words kept = discards;
+    kept[2] = sopp(0x00, 0);
+    EXPECT_EQ(reduced(discards), kept);
+    // One that reads s13 first does use it.
+    discards[4] = v_mov(0, 13);
+    EXPECT_TRUE(reduced(discards).empty());
 }
 
 }   // namespace

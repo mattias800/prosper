@@ -281,6 +281,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
             cbuf_resource = res;
         }
     }
+    if (rt && !cbuf_resolved && in.opcode >= 0x8u &&
+        through_loaded_descriptor(n, soff_dyn ? soff_bits : b.uconst(0)))
+        return true;
     if (getenv("PROSPER_CBUFLOG"))
         fprintf(stderr,
                 "[cbuf] pc=%u s_buffer_load x%u src0=s%d off=0x%x(dw%u) dyn=%d -> binding=%u %s\n",

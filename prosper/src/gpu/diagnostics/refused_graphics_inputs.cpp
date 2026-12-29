@@ -455,7 +455,7 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
     try {
         auto owned = c;
         restore_fragment_compile_case_backing(owned);
-        if (fragment && use_inputs && c.has_resources)
+        if (use_inputs && c.has_resources)
             offer_replay_guest_table(c.code, owned.resources, /*draw*/ true);
         std::vector<CompilerResourceAccess> access;
         for (size_t k = 0; k < owned.backing.size(); ++k) {

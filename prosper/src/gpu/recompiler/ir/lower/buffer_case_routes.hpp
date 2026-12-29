@@ -122,6 +122,8 @@ struct BufferCaseRoutes : LoweringContext {
     const ShaderResource* find_format_resource(bool srsrc_rewritten);
     std::optional<bool> resolve_format();
     std::optional<bool> resolve_raw();
+    // A load whose descriptor the program loaded itself: the memory it names, by address.
+    bool through_loaded_descriptor();
     std::optional<bool> indirect_pointer_source(const ShaderResource* res);
     std::optional<bool> title_null_buffer(const ShaderResource* res);
     std::optional<bool> null_buffer(const ShaderResource* res);

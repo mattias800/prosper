@@ -8054,7 +8054,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         if (t.resources.empty() && !nested_reader) continue;
         t.vertices_per_instance = is_ps ? 0u : draw_vertex_count;
         t.vertex_wave64 = !is_ps && vertex_launch_width(st) == LaunchWidth::Vertex64;
-        if (is_ps && has_unresolved_address_load(full_source->address_accesses, t))
+        if (has_unresolved_address_load(full_source->address_loads, t))
             offer_guest_memory_table_to_draw(t);
         assign_convention_bindings(t, is_ps ? kPsBindingBase : 2u);
         if (log) {
@@ -8786,7 +8786,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     std::fprintf(stderr, "[flat-window] pc=%u base=s%d addr=0x%llx size=%u\n",
                                  fl.load_pc, fl.base_sgpr, (unsigned long long)base, w.size);
             }
-            if (has_unresolved_address_load(facts->decoded, *table))
+            if (has_unresolved_address_load(facts->address_loads, *table))
                 offer_guest_memory_table(*table, code_addr);
         }
         bool native_multiwave_wave_work = false;

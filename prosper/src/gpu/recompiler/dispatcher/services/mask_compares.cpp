@@ -2,6 +2,7 @@
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 
 namespace prosper::gpu::dispatcher {
@@ -75,10 +76,11 @@ bool emit_vopc_mask_zero_compare(DispatchEmission& e, const WaveVoteService& vot
     }
     const int source = recognize.vopc_mask_zero_compare_source(in);
     const auto saved_value = state.sreg_bool.find(source);
-    const uint32_t value = source == 106 && state.vcc             ? state.vcc
-                           : saved_value != state.sreg_bool.end() ? saved_value->second
-                                                                  : 0;
-    if (!value) return reject_cfg(b, in.pc, "missing-vopc-mask-compare-source");
+    const uint32_t mask = source == 106 && state.vcc             ? state.vcc
+                          : saved_value != state.sreg_bool.end() ? saved_value->second
+                                                                 : 0;
+    if (!mask) return reject_cfg(b, in.pc, "missing-vopc-mask-compare-source");
+    const uint32_t value = vopc_mask_zero_compare_lanes(b, state, in, mask);
     if (b.native_subgroup_size || b.is_fragment) {
         const uint32_t wave_any =
             b.is_fragment ? b.fragment_wave_any(value) : b.native_wave_any(value);

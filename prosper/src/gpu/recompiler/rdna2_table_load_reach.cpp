@@ -111,6 +111,35 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
     return keys;
 }
 
+std::vector<uint32_t> reads_through_loaded_descriptor(const std::vector<Rdna2Inst>& program) {
+    std::vector<uint32_t> reads;
+    const auto buffer_load = [](const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::SMEM && in.opcode >= 0x08 && in.opcode <= 0x0c;
+    };
+    const auto wide = [&](const Rdna2Inst& in) { return buffer_load(in) && in.opcode >= 0x0a; };
+    if (std::ranges::none_of(program, wide)) return reads;
+    const auto cfg = ir::cfg::build_guest_cfg(program, {});
+    for (uint32_t b = 0; b < cfg.blocks.size(); ++b) {
+        if (!cfg.reachable[b]) continue;
+        for (uint32_t i = cfg.blocks[b].first; i <= cfg.blocks[b].last; ++i) {
+            const Rdna2Inst& in = program[i];
+            const bool vector =
+                in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x0c && in.opcode <= 0x0f;
+            const Operand& descriptor = in.src[vector ? 1 : 0];
+            if ((!vector && !buffer_load(in)) || descriptor.kind != OperandKind::SGPR) continue;
+            // Wave64: a mask write counts for both its words.
+            const auto writes = last_writes(program, cfg, i, descriptor.value, 4, false);
+            const bool loaded = std::ranges::all_of(writes.pcs, [&](uint32_t pc) {
+                const Rdna2Inst& from = *std::ranges::find(program, pc, &Rdna2Inst::pc);
+                return wide(from) && from.dst.value <= descriptor.value &&
+                       descriptor.value + 4 <= from.dst.value + (2 << (from.opcode - 0x09));
+            });
+            if (!writes.launch && !writes.pcs.empty() && loaded) reads.push_back(in.pc);
+        }
+    }
+    return reads;
+}
+
 bool chosen_buffers_have_one_load(const std::vector<Rdna2Inst>& program,
                                   const ShaderResourceTable* resources, bool wave32) {
     return !resources || std::ranges::all_of(resources->resources, [&](const ShaderResource& r) {

@@ -6,6 +6,8 @@
 #include "gpu/recompiler/structured/routes.hpp"
 
 #include <optional>
+#include <set>
+#include <unordered_set>
 
 namespace prosper::gpu::structured {
 
@@ -45,6 +47,8 @@ private:
     uint32_t loop_continue() const;
     void join_loop_continue(uint32_t left, uint32_t left_block, uint32_t right,
                             uint32_t right_block);
+    std::optional<std::set<int>> dead_one_word_masks(const std::unordered_set<int>& other,
+                                                     uint32_t branch_pc, uint32_t merge_pc);
     bool emit_one_arm(const ForwardIf& F, uint32_t exec_cond);
     // `resume` is where the enclosing region continues.
     bool emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32_t hi, uint32_t cont,

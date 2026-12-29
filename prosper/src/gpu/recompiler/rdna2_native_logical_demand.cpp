@@ -332,7 +332,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         const bool any_lane_compare =
             zero_compared >= 0 &&
             (fragment_copy_domain(b) || (b.is_compute && !b.ngg_workgroup_shell)) &&
-            mask_source(masks_before[i], in.src[in.src[0].kind == OperandKind::InlineInt], in);
+            mask_source(masks_before[i],
+                        in.src[in.src[0].kind == OperandKind::InlineInt ||
+                               in.src[0].value != zero_compared],
+                        in);
         if (relays[i] || mask_reduction || mask_compare || lane_mask_compare || any_lane_compare)
             continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
