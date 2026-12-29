@@ -110,6 +110,30 @@ TEST(NativeFragmentReadfirst, IntegerScanHarnessDefinesZeroAndBothBitBoundaries)
         EXPECT_EQ(pixel, (std::array<uint32_t, 4>{0, 31, 6, 0x3f800000u}));
 }
 
+TEST(NativeFragmentReadfirst, TheFirstSetBitOfAWave32MaskIsItsLowestLane) {
+    const std::vector<uint32_t> ordinary{0xd4010008u, 0x000200f6u,   // s8 = 4.0 < v0, by lane
+                                         0xbe891308u};   // s_ff1_i32_b32 s9, s8
+    const std::vector<uint32_t> vcc{0x7c0200f6u, 0xbe89136au};
+    for (const auto& scan : {ordinary, vcc}) {
+        auto code = scan;
+        code.insert(code.end(), {0x7e020209u,   // v_mov_b32 v1, s9
+                                 0xf800180fu, 0x01010101u, 0xbf810000u});
+        const auto result = input::compile(code, fixture::mapping(), true);
+        ASSERT_FALSE(result.module.empty()) << result.reason;
+        std::vector<float> source(32, 0.5f);
+        const auto expect = [&](uint32_t bit) {
+            for (const auto& pixel :
+                 prosper::test::native_fragment_lane_values(result.module, source))
+                EXPECT_EQ(pixel, (std::array<uint32_t, 4>{bit, bit, bit, bit}));
+        };
+        expect(UINT32_MAX);
+        source[29] = 7.5f;
+        expect(29);
+        source[17] = 7.5f;
+        expect(17);
+    }
+}
+
 namespace {
 void helper_witness(bool whole_quad) {
     for (bool wave32 : {true, false}) {

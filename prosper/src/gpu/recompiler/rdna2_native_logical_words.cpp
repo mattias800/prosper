@@ -19,6 +19,12 @@ namespace prosper::gpu {
 // exactly one guest-wave ANY vote. Keep the admission deliberately narrow: unsigned B64,
 // architectural VCC destination, one proven mask source, literal zero, and predicates whose
 // result is either ANY or !ANY. Other B64 arithmetic comparisons remain fail-visible.
+namespace {
+bool reads_exec(const Operand& operand) {
+    return operand.kind == OperandKind::Special && operand.value == 126;
+}
+}   // namespace
+
 int vopc_mask_zero_compare_source(const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::VOPC || vopc_is_cmpx(in.opcode) ||
         in.dst.kind != OperandKind::SGPR || in.dst.value != 106 || in.src_abs[0] || in.src_abs[1] ||
@@ -36,7 +42,19 @@ int vopc_mask_zero_compare_source(const Rdna2Inst& in) {
         in.opcode == 0xe1 || in.opcode == 0xe2 || in.opcode == 0xe5 || in.opcode == 0xe6;
     if (mask_first && possible_mask(in.src[0]) && zero(in.src[1])) return in.src[0].value;
     if (mask_second && zero(in.src[0]) && possible_mask(in.src[1])) return in.src[1].value;
+    // Whether every lane that runs is in the mask: how a program asks that its lanes agree.
+    if (in.opcode != 0xe2 && in.opcode != 0xe5) return -1;
+    if (possible_mask(in.src[0]) && reads_exec(in.src[1]) && !reads_exec(in.src[0]))
+        return in.src[0].value;
+    if (possible_mask(in.src[1]) && reads_exec(in.src[0]) && !reads_exec(in.src[1]))
+        return in.src[1].value;
     return -1;
+}
+
+uint32_t vopc_mask_zero_compare_lanes(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
+                                      uint32_t mask) {
+    if (!reads_exec(in.src[0]) && !reads_exec(in.src[1])) return mask;
+    return b.bsel(rs.exec, b.logical_not(mask), mask);
 }
 namespace {
 

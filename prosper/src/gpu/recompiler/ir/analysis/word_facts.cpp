@@ -1,6 +1,7 @@
 // word_facts.cpp -- the solver. See word_facts.hpp.
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 
+#include "gpu/recompiler/ir/analysis/scanned_masks.hpp"
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
@@ -77,26 +78,17 @@ bool scc_says_exec_empty(const cfg::GuestCfg& cfg, uint32_t block, uint32_t to,
     const auto is_exec = [&](uint32_t mask) {
         return mask != cfg::kNone && values.representative(mask) == values.representative(exec);
     };
-    // The dispatcher splits a straight line of code at its services: go back through those.
-    constexpr int kBlocks = 16;
-    for (int hop = 0; hop < kBlocks; ++hop) {
-        for (uint32_t i = cfg.blocks[block].last + 1; i-- > cfg.blocks[block].first;) {
-            const auto& row = rdna2_instruction_effects(ins[i]);
-            if (!row.known()) return false;
-            if (!(row.implicit_writes & kRdna2ImplicitScc)) continue;
-            if (!scc_is_mask_nonzero(ins[i], wave_size)) return false;
-            if (row.exec != Rdna2ExecEffect::None) return is_exec(values.exec_after[i]);
-            return std::ranges::any_of(values.defined[i],
-                                       [&](const auto& made) { return is_exec(made.second); });
-        }
-        if (cfg.preds[block].size() != 1 || !cfg.reachable[cfg.preds[block].front()]) return false;
-        block = cfg.preds[block].front();
-    }
-    return false;
+    const uint32_t made = last_scc_writer(cfg, ins, block, from.last + 1);
+    if (made == cfg::kNone || !scc_is_mask_nonzero(ins[made], wave_size)) return false;
+    if (rdna2_instruction_effects(ins[made]).exec != Rdna2ExecEffect::None)
+        return is_exec(values.exec_after[made]);
+    return std::ranges::any_of(values.defined[made],
+                               [&](const auto& mask) { return is_exec(mask.second); });
 }
 
 // v_readlane_b32 of the first or last lane of an EXEC that the current one is within: like
-// v_readfirstlane_b32 it reads one of those lanes, whenever one is on.
+// v_readfirstlane_b32 it reads one of those lanes, whenever one is on. Or of a saved mask that has
+// a lane, whatever EXEC is.
 void read_lanes_of_exec(StepProgram& program, const cfg::GuestCfg& cfg,
                         std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
                         const LaneSets& lanes, uint32_t wave_size) {
@@ -105,10 +97,14 @@ void read_lanes_of_exec(StepProgram& program, const cfg::GuestCfg& cfg,
         if (in.fmt != Rdna2Format::VOP3 || in.opcode != 0x360 ||
             in.src[0].kind != OperandKind::VGPR)
             continue;
-        const uint32_t scanned = exec_lane_operand(cfg, ins, values, i, wave_size);
+        const uint32_t saved = scanned_mask_operand(cfg, ins, values, i, wave_size);
+        const bool has_lane = saved != cfg::kNone && lanes.of(saved) != kNoLanes;
+        const uint32_t scanned =
+            has_lane ? saved : exec_lane_operand(cfg, ins, values, i, wave_size);
         if (scanned == cfg::kNone) continue;
         const LaneSet of = lanes.of(scanned);
-        if (of == kNoLanes || !lanes.within(lanes.of(values.exec_before[i]), of)) continue;
+        if (of == kNoLanes) continue;
+        if (!has_lane && !lanes.within(lanes.of(values.exec_before[i]), of)) continue;
         const Step& step = program.steps[i];
         for (WordRead& read : std::span(program.reads).subspan(step.first_read, step.read_count))
             if (read.word == vgpr_word(in.src[0].value)) read.every_lane = false;
@@ -117,6 +113,7 @@ void read_lanes_of_exec(StepProgram& program, const cfg::GuestCfg& cfg,
             if (write.rule == WriteRule::Assign) {
                 write.rule = WriteRule::ScannedLane;
                 write.scanned = of;
+                write.scanned_has_lane = has_lane;
             }
     }
 }
@@ -512,8 +509,7 @@ std::optional<Validity> WordFacts::read_validity(uint32_t block, uint32_t inst, 
         add_source(sources, program_, lanes_, exec_before(inst), state, {.word = word});
     }
     if (!read_it) return std::nullopt;
-    return lanes_.validity({sources.defined_in, sources.no_hard_in, Domain::Data, false},
-                           lanes_read(inst));
+    return validity_as_read({sources.defined_in, sources.no_hard_in, Domain::Data, false}, inst);
 }
 
 Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
@@ -524,7 +520,19 @@ Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
     for (size_t i = program_.steps[inst].lanes_first; i < reads.size(); ++i)
         add_source(sources, program_, lanes_, exec_before(inst), state, reads[i]);
     const WordFact fact{sources.defined_in, sources.no_hard_in, Domain::Data, false};
-    return lanes_.validity(fact, lanes_read(inst));
+    return validity_as_read(fact, inst);
+}
+
+Validity WordFacts::validity_as_read(const WordFact& fact, uint32_t inst) const {
+    const Validity all = lanes_.validity(fact, lanes_read(inst));
+    const int lane = lanes_.first_lane(exec_before(inst));
+    if (all == Validity::Defined || lane < 0) return all;
+    for (const WordWrite& write : program_.writes_of(program_.steps[inst])) {
+        if (write.rule != WriteRule::FirstLane && write.rule != WriteRule::SureFirstLane) continue;
+        if (lanes_.holds_lane(fact.defined_in, lane)) return Validity::Defined;
+        if (lanes_.holds_lane(fact.no_hard_in, lane)) return Validity::Arbitrary;
+    }
+    return all;
 }
 
 LaneSet WordFacts::lanes_read(uint32_t inst) const {

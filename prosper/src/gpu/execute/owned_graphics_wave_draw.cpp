@@ -1,7 +1,7 @@
 // Registered direct-stage inputs become an immutable owned logical-wave plan before execution.
 // Missing launch/entry/producer/allocation authority refuses; cached native modules are irrelevant.
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/ngg_draw_indices.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"

@@ -33,7 +33,7 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     block_.resize(count);
     find_full(cfg, ins, values, options.wave_size, options.entry_full);
     if (options.recognize_full && options.known_lanes)
-        known_ = known_lanes(ins, values, full_, options.wave_size, options.v0);
+        known_ = known_lanes(cfg, ins, values, full_, options.wave_size, options.v0);
     for (uint32_t id = 0; id < count; ++id) {
         const uint32_t name = values.representative(id);
         set_of_[id] = options.recognize_full && full_[name] ? kAllLanes : name;
@@ -462,6 +462,12 @@ bool LaneSets::holds_lane(LaneSet set, int lane) const {
         return std::ranges::any_of(unions_[set - kFirstUnion],
                                    [&](LaneSet member) { return holds_lane(member, lane); });
     return set == kAllLanes || (set < known_.size() && (known_[set].on >> lane & 1));
+}
+
+int LaneSets::first_lane(LaneSet set) const {
+    if (known_.empty() || is_union(set)) return -1;   // no launch whose lanes are numbered from 0
+    if (set == kAllLanes) return 0;
+    return set < known_.size() ? first_lane_of(known_[set]) : -1;
 }
 
 WordFact LaneSets::join(const WordFact& a, const WordFact& b) const {

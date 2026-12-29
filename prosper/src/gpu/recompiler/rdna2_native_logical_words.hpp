@@ -33,8 +33,12 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
                                                    const RegState* initial);
 bool native_logical_producer_has_full_participation(const SpirvCompute& b, const Rdna2Inst& in);
 bool native_logical_data_demanded(const SpirvCompute& b, const Rdna2Inst& in);
-// The SGPR of the mask that a V_CMP_*_U64 into VCC compares with zero ("is any lane set"), or -1.
+// The SGPR of the mask that a V_CMP_*_U64 into VCC compares with zero ("is any lane set") or with
+// EXEC ("is a lane that runs not set"), or -1.
 int vopc_mask_zero_compare_source(const Rdna2Inst& in);
+// The lanes that such a compare asks for, from the lanes of that mask.
+uint32_t vopc_mask_zero_compare_lanes(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
+                                      uint32_t mask);
 bool native_vcc_copy_entry_masks_match(const SpirvCompute& b, const RegState* initial);
 bool native_vcc_copy_execution_domain_matches(const SpirvCompute& b);
 bool native_vcc_copy_is_bool_only(const SpirvCompute& b, const Rdna2Inst& in);

@@ -152,7 +152,7 @@ struct GuestMemoryLoads : testing::Test {
              const std::vector<uint32_t>& user_sgprs) {
         std::vector<gpu::Rdna2Inst> program;
         gpu::rdna2_walk(code.data(), code.size(), program);
-        EXPECT_TRUE(gpu::has_unresolved_address_load(program, table));
+        EXPECT_TRUE(gpu::has_unresolved_address_load(gpu::address_load_pcs(program), table));
         const auto all = gpu::current_guest_memory_table();
         EXPECT_TRUE(all);
         if (!all) return;
@@ -379,18 +379,69 @@ TEST_F(GuestMemoryLoads, AddAScalarBaseAndLeaveInactiveLanesAlone) {
     EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
 }
 
+// Onimusha keeps its descriptors in one buffer and works out which to load. The front end cannot name
+// the memory of such a read, so the shader takes the address from the descriptor.
+//   s_buffer_load_dword s24, s[0:3], 0
+//   s_mul_i32 s24, s24, 48
+//   s_buffer_load_dwordx8 s[16:23], s[0:3], s24 offset:16
+//   buffer_load_dword v4, v0, s[20:23], 0 idxen offset:4
+//   buffer_load_dwordx2 v[5:6], v0, s[20:23], 0 idxen
+//   s_buffer_load_dword s25, s[20:23], 0x14
+//   v_mov_b32_e32 v7, s25
+//   buffer_store_dwordx4 v[4:7], v0, s[8:11], 0 idxen
+TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
+    constexpr uint32_t kCode[] = {0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u, 0xf42c0400u,
+                                  0x30000010u, 0xbf8c0000u, 0xe0302004u, 0x80050400u, 0xe0342000u,
+                                  0x80050500u, 0xf420064au, 0xfa000014u, 0xbf8c0000u, 0x7e0e0219u,
+                                  0xe0782000u, 0x80020400u, 0xbf810000u};
+    constexpr uint32_t kChosen = 2, kRecords = 40, kSwizzle = 1u << 31, kAddThreadId = 1u << 23;
+    const uint64_t base = address(0x3000);
+    std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(base),
+                                       static_cast<uint32_t>(base >> 32) | 8u << 16, kRecords, 0};
+    std::memcpy(memory.view(0) + kPointers, &kChosen, sizeof kChosen);
+    std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, descriptor.data(),
+                sizeof descriptor);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, memory.view(0) + kResults, 16)};
+    run(kCode, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    const auto word = [&](uint64_t offset) {
+        uint32_t value = 0;
+        std::memcpy(&value, memory.view(1) + offset, sizeof value);
+        return value;
+    };
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        const uint64_t record = 0x3000 + i * 8ull, result = kResults + i * 16ull;
+        const bool inside = i < kRecords;   // a read past the last record gives zero
+        EXPECT_EQ(word(result), inside ? word(record + 4) : 0) << i;
+        EXPECT_EQ(word(result + 4), inside ? word(record) : 0) << i;
+        EXPECT_EQ(word(result + 8), inside ? word(record + 4) : 0) << i;
+        EXPECT_EQ(word(result + 12), word(0x3014)) << i;
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    // Records of another layout are not translated, and the shader says so.
+    for (const bool swizzles : {true, false}) {
+        auto other = descriptor;
+        other[swizzles ? 1 : 3] |= swizzles ? kSwizzle : kAddThreadId;
+        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, other.data(),
+                    sizeof other);
+        run(kCode, table, std::vector<uint32_t>(16));
+        EXPECT_EQ(word(kResults), 0u);
+        EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both
+        EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::SwizzledBuffer);
+    }
+}
+
 // The shader might load what it stored, and a copy would not show it.
 TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
-    uint8_t* const shuffled = memory.map([](uint64_t page) { return page ^ 1u; });
-    ASSERT_NE(shuffled, nullptr);
+    alignas(64) static std::array<uint8_t, size_t{kLanes} * 16> outside{};   // not of direct memory
     std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),
                 kLanes * 8ull);
     gpu::ShaderResourceTable table;
-    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
-                       buffer(8, shuffled + kPage - 0x200, 16)};   // over two pages that lie apart
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8), buffer(8, outside.data(), 16)};
     runs = false;
     run(kFollowPointers, table, std::vector<uint32_t>(16));
-    memory.unmap(shuffled);
 }
 
 // Other programs work on a copy where a depth image's metadata may be, to see whether they changed it.

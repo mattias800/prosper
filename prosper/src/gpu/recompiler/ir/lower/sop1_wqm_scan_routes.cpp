@@ -250,8 +250,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_data() {
 }
 
 std::optional<bool> Sop1Lowering::route_ff1_b32_wave32() {
-    if (b.is_compute && b.wave_size == 32 && b.native_subgroup_size == 32 &&
-        in.opcode == 0x13) { // s_ff1_i32_b32
+    const bool compute = b.is_compute && b.native_subgroup_size == 32;
+    if ((compute || b.is_fragment) && b.wave_size == 32 && in.opcode == 0x13) {   // s_ff1_i32_b32
         // RDNA2 returns the first set bit from the low end, or 0xffffffff for an empty
         // source. In Wave32, VCC_LO/EXEC_LO and one-word saved masks are complete scalar
         // masks. The live Astro traversal kernel uses this to select the first hit lane.
@@ -277,7 +277,9 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_wave32() {
             return true;
         }
 
-        const uint32_t result = b.native_wave_first_active(mask);
+        // A pixel program gets its 32-lane subgroup from the ballot.
+        const uint32_t result = compute ? b.native_wave_first_active(mask)
+                                        : b.find_ilsb(b.fragment_wave_ballot_half(mask, 0));
         rs.sreg[in.dst.value] = result;
         rs.sreg_srt.erase(in.dst.value);
         rs.sreg_bool.erase(in.dst.value);

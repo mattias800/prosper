@@ -15,5 +15,7 @@ struct SmemCaseRoutes : LoweringContext {
     std::optional<bool> pcrel(uint32_t n);
     std::optional<bool> resolved(uint32_t n);
     bool memory(uint32_t n);
+    // A scalar buffer read whose descriptor the program loaded: the memory it names, by address.
+    bool through_loaded_descriptor(uint32_t n, uint32_t byte_offset);
 };
 }   // namespace prosper::gpu::ir

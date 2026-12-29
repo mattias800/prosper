@@ -134,6 +134,8 @@ public:
     // The lanes whose values an instruction may take: those of EXEC, or of the EXEC scanned for the
     // lane number, some of which may be off by now.
     LaneSet lanes_read(uint32_t inst) const;
+    // `fact` in the lanes `inst` reads: v_readfirstlane_b32 reads one, whose number can be known.
+    Validity validity_as_read(const WordFact& fact, uint32_t inst) const;
 
     size_t transfers() const { return transfers_; }   // block transfers until the fixpoint
     // A word that is not Defined at a block's entry, in the entry's EXEC, though it was at the end of

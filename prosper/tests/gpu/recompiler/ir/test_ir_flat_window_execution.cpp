@@ -108,7 +108,8 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
         // device that can bind that would (ADR 0042).
         std::vector<Rdna2Inst> decoded;
         rdna2_walk(p.code.data(), p.code.size(), decoded);
-        const bool by_address = !c.admitted() && has_unresolved_address_load(decoded, p.table);
+        const bool by_address =
+            !c.admitted() && has_unresolved_address_load(address_load_pcs(decoded), p.table);
         if (by_address && replay.produced) {
             ++served_by_address;
         } else {

@@ -19,9 +19,10 @@ struct SpirvCompute;
 
 // The bounds-checked, side-effect-free reads whose out-of-range result prosper reproduces, so an
 // unconstrained address yields a value hardware could have loaded: ordinary buffer and typed-buffer
-// loads and image reads (robustBufferAccess / robustImageAccess, rdna2_to_spirv_internal.hpp), and
-// the plain per-lane LDS reads, whose index lds_index_inside_if_noted() bounds. Stores, atomics,
-// GDS, LDS-mode buffer loads, FLAT, ADDTID and the cross-lane LDS forms are not among them.
+// loads and image reads (robustBufferAccess / robustImageAccess, rdna2_to_spirv_internal.hpp),
+// FLAT and GLOBAL loads (a window or the guest memory table), and the plain per-lane LDS reads, whose
+// index lds_index_inside_if_noted() bounds. Stores, atomics, GDS, LDS-mode buffer loads, SCRATCH,
+// ADDTID and the cross-lane LDS forms are not among them.
 bool arbitrary_read_form(const Rdna2Inst& in);
 // A buffer load from a constant table inside the program itself (PC-relative, detect_pcrel_tables).
 bool reads_embedded_table(const RegState& rs, const Rdna2Inst& in);

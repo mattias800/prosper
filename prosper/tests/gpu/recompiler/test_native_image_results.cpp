@@ -36,7 +36,7 @@ std::vector<uint32_t> program() {
     return {
         0x7e000f00u,                 // v0 = uint(FragCoord.x)
         0x7e0c02ffu, 0x40400000u,    // old v6 = 3.0
-        0x7e0e023cu,                 // old v7 = absent s60
+        0x7e0e0227u,                 // old v7 = absent s39
         0x7e0802ffu, 0x3f000000u,    // v4 = 0.5, genuine coordinate in every lane
         0x7e0a02ffu, 0x3f000000u,    // v5 = 0.5, genuine coordinate in every lane
         0x7da6009fu,                 // EXEC = (31 <= v0), both Wave64 halves
@@ -126,7 +126,7 @@ TEST(NativeImageResults, TheOrdinarySampleControlHasTheSameValueContract) {
 }
 TEST(NativeImageResults, MissingCoordinatesStillRefuse) {
     auto code = program();
-    code[6] = 0x7e0a023cu; // v5 = absent s60
+    code[6] = 0x7e0a0227u; // v5 = absent s39
     code[7] = 0xbf800000u;
     EXPECT_TRUE(compile(code, 0x5497060300ull, resources()).empty());
     EXPECT_NE(

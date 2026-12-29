@@ -35,12 +35,17 @@ struct RawWideState {
 class ScalarSpillSlots {
 public:
     static constexpr size_t kMax = 512;
-    ScalarSpillSlots(const std::vector<Rdna2Inst>& ins, WaveWidth width) {
+    // Of: the registers whose lanes nothing else looks at, or every register. The second is for whoever
+    // follows values only: a saved word comes back unchanged however else the register is read.
+    enum class Of : uint8_t { UnobservedRegisters, EveryRegister };
+    ScalarSpillSlots(const std::vector<Rdna2Inst>& ins, WaveWidth width,
+                     Of of = Of::UnobservedRegisters) {
         // At an unknown width a register must qualify at both, and lanes 32 and up have two meanings.
         lanes_ = width == WaveWidth::Wave64 ? 64 : 32;
         std::set<int> observed;
-        if (width != WaveWidth::Wave32) observed = find_whole_lane_vgprs(ins, 64);
-        if (width != WaveWidth::Wave64) observed.merge(find_whole_lane_vgprs(ins, 32));
+        const bool any = of == Of::EveryRegister;
+        if (!any && width != WaveWidth::Wave32) observed = find_whole_lane_vgprs(ins, 64);
+        if (!any && width != WaveWidth::Wave64) observed.merge(find_whole_lane_vgprs(ins, 32));
         for (const Rdna2Inst& in : ins)
             if (is_save(in) && constant_lane(in) && !observed.contains(in.dst.value) &&
                 index_.size() < kMax)

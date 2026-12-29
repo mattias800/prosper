@@ -14,13 +14,19 @@
 namespace prosper::shader_fuzz {
 
 // Ballot64: Compute64 through the recompiler's last retry alone, which few programs reach by themselves.
-enum class Target : uint8_t { Compute0, Compute64, Ballot64, Pixel64 };
+enum class Target : uint8_t { Compute0, Compute64, Ballot64, Pixel64, Pixel32 };
 constexpr std::array kTargets{Target::Compute0, Target::Compute64, Target::Ballot64,
-                              Target::Pixel64};
+                              Target::Pixel64, Target::Pixel32};
+// The targets that run a program written for a wave of 64 lanes.
+constexpr std::array kWave64Targets{Target::Compute0, Target::Compute64, Target::Ballot64,
+                                    Target::Pixel64};
 std::string_view name(Target target);
 std::optional<Target> target_named(std::string_view name);
 constexpr bool is_pixel(Target target) {
-    return target == Target::Pixel64;
+    return target == Target::Pixel64 || target == Target::Pixel32;
+}
+constexpr uint32_t lanes(Target target) {
+    return target == Target::Pixel32 ? 32 : kLanes;
 }
 
 // Words per lane in the compute output buffer. Slot 0 takes the result; a body may use the others.
@@ -29,6 +35,7 @@ constexpr uint32_t kSlots = 4;
 // The complete program: `body` with the lane number in v0 before it and the store or export of v3 after
 // it, in every lane the wave started with.
 Program with_frame(const Program& body, Target target);
+Program for_target(Program body, Target target);   // a drawn program in the target's wave size
 bool fits(const Program& body, Target target);   // a pixel program has no output buffer
 WaveInput model_input(Target target);
 

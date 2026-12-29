@@ -468,9 +468,10 @@
     bool loop_widens_quads = false;
     // This compile follows a refusal in a structured body: the dispatcher takes the program.
     bool structured_body_failed = false;
-    // A structured body was refused where two arms meet: one leaves a lane mask in a register, the
-    // other a number. The dispatcher joins each register by itself.
-    bool arms_disagree_on_a_mask = false;
+    // A structured body was refused where two arms meet, as one leaves a lane mask in a register and
+    // the other a number, or at a loop that would have to carry a mask. The dispatcher joins each
+    // register by itself.
+    bool structure_cannot_hold_a_mask = false;
     std::unordered_set<uint32_t> whole_quad_masks;   // masks whose quads are each all on or all off
     // When non-zero, the backend promises to create this compute pipeline with an exact required
     // subgroup size equal to the PS5 wave. Native votes/scans are then architecture-exact.

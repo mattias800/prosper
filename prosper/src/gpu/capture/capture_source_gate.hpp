@@ -28,7 +28,7 @@
 //     ordinary capture contract.
 //   * Owned fragment-wave inputs (a producing table distinct from `prt`): their reads are not the
 //     ordinary draw-resource path.
-//   * Anything with an obligation to own bytes (owned/raw/nested snapshots, descriptor arrays,
+//   * Anything with an obligation to own bytes (owned/raw snapshots, descriptor arrays,
 //     capture-authority resources, internal GDS, packed-pointer shadows).
 #pragma once
 
@@ -47,9 +47,9 @@ inline bool capture_source_gate_candidate(const ShaderResource& r) {
     return r.cls != ResourceClass::Texture && r.cls != ResourceClass::StorageImage &&
            !r.host_data && !r.host_data_size && !r.host_data_prefix_bytes && !r.table_index_count &&
            r.table_entries.empty() && !r.raw_register_snapshot && !r.owned_raw_snapshot_bytes &&
-           !r.owned_nested_snapshot_bytes && !r.nested_raw_snapshot_admitted &&
-           !r.indirect_buffer_contract_tag && !r.indirect_pointer_relocation.binding_bytes &&
-           !r.compression_enabled && !r.metadata_addr;
+           !r.nested_raw_snapshot_admitted && !r.indirect_buffer_contract_tag &&
+           !r.indirect_pointer_relocation.binding_bytes && !r.compression_enabled &&
+           !r.metadata_addr;
 }
 
 // The record a placeholder must be to be read or written: no backing of any kind, and a resource

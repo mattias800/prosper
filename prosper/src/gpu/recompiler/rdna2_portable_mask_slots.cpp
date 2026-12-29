@@ -452,6 +452,10 @@ PortableMaskHalfInstruction::PortableMaskHalfInstruction(SpirvCompute& b, RegSta
         if (in.fmt == Rdna2Format::SMEM) width = i == 0 ? (in.opcode >= 8 ? 4u : 2u) : 1u;
         if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) width = i == 1 ? 4u : 1u;
         if (in.fmt == Rdna2Format::MIMG) width = i == 1 ? 8u : (i == 2 ? 4u : 1u);
+        if (in.fmt == Rdna2Format::FLAT) {
+            width = rdna2_flat_saddr_words(in);
+            if (!width) continue;
+        }
         if (width == UINT32_MAX) continue;
         if (!width) width = 128;   // an unknown footprint cannot launder a half as DATA
         bool half = false;

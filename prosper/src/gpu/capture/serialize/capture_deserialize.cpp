@@ -1768,31 +1768,13 @@ bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& 
             for (const auto& stage : diagnostic.stages) expected += stage.resource_table.resources.size();
         uint32_t count = 0;
         if (!r.u32(count) || count != expected) { error = "invalid nested snapshot count"; return false; }
-        auto read_nested_snapshots = [&](GpuCapturedTable& table) {
-            for (auto& captured : table.resources) {
-                uint32_t width = 0;
-                if (!r.u32(width)) return false;
-                captured.resource.owned_nested_snapshot_bytes = width;
-                if (width && ((width != 8u && width != 16u && width != 32u) ||
-                              !valid_owned_raw_snapshot_shape(captured.resource, width) ||
-                              captured.captured_size < width))
-                    return false;
+        // One word per resource, of a snapshot kind no shader has any more.
+        uint32_t ignored = 0;
+        for (size_t k = 0; k < expected; ++k)
+            if (!r.u32(ignored)) {
+                error = "truncated nested snapshot words";
+                return false;
             }
-            return true;
-        };
-        for (auto& draw : c.draws)
-            if (!read_nested_snapshots(draw.vrt) || !read_nested_snapshots(draw.prt)) {
-                error = "invalid owned nested snapshot state"; return false;
-            }
-        for (auto& compute : c.computes)
-            if (!read_nested_snapshots(compute.resources)) {
-                error = "invalid owned nested snapshot state"; return false;
-            }
-        for (auto& diagnostic : c.failure_diagnostics)
-            for (auto& stage : diagnostic.stages)
-                if (!read_nested_snapshots(stage.resource_table)) {
-                    error = "invalid owned nested snapshot state"; return false;
-                }
     }
     if (version >= 69u) {
         uint32_t count = 0;

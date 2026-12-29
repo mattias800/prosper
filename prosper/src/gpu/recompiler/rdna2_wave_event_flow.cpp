@@ -26,9 +26,10 @@ using Words = std::bitset<kFirstSlot + ScalarSpillSlots::kMax>;
 class WaveEventFlow {
 public:
     WaveEventFlow(const std::vector<Rdna2Inst>& ins, WaveWidth width)
-        : ins_(ins), slots_(ins, width) {}
+        : ins_(ins), slots_(ins, width, ScalarSpillSlots::Of::EveryRegister),
+          one_word_masks_(width == WaveWidth::Wave32) {}
 
-    // The state before each instruction; empty when a jump leaves the listing or cannot be named.
+    // The state before each instruction; empty when a jump goes between instructions or cannot be named.
     std::vector<std::optional<Words>> run() const {
         std::unordered_map<uint32_t, size_t> by_pc;
         for (size_t i = 0; i < ins_.size(); ++i) by_pc.emplace(ins_[i].pc, i);
@@ -60,10 +61,14 @@ public:
             if (in.is_end) continue;
             const Words after = apply(in, before[index].value_or(Words{}));
             if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
-                const auto target =
-                    by_pc.find(in.pc + in.len_dwords + static_cast<uint32_t>(in.simm16));
-                if (target == by_pc.end()) return {};
-                reach(target->second, after);
+                const uint32_t to = in.pc + in.len_dwords + static_cast<uint32_t>(in.simm16);
+                const auto target = by_pc.find(to);
+                // Behind the last instruction lies the exit of a discard. The emitter refuses
+                // anything else there, and an exit that comes back.
+                if (target != by_pc.end())
+                    reach(target->second, after);
+                else if (static_cast<int32_t>(to) <= static_cast<int32_t>(ins_.back().pc))
+                    return {};
                 if (in.opcode == 0x02) continue;   // s_branch
             }
             reach(index + 1, after);
@@ -157,13 +162,14 @@ private:
             slots_.for_each_slot_of(vgpr, [&](size_t slot) { state.set(kFirstSlot + slot); });
         });
         const bool depends = result_depends(in, state);
-        for_each_scalar_write(in, [&](int base, uint32_t words) {
+        const auto write = [&](int base, uint32_t words) {
             for (uint32_t w = 0; w < words; ++w) {
                 const int word = base + static_cast<int>(w);
                 if (word >= 0 && word < static_cast<int>(kScalars))
                     state.set(size_t(word), depends);
             }
-        });
+        };
+        for_each_scalar_write(in, write, one_word_masks_);
         if (writes_vcc_as_mask(in)) state.set(106).set(107);
         state.set(126).set(127);   // EXEC is a lane mask, whoever wrote it
         if (scalar_instruction_writes_scc(in)) state.set(kScc, depends);
@@ -172,6 +178,7 @@ private:
 
     const std::vector<Rdna2Inst>& ins_;
     ScalarSpillSlots slots_;
+    bool one_word_masks_;
 };
 }   // namespace
 

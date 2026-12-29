@@ -123,7 +123,7 @@ void save_module(const Options& options, const Outcome& outcome, const std::stri
 
 void record(const Options& options, const Harness& harness, const std::vector<Known>& known,
             uint32_t seed, Target target, Totals& totals) {
-    auto program = generate(seed);
+    auto program = for_target(generate(seed), target);
     if (!fits(program, target)) return;
     auto outcome = harness.run(program, target);
     ++totals.verdicts[target][outcome.verdict];

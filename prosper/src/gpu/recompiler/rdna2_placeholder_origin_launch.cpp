@@ -52,13 +52,19 @@ void configure_pixel_placeholder_origins(RegState& rs, const std::vector<LaunchV
     auto p = std::make_shared<PlaceholderOriginProgram>(*rs.placeholder_origin_program);
     p->vectors = inventory;
     p->vector_profile_known = known && launch_profile_complete(inventory);
+    // The user words, PRIM_MASK, and then at most these: wave count, provoking vertex, collision wave
+    // and scratch offset. RSRC2 enables them, and they follow each other without a gap.
+    // CONFIDENCE: HIGH -- RDNA2 ISA 3.12.2, and the margin is twice the number of those words.
+    constexpr int kMostUserWords = 32, kOptionalSystemWords = 8;
+    p->unloaded_scalars_from = kMostUserWords + 1 + kOptionalSystemWords;
     if (parameter_launch) {
         if (const auto word = pixel_parameter_sgpr(*parameter_launch)) {
             for (uint32_t reg = 0; reg <= *word; ++reg) p->loaded_scalars.insert(reg);
             p->prim_mask = static_cast<int>(*word);
+            p->unloaded_scalars_from = p->prim_mask + 1 + kOptionalSystemWords;
         }
-        // This names the known user/first-system prefix, not numerical values or a complete
-        // inventory of the optional system words. Other absent scalars remain unknown-launch.
+        // This names the known user/first-system prefix, not numerical values. Which of the
+        // optional system words follow stays unknown.
     }
     rs.placeholder_origin_program = std::move(p);
 }

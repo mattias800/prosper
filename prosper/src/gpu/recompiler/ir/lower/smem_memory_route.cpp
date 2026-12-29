@@ -39,25 +39,6 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                                                !soff_null &&
                                                rs.smem_raw_wide_data_loads.contains(in.pc);
     const ShaderResource* register_source = rt ? rt->by_fetch_pc(in.pc) : nullptr;
-    bool owned_nested_source = false;
-    if (!b.is_compute) {
-        for (const auto& chain : rs.smem_owned_nested_wide_chains) {
-            if (chain.parent_pc != in.pc && chain.child_pc != in.pc) continue;
-            owned_nested_source = true;
-            if (!rt ||
-                !owned_nested_snapshot_at(*rt, chain.parent_pc, chain.parent_bytes,
-                                          compiler_resource_has_host_data) ||
-                !owned_nested_snapshot_at(*rt, chain.child_pc, chain.child_bytes,
-                                          compiler_resource_has_host_data)) {
-                if (getenv("PROSPER_DBG"))
-                    fprintf(stderr, "[smem-reject] pc=%u reason=nested-wide-requires-owned-chain\n",
-                            in.pc);
-                name_unresolved_operand(b, in.pc, "nested-wide-load needs its captured chain");
-                ok = false;
-                return true;
-            }
-        }
-    }
     const bool owned_wide_source = rs.smem_raw_owned_wide_data_loads.contains(in.pc);
     // SOURCE replay retains opaque backing presence separately from readable bytes.
     // These admission checks consume only shape/presence; actual byte readers use the
@@ -104,8 +85,8 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     const bool nested_raw_wide_data = soff_null && sreg_range_written(rs, in.src[0].value, 2);
     if (!b.is_compute && !rt && nested_raw_wide_data && (in.opcode == 0x2 || in.opcode == 0x3) &&
         rs.smem_raw_wide_data_loads.contains(in.pc)) {
-        // A missing table is absence of ownership, including chains excluded by the
-        // full-program proof. It must not select the legacy descriptor-zero route.
+        // Without a table nothing backs these words. Do not take the descriptor route, which
+        // reads them as zero.
         ok = false;
         return true;
     }
@@ -120,21 +101,20 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         // current-byte observation. Register-offset data requires backing in every stage.
         const ShaderResource* exact = rt->by_fetch_pc(in.pc);
         const bool backed_immediate_wide =
-            owned_nested_source || owned_wide_binding ||
+            owned_wide_binding ||
             (soff_null && !nested_raw_wide_data && (n == 4u || n == 8u) &&
              rs.smem_raw_immediate_wide_data_loads.contains(in.pc) && exact &&
              exact->fetch_pc == in.pc && exact->cls == ResourceClass::ConstantBuffer &&
              shader_resource_buffer_binding_bytes(*exact) >=
                  static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t));
         const bool backed_nested_wide =
-            owned_nested_source ||
-            (b.is_compute && nested_raw_wide_data &&
-             rs.smem_raw_nested_wide_data_loads.contains(in.pc) && exact &&
-             exact->fetch_pc == in.pc && exact->cls == ResourceClass::ConstantBuffer &&
-             exact->nested_raw_snapshot_admitted && compiler_resource_has_host_data(*exact) &&
-             exact->host_data_size >= exact->size &&
-             shader_resource_buffer_binding_bytes(*exact) >=
-                 static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t));
+            b.is_compute && nested_raw_wide_data &&
+            rs.smem_raw_nested_wide_data_loads.contains(in.pc) && exact &&
+            exact->fetch_pc == in.pc && exact->cls == ResourceClass::ConstantBuffer &&
+            exact->nested_raw_snapshot_admitted && compiler_resource_has_host_data(*exact) &&
+            exact->host_data_size >= exact->size &&
+            shader_resource_buffer_binding_bytes(*exact) >=
+                static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t);
         // The front half followed the pointer and bound the words this very load reads.
         const bool backed_at_its_pc =
             exact && exact->fetch_pc == in.pc && !exact->raw_register_snapshot &&
@@ -250,10 +230,10 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     // A raw-offset scalar source's snapshot holds the words at the EFFECTIVE address
     // (immediate included), so it is read from index zero like the owned sources (#3135).
     const bool raw_offset_scalar_source = rs.smem_raw_offset_scalar_source_pcs.contains(in.pc);
-    uint32_t base_idx = (soff_dyn || backed_register_wide || owned_wide_source ||
-                         owned_nested_source || raw_offset_scalar_source)
-                            ? 0
-                            : in.literal >> 2;
+    uint32_t base_idx =
+        (soff_dyn || backed_register_wide || owned_wide_source || raw_offset_scalar_source)
+            ? 0
+            : in.literal >> 2;
     // Descriptor provenance: pick which bound constant buffer via the resource table, routing this
     // load to that buffer's OWN binding (N-buffer model) — so Unity's several constant buffers
     // (per-draw transform, per-frame, …) don't collapse onto one. For s_buffer_load, SBASE
@@ -281,6 +261,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
             cbuf_resource = res;
         }
     }
+    if (rt && !cbuf_resolved && in.opcode >= 0x8u &&
+        through_loaded_descriptor(n, soff_dyn ? soff_bits : b.uconst(0)))
+        return true;
     if (getenv("PROSPER_CBUFLOG"))
         fprintf(stderr,
                 "[cbuf] pc=%u s_buffer_load x%u src0=s%d off=0x%x(dw%u) dyn=%d -> binding=%u %s\n",

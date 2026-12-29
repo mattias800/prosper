@@ -38,7 +38,7 @@ constexpr uint32_t kP2Y = 0xc8150101u;
 constexpr uint32_t kSaveExec = 0xbea8246au;   // s_and_saveexec_b64 s[40:41], vcc
 constexpr uint32_t kFullExec = 0xbefe04c1u;   // s_mov_b64 exec, -1
 constexpr uint32_t kRestore = 0xbefe0428u;   // s_mov_b64 exec, s[40:41]
-constexpr uint32_t kMissingCoordinate = 0x7e0a023cu;   // v_mov_b32 v5, s60 (never written)
+constexpr uint32_t kMissingCoordinate = 0x7e0a0227u;   // v_mov_b32 v5, s39 (never written)
 constexpr uint32_t kMissingSamplerWord = 0xbe91033cu;   // s_mov_b32 s17, s60
 constexpr uint32_t kGenuineScc = 0xbf068080u;   // s_cmp_eq_u32 0, 0: no arm is pruned
 // s_wqm_b64 exec, exec. Without it EXEC is still the full launch mask, every write below completes
@@ -78,7 +78,7 @@ Words sampled(Words before = {kNop}, uint32_t after = kNop) {
 // first takes a possibly missing word; a VGPR hardware never loads would be admitted as arbitrary.
 Words interpolated(uint32_t second) {
     return cat({{0x7e040280u, 0x7e0c0280u,   // v2 = 0, v6 = 0
-                 0x7e08023cu,   // v4 = s60 (never written)
+                 0x7e080227u,   // v4 = s39 (never written)
                  kWqm, kP1X, second,
                  0x7d840d06u,   // v_cmp_eq_u32 vcc, v6, v6
                  kSaveExec, 0xbf880002u,
@@ -231,7 +231,7 @@ TEST(FragmentDispatcherActiveWords, SamplerWordsPastTheUserDataAreTheTablesAnswe
 // Their operands have no live value, so judging them refused Evergate's reachable code (pc 1878).
 Words with_skipped_block(uint32_t entry) {
     return cat({{entry,
-                 0x7e0a023cu,   // v5 = s60 (never written)
+                 0x7e0a0227u,   // v5 = s39 (never written)
                  0x7c080a80u},   // v_cmp_gt_f32 vcc, 0, v5
                 sampled()});
 }
@@ -268,7 +268,7 @@ TEST(FragmentDispatcherActiveWords, ASkipInsideABlockDoesNotMakeItsFallThroughEm
 // then: v1 = 1.0; else: `else_arm`; EXEC is restored at the loop header that reads v1.
 Words if_else(uint32_t else_arm) {
     return cat({{0x7e040280u, 0x7e0c0280u, 0x7e0e0280u,
-                 0x7e02023cu,   // v1 = s60 (never written)
+                 0x7e020227u,   // v1 = s39 (never written)
                  kWqm, 0x7d840d06u, kSaveExec,
                  0x7e0202f2u,   // v1 = 1.0
                  0x8afe7e28u, 0xbf880001u, else_arm,   // exec = s[40:41] & ~exec; execz -> pc 11
@@ -340,7 +340,7 @@ TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillKeepsTheFirstOnesGuarant
     accepted(spilled(kOne, {}, cat({narrow, {kRestore}})));
     accepted(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}})));
     // Not when the second word may be missing: its lanes lose the guarantee.
-    const Words missing{0x7e0c023cu, 0x7d840502u, kSaveExec, 0xdac00000u, kSpillV6};   // v6 = s60
+    const Words missing{0x7e0c0227u, 0x7d840502u, kSaveExec, 0xdac00000u, kSpillV6};   // v6 = s39
     refused_at(compile(spilled(kOne, {}, cat({missing, {kRestore, 0x7e0c0280u}}))), 19);
     // Read back inside the narrower EXEC, only lanes the second spill wrote look at the slot.
     accepted(spilled(kOne, {}, narrow));

@@ -428,7 +428,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                         FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
                         InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches,
-                        bool* arms_disagree_on_a_mask) {
+                        bool* structure_cannot_hold_a_mask) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -447,6 +447,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         ins.clear();
         rdna2_walk(code, dwords, ins);
     }
+    rdna2_wrap_constant_lanes(ins, effective_wave_size);
     // Preserve every successful original module, including its instruction/id ordering. The
     // guarded retry is where the missing real entry service must replace the legacy fallback.
     const auto parameter_base =
@@ -472,7 +473,6 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     const auto original_raw_immediate_wide_data =
         rdna2_proven_raw_immediate_wide_data_loads(ins);
     const auto original_owned_raw_wide_data = rdna2_owned_raw_wide_data_loads(ins);
-    const auto original_owned_nested_wide = rdna2_owned_nested_wide_chains(ins);
     if (pcrel_dispatch_target != UINT32_MAX) {
         const PcrelDispatchInfo dispatch = rdna2_pcrel_dispatch_info(code, dwords);
         if (!specialize_pcrel_dispatch(ins, dispatch, pcrel_dispatch_target)) {
@@ -616,11 +616,6 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     seed_smem_pointer_provenance(rs, ins, b.wave_size);
     load_graphics_user_data(b, rs, ins, rt);
     rt = guest_resources(rt);
-    if (!retain_original_owned_nested_wide_proof(rs, original_owned_nested_wide)) {
-        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
-                                 "specialization lacks original nested wide source authority");
-        return {};
-    }
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) {
         log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                  "specialization lacks original owned raw wide source authority");
@@ -805,7 +800,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true, /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {
-        *arms_disagree_on_a_mask |= b.arms_disagree_on_a_mask;
+        *structure_cannot_hold_a_mask |= b.structure_cannot_hold_a_mask;
         if (getenv("PROSPER_DBG") && pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(diagnostic, "recompile-reject", "consequent",
                                      "pcrel target=%u body failed", pcrel_dispatch_target);
@@ -845,17 +840,17 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
-    bool arms_disagree_on_a_mask = false;
+    bool structure_cannot_hold_a_mask = false;
     std::span<const uint32_t> program(code, dwords);
     const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches) {
         return recompile_fragment_impl(
             program.data(), program.size(), rt, system_inputs, pcrel_dispatch_target, interpolation,
             wave32 ? 32u : 64u, diagnostic, float_mode, float_transport, float_flags,
-            export_formats, launch, barycentric_lanes, branches, &arms_disagree_on_a_mask);
+            export_formats, launch, barycentric_lanes, branches, &structure_cannot_hold_a_mask);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         RecompileDiagnosticAttempt observed;
-        arms_disagree_on_a_mask = false;
+        structure_cannot_hold_a_mask = false;
         auto module = compile(InterpolationWordUse::Observed, BranchRoute::Usual);
         const auto retry = [&](const char* name, InterpolationWordUse::Lanes lanes,
                                BranchRoute branches) {
@@ -879,11 +874,11 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
             return module;
         // The dispatcher joins what those arms leave. It is slower on the GPU, so it comes last, and
         // no other refusal of the structured body is its to overrule.
-        if (module.empty() && arms_disagree_on_a_mask &&
+        if (module.empty() && structure_cannot_hold_a_mask &&
             retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
             return module;
         if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
-            const auto useful = without_unused_scalars(code, dwords, wave32 ? 32u : 64u);
+            const auto useful = reduced_program(code, dwords, wave32 ? 32u : 64u);
             if (!useful.empty()) {
                 const auto original = std::exchange(program, useful);
                 const bool compiled = retry("without-unused-scalars",

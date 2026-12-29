@@ -231,6 +231,14 @@ uint32_t with_lane_word(SpirvCompute& b, RegState& rs, int reg, uint32_t value, 
     return ir::emit_writelane_b32(b, value, b.uconst(lane), b.wave_size, old);
 }
 
+// The mask that `source` holds in a pixel program of Wave32, where the lanes of the wave are at hand.
+uint32_t wave32_pixel_mask(const SpirvCompute& b, const RegState& rs, const Operand& source) {
+    if (!b.is_fragment || b.wave_size != 32) return 0;
+    if (source.value == 126) return rs.exec;
+    const auto held = rs.sreg_bool.find(source.value);
+    return held != rs.sreg_bool.end() && rs.sreg_bool_b32.contains(source.value) ? held->second : 0;
+}
+
 thread_local int withheld = 0;
 
 }   // namespace
@@ -272,7 +280,12 @@ bool keep_whole_lane_word(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bo
     if (b.whole_lane_vgprs.contains(reg)) {
         const uint32_t lane = static_cast<uint32_t>(in.src[1].value) & (b.wave_size - 1);
         bool have_number = true;
-        const uint32_t value = operand_bits(b, rs, in, in.src[0], &have_number);
+        uint32_t value = operand_bits(b, rs, in, in.src[0], &have_number);
+        if (!have_number)
+            if (const uint32_t mask = wave32_pixel_mask(b, rs, in.src[0])) {
+                value = b.fragment_wave_ballot_half(mask, 0);
+                have_number = true;
+            }
         if (have_number) {
             rs.vreg[reg] = with_lane_word(b, rs, reg, value, lane);
             return true;

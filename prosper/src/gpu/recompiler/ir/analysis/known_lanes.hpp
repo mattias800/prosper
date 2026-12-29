@@ -21,6 +21,9 @@ struct KnownLanes {
     bool operator==(const KnownLanes&) const = default;
 };
 
+// The number of the first lane that is on, or -1 where that is not known.
+int first_lane_of(const KnownLanes& known);
+
 // What a compute launch's v0, the thread's X in its group, says about the lane it is in.
 struct LaneNumberInV0 {
     uint32_t modulo = 0;   // v0 and the lane's number agree modulo this; 0: nothing is known
@@ -31,9 +34,18 @@ LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t lo
                                  uint32_t wave_size);
 
 // Per ExecValue id. `full`: the values that enable every lane of the wave. `v0`: at the entry.
-std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
-                                    const std::vector<bool>& full, uint32_t wave_size,
-                                    LaneNumberInV0 v0 = {});
+std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+                                    const cfg::ExecValues& values, const std::vector<bool>& full,
+                                    uint32_t wave_size, LaneNumberInV0 v0 = {});
+
+// The instruction that made the SCC which holds before `end`, in `block` or one past its last:
+// searched up the block and the blocks that have one way in. Its index, or kNone.
+uint32_t last_scc_writer(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, uint32_t block,
+                         uint32_t end);
+
+// The s_ff1_i32 (of the wave's size) that made the lane operand of the v_readlane_b32 at `inst`.
+uint32_t first_lane_scan(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, uint32_t inst,
+                         uint32_t wave_size);
 
 // The v_readlane_b32 at `inst` reads the first or the last lane of EXEC, provided one is on: its
 // lane operand was computed from the EXEC value returned. kNone where that is not shown.

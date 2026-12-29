@@ -2,9 +2,12 @@
 #include "gpu/recompiler/ir/analysis/known_lanes.hpp"
 
 #include "gpu/recompiler/ir/analysis/state_words.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <optional>
 
 namespace prosper::gpu::ir::analysis {
@@ -66,15 +69,20 @@ bool moves_relative(const Rdna2Inst& in) {
            (in.opcode == 0x30 || in.opcode == 0x31 || in.opcode == 0x49);
 }
 
+uint32_t block_of(const cfg::GuestCfg& cfg, uint32_t inst) {
+    const auto holds = [&](const cfg::GuestBlock& block) {
+        return block.first <= inst && inst <= block.last;
+    };
+    const auto found = std::ranges::find_if(cfg.blocks, holds);
+    return found == cfg.blocks.end() ? kNone : static_cast<uint32_t>(found - cfg.blocks.begin());
+}
+
 // The last write of a register before `inst`, searched up its block and the blocks that have one
 // way in, so nothing between the two runs without the other. Its index, or kNone.
 uint32_t last_writer(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, uint32_t inst,
                      int reg) {
-    uint32_t block = 0;
-    while (block < cfg.blocks.size() &&
-           (inst < cfg.blocks[block].first || inst > cfg.blocks[block].last))
-        ++block;
-    if (block >= cfg.blocks.size()) return kNone;
+    uint32_t block = block_of(cfg, inst);
+    if (block == kNone) return kNone;
     for (uint32_t hop = 0; hop < cfg.blocks.size(); ++hop) {
         for (uint32_t at = hop ? cfg.blocks[block].last + 1 : inst;
              at-- > cfg.blocks[block].first;) {
@@ -141,7 +149,67 @@ int scalar_operand(const Operand& operand) {
     return scalar && operand.value <= kVccWord + 1 ? operand.value : -1;
 }
 
+// The EXEC value whose negative the mask operand `source` of `inst` is: 0 - EXEC, in Wave64 dword
+// by dword with the borrow. kNone where it is not one.
+// CONFIDENCE: HIGH -- ISA 70648 12.1: S_SUB_U32/I32 and S_SUBB_U32 subtract S1 from S0. SCC is the
+// borrow after S_SUB_U32 and signed overflow after S_SUB_I32, so only Wave32 may use the latter.
+uint32_t negated_exec(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+                      const cfg::ExecValues& values, uint32_t inst, const Operand& source,
+                      bool wave32) {
+    const int reg = scalar_operand(source);
+    if (reg < 0) return kNone;
+    const auto negates = [&](uint32_t at, uint32_t half, bool borrows) {
+        if (at == kNone || ins[at].fmt != Rdna2Format::SOP2) return false;
+        const Rdna2Inst& in = ins[at];
+        const bool opcode =
+            borrows ? in.opcode == 0x05 : in.opcode == 0x01 || (wave32 && in.opcode == 0x03);
+        return opcode && in.src[0].kind == OperandKind::InlineInt && in.src[0].value == 0 &&
+               (in.src[1].kind == OperandKind::SGPR || in.src[1].kind == OperandKind::Special) &&
+               in.src[1].value == kExecWord + static_cast<int>(half);
+    };
+    const uint32_t low = last_writer(cfg, ins, inst, reg);
+    if (!negates(low, 0, false)) return kNone;
+    const uint32_t of = values.exec_before[low];
+    if (of == kNone || wave32) return of;
+    const uint32_t high = last_writer(cfg, ins, inst, reg + 1);
+    if (!negates(high, 1, true) || last_scc_writer(cfg, ins, block_of(cfg, high), high) != low)
+        return kNone;
+    const uint32_t then = values.exec_before[high];
+    return then != kNone && values.representative(then) == values.representative(of) ? of : kNone;
+}
+
+// Two's complement: the lowest bit that is set stays, those above it are inverted.
+KnownLanes negative(const KnownLanes& of, uint64_t wave) {
+    const int first = first_lane_of(of);
+    if (first < 0) return {};
+    const uint64_t lowest = uint64_t{1} << first;
+    const uint64_t above = wave & ~(lowest | (lowest - 1));
+    return {lowest | (of.off & above), (lowest - 1) | (of.on & above)};
+}
+
 }   // namespace
+
+uint32_t last_scc_writer(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, uint32_t block,
+                         uint32_t end) {
+    for (uint32_t hop = 0; hop < cfg.blocks.size() && block < cfg.blocks.size(); ++hop) {
+        for (uint32_t at = hop ? cfg.blocks[block].last + 1 : end;
+             at-- > cfg.blocks[block].first;) {
+            const auto& row = rdna2_instruction_effects(ins[at]);
+            if (!row.describes_sources()) return kNone;
+            if (row.implicit_writes & kRdna2ImplicitScc) return at;
+        }
+        if (block == 0 || cfg.preds[block].size() != 1) return kNone;   // block 0 is entered too
+        block = cfg.preds[block].front();
+    }
+    return kNone;
+}
+
+int first_lane_of(const KnownLanes& known) {
+    if (!known.on) return -1;
+    const int lane = std::countr_zero(known.on);
+    const uint64_t below = (uint64_t{1} << lane) - 1;
+    return (known.off & below) == below ? lane : -1;
+}
 
 // CONFIDENCE: HIGH -- threads are numbered X first, then Y, then Z, and fill the lanes of the
 // group's waves in that order (ISA 70648 3.10; prosper launches its own groups the same way).
@@ -154,9 +222,9 @@ LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t lo
     return {};
 }
 
-std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
-                                    const std::vector<bool>& full, uint32_t wave_size,
-                                    LaneNumberInV0 v0) {
+std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+                                    const cfg::ExecValues& values, const std::vector<bool>& full,
+                                    uint32_t wave_size, LaneNumberInV0 v0) {
     const uint64_t wave = wave_size == 32 ? 0xffffffffull : ~0ull;
     std::vector<KnownLanes> known(values.values.size());
     const auto of = [&](uint32_t id) {
@@ -164,8 +232,11 @@ std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::E
         id = values.representative(id);
         return full[id] ? KnownLanes{wave, 0} : known[id];
     };
-    const auto operand = [&](const Operand& source, uint32_t value) {
+    const auto operand = [&](uint32_t inst, const Operand& source, uint32_t value) {
         if (value != kNone) return of(value);
+        if (const uint32_t exec = negated_exec(cfg, ins, values, inst, source, wave_size == 32);
+            exec != kNone)
+            return negative(of(exec), wave);
         if (source.kind != OperandKind::InlineInt) return KnownLanes{};
         const auto bits = static_cast<uint64_t>(static_cast<int64_t>(source.value)) & wave;
         return KnownLanes{bits, ~bits & wave};
@@ -177,9 +248,10 @@ std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::E
         const Operation op = operation_of(in, wave_size == 32);
         // A saveexec's own destination is the old EXEC, which has its own name.
         if (op.with_exec && value.location != cfg::kExecLocation) return known[id];
-        const KnownLanes a = operand(in.src[0], values.operands[value.inst].left);
-        const KnownLanes b = op.with_exec ? of(values.exec_before[value.inst])
-                                          : operand(in.src[1], values.operands[value.inst].right);
+        const KnownLanes a = operand(value.inst, in.src[0], values.operands[value.inst].left);
+        const KnownLanes b =
+            op.with_exec ? of(values.exec_before[value.inst])
+                         : operand(value.inst, in.src[1], values.operands[value.inst].right);
         switch (op.kind) {
             case Operation::Kind::Copy: return a;
             case Operation::Kind::And: return both(a, b);
@@ -210,6 +282,16 @@ std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::E
     }
     for (uint32_t id = 0; id < known.size(); ++id) known[id] = of(id);
     return known;
+}
+
+uint32_t first_lane_scan(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, uint32_t inst,
+                         uint32_t wave_size) {
+    const int reg = scalar_operand(ins[inst].src[1]);
+    const uint32_t scan = reg < 0 ? kNone : last_writer(cfg, ins, inst, reg);
+    return scan != kNone && ins[scan].fmt == Rdna2Format::SOP1 &&
+                   ins[scan].opcode == (wave_size == 32 ? kFf1I32B32 : kSop1OpcodeFf1I32B64)
+               ? scan
+               : kNone;
 }
 
 // CONFIDENCE: HIGH -- ISA 70648 12.3: S_FF1 is the number of the lowest bit that is set, S_FLBIT the

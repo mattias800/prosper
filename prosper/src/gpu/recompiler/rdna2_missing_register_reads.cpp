@@ -38,8 +38,9 @@ MissingReadCause launch_cause(const PlaceholderOriginProgram* launch,
     if (!launch) return MissingReadCause::LaunchUnknown;
     if (read.file == PlaceholderFile::Scalar) {
         if (launch->loaded_scalars.contains(read.reg)) return MissingReadCause::LaunchUnsupplied;
-        return launch->scalar_profile_known ? MissingReadCause::NeverLoaded
-                                            : MissingReadCause::LaunchUnknown;
+        return launch->scalar_profile_known || read.reg >= launch->unloaded_scalars_from
+                   ? MissingReadCause::NeverLoaded
+                   : MissingReadCause::LaunchUnknown;
     }
     for (const auto& word : launch->vectors)
         if (static_cast<int>(word.vgpr) == read.reg && word.state != LaunchVgprState::Reserved)

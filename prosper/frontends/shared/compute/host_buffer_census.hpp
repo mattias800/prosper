@@ -37,7 +37,7 @@ struct HostBufferCensus {
 
     // Large guest buffers a draw copied although the device binds guest memory, and why.
     std::atomic<uint64_t> kept_for_store{0};
-    std::array<std::atomic<uint64_t>, 5> no_window{};   // by GuestMemoryImport::Refusal
+    std::array<std::atomic<uint64_t>, 6> no_window{};   // by GuestMemoryImport::Refusal
 
     void note(uint64_t address, uint64_t bytes) {
         const std::lock_guard<std::mutex> lock(mutex);
@@ -77,13 +77,15 @@ struct HostBufferCensus {
             return static_cast<unsigned long long>(no_window[why].load(std::memory_order_relaxed));
         };
         const uint64_t stores = kept_for_store.load(std::memory_order_relaxed);
-        if (stores || refused(0) || refused(1) || refused(2) || refused(3) || refused(4))
+        if (stores || refused(0) || refused(1) || refused(2) || refused(3) || refused(4) ||
+            refused(5))
             std::fprintf(stderr,
                          "[host-buffers] not in place: %llu in passes that write a guest buffer; "
-                         "%llu not one run of direct memory, %llu too large, %llu not importable, "
+                         "%llu not direct memory, %llu in several pieces, %llu too large, %llu not "
+                         "importable, "
                          "%llu misaligned, %llu other\n",
-                         static_cast<unsigned long long>(stores), refused(1), refused(2),
-                         refused(3), refused(4), refused(0));
+                         static_cast<unsigned long long>(stores), refused(1), refused(5),
+                         refused(2), refused(3), refused(4), refused(0));
         if (!all.count) return direct != 0;
         std::ranges::sort(
             sorted, [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });

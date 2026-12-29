@@ -260,14 +260,23 @@ uint32_t rdna2_vgpr_write_count(const Rdna2Inst& in) {
     }
 }
 
+uint32_t rdna2_flat_saddr_words(const Rdna2Inst& in) {
+    constexpr uint32_t kScratch = 1, kGlobal = 2;
+    constexpr int kNull = 125;
+    if (in.fmt != Rdna2Format::FLAT || in.src[1].value == kNull) return 0;
+    if (in.flat_segment == kScratch) return 1;
+    return in.flat_segment == kGlobal ? 2 : 0;
+}
+
 uint32_t rdna2_vgpr_source_span(const Rdna2Inst& in, uint32_t source_index) {
     if (source_index >= in.n_src || in.src[source_index].kind != OperandKind::VGPR)
         return 0;
     // Ordinary FLAT/GLOBAL pointers consume both physical words. Inventory the high word
     // before dispatcher storage can turn its absence into an unmarked reload.
+    // Beside an SADDR the VGPR is one unsigned 32-bit offset (ISA 70648 9.3).
     if (in.fmt == Rdna2Format::FLAT && source_index == 0 &&
         (in.flat_segment == 0 || in.flat_segment == 2))
-        return 2;
+        return rdna2_flat_saddr_words(in) ? 1 : 2;
     // Buffer packets select zero, one or two VADDR words; unused encoded fields are not reads.
     if ((in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) && source_index == 0)
         return ((in.literal >> 12) & 1u) + ((in.literal >> 13) & 1u);
@@ -418,7 +427,10 @@ void decode_operands(Rdna2Inst& i) {
                 // selects only for the exact full-dword, zero-extending, unmodified shape; SEXT,
                 // source/output modifiers, partial destinations, and reserved fields remain
                 // fail-visible rather than being interpreted as this narrower operation.
-                else if (((w >> 9) & 0xFFu) == 0x38u) {
+                // V_FFBH_U32 and V_FFBL_B32 look in the same zero-extended word (007 First Light,
+                // 7e0072f9,00840618 and 7e0074f9,00850618).
+                else if (((w >> 9) & 0xFFu) == 0x38u || ((w >> 9) & 0xFFu) == kVop1OpcodeFfbhU32 ||
+                         ((w >> 9) & 0xFFu) == kVop1OpcodeFfblB32) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
                     if (dsel == 6u && dun == 0u && s0sel <= 5u &&
@@ -449,8 +461,7 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
                     if ((dsel == 4u || dsel == 5u) && dun == 2u && s0sel == 6u &&
-                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod &&
-                        !i.src_neg[0] && !i.src_abs[0]) {
+                        !((sd >> 19) & 0x9u) && !i.omod) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
                         i.has_modifier = false;
@@ -529,8 +540,12 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
                     const bool from_integer = ((w >> 9) & 0xFFu) <= 0x51u;
-                    if ((dsel == 4u || dsel == 5u) && dun == 2u &&
-                        ((s0sel >= 4u && s0sel <= 6u) || (from_integer && s0sel <= 3u)) &&
+                    const bool one_word = (dsel == 4u || dsel == 5u) && dun == 2u;
+                    // Zero in [31:16] (Ninja Gaiden 4, 7e04a4f9,00050606).
+                    const bool padded = dsel == 6u && dun == 0u;
+                    if ((one_word || padded) &&
+                        ((s0sel >= 4u && s0sel <= 6u) ||
+                         (one_word && from_integer && s0sel <= 3u)) &&
                         !((sd >> 19) & 0x9u) && !i.clamp && !i.omod && !i.src_neg[0] &&
                         !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);

@@ -1,21 +1,33 @@
 #pragma once
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/recompiler/fragment_entry_facts.hpp"
 #include "host/memory/guest_direct_allocation.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace prosper::gpu {
 struct GpuState;
 struct OriginalGraphicsStageEffects;
 struct DecodedShader;
 struct AgcShaderHeader;
+struct FragmentPacketVgprRequirements;
 class RegisteredNativeGraphicsAnalysis;
 
-// DISTINCT from the nested RAW permission: a queued graphics span need not be submitted or
-// waited here. The issuer proves complete original no-writer effects and captures every current
-// and prior output allocation before permitting the checked scalar copy. This does not exclude
-// arbitrary guest CPU writes; the submitted-input stability contract still applies.
+// A queued graphics span need not be submitted or waited here. The issuer proves complete original
+// no-writer effects and captures every current and prior output allocation before permitting the
+// checked scalar copy. This does not exclude arbitrary guest CPU writes; the submitted-input
+// stability contract still applies.
 class OrderedScalarBankReadPoint {
     friend struct OrderedGraphicsReadPointIssuer;
+    // The issuer's position in its submit. An older position expires the point.
+    struct Epoch {
+        std::atomic<uint64_t> sequence{0};
+        std::atomic<bool> active{true};
+    };
     struct Source {
         uint64_t address = 0;
         std::shared_ptr<const std::vector<uint32_t>> words;
@@ -38,15 +50,14 @@ class OrderedScalarBankReadPoint {
     const std::vector<Source> sources_;
     const std::shared_ptr<const std::vector<prosper::GuestDirectAllocation>> outputs_;
     const std::shared_ptr<const PendingDraw> prior_effects_;
-    const std::shared_ptr<OrderedGraphicsReadPoint::Epoch> epoch_;
+    const std::shared_ptr<Epoch> epoch_;
     const uint64_t sequence_, execution_version_;
     OrderedScalarBankReadPoint(
         uint64_t identity, uint64_t submit, uint64_t order, uint64_t failures,
         const GpuState& state, FragmentEntryFacts entry, std::vector<Source> sources,
         std::shared_ptr<const std::vector<prosper::GuestDirectAllocation>> outputs,
-        std::shared_ptr<const PendingDraw> prior_effects,
-        std::shared_ptr<OrderedGraphicsReadPoint::Epoch> epoch, uint64_t sequence,
-        uint64_t execution_version)
+        std::shared_ptr<const PendingDraw> prior_effects, std::shared_ptr<Epoch> epoch,
+        uint64_t sequence, uint64_t execution_version)
         : identity_(identity), submit_(submit), order_(order), failure_generation_(failures),
           draw_state_(&state), entry_(std::move(entry)), sources_(std::move(sources)),
           outputs_(std::move(outputs)), prior_effects_(std::move(prior_effects)),

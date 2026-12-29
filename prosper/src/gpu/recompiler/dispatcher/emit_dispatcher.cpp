@@ -23,6 +23,7 @@
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
+#include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
@@ -98,6 +99,8 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
     plan.groups =
         plan_groups(b, request.ins, initial, recognize, services.quad_or, services.raw_masks, plan);
     plan.addtid_slots = plan_addtid_slots(b, request.ins, plan);
+    if (request.rt)
+        plan.buffer_keys = loaded_buffer_keys(request.ins, *request.rt, b.wave_size == 32);
     return plan_mask_storage(b, request.ins, initial, plan);
 }
 

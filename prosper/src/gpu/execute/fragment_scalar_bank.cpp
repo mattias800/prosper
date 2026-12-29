@@ -1,6 +1,6 @@
 #include "gpu/execute/fragment_scalar_bank.hpp"
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/scalar_bank_read_point.hpp"
 #include "gpu/recompiler/fragment_packet_vgpr_requirements.hpp"
 #include "gpu/recompiler/fragment_scalar_bank_wire.hpp"

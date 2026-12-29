@@ -112,7 +112,8 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
     return table;
 }
 
-void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table) {
+void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
+                            bool with_misses) {
     resources.owned_host_data.push_back(table.directory);
     resources.resources.push_back(
         raw_words(table.directory->data(), table.directory->size(), GuestTableResource::Directory));
@@ -145,6 +146,7 @@ void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTab
     memory.size = first.size;
     resources.resources.push_back(std::move(memory));
 
+    if (!with_misses) return;
     resources.resources.push_back(
         raw_words(miss_note().data(), miss_note().size(), GuestTableResource::Misses));
 }
@@ -160,6 +162,19 @@ const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
     const auto found = std::ranges::find(resources.resources, static_cast<uint32_t>(which) + 1u,
                                          &ShaderResource::guest_table);
     return found == resources.resources.end() ? nullptr : &*found;
+}
+
+std::optional<ShaderResourceTable>
+without_guest_memory_table(const ShaderResourceTable& resources) {
+    const ShaderResource* const directory =
+        guest_table_resource(resources, GuestTableResource::Directory);
+    if (!directory) return std::nullopt;
+    ShaderResourceTable rest = resources;
+    std::erase_if(rest.resources, [](const ShaderResource& r) { return r.guest_table != 0u; });
+    std::erase_if(rest.owned_host_data, [&](const auto& bytes) {
+        return bytes && bytes->data() == directory->host_data;
+    });
+    return rest;
 }
 
 GuestTableMiss take_guest_table_miss() {

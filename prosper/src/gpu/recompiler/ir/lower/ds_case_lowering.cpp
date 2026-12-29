@@ -1,6 +1,7 @@
 // Checked relocation by tools/refactor/extract_case_routes.py; original route order is retained.
 #include "gpu/recompiler/ir/lower/ds_case_lowering.hpp"
 #include "gpu/recompiler/ir/lower/ds_cross_lane_lowering.hpp"
+#include "gpu/recompiler/ir/lower/ds_subword.hpp"
 #include "gpu/recompiler/ir/lower/ds_address_lowering.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -122,6 +123,12 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
             return true;
         }
         predicate_write(b, rs, in.dst.value, old);
+        return true;
+    }
+    if (b.is_compute && ds_is_subword(in)) {
+        b.declare_lds();
+        ok = b.lds_var != 0;
+        if (ok) emit_ds_subword(b, rs, in, ok);
         return true;
     }
     // Compute uses Workgroup LDS. Only a mechanically proven NGG projection may use the

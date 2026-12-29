@@ -1,10 +1,13 @@
 // A load by guest address that no window covers, through the guest memory table (ADR 0042).
 #include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/ir/lower/guest_table_load.hpp"
+#include "gpu/recompiler/ir/lower/buffer_case_routes.hpp"
 #include "gpu/recompiler/ir/lower/flat_case_routes.hpp"
+#include "gpu/recompiler/ir/lower/smem_case_routes.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -21,8 +24,9 @@ std::optional<GuestTableReader> GuestTableReader::of(SpirvCompute& b,
     const auto* directory = guest_table_resource(resources, GuestTableResource::Directory);
     const auto* memory = guest_table_resource(resources, GuestTableResource::Memory);
     const auto* misses = guest_table_resource(resources, GuestTableResource::Misses);
-    if (!b.is_compute || !directory || !memory || !misses) return std::nullopt;
-    return GuestTableReader{b, directory->binding, memory->binding, misses->binding};
+    if (!directory || !memory) return std::nullopt;
+    return GuestTableReader{b, directory->binding, memory->binding,
+                            misses ? std::optional(misses->binding) : std::nullopt};
 }
 
 GuestTableReader::Place GuestTableReader::find(GuestAddress at) const {
@@ -65,17 +69,141 @@ uint32_t GuestTableReader::load(const Place& place, uint32_t dword, bool coheren
 
 void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
                             uint32_t pc) const {
+    if (!misses) return;
     // Lanes that do not run may hold anything as an address.
     const uint32_t noted = rs.exec_narrowed ? b.land(rs.exec, when) : when;
     const std::array<uint32_t, 4> words{b.uconst(static_cast<uint32_t>(what)), at.lo, at.hi,
                                         b.uconst(pc)};
     for (uint32_t i = 0; i < words.size(); ++i)
-        b.cbuf_store(b.uconst(i), words[i], misses, true, noted);
+        b.cbuf_store(b.uconst(i), words[i], *misses, true, noted);
+}
+
+namespace {
+// A buffer by the descriptor words that the program loaded itself.
+struct LoadedBuffer {
+    SpirvCompute& b;
+    GuestTableReader table;
+    std::array<uint32_t, 4> word;
+    uint32_t stride, dwords;
+    uint32_t missed;   // some dword in range is not in memory
+
+    static std::optional<LoadedBuffer> of(SpirvCompute& b, const RegState& rs,
+                                          const ShaderResourceTable& resources, uint32_t pc,
+                                          int descriptor) {
+        if (!rs.loaded_descriptor_reads) return std::nullopt;
+        const auto& reads = *rs.loaded_descriptor_reads;
+        const auto table = GuestTableReader::of(b, resources);
+        if (!table || std::ranges::find(reads, pc) == reads.end()) return std::nullopt;
+        std::array<uint32_t, 4> word{};
+        for (int k = 0; k < 4; ++k) {
+            const auto value = rs.sreg.find(descriptor + k);
+            if (value == rs.sreg.end()) return std::nullopt;
+            word[k] = value->second;
+        }
+        const uint32_t stride = b.bfe_u(word[1], b.uconst(16), b.uconst(14));
+        const uint32_t unit = b.sel(b.ucmp(Op_IEqual, stride, b.uconst(0)), b.uconst(1), stride);
+        // The size as scalar_buffer_dword_count has it. 2^34 bytes or more is no limit.
+        const uint32_t high = b.umul_hi(unit, word[2]);
+        const uint32_t dwords =
+            b.sel(b.ucmp(Op_ULessThan, high, b.uconst(4)),
+                  b.ibin(Op_BitwiseOr,
+                         b.ibin(Op_ShiftRightLogical, b.ibin(Op_IMul, unit, word[2]), b.uconst(2)),
+                         b.ibin(Op_ShiftLeftLogical, high, b.uconst(30))),
+                  b.uconst(~0u));
+        return LoadedBuffer{b, *table, word, stride, dwords, b.bfalse()};
+    }
+    [[nodiscard]] GuestAddress base() const {
+        return {word[0], b.ibin(Op_BitwiseAnd, word[1], b.uconst(0xffff))};
+    }
+    // The dword at `at`, or zero when it is not `inside`.
+    uint32_t load(GuestAddress at, uint32_t inside, bool coherent) {
+        const auto place = table.find(at);
+        missed = b.lor(missed, b.land(inside, b.logical_not(place.present)));
+        return b.sel(inside, table.load(place, 0, coherent), b.uconst(0));
+    }
+    void note(const RegState& rs, uint32_t pc) const {
+        table.note(rs, missed, GuestTableNote::NoMemory, base(), pc);
+    }
+};
+}   // namespace
+
+bool SmemCaseRoutes::through_loaded_descriptor(uint32_t n, uint32_t byte_offset) {
+    auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[0].value);
+    if (!buffer) return false;
+    const uint32_t first = b.ibin(Op_ShiftRightLogical,
+                                  b.ibin(Op_IAdd, byte_offset, b.uconst(in.literal)), b.uconst(2));
+    std::array<uint32_t, 16> values{};
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t dword = k ? b.ibin(Op_IAdd, first, b.uconst(k)) : first;
+        const GuestAddress at =
+            buffer->base().plus(b, b.ibin(Op_ShiftLeftLogical, dword, b.uconst(2)),
+                                b.ibin(Op_ShiftRightLogical, dword, b.uconst(30)));
+        values[k] = buffer->load(at, b.ucmp(Op_ULessThan, dword, buffer->dwords), false);
+    }
+    buffer->note(rs, in.pc);
+    for (uint32_t k = 0; k < n; ++k) {
+        rs.sreg[in.dst.value + static_cast<int>(k)] = values[k];
+        rs.sreg_srt.erase(in.dst.value + static_cast<int>(k));
+    }
+    end_smem_vcc_data_lifetime(rs, in, n);
+    return true;
+}
+
+// A descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) reads zero, with a note.
+bool BufferCaseRoutes::through_loaded_descriptor() {
+    if (is_store || is_atomic || is_format || raw_subword) return false;
+    auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
+    if (!buffer) return false;
+    const uint32_t index = idxen ? val(in.src[0]) : b.uconst(0);
+    uint32_t within = b.uconst(offset);   // the part of the address that a record holds
+    if (offen)
+        within = b.ibin(Op_IAdd, within,
+                        val(Operand{OperandKind::VGPR, in.src[0].value + (idxen ? 1 : 0)}));
+    const uint32_t from_base = b.ibin(Op_IAdd, within, val(in.src[2]));
+    const uint32_t records = b.ibin(Op_IMul, index, buffer->stride);
+    const GuestAddress in_buffer =
+        GuestAddress{records, b.umul_hi(index, buffer->stride)}.plus(b, from_base, b.uconst(0));
+    const GuestAddress start = buffer->base().plus(b, in_buffer.lo, in_buffer.hi);
+    // OOB_SELECT 0 and 1 count records, and 0 also keeps an access inside its record.
+    const uint32_t oob = b.bfe_u(buffer->word[3], b.uconst(28), b.uconst(2));
+    const uint32_t by_record = b.land(b.ucmp(Op_INotEqual, buffer->stride, b.uconst(0)),
+                                      b.ucmp(Op_ULessThan, oob, b.uconst(2)));
+    const uint32_t record_exists = b.ucmp(Op_ULessThan, index, buffer->word[2]);
+    const uint32_t first =
+        b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, in_buffer.lo, b.uconst(2)),
+               b.ibin(Op_ShiftLeftLogical, in_buffer.hi, b.uconst(30)));
+    const uint32_t linear =
+        b.ucmp(Op_IEqual,
+               b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, buffer->word[1], b.uconst(1u << 31)),
+                      b.ibin(Op_BitwiseAnd, buffer->word[3], b.uconst(1u << 23))),
+               b.uconst(0));
+    const uint32_t addressable = b.ucmp(Op_ULessThan, in_buffer.hi, b.uconst(4));
+    std::array<uint32_t, 4> values{};
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t in_record =
+            b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
+                  b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, b.uconst(k * 4)), buffer->stride));
+        const uint32_t in_bytes = b.land(
+            addressable, b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, first, b.uconst(k)), buffer->dwords));
+        const uint32_t inside =
+            b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
+        values[k] =
+            buffer->load(start.plus(b, b.uconst(k * 4), b.uconst(0)), inside, coherent_load);
+    }
+    buffer->note(rs, in.pc);
+    buffer->table.note(rs, b.logical_not(linear), GuestTableNote::SwizzledBuffer, buffer->base(),
+                       in.pc);
+    for (uint32_t k = 0; k < n; ++k) {
+        const int reg = in.dst.value + static_cast<int>(k);
+        const uint32_t old_value = vreg_old(b, rs, reg);
+        rs.vreg[reg] = values[k];
+        predicate_write(b, rs, reg, old_value);
+    }
+    return true;
 }
 
 std::optional<bool> FlatCaseRoutes::guest_table() {
-    if (!rt || !b.is_compute || !access.valid || access.store || in.flat_lds ||
-        in.src[0].kind != OperandKind::VGPR)
+    if (!rt || !access.valid || access.store || in.flat_lds || in.src[0].kind != OperandKind::VGPR)
         return std::nullopt;
     const bool global = in.flat_segment == 2u;
     const bool no_scalar = in.src[1].kind == OperandKind::Special && in.src[1].value == 125;

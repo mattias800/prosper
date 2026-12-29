@@ -103,4 +103,8 @@ RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& co
                                                  const RefusedShaderInputs& inputs,
                                                  bool use_inputs = true);
 
+// What the live front end offers a program that loads by address (ADR 0042).
+void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources,
+                              bool draw = false);
+
 }  // namespace prosper::gpu
