@@ -17,6 +17,13 @@ void RangeEmitter::omit_promoted_scalar_phis(std::set<int>& writes) const {
     }
 }
 
+void RangeEmitter::forget_promoted_scalar_words() {
+    for (int base : promoted_fragment_masks) {
+        rs.sreg.erase(base);
+        rs.sreg.erase(base + 1);
+    }
+}
+
 void RangeEmitter::skip_branch(uint32_t pc) {
     if (idx < q.ins.size() && q.ins[idx].pc == pc) ++idx;
 }

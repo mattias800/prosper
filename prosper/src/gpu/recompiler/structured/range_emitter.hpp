@@ -31,6 +31,8 @@ struct RangeEmitter {
     // The same, after stepping over whatever is still ahead of it.
     void skip_through_branch(uint32_t pc);
     void omit_promoted_scalar_phis(std::set<int>& writes) const;
+    // Behind a join: such a mask has no words there, whatever one of the arms left in `rs`.
+    void forget_promoted_scalar_words();
     // The value a register contributes to a join.
     uint32_t vget(int reg) const;
     uint32_t sget(int reg) const;

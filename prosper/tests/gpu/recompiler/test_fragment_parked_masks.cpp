@@ -296,6 +296,22 @@ TEST(MaskWordsOfSomeLanes, AreRefusedOrTheWaves) {
 
 // S_BFM_B64 of a number that may be a stand-in leaves VCC without a bit for the lane, and the next case
 // of the dispatcher branches on it. It read "no lane" and ran the block that the guest skips.
+// One arm of the branch makes the mask from numbers, the other keeps the one the loop came in with.
+// What the arm knows of its words is not known behind the join.
+TEST(MaskMadeInOneArmOfALoop, LeavesNoWordsBehindTheJoin) {
+    std::string error;
+    const auto body = parse("v_mov_b32_e32 v3, 0\nv_cmp_le_u32_e64 s[14:15], 30, v0\n"
+                            "s_mov_b32 s18, -1\ns_mov_b32 s19, 0\ns_mov_b32 s30, 0\nL0:\n"
+                            "s_mov_b64 vcc, 0\ns_cmp_gt_u32 s15, 47\ns_cbranch_scc1 L2\n"
+                            "s_nor_b64 s[18:19], 0, vcc\nL2:\ns_and_b64 s[18:19], 0, s[18:19]\n"
+                            "s_add_i32 s30, s30, 33\nv_cmpx_lt_u32_e32 s30, v0\n"
+                            "s_cbranch_execnz L0\n",
+                            error);
+    ASSERT_TRUE(body) << error;
+    const Outcome out = Harness{}.run(*body, Target::Pixel64);
+    EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
+}
+
 TEST(MaskLostInADispatcher, IsNotAnEmptyMask) {
     std::string error;
     const auto body =
