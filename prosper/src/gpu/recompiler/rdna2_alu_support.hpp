@@ -707,13 +707,15 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
         }
     }
     if (projectable) return false;
+    if (b.wave_size == 64 && scalar_write_width(in) == 2 &&
+        admit_arbitrary_scalar_pair_mask(b, rs, in))
+        return false;
     if (scalar_mask_write_is_vcc_only(in)) {
         drop.on = true;   // VCC as scalar scratch: data kept, no lane view
         if (b.wave_size == 32 && scalar_write_width(in) == 1)
             drop.untouched_b32_word = 213 - in.dst.value;
         return false;
     }
-    if (b.wave_size == 64 && admit_arbitrary_scalar_pair_mask(b, rs, in)) return false;
     b.stage_reject_pc = in.pc;
     b.stage_reject_reason = "scalar-fabricated-lane-mask";
     ok = false;

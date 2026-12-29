@@ -286,9 +286,14 @@ bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const
         if (pair && (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
             return false;
     }
-    return admit_arbitrary_placeholder_read(
-        b, in.pc, ArbitraryPlaceholderRead::FreshMask,
-        fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get()));
+    const auto* const program = b.placeholder_origin_program.get();
+    auto roots = fresh_placeholder_roots(rs, in, program);
+    if (program && reads_arbitrary_scalars(*program, in.pc) &&
+        std::ranges::all_of(roots, [&](const PlaceholderRoot& root) {
+            return root.origin == PlaceholderOrigin::LostDefinition && root.pc == in.pc;
+        }))
+        roots = {{PlaceholderOrigin::Unloaded, {PlaceholderFile::Scalar, in.src[0].value}, in.pc}};
+    return admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::FreshMask, roots);
 }
 
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
