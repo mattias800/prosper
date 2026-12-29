@@ -5,6 +5,15 @@
 #include "gpu/execute/oversize_buffer_window.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+
+extern "C" bool prosper_renderer_guest_range_only_reserved(uint64_t addr, uint64_t bytes);
+
 namespace prosper::frontend {
 
 // Shortens a buffer that is not mapped to its end to the mapped run at its start, in whole records.
@@ -20,6 +29,37 @@ inline bool shorten_to_mapped_run(prosper::gpu::ShaderResource& buffer) {
             {.window = 0, .run = prosper::gpu::kLargestRawBufferBytes}, mapped))
         return false;
     buffer.size = static_cast<uint32_t>(mapped);
+    return true;
+}
+
+// A buffer the guest has only reserved so far (RE Engine describes its light probes before it has any)
+// is one of no records: every read gives zero and every store is dropped. Binds `zeros` in its place.
+inline bool bind_reserved_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
+                                          std::array<uint32_t, 4>& zeros) {
+    using prosper::gpu::ResourceClass;
+    if ((buffer.cls != ResourceClass::ConstantBuffer && buffer.cls != ResourceClass::VertexBuffer) ||
+        !prosper_renderer_guest_range_only_reserved(buffer.gpu_addr, buffer.size))
+        return false;
+    static std::mutex mutex;
+    static std::array<uint64_t, 16> reported{};
+    static size_t count = 0;
+    {
+        const std::scoped_lock lock(mutex);
+        if (count < reported.size() &&
+            std::find(reported.begin(), reported.begin() + count, buffer.gpu_addr) ==
+                reported.begin() + count) {
+            reported[count++] = buffer.gpu_addr;
+            std::fprintf(stderr,
+                         "[reserved-buffer] a dispatch reads the buffer at 0x%llx (%u bytes), where the "
+                         "guest has mapped nothing: it is bound as an empty one\n",
+                         static_cast<unsigned long long>(buffer.gpu_addr), buffer.size);
+        }
+    }
+    buffer.gpu_addr = 0;
+    buffer.size = sizeof(uint32_t);
+    buffer.host_data = reinterpret_cast<uint8_t*>(zeros.data());
+    buffer.host_data_size = zeros.size() * sizeof(uint32_t);
+    buffer.host_data_prefix_bytes = 0;
     return true;
 }
 

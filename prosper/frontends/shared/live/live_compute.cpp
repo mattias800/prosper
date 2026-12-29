@@ -7824,9 +7824,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         for (size_t k = 0; k < buffers.size(); ++k) {
             ShaderResource& r = buffer_resources[k];
             if ((!in_place.empty() && in_place[k].window) || r.host_data ||
-                prosper::gpu::guest_table_element(r) || guest_mapped_readable(r.gpu_addr, r.size) ||
-                !prosper::frontend::shorten_to_mapped_run(r))
+                prosper::gpu::guest_table_element(r) || guest_mapped_readable(r.gpu_addr, r.size))
                 continue;
+            if (prosper::frontend::bind_reserved_buffer_as_empty(r, null_buffer_seed)) {
+                alias_keys[k] = {r.gpu_addr, r.size, reinterpret_cast<uintptr_t>(r.host_data),
+                                 r.host_data_size, alias_keys[k].writable};
+                continue;
+            }
+            if (!prosper::frontend::shorten_to_mapped_run(r)) continue;
             alias_keys[k].size = r.size;
             if (!in_place.empty())
                 in_place[k] =

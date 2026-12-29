@@ -126,6 +126,40 @@ TEST_F(GrowableBuffers, ANewPageBelongsToItAtOnce) {
     EXPECT_EQ(get(to, kLast + 1), kHere);
 }
 
+// Onimusha describes its light probes before it maps any. The buffer is one of no records then.
+TEST_F(GrowableBuffers, OneWithoutAnyPageIsEmpty) {
+    const uint64_t source = from;
+    from = 0;
+    ASSERT_TRUE(reserve(from));
+    put(to, 0, kOld);
+    ASSERT_TRUE(copy(0, 0));
+    EXPECT_EQ(get(to, 0), kZero);
+
+    const uint64_t target = to;
+    to = from;
+    from = source;
+    put(from, 0, kHere);
+    EXPECT_TRUE(copy(0, 0)) << "the store goes nowhere";
+    ASSERT_TRUE(map(to));
+    EXPECT_EQ(get(to, 0), kZero);
+
+    ASSERT_TRUE(copy(0, 0)) << "once a page is there, the store reaches it";
+    EXPECT_EQ(get(to, 0), kHere);
+    const HleFn unmap = Hle::lookup(nid_hash("sceKernelMunmap"));
+    unmap(target, kReserved, 0, 0, 0, 0);
+}
+
+// An address of no reservation is no buffer that grows. Its descriptor is more likely wrong.
+TEST_F(GrowableBuffers, AnAddressTheGuestGaveBackIsStillRefused) {
+    const HleFn unmap = Hle::lookup(nid_hash("sceKernelMunmap"));
+    const uint64_t gone = from;
+    ASSERT_EQ(unmap(gone, kReserved, 0, 0, 0, 0), 0u);
+    put(to, 0, kOld);
+    copy(0, 0);
+    EXPECT_EQ(get(to, 0), kOld);
+    from = 0;
+}
+
 // Memory after a hole could be what the shader reads, so zero would be a guess.
 TEST_F(GrowableBuffers, AHoleWithMemoryBehindItIsStillRefused) {
     ASSERT_TRUE(map(from + 2 * kPages));
