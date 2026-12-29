@@ -13,6 +13,7 @@
 //    libSceNpManager.sprx (no .native variant exists for either), disassembled at the export RVAs
 //    cited beside each handler.
 #include "hle/np/state_callbacks.hpp"
+#include "hle/np/user_sign_in.hpp"
 
 #include "hle/dispatch/callback_fs.hpp"
 #include "hle/dispatch/dispatch.hpp"
@@ -146,8 +147,9 @@ PROSPER_HLE_ENTRY_WITH_GUEST_FS(prosper_netctl_check_callback_entry,
 
 // ---- libSceNpManager ---------------------------------------------------------------------------
 // Callback-A prototype: void cb(int32 userId, int32 state, void* userdata); SCE_NP_STATE_UNKNOWN=0,
-// SIGNED_OUT=1, SIGNED_IN=2 (the guest above branches on exactly 1 and 2). The one signed-in user
-// the console models is the initial user (id 1), and it is signed OUT. CONFIDENCE: HIGH.
+// SIGNED_OUT=1, SIGNED_IN=2 (the guest above branches on exactly 1 and 2). The one user
+// the console models is the initial user (id 1); user_sign_in.hpp says whether it is signed in, by
+// default not. CONFIDENCE: HIGH.
 // The error codes and id contract below are read from libSceNpManager.sprx. CONFIDENCE: HIGH.
 // Not modelled: the module's 0x80550002 refusal when its own readiness check fails (the call at
 // RVA 0x15597 / 0x15b22); prosper's NpManager is always ready.
@@ -157,7 +159,6 @@ constexpr uint32_t kNpErrCallbackNotRegistered = 0x80550009u;
 constexpr uint32_t kNpErrInvalidCallbackId = 0x80550015u;
 constexpr uint32_t kNpErrCallbackMax = 0x8055001Du;
 constexpr uint64_t kNpInitialUserId = 1;
-constexpr uint64_t kNpStateSignedOut = 1;
 
 // sceNpRegisterStateCallbackA(func, userdata) -> callback id (> 0), or a negative SCE error.
 // libSceNpManager.sprx RVA 0x15580: a null func is INVALID_ARGUMENT (0x80550003); a func already in
@@ -191,10 +192,13 @@ extern "C" uint64_t prosper_np_check_callback_c(uint64_t a0, uint64_t a1, uint64
                                                 uint64_t a4, uint64_t a5, uint64_t entry_rsp) {
     svc_log("sceNpCheckCallback", a0, a1, a2, a3, a4, a5);
     const uint64_t gfs = callback_guest_fs_from_entry_stack(entry_rsp);
+    const uint64_t state = static_cast<uint64_t>(user_sign_in_state());
     const int n = g_np_callbacks.pump([&](uint64_t fn, uint64_t arg) {
-        call_guest_callback(fn, kNpInitialUserId, kNpStateSignedOut, arg, gfs);
+        call_guest_callback(fn, kNpInitialUserId, state, arg, gfs);
     });
-    if (n) std::fprintf(stderr, "[svc] Np state callback DELIVERED x%d (SIGNED_OUT)\n", n);
+    if (n)
+        std::fprintf(stderr, "[svc] Np state callback DELIVERED x%d (%s)\n", n,
+                     state == 2 ? "SIGNED_IN" : "SIGNED_OUT");
     return 0;
 }
 PROSPER_HLE_ENTRY_WITH_GUEST_FS(prosper_np_check_callback_entry, prosper_np_check_callback_c)

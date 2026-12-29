@@ -13,6 +13,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/np/state_callbacks.hpp"
+#include "hle/np/user_sign_in.hpp"
 
 #include <gtest/gtest.h>
 
@@ -87,9 +88,11 @@ protected:
     void SetUp() override {
         register_builtin_hle();
         np::reset_state_callbacks_for_test();
+        np::set_user_signed_in_for_test(false);
         g_net_events.clear();
         g_np_events.clear();
     }
+    void TearDown() override { np::set_user_signed_in_for_test(std::nullopt); }
 };
 
 }  // namespace
@@ -253,6 +256,18 @@ TEST_F(StateCallbacks, NpRegisterReturnsPositiveIdsAndCheckDeliversSignedOut) {
     }
     call("sceNpCheckCallback");
     EXPECT_EQ(g_np_events.size(), 2u);
+}
+
+// #5756: Monument Valley 3 marks its user ready only in the callback's SIGNED_IN branch.
+TEST_F(StateCallbacks, NpCheckDeliversSignedInWhenTheUserIsSignedIn) {
+    np::set_user_signed_in_for_test(true);
+    int marker = 0;
+    call("sceNpRegisterStateCallbackA", u64((void*)&np_cb), u64(&marker));
+    EXPECT_EQ(call("sceNpCheckCallback"), 0u);
+    ASSERT_EQ(g_np_events.size(), 1u);
+    EXPECT_EQ(g_np_events[0].user, 1);
+    EXPECT_EQ(g_np_events[0].state, 2);
+    EXPECT_EQ(g_np_events[0].arg, &marker);
 }
 
 TEST_F(StateCallbacks, NpRegisterRefusesADuplicateFunction) {
