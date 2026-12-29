@@ -88,6 +88,14 @@ bool breaks_for_the_wave(const SpirvCompute& b, const DivLoop& loop, const Forwa
     return std::ranges::find(loop.break_pcs, F.branch_pc) != loop.break_pcs.end();
 }
 
+void forget_one_word_masks(RegState& rs, const std::set<int>& words) {
+    for (int reg : words) {
+        rs.sreg_bool_b32.erase(reg);
+        rs.sreg_bool.erase(reg);
+        rs.sreg_bool_narrowed.erase(reg);
+        if (reg == 106) rs.vcc = 0;
+    }
+}
 }   // namespace
 
 uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
@@ -159,6 +167,39 @@ void RegionEmitter::join_loop_continue(uint32_t left, uint32_t left_block, uint3
     *active_direct_wave_continue_ = b.emit_phi_2way(b.t_bool, left, left_block, right, right_block);
 }
 
+// The one-word masks that only one of two joining edges holds (`rs` is one, `other` the masks of the
+// other), if nothing reads any of them from the merge on. Such a word needs no validity phi: the
+// next instruction to define it recreates the scalar or mask lifetime it should have.
+std::optional<std::set<int>>
+RegionEmitter::dead_one_word_masks(const std::unordered_set<int>& other, uint32_t branch_pc,
+                                   uint32_t merge_pc) {
+    auto& b = walk.b;
+    std::set<int> differing;
+    for (int reg : walk.rs.sreg_bool_b32)
+        if (!other.contains(reg)) differing.insert(reg);
+    for (int reg : other)
+        if (!walk.rs.sreg_bool_b32.contains(reg)) differing.insert(reg);
+    // A branch to the discard behind the first END is part of the program too.
+    const auto& whole = b.saved_mask_liveness_instructions.empty()
+                            ? walk.q.ins
+                            : b.saved_mask_liveness_instructions;
+    const ScalarMergeMaskWriteWidths widths = structured_mask_widths(b);
+    ScalarMergeBlocker reader;
+    const auto live = std::ranges::find_if(differing, [&](int reg) {
+        reader = {};
+        return !sgpr_dead_at_merge(whole, merge_pc, reg, ScalarMergeProof::AnyRead, &reader,
+                                   widths.carry_pair, widths);
+    });
+    if (live == differing.end()) return differing;
+    b.stage_reject_pc = branch_pc;
+    b.stage_reject_reason = "structured-saved-mask-domain-missing-edge";
+    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                             "live b32 mask domain differs across branch pc=%u merge=%u s%d "
+                             "read-at=%d (%s)",
+                             branch_pc, merge_pc, *live, static_cast<int>(reader.pc), reader.kind);
+    return std::nullopt;
+}
+
 bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
@@ -227,31 +268,8 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     // created or invalidated only in the taken arm therefore needs a validity phi,
     // which this narrow merge does not represent. Reject rather than attach the
     // taken arm's marker to the synthesized bool value on both paths.
-    std::set<int> dead_b32_at_merge;
-    for (int reg : rs.sreg_bool_b32)
-        if (!pre_masks.b32.contains(reg)) dead_b32_at_merge.insert(reg);
-    for (int reg : pre_masks.b32)
-        if (!rs.sreg_bool_b32.contains(reg)) dead_b32_at_merge.insert(reg);
-    // A branch to the discard behind the first END is part of the program too.
-    const auto& whole =
-        b.saved_mask_liveness_instructions.empty() ? ins : b.saved_mask_liveness_instructions;
-    const ScalarMergeMaskWriteWidths widths = structured_mask_widths(b);
-    ScalarMergeBlocker reader;
-    const auto live_domain = std::ranges::find_if(dead_b32_at_merge, [&](int reg) {
-        reader = {};
-        return !sgpr_dead_at_merge(whole, F.target_pc, reg, ScalarMergeProof::AnyRead, &reader,
-                                   widths.carry_pair, widths);
-    });
-    if (live_domain != dead_b32_at_merge.end()) {
-        b.stage_reject_pc = F.branch_pc;
-        b.stage_reject_reason = "structured-saved-mask-domain-missing-edge";
-        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                 "live b32 mask domain differs across branch pc=%u merge=%u s%d "
-                                 "read-at=%d (%s)",
-                                 F.branch_pc, F.target_pc, *live_domain,
-                                 static_cast<int>(reader.pc), reader.kind);
-        return false;
-    }
+    const auto dead_b32_at_merge = dead_one_word_masks(pre_masks.b32, F.branch_pc, F.target_pc);
+    if (!dead_b32_at_merge) return false;
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
     join_loop_continue(pre_continue, preblock, loop_continue(), thenEnd);
@@ -280,16 +298,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
         return false;
     numbers.leave_if(rs);
     join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
-    // A differing physical-word domain needs no validity phi when that word is
-    // provably overwritten before every post-merge read. Drop its stale typed view
-    // on both synthesized paths; the later defining instruction recreates the
-    // appropriate scalar or mask lifetime.
-    for (int reg : dead_b32_at_merge) {
-        rs.sreg_bool_b32.erase(reg);
-        rs.sreg_bool.erase(reg);
-        rs.sreg_bool_narrowed.erase(reg);
-        if (reg == 106) rs.vcc = 0;
-    }
+    forget_one_word_masks(rs, *dead_b32_at_merge);
     merge_ud_alias(rs, pre_ud_alias);   // meet against the skipped edge (#1773)
     return true;
 }
@@ -385,11 +394,9 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     rs.sreg_written.insert(then_written.begin(), then_written.end());
     for (int reg : then_written) rs.sreg_input.erase(reg);
     merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
-    if (then_masks.b32 != rs.sreg_bool_b32) {
-        b.arms_disagree_on_a_mask = true;
-        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                 "b32 mask domain differs across if/else pc=%u merge=%u",
-                                 F.branch_pc, F.merge_pc);
+    const auto dead_b32_at_merge = dead_one_word_masks(then_masks.b32, F.branch_pc, F.merge_pc);
+    if (!dead_b32_at_merge) {
+        b.structure_cannot_hold_a_mask = true;
         return false;
     }
     if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd, ins,
@@ -397,6 +404,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
         return false;
     numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
+    forget_one_word_masks(rs, *dead_b32_at_merge);
     resume = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
     return true;
 }

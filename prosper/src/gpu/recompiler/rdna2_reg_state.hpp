@@ -235,7 +235,6 @@ struct RegState {
     std::unordered_set<uint32_t> smem_raw_offset_scalar_source_pcs;
     std::unordered_set<uint32_t> smem_raw_owned_wide_data_loads;
     std::unordered_set<uint32_t> smem_raw_nested_wide_data_loads;
-    std::vector<RawNestedWideChain> smem_owned_nested_wide_chains;
     std::unordered_set<uint32_t> smem_raw_wide_data_loads;
     bool smem_pointer_analysis_done = false;
     // Register-offset S_LOAD_DWORDX2 is likewise typeless. GTA V uses it to fetch the first two
@@ -243,6 +242,8 @@ struct RegState {
     // Only PCs certified by the whole-CFG descriptor-use proof may substitute placeholders.
     std::unordered_set<uint32_t> smem_x2_descriptor_fragment_loads;
     bool smem_x2_descriptor_fragment_analysis_done = false;
+    std::optional<std::vector<uint32_t>>
+        loaded_descriptor_reads;   // reads_through_loaded_descriptor
     uint32_t vcc = 0;
     uint32_t scc =
         0;   // scalar condition code (bool); set by s_cmp_*/SCC-writing SOP2, read by s_cselect

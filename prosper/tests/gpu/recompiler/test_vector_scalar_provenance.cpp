@@ -200,12 +200,12 @@ TEST(VectorScalarProvenance, OneArmVectorOverwriteCannotEraseTheOtherArmsMark) {
 TEST(VectorScalarProvenance, LoopBackedgeChecksTheVectorAssumptionUsedByLaneBits) {
     const Words fabricated = {0x7e0c0232u, 0x7e0e0233u};   // absent s50/s51
     for (Stage stage : {Stage::Fragment, Stage::Compute}) {
-        // A complete compute launch names s50/s51 as unloaded, and its retry broadcasts them; a
-        // partial fragment profile retains the old Hard hold.
+        // Neither launch loads s50/s51, and the retry broadcasts them. A fragment's plain move then
+        // still takes no arbitrary word as its EXEC.
         if (stage == Stage::Compute)
             EXPECT_FALSE(compile(stage, loop(stage, fabricated)).empty()) << terminal_reason;
         else
-            expect_refused(stage, loop(stage, fabricated), "fabricated on the back edge");
+            expect_refused(stage, loop(stage, fabricated));
         // Preserve the original back-edge check with an actual unknown launch input, saved
         // before the prefix overwrites s0. Admission cannot waive this Hard root.
         expect_refused(stage, cat({{0xbeb20300u, 0xbeb30300u}, loop(stage, fabricated)}),
@@ -269,9 +269,8 @@ TEST(VectorScalarProvenance, Mad64ChargesTheHighWordOfItsVectorAddend) {
         const Words read = {0x7e58050bu, 0xbead03c1u};   // s44=first(v11); s45=-1
         for (Stage stage : {Stage::Fragment, Stage::Compute}) {
             auto stage_prefix = prefix();
-            // Preserve the unsupplied scratch offset before the compute prefix overwrites s0.
-            if (stage == Stage::Compute)
-                stage_prefix.insert(stage_prefix.begin(), {0xbeb30300u, 0xbeb50300u});
+            // Keep an unknown launch word in s51 and s53 before a prefix overwrites s0.
+            stage_prefix.insert(stage_prefix.begin(), {0xbeb30300u, 0xbeb50300u});
             expect_refused(
                 stage, cat({stage_prefix, {0x7e0c0280u, 0x7e0e0233u}, mad, read, restore(stage)}),
                 "fabricated-fresh-mask-source");
@@ -311,14 +310,16 @@ TEST(VectorScalarProvenance, Mad64ChargesTheHighWordOfItsVectorAddend) {
 }
 
 TEST(VectorScalarProvenance, CarryDestinationCannotCertifyItsOwnVectorSourceAtAnEdge) {
-    // V_ADD_CO_U32 reads OLD absent s50 before publishing its genuine carry mask into s[50:51].
+    // V_ADD_CO_U32 reads OLD s50, an unknown launch word, before publishing its genuine carry mask into s[50:51].
     // Static transfer must snapshot that input before the new SDST fact is inserted.
     const Words add = {0xd70f3206u, 50u | (129u << 9u)};
-    const Words body = cat({prefix(), add, dispatcher(), {0x7e580506u, 0xbead03c1u}, restore()});
+    const Words unknown = {0xbeb20300u};   // s50 = s0
+    const Words body =
+        cat({unknown, prefix(), add, dispatcher(), {0x7e580506u, 0xbead03c1u}, restore()});
     EXPECT_TRUE(compile(Stage::Fragment, body).empty());
     // Its carry output is itself a fresh predicate, so refuse the fabricated old source before
     // that output can certify it. The CFG terminal wrapper retains the original writer bytes.
-    EXPECT_NE(terminal_reason.find("pc=" + std::to_string(prefix().size()) + " "),
+    EXPECT_NE(terminal_reason.find("pc=" + std::to_string(prefix().size() + 1u) + " "),
               std::string::npos)
         << terminal_reason;
     EXPECT_NE(terminal_reason.find("words=d70f3206,00010232"), std::string::npos)

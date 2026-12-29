@@ -2982,9 +2982,15 @@ int main() {
     cross_block_vsharp.stride = 4;
     cross_block_rt.resources.push_back(cross_block_vsharp);
     CHECK(recompile_valu(compute_cfg_dispatch_cross_block_vsharp.data(),
-                         compute_cfg_dispatch_cross_block_vsharp.size(), 0, 0,
-                         &cross_block_rt).empty(),
-          "a cross-block V# without exact fetch provenance remains unresolved");
+                         compute_cfg_dispatch_cross_block_vsharp.size(), 0, 0, &cross_block_rt)
+                  .size() != 0,
+          "a V# keeps the load it came from into a later block");
+    auto replaced_vsharp = compute_cfg_dispatch_cross_block_vsharp;
+    replaced_vsharp.insert(replaced_vsharp.begin() + cross_block_fetch_pc,
+                           0xBE940304u);   // s20 = s4
+    CHECK(recompile_valu(replaced_vsharp.data(), replaced_vsharp.size(), 0, 0, &cross_block_rt)
+              .empty(),
+          "a V# whose first word was replaced is not that of the load");
     cross_block_rt.resources.back().fetch_pc = cross_block_fetch_pc;
     CHECK(!recompile_valu(compute_cfg_dispatch_cross_block_vsharp.data(),
                           compute_cfg_dispatch_cross_block_vsharp.size(), 0, 0,

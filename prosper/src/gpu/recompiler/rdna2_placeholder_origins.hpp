@@ -68,6 +68,8 @@ struct PlaceholderOriginProgram {
     std::set<int> supplied_vectors, supplied_scalars, loaded_scalars;
     int prim_mask = -1;   // the SGPR a pixel wave finds PRIM_MASK in, where that is known
     bool vector_profile_known = false, scalar_profile_known = false;
+    // No SGPR from here on is loaded, whatever else is unknown of the launch.
+    int unloaded_scalars_from = 108;
     bool native_interpolation = false, entry_full_exec = false;
     uint32_t wave_size = 64;
     // Observations of existing publications, not new validity or resource facts.

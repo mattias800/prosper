@@ -59,13 +59,31 @@ TEST(WaveEventFlow, ASpilledPointerComesBackAsItWas) {
         depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
 }
 
+TEST(WaveEventFlow, ASpilledPointerMayShareItsRegisterWithAMask) {
+    // v_writelane_b32 v23, exec_lo, 12 and, much later, s_mov_b64 exec back from it: prosper then
+    // keeps v23 as a vector value. Lane 3 of it is the pointer all the same.
+    const std::vector<uint32_t> parked{
+        kSave,        0x0001187eu, kSave,       kSaveS10,   kReload,
+        kReloadLane3, 0xd760007eu, 0x00011917u, 0x7e2c0317u};   // v_mov_b32 v22, v23
+    EXPECT_FALSE(depends(parked));
+    EXPECT_FALSE(depends(parked, WaveWidth::Wave32));
+}
+
+TEST(WaveEventFlow, AWave32MaskIsOneWord) {
+    // v_cmp_gt_f32_e64 s9, v0, v1: with 64 lanes it writes s10 too.
+    const std::vector<uint32_t> compare{0xd4040009u, 0x00020300u};
+    EXPECT_FALSE(depends(compare, WaveWidth::Wave32));
+    EXPECT_TRUE(depends(compare, WaveWidth::Wave64));
+}
+
 TEST(WaveEventFlow, EveryPathIsFollowed) {
     // s_cbranch_scc0 over the write: one of the two paths brings the lane's word.
     EXPECT_TRUE(depends({0xbf840001u, kMovS10S20}));
     // Over a write that both paths then replace.
     EXPECT_FALSE(depends({0xbf840001u, kMovS10S20, 0xbe8a0300u}));   // s_mov_b32 s10, s0
     EXPECT_TRUE(depends({0xbe80201eu}));   // s_setpc_b64 s[30:31]: where to is not known
-    EXPECT_TRUE(depends({0xbf840100u}));   // a branch out of the listing
+    EXPECT_TRUE(depends({0xbf84ff00u}));   // a branch to before the program
+    EXPECT_FALSE(depends({0xbf840100u}));   // behind the end: the exit of a discard
 }
 
 TEST(WaveEventFlow, UnnamedReadsOfTheWaveCount) {

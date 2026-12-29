@@ -59,6 +59,7 @@ std::optional<uint64_t> eval_logic(Op op, uint64_t a, uint64_t b) {
     switch (op) {
         case Op::SNot32: return low(~a);
         case Op::SNot64: return ~a;
+        case Op::SWqm32:
         case Op::SWqm64: return whole_quads(a);
         case Op::SBcnt32:
         case Op::SBcnt64: return std::popcount(a);
@@ -72,8 +73,11 @@ std::optional<uint64_t> eval_logic(Op op, uint64_t a, uint64_t b) {
         case Op::SAndn2_64: return a & ~b;
         case Op::SOrn2_32: return low(a | ~b);
         case Op::SOrn2_64: return a | ~b;
+        case Op::SNand32: return low(~(a & b));
         case Op::SNand64: return ~(a & b);
+        case Op::SNor32: return low(~(a | b));
         case Op::SNor64: return ~(a | b);
+        case Op::SXnor32: return low(~(a ^ b));
         case Op::SXnor64: return ~(a ^ b);
         case Op::SLshl32: return low(a << (shift & 31));
         case Op::SLshl64: return a << (shift & 63);

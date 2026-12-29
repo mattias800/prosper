@@ -4085,6 +4085,7 @@ if(TARGET prosper_core)
           ir_lower_vop1_float_source
           ir_float_source_modifier
           ir_ds_addtid_execution
+          ir_ds_subword_execution
           ir_image_linear_index_execution
           ir_lower_vop3_float_integer
           ir_vector_float_integer_e64_execution
@@ -4865,6 +4866,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_wave_event_flow.cpp
     INCLUDES src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_decided_branches
+    SOURCES tests/gpu/recompiler/test_decided_branches.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_loop_after_load
     SOURCES tests/gpu/recompiler/test_raw_wide_loop_after_load.cpp
     INCLUDES src
@@ -5306,7 +5311,7 @@ endif()
   add_library(prosper_shader_fuzz STATIC
     tools/shader_fuzz/alu.cpp tools/shader_fuzz/generate.cpp tools/shader_fuzz/interpret.cpp
     tools/shader_fuzz/known.cpp tools/shader_fuzz/model.cpp tools/shader_fuzz/program.cpp
-    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp)
+    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp tools/shader_fuzz/wave32.cpp)
   target_include_directories(prosper_shader_fuzz PUBLIC tools tests)
   target_link_libraries(prosper_shader_fuzz PUBLIC prosper_core)
   add_executable(shader_fuzz tools/shader_fuzz/main.cpp)
@@ -5348,6 +5353,14 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_fragment_parked_masks
     SOURCES tests/gpu/recompiler/test_fragment_parked_masks.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_mask_zero_compares
+    SOURCES tests/gpu/recompiler/test_mask_zero_compares.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_wave32_pixel_masks
+    SOURCES tests/gpu/recompiler/test_wave32_pixel_masks.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_exec_word_owners
@@ -6714,10 +6727,6 @@ endif()
       target_include_directories(test_graphics_raw_wide_upload PRIVATE frontends src tests)
       target_link_libraries(test_graphics_raw_wide_upload PRIVATE prosper_core prosper_live_renderer Vulkan::Vulkan)
       add_test(NAME graphics_raw_wide_upload COMMAND test_graphics_raw_wide_upload)
-      add_test(NAME graphics_nested_wide_cpu COMMAND test_graphics_raw_wide_upload --nested-cpu-only)
-      add_test(NAME graphics_nested_wide_upload COMMAND test_graphics_raw_wide_upload --nested-only)
-      set_tests_properties(graphics_nested_wide_cpu graphics_nested_wide_upload PROPERTIES
-        SKIP_RETURN_CODE 77 TIMEOUT 60)
       add_executable(test_decoder_source_snapshot tests/shared/live/test_decoder_source_snapshot.cpp)
       target_include_directories(test_decoder_source_snapshot PRIVATE frontends src tests)
       target_link_libraries(test_decoder_source_snapshot PRIVATE prosper_core prosper_live_renderer Vulkan::Vulkan)
@@ -9490,11 +9499,6 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
-  prosper_add_gtest(test_ordered_graphics_read_point
-    SOURCES tests/shared/live/test_ordered_graphics_read_point.cpp
-    INCLUDES frontends src tests
-    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
-    LABELS unit PROPERTIES TIMEOUT 30)
 endif()
 
 # ---------------------------------------------------------------------------

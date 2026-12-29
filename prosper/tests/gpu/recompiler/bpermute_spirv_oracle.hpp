@@ -774,6 +774,22 @@ struct Interpreter {
       write(l, p, {a[0], {old.words[0] + 1u}, true});
       set(l, a[1], a[0], old.words);
   }
+  // OpAtomicAnd / OpAtomicOr of a dword of LDS. Sequential execution checks which bits they change;
+  // it supplies no device ordering evidence.
+  void atomic_shared_bits(Lane& l, uint32_t op, const std::vector<uint32_t>& a) {
+      if (a.size() != 6 || !uint_type(a[0]) || word(l, a[3]) != 2)
+          fail("unsupported shared atomic profile");
+      const auto p = pointer(l, a[2]);
+      const auto old = read(l, p);
+      const auto input = value(l, a[5]);
+      if (!shared.contains(p.root) || p.type != a[0] || !old.defined || !input.defined ||
+          old.words.size() != 1 || input.words.size() != 1)
+          fail("unsupported shared atomic storage");
+      const uint32_t updated =
+          op == 240 ? old.words[0] & input.words[0] : old.words[0] | input.words[0];
+      write(l, p, {a[0], {updated}, true});
+      set(l, a[1], a[0], old.words);
+  }
   // Advance one invocation to the next structurally common barrier or Return.
   void advance(Lane &l) {
     while (!l.done) {
@@ -800,6 +816,10 @@ struct Interpreter {
           continue;
       }
       ++l.pc;
+      if (op == 240 || op == 241) {
+          atomic_shared_bits(l, op, a);
+          continue;
+      }
       if (conversion_alu_op(l, op, a) || float_comparison_op(l, op, a) ||
           float_conversion_bound_op(l, op, a) || unary_float_alu_op(l, op, a) ||
           half_alu_op(l, op, a) || fma_reference_op(l, op, a) || float_alu_op(l, op, a) ||

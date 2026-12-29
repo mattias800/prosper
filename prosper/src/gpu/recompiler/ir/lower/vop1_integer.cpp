@@ -9,10 +9,11 @@
 #include <cstdint>
 namespace prosper::gpu::ir {
 void select_vop1_integer_source(SpirvCompute& b, const Rdna2Inst& in, uint32_t& a) {
-    // SDWA BREV selects and zero-extends its byte/word before reversing the resulting
+    // SDWA BREV, FFBH_U32 and FFBL_B32 select and zero-extend their byte/word before working on the resulting
     // dword. The decoder admits only this unmodified full-destination subset, so neither
     // sign extension nor destination preservation can reach this path.
-    if (in.opcode == 0x38 && in.has_sdwa && in.sdwa_src0_sel <= 5)
+    const bool scans = in.opcode == kVop1OpcodeFfbhU32 || in.opcode == kVop1OpcodeFfblB32;
+    if ((in.opcode == 0x38 || scans) && in.has_sdwa && in.sdwa_src0_sel <= 5)
         a = emit_extract_field(b, a, sdwa_field(in.sdwa_src0_sel), false);
 }
 bool lower_vop1_integer(SpirvCompute& b, const Rdna2Inst& in, uint32_t a, uint32_t& d, bool& ok) {
@@ -27,11 +28,11 @@ bool lower_vop1_integer(SpirvCompute& b, const Rdna2Inst& in, uint32_t a, uint32
             // then explicitly select the architectural zero sentinel. GTA V uses the exact in-place
             // e32 packets 7e087304 / 7e047302 in its compute culling kernels.
             //
-            // Keep SDWA out of this admission. The decoder's generic DWORD SDWA path can
+            // Only the word selects the decoder admits for it. Its generic DWORD SDWA path can
             // carry NEG/ABS, which the caller’s VOP1 prologue applies in the f32 domain; that
             // is not an integer source modifier and would silently change FFBH's operand.
             // DPP reaches and rejects in the stage-specific source-transform block above.
-            if (in.has_sdwa || in.has_dpp) {
+            if ((in.has_sdwa && in.sdwa_src0_sel > 5) || in.has_dpp) {
                 ok = false;
                 break;
             }
@@ -41,10 +42,11 @@ bool lower_vop1_integer(SpirvCompute& b, const Rdna2Inst& in, uint32_t a, uint32
         case kVop1OpcodeFfbhI32:   // v_ffbh_i32 (plain e32); same admission as its siblings
         case kVop1OpcodeFfblB32: {   // v_ffbl_b32 (plain e32)
             // GTA V's Wave32 terrain dispatcher reaches the exact 0x7e047515 packet at
-            // pc106. Like FFBH above this integer scan has no valid SDWA/DPP admission:
+            // pc106. Like FFBH above it takes no other SDWA/DPP form than a word select:
             // accepting either would let the common VOP1 modifier path reinterpret the
             // source as float before scanning its bits.
-            if (in.has_sdwa || in.has_dpp) {
+            const bool word_of_ffbl = in.opcode == kVop1OpcodeFfblB32 && in.sdwa_src0_sel <= 5;
+            if ((in.has_sdwa && !word_of_ffbl) || in.has_dpp) {
                 ok = false;
                 break;
             }

@@ -16,7 +16,7 @@
 #include "gpu/execute/draw_realization_pool.hpp"
 #include "gpu/execute/dma_span_authority.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/ngg_depth_slices.hpp"
 #include "gpu/execute/ordered_graphics_read_point_internal.hpp"
 #include "gpu/execute/checked_graphics_source.hpp"
@@ -1623,21 +1623,6 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
                 compiled.raw_owned_wide_snapshot_bytes =
                     owned_raw_snapshot_at(resources, resource.fetch_pc, bytes) ? bytes : UINT32_MAX;
             }
-            if (stage != ShaderProgramStage::Compute && scalar_source_proof) {
-                for (const auto& chain : scalar_source_proof->owned_nested_wide_chains) {
-                    if (resource.fetch_pc != chain.parent_pc && resource.fetch_pc != chain.child_pc)
-                        continue;
-                    const bool complete =
-                        owned_nested_snapshot_at(resources, chain.parent_pc, chain.parent_bytes) &&
-                        owned_nested_snapshot_at(resources, chain.child_pc, chain.child_bytes);
-                    compiled.owned_nested_snapshot_bytes =
-                        complete ? (resource.fetch_pc == chain.parent_pc ? chain.parent_bytes
-                                                                         : chain.child_bytes)
-                                 : UINT32_MAX;
-                }
-            }
-            if (resource.owned_nested_snapshot_bytes && !compiled.owned_nested_snapshot_bytes)
-                compiled.owned_nested_snapshot_bytes = UINT32_MAX;
         }
         compiled.fetch_index_mode = static_cast<uint32_t>(resource.fetch_index_mode);
         compiled.table_index_count = resource.table_index_count;
@@ -1950,10 +1935,9 @@ SharedShaderWords recompile_vertex_chain_cached_shared(
     // This must precede lookup: the direct-stage key cannot authenticate rebased main PCs or
     // recover owners discarded by the legacy chain table merge, including a warm entry.
     if (resources && (!resources->owned_raw_snapshot_requirements.empty() ||
-            !resources->owned_nested_snapshot_requirements.empty() || std::any_of(
-            resources->resources.begin(), resources->resources.end(),
-            [](const auto& resource) { return resource.owned_raw_snapshot_bytes != 0u ||
-                                            resource.owned_nested_snapshot_bytes != 0u; }))) {
+                      std::ranges::any_of(resources->resources, [](const auto& resource) {
+                          return resource.owned_raw_snapshot_bytes != 0u;
+                      }))) {
         if (cache_identity) *cache_identity = 0;
         replay_terminal_reject_reasons(reinterpret_cast<uintptr_t>(prolog),
             {{"recompile-reject", "owned raw wide inputs require a direct vertex stage"}});
@@ -4386,10 +4370,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     static_cast<int32_t>(in.literal) >= 0 && (in.literal & 3u) == 0u &&
                     std::binary_search(decoded->raw_offset_scalar_source_pcs.begin(),
                                        decoded->raw_offset_scalar_source_pcs.end(), in.pc);
-                const bool owned_wide_source = !is_buffer && (n == 4u || n == 8u) &&
-                    soff_field == 125u && ((reader && reader->owns_raw_wide(in.pc)) || std::binary_search(
-                        decoded->raw_owned_wide_data_load_pcs.begin(),
-                        decoded->raw_owned_wide_data_load_pcs.end(), in.pc));
+                const bool owned_wide_source =
+                    !is_buffer && (n == 4u || n == 8u) && soff_field == 125u &&
+                    std::binary_search(decoded->raw_owned_wide_data_load_pcs.begin(),
+                                       decoded->raw_owned_wide_data_load_pcs.end(), in.pc);
                 if (srt_uses && !is_buffer && raw_scalar_data && !latched_offset_source &&
                     !owned_wide_source &&
                     valid_reg(sbase) && valid_reg(sbase + 1) &&
@@ -4560,14 +4544,6 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 // aperture. Every candidate must be mapped for the complete load, so this never turns
                 // an unreadable pointer into an unchecked dereference. The 4-byte alignment matches
                 // scalar-memory dword addressing (SharpEmu's evaluator applies the same alignment).
-                if (reader && reader->owns_raw_wide(in.pc) &&
-                    ((base & 3u) || (in.literal & 3u) ||
-                     static_cast<int32_t>(in.literal) < 0 ||
-                     base > UINT64_MAX - uint64_t(in.literal) ||
-                     addr != base + in.literal)) {
-                    for (uint32_t k = 0; k < n; ++k) forget(sdst + static_cast<int>(k));
-                    break;
-                }
                 bool addr_readable = is_buffer ? false : readable(addr, n * 4);
                 if (!is_buffer && !addr_readable) {
                     for (uint64_t mask : {0xFFFFFFFFFFFFull, 0xFFFFFFFFFFull}) {
@@ -6964,16 +6940,15 @@ SharedShaderWords registered_graphics_original(uint64_t address) {
 }
 
 namespace {
-// Why a draw asks for the owned nested snapshot: per-stage owned waves (#4270), or anything else
-// (owned nested-wide chains, or a captured point that cannot name the source -- conservative).
-struct OwnedSnapshotNeeds {
-    bool vertex_waves = false, fragment_waves = false, other = false;
-    bool any() const { return vertex_waves || fragment_waves || other; }
+// Which stages of a draw run as owned waves (#4270). `unknown` is a captured point that cannot name
+// the source: it counts as a need.
+struct OwnedWaveNeeds {
+    bool vertex = false, fragment = false, unknown = false;
+    bool any() const { return vertex || fragment || unknown; }
 };
-OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
-                                        const OrderedScalarBankReadPoint* captured,
-                                        uint64_t command_order) {
-    OwnedSnapshotNeeds needs;
+OwnedWaveNeeds owned_wave_needs(const GpuState& state, const OrderedScalarBankReadPoint* captured,
+                                uint64_t command_order) {
+    OwnedWaveNeeds needs;
     const auto render = extract_draw_programs(state);
     const bool captured_draw =
         captured && captured->belongs_to_draw(state, captured->source_submit(), command_order,
@@ -6986,45 +6961,41 @@ OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
         if (captured_draw) {
             const auto decoded = captured->decoded_source(address);
             if (!decoded) {
-                needs.other = true;
+                needs.unknown = true;
                 continue;
             }
             waves = decoded->requires_owned_waves(width);
-            needs.other |= !decoded->owned_nested_wide_chains.empty();
         } else {
             const auto program = registered_graphics_program(address);
             waves = program && graphics_program_requires_owned_waves(*program, width);
-            needs.other |= program && !program->owned_nested_wide_chains.empty();
         }
-        (fragment ? needs.fragment_waves : needs.vertex_waves) |= waves;
+        (fragment ? needs.fragment : needs.vertex) |= waves;
     }
     return needs;
 }
 
-bool owned_snapshot_futile(const GpuState& state, const OwnedSnapshotNeeds& needs) {
+bool owned_waves_futile(const GpuState& state, const OwnedWaveNeeds& needs) {
     if (PROSPER_ENV_ON("PROSPER_OWNED_WAVE_ALWAYS_FLUSH")) return false;   // A/B control arm
-    return !needs.other && (needs.vertex_waves || needs.fragment_waves) &&
-           owned_wave_draw_state_refusal(state, needs.fragment_waves) != nullptr;
+    return !needs.unknown && (needs.vertex || needs.fragment) &&
+           owned_wave_draw_state_refusal(state, needs.fragment) != nullptr;
 }
 }   // namespace
 
-bool draw_requires_owned_nested_snapshot(const GpuState& state,
-                                         const OrderedScalarBankReadPoint* captured,
-                                         uint64_t command_order) {
-    return owned_snapshot_needs(state, captured, command_order).any();
+bool draw_requires_owned_waves(const GpuState& state, const OrderedScalarBankReadPoint* captured,
+                               uint64_t command_order) {
+    return owned_wave_needs(state, captured, command_order).any();
 }
 
-bool owned_nested_snapshot_is_futile(const GpuState& state,
-                                     const OrderedScalarBankReadPoint* captured,
-                                     uint64_t command_order) {
-    return owned_snapshot_futile(state, owned_snapshot_needs(state, captured, command_order));
+bool owned_waves_are_futile(const GpuState& state, const OrderedScalarBankReadPoint* captured,
+                            uint64_t command_order) {
+    return owned_waves_futile(state, owned_wave_needs(state, captured, command_order));
 }
 
 std::shared_ptr<ShaderResourceTable>
 build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t draw_vertex_count,
-                  uint64_t draw_command_order, const GraphicsRawSnapshotContext* raw_context,
-                  const CheckedGraphicsSource* checked_source, GraphicsReadSource* original_source,
-                  std::span<const uint32_t> linked, std::shared_ptr<const DecodedShader>* decoded) {
+                  uint64_t draw_command_order, const CheckedGraphicsSource* checked_source,
+                  GraphicsReadSource* original_source, std::span<const uint32_t> linked,
+                  std::shared_ptr<const DecodedShader>* decoded) {
     if (original_source) *original_source = {};
     std::shared_ptr<const DecodedShader> unshared;
     auto& source_slot = decoded ? *decoded : unshared;
@@ -7068,33 +7039,6 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     const LaunchWidth launch_width =
         is_ps ? fragment_launch_width(extract_render_state(st).ps_wave32) : vertex_launch_width(st);
     const bool wave32 = launch_width == LaunchWidth::Wave32;
-    std::unique_ptr<GraphicsNestedWideReader> nested_reader;
-    if (!full_source->owned_nested_wide_chains.empty()) {
-        GraphicsRawSnapshotContext stage_context;
-        if (raw_context) stage_context = *raw_context;
-        const auto render = extract_render_state(st);
-        for (uint32_t slot = 0; slot < render.color_targets.size(); ++slot) {
-            const auto& target = render.color_targets[slot];
-            if (!target.base) continue;
-            // An attachment whose extent is known must not overlap the words read here. The others
-            // (CMASK, FMASK, DCC, depth, stencil, HTILE, unusual colour layouts) are not refused for
-            // it: the load reads through the scalar cache and nothing in a draw makes its own colour
-            // or depth writes visible there, so the words of before the draw are the right ones
-            // wherever they lie. Refusing them dropped every draw with a depth buffer.
-            if (const uint64_t physical_bytes = color_target_physical_bytes(target))
-                stage_context.output_allocations.emplace_back(target.base, physical_bytes);
-        }
-        if (raw_context && raw_context->requires_ordered_read_point)
-            nested_reader = std::make_unique<GraphicsNestedWideReader>(
-                full_source->owned_nested_wide_chains, &stage_context, code_addr,
-                SharedShaderWords(full_source, &full_source->code), raw_context->source_submit,
-                draw_command_order);
-        else
-            nested_reader = std::make_unique<GraphicsNestedWideReader>(
-                full_source->owned_nested_wide_chains, raw_context ? &stage_context : nullptr);
-        nested_reader->branch_exclusive_disabled =
-            std::getenv("PROSPER_NO_BRANCH_EXCLUSIVE") != nullptr;
-    }
 
     // The V#/T# descriptors live in the stage's user-data SGPR block. The pixel stage uses PS user
     // data; the vertex/geometry stage under NGG merges the ES program's descriptors into GS user data.
@@ -7503,7 +7447,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     if (is_ps) {
         dyn_vb = resolve_dynamic_fetch(code, shader_dwords, primary_sgprs, kUserSgprs, 0, &srt_uses,
                                        dispatch_selection.target, &dispatch_selection.dispatch,
-                                       nullptr, 0, nested_reader.get(), checked_source, wave32);
+                                       nullptr, 0, nullptr, checked_source, wave32);
     } else {
         // NGG merged VS/GS: s0..s7 are system SGPRs, user data starts at s8 (confirmed by matching the
         // shader's s[8:11]/s[24:25] descriptor pointers to the register file at GS_0+offset).
@@ -7518,8 +7462,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         if ((hdr->type == 6 || !linked.empty()) && read_ngg_user_data_address(st, system_sgprs))
             system_count = 2u;
         dyn_vb = resolve_dynamic_fetch(code, shader_dwords, primary_sgprs, kUserSgprs, 8, &srt_uses,
-                                       UINT32_MAX, nullptr, system_sgprs, system_count,
-                                       nested_reader.get(), checked_source, wave32);
+                                       UINT32_MAX, nullptr, system_sgprs, system_count, nullptr,
+                                       checked_source, wave32);
         if (log || PROSPER_ENV_ON("PROSPER_RESDUMP")) {
             fprintf(stderr, "[dynvb] VS resolved %zu dynamic vertex-fetch descriptor(s):\n", dyn_vb.size());
             for (auto& kv : dyn_vb) {
@@ -8076,10 +8020,11 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             resource.direct_vsharp_sh_register_base =
                 base + tail_prefix + (resource.sgpr_base - user_sgpr_base);
         }
-        if (nested_reader) nested_reader->publish(t);
-        if (t.resources.empty() && !nested_reader) continue;
+        if (t.resources.empty()) continue;
         t.vertices_per_instance = is_ps ? 0u : draw_vertex_count;
         t.vertex_wave64 = !is_ps && vertex_launch_width(st) == LaunchWidth::Vertex64;
+        if (has_unresolved_address_load(full_source->address_loads, t))
+            offer_guest_memory_table_to_draw(t);
         assign_convention_bindings(t, is_ps ? kPsBindingBase : 2u);
         if (log) {
             fprintf(stderr, "[restab] %s code=0x%llx base=0x%x -> %zu resources:\n",
@@ -8810,7 +8755,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     std::fprintf(stderr, "[flat-window] pc=%u base=s%d addr=0x%llx size=%u\n",
                                  fl.load_pc, fl.base_sgpr, (unsigned long long)base, w.size);
             }
-            if (has_unresolved_address_load(facts->decoded, *table))
+            if (has_unresolved_address_load(facts->address_loads, *table))
                 offer_guest_memory_table(*table, code_addr);
         }
         bool native_multiwave_wave_work = false;
@@ -9758,7 +9703,7 @@ OrderedSubmitResult execute_ordered_items_impl(
     const std::vector<SubmitOperation>& operations, const std::vector<DrawItem>& draws,
     const std::vector<ComputeItem>& computes, const std::vector<DmaCopyRecord>& dma_copies,
     const LiveRenderFn& render, const LiveComputeFn& compute, uint32_t width, uint32_t height,
-    uint64_t source_submit, ExecuteDma&& execute_dma, const GraphicsExecutionActivity& execution) {
+    uint64_t source_submit, ExecuteDma&& execute_dma) {
     GuestGpuWriteSubmitScope guest_gpu_write_scope;
     std::unordered_map<size_t, size_t> draw_by_index, compute_by_index;
     for (size_t i = 0; i < draws.size(); ++i) draw_by_index[draws[i].draw_index] = i;
@@ -9772,28 +9717,21 @@ OrderedSubmitResult execute_ordered_items_impl(
         uint64_t command_order;
     };
     std::vector<ExecutableOperation> executable;
-    OrderedGraphicsReadPointIssuer read_points(graphics_producer_status(), execution);
     bool explicit_dma_operations = false;
     for (const auto& operation : operations) {
         if (operation.kind == SubmitOperationKind::Draw) {
             auto it = draw_by_index.find(operation.index);
             if (it != draw_by_index.end())
                 executable.push_back({ExecutableKind::Draw, it->second, operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         } else if (operation.kind == SubmitOperationKind::Dispatch) {
             auto it = compute_by_index.find(operation.index);
             if (it != compute_by_index.end())
                 executable.push_back({ExecutableKind::Dispatch, it->second, operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         } else {
             explicit_dma_operations = true;
             if (operation.index < dma_copies.size())
                 executable.push_back({ExecutableKind::DmaCopy, operation.index,
                                       operation.command_order});
-            else
-                read_points.dependencies_ok = false;
         }
     }
     // Compatibility for pre-v14 callers whose operation list predates the DMA kind.
@@ -9834,19 +9772,9 @@ OrderedSubmitResult execute_ordered_items_impl(
     };
     for (const auto& operation : executable) {
         if (operation.kind == ExecutableKind::Draw) {
-            read_points.advance();
-            DrawItem item = draws[operation.item];
-            // Never retain a caller/replay ticket. Only this actual ordered operation may issue
-            // one, and an earlier unsubmitted draw in the span is not completed producer work.
-            item.ordered_read_point.reset();
-            if (item.command_order == operation.command_order)
-                item.ordered_read_point =
-                    read_points.issue(source_submit, operation.command_order, span,
-                                      item.vs_guest_addr, item.fs_guest_addr);
-            span.push_back(std::move(item));
+            span.push_back(draws[operation.item]);
         } else if (operation.kind == ExecutableKind::Dispatch) {
             flush_span();
-            read_points.advance();
             if (compute) {
                 const prosper::diagnostics::perf::BackendDispatchOutcome outcome;
                 set_compute_decline_reason(nullptr);
@@ -9861,18 +9789,12 @@ OrderedSubmitResult execute_ordered_items_impl(
                         declined.launch.groups_y, declined.launch.groups_z, reason);
                 }
                 result.compute_executed |= executed;
-                read_points.dependencies_ok &= executed;
-            } else
-                read_points.dependencies_ok = false;
+            }
         } else {
             flush_span(dma_flush_authoritative(span, dma_copies[operation.item]));
-            read_points.advance();
             if (const auto observer = g_ordered_operation_observer.load(std::memory_order_relaxed))
                 observer(OrderedOperationKind::Dma, 1u);
             execute_dma(dma_copies[operation.item]);
-            // This legacy callback reports no completion outcome. Do not turn its return into
-            // successful ordered-source authority, while preserving its execution ABI.
-            read_points.dependencies_ok = false;
         }
     }
     flush_span();
@@ -9907,7 +9829,7 @@ static OrderedSubmitResult execute_ordered_guest_items(
     const std::vector<SubmitOperation>& operations, const std::vector<DrawItem>& draws,
     const std::vector<ComputeItem>& computes, const std::vector<GpuState::DmaCopy>& dma_copies,
     const LiveRenderFn& render, const LiveComputeFn& compute, uint32_t width, uint32_t height,
-    uint64_t source_submit, const GraphicsExecutionActivity& execution) {
+    uint64_t source_submit) {
     return execute_ordered_items_impl(
         operations, draws, computes, dma_copies, render, compute, width, height, source_submit,
         [](const GpuState::DmaCopy& copy) {
@@ -9921,8 +9843,7 @@ static OrderedSubmitResult execute_ordered_guest_items(
             execute_ordered_dma_copy(
                 copy, source_result == LiveTargetByteReadResult::Success
                           ? current_source.data() : nullptr);
-        },
-        execution);
+        });
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -9933,7 +9854,7 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
                                           uint32_t width, uint32_t height, uint64_t source_submit) {
     const GraphicsExecutionActivity execution;
     return execute_ordered_guest_items(operations, draws, computes, dma_copies, render, compute,
-                                       width, height, source_submit, execution);
+                                       width, height, source_submit);
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -9987,8 +9908,7 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
                 notify_guest_gpu_write(copy.dst, copy.bytes);
                 set_guest_gpu_write_origin(nullptr);
             }
-        },
-        execution);
+        });
 }
 
 OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& operations,
@@ -11280,8 +11200,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         for (size_t at = first; end - first >= OrderedDrawRun::kMinimumDraws && at < end; ++at) {
             const size_t index = executable[at].index;
             const GpuState& state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
-            const auto needs = owned_snapshot_needs(state, nullptr, executable[at].command_order);
-            const bool flushes = needs.any() && !owned_snapshot_futile(state, needs);
+            const auto needs = owned_wave_needs(state, nullptr, executable[at].command_order);
+            const bool flushes = needs.any() && !owned_waves_futile(state, needs);
             if (flushes || (scalar_ordering && draw_can_take_scalar_read_point(state))) {
                 // Its span flush publishes the earlier draws' targets, and later draws may read them.
                 // With a scalar read point, which depends on the draws queued before it, whether it
@@ -11522,7 +11442,6 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 DrawItem item;
                 const GpuState& read_state =
                     use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
-                const auto read_render = extract_render_state(read_state);
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
                 auto scalar_inputs =
@@ -11530,20 +11449,19 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                         ? prepare_ordered_scalar_draw(read_points, submit_no,
                                                       operation.command_order, read_state, span)
                         : OrderedScalarDrawInputs{};
-                const OwnedSnapshotNeeds snapshot_needs = owned_snapshot_needs(
+                const OwnedWaveNeeds wave_needs = owned_wave_needs(
                     read_state, scalar_inputs.point.get(), operation.command_order);
-                const bool nested_inputs = snapshot_needs.any();
+                const bool owned_waves = wave_needs.any();
                 GraphicsRawSnapshotContext raw_context;
                 // A draw whose owned waves register state already refuses gains nothing from the
                 // publication: it keeps producers_complete=false and skips the authoritative
                 // readback of every prior target -- on GTA V's bank scene ~22 MiB per such draw.
                 // Realization runs as before. The stage check reads es_addr like the predicate
-                // above; for a fused front realization compiles another program, but issue()
-                // refuses fused fronts, so producers_complete was false on that path already.
-                const bool futile_snapshot =
-                    nested_inputs && owned_snapshot_futile(read_state, snapshot_needs);
-                if (nested_inputs && !futile_snapshot) {
-                    // Prior render spans must publish before folding a pointer or child. Retained
+                // above; for a fused front realization compiles another program, but
+                // owned_wave_inputs_current() refuses fused fronts anyway.
+                const bool futile_waves = owned_waves && owned_waves_futile(read_state, wave_needs);
+                if (owned_waves && !futile_waves) {
+                    // Prior render spans must publish before their bytes are copied. Retained
                     // images remain excluded by the physical-alias-aware raw authority provider.
                     // Expire and discard BOTH pre-flush permissions and owned copies before any
                     // callback. submitted_span() alone resets effects, not the issuer's epoch.
@@ -11564,29 +11482,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                                                           operation.command_order, read_state, span)
                             : OrderedScalarDrawInputs{};
                 }
-                raw_context.source_submit = submit_no;
-                raw_context.requires_ordered_read_point = true;
-                const auto scalar_requirements =
-                    scalar_inputs.point
-                        ? scalar_inputs.point->packet_requirements(read_render.ps_addr)
-                        : nullptr;
-                const bool current_scalar_source =
-                    scalar_inputs.point && scalar_requirements &&
-                    scalar_inputs.point->belongs_to_draw(
-                        read_state, submit_no, operation.command_order, read_render.ps_addr) &&
-                    (read_render.ps_wave32 || !scalar_requirements->scalar_reads.has_smem ||
-                     scalar_inputs.bank);
-                if (nested_inputs || !current_scalar_source)
-                    raw_context.ordered_read_point =
-                        read_points.issue(submit_no, operation.command_order, span,
-                                          read_render.es_addr, read_render.ps_addr);
-                if (nested_inputs)
-                    raw_context.producers_complete =
-                        raw_context.producers_complete && bool(raw_context.ordered_read_point);
+                if (raw_context.producers_complete) {
+                    const auto render_state = extract_render_state(read_state);
+                    raw_context.producers_complete = read_points.owned_wave_inputs_current(
+                        submit_no, span, render_state.es_addr, render_state.ps_addr);
+                }
                 bool realized = false;
                 OperationRealizationFailure failure;
                 bool failure_known = false;
-                if (eager_draws && !nested_inputs) {
+                if (eager_draws && !owned_waves) {
                     const auto found = eager_draw_by_index.find(operation.index);
                     if (found != eager_draw_by_index.end()) {
                         item = transfer_eager_draw((*eager_draws)[found->second], copy_eager_draws);
@@ -11601,12 +11505,12 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     static const bool want_reason = PROSPER_ENV_ON("PROSPER_PRESENT_WHY");
                     const bool collect = capture_trace != nullptr || want_reason;
                     const std::optional<bool> prepared =
-                        nested_inputs ? std::nullopt : draw_run.take(operation.index, item);
+                        owned_waves ? std::nullopt : draw_run.take(operation.index, item);
                     realized = prepared
                                    ? *prepared
                                    : realize_retained_draw(st, operation.index, scale_x, scale_y,
                                                            item, collect ? &failure : nullptr,
-                                                           nested_inputs ? &raw_context : nullptr,
+                                                           owned_waves ? &raw_context : nullptr,
                                                            std::move(scalar_inputs));
                     failure_known = collect;
                     if (!realized && want_reason) {
@@ -11624,7 +11528,6 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     }
                 }
                 if (realized) {
-                    item.ordered_read_point = raw_context.ordered_read_point;
                     notify_compute_authority_draw_resources(item, submit_no);
                     if (menu_realized_draws)
                         menu_realized_draws->push_back({item.draw_index, item.fs_guest_addr,
@@ -12756,23 +12659,22 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
             return test(use_per_draw_policy(st) ? st.state_at_draw(index) : st);
         });
     };
-    // A code-free hint. Actual nested effects are classified from the genuine source at that later
-    // Draw boundary, not here.
+    // A code-free hint. The real source is classified at that later draw boundary, not here.
     const bool has_scalar_bank_inputs = !order_settled && any_draw([](const GpuState& state) {
         return draw_requires_original_scalar_bank(state);
     });
-    const bool has_nested_inputs =
+    const bool has_owned_waves =
         !order_settled && !has_scalar_bank_inputs &&
-        any_draw([](const GpuState& state) { return draw_requires_owned_nested_snapshot(state); });
+        any_draw([](const GpuState& state) { return draw_requires_owned_waves(state); });
     const bool needs_ordered_realization = has_ordered_dma || has_indirect ||
-                                           !st.dispatches.empty() || has_nested_inputs ||
+                                           !st.dispatches.empty() || has_owned_waves ||
                                            has_scalar_bank_inputs;
     // Draws without DMA/indirect arguments remain safe to prepare in parallel. Compute resources,
     // however, are always realized at their ordered position: a preceding dispatch in the same
     // submit can write a pointer or descriptor consumed by the next dispatch (Astro Bot's BVH root
     // is one such dependency). Pre-realizing every compute snapshots stale guest bytes.
     const bool can_eagerly_realize_draws =
-        !has_ordered_dma && !has_indirect && !has_nested_inputs && !has_scalar_bank_inputs;
+        !has_ordered_dma && !has_indirect && !has_owned_waves && !has_scalar_bank_inputs;
     // The normal AGC path is serialized, but execute_ordered_and_present is public and tests may
     // call it concurrently. The active collection generation is process-global because eager draw
     // workers need to see it, so serialize armed executions only; the default path never locks.
@@ -12828,7 +12730,7 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
                                        menu_capture_requested ? &menu_realized_draws : nullptr)
             : execute_ordered_guest_items(operations, draws, computes,
                                           std::vector<GpuState::DmaCopy>{}, g_live, g_compute,
-                                          width, height, submit_no, execution);
+                                          width, height, submit_no);
     if (menu_capture_requested && !needs_ordered_realization)
         for (const DrawItem& draw : draws)
             menu_realized_draws.push_back({draw.draw_index, draw.fs_guest_addr,

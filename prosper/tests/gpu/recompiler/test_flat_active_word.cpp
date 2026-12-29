@@ -15,6 +15,10 @@
 namespace {
 using namespace prosper::gpu;
 
+// s14 may hold the scratch offset, which the launch below leaves unknown: a hard word. A register
+// that nothing writes would be arbitrary, and a load through it admissible (ADR 0038).
+constexpr uint32_t kUnknownLow = 0x7e02020eu, kUnknownHigh = 0x7e04020eu;   // v1 / v2 = s14
+
 std::vector<uint32_t> program() {
     return {
         0x7e02020cu, // v1 = genuine pointer low s12
@@ -105,13 +109,13 @@ TEST(FlatActiveWord, RestoringInactiveLanesDoesNotDefineTheirLoadedWord) {
 
 TEST(FlatActiveWord, MissingLowAddressCannotSupplyTheComparison) {
     auto code = program();
-    code[0] = 0xbf800000u;
+    code[0] = kUnknownLow;
     missing(compile(code, true), 6, true);
 }
 
 TEST(FlatActiveWord, MissingHighAddressCannotSupplyTheComparison) {
     auto code = program();
-    code[1] = 0xbf800000u;
+    code[1] = kUnknownHigh;
     missing(compile(code, true), 6, true);
 }
 
@@ -130,11 +134,12 @@ TEST(FlatActiveWord, ActiveAddressWordsSurviveARealDispatcherEdge) {
 
 TEST(FlatActiveWord, WideningAtTheDispatcherEdgeDoesNotCreateAddressWords) {
     const std::vector<uint32_t> code{
-        0xbe84047eu, 0x7daa0080u, 0x7e02020cu, 0x7e04020du, 0xbf060000u, 0xbf850001u, 0xbf800000u,
-        0xbefe0404u, // restore the wider mask whose inactive pointer words never existed
-        0xdc308000u, 0x037d0001u, 0x7d280680u, 0xbf810000u,
+        kUnknownLow, kUnknownHigh, 0xbe84047eu, 0x7daa0080u, 0x7e02020cu,
+        0x7e04020du, 0xbf060000u,  0xbf850001u, 0xbf800000u,
+        0xbefe0404u,   // restore the wider mask whose inactive pointer words are unknown
+        0xdc308000u, 0x037d0001u,  0x7d280680u, 0xbf810000u,
     };
-    missing(compile(code, true), 10, true);
+    missing(compile(code, true), 12, true);
 }
 
 namespace {
@@ -154,14 +159,14 @@ std::vector<uint32_t> backedge_address(bool genuine) {
         0x7daa0080u,
         0x7e02020cu,
         0x7e04020du,
-        0xbe860380u, // genuine scalar loop counter s6=0
+        0xbe860380u,   // genuine scalar loop counter s6=0
         0xdc308000u,
         0x037d0001u,
         0x7d280680u,
-        genuine ? 0x7e04020du : 0x7e040309u, // replace v2 from genuine s13 or absent v9
+        genuine ? 0x7e04020du : kUnknownHigh,   // replace v2 from genuine s13 or unknown s14
         0x80068106u,
         0xbf0a8206u,
-        0xbf85fff9u, // counter++; counter<2; backedge -> load
+        0xbf85fff9u,   // counter++; counter<2; backedge -> load
         0xbf810000u,
     };
 }
@@ -173,7 +178,7 @@ TEST(FlatActiveWord, BothPredecessorsSupplyCurrentAddressWords) {
 
 TEST(FlatActiveWord, OnePredecessorCannotSupplyTheJoinedAddress) {
     auto code = both_arm_addresses();
-    code[7] = 0xbf800000u;
+    code[7] = kUnknownHigh;
     missing(compile(code, true), 10, true);
 }
 
@@ -203,7 +208,7 @@ TEST(FlatActiveWord, PortableDispatcherRetainsCurrentAddressWords) {
 
 TEST(FlatActiveWord, PortableDispatcherRejectsMissingJoinedAddress) {
     auto code = both_arm_addresses();
-    code[7] = 0xbf800000u;
+    code[7] = kUnknownHigh;
     missing(compile(code, true, 0), 10, true);
 }
 
@@ -213,7 +218,7 @@ TEST(FlatActiveWord, PartialNativeLaunchKeepsOnlyActualCurrentLanes) {
 
 TEST(FlatActiveWord, PartialNativeLaunchCannotDefineAMissingWord) {
     auto code = both_arm_addresses();
-    code[7] = 0xbf800000u;
+    code[7] = kUnknownHigh;
     missing(compile(code, true, 64, true), 10, true);
 }
 
@@ -221,9 +226,9 @@ namespace {
 std::vector<uint32_t> saved_backedge_address(bool genuine) {
     return {
         0xbe84047eu, 0x7daa0080u, 0x7e02020cu, 0x7e04020du,
-        0xbe86047eu, 0xbe880380u, // save current EXEC in s[6:7], genuine s8=0
-        0xdc308000u, 0x037d0001u, 0x7d280680u, genuine ? 0x7e04020du : 0x7e040309u,
-        0xbefe0406u, // this identical mask value must not revive an overwritten DATA generation
+        0xbe86047eu, 0xbe880380u,   // save current EXEC in s[6:7], genuine s8=0
+        0xdc308000u, 0x037d0001u, 0x7d280680u, genuine ? 0x7e04020du : kUnknownHigh,
+        0xbefe0406u,   // this identical mask value must not revive an overwritten DATA generation
         0x80088108u, 0xbf0a8208u, 0xbf85fff8u, 0xbf810000u,
     };
 }
@@ -262,7 +267,7 @@ TEST(FlatActiveWord, BothEntryArmsRefreshTheOldSavedMask) {
 
 TEST(FlatActiveWord, OneEntryArmCannotRefreshTheOldSavedMask) {
     auto code = entry_both_arms();
-    code[6] = 0xbf800000u;
+    code[6] = kUnknownHigh;
     missing(compile(code, true), 11, true);
 }
 
@@ -328,8 +333,9 @@ std::vector<uint32_t> saveexec_address(uint32_t opcode, bool parent_addresses) {
     };
     if (parent_addresses) {
         code[2] = code[3] = 0xbf800000u;
-        code.insert(code.begin(), {0x7e02020cu, 0x7e04020du});
     }
+    code.insert(code.begin(), {parent_addresses ? 0x7e02020cu : kUnknownLow,
+                               parent_addresses ? 0x7e04020du : kUnknownHigh});
     return code;
 }
 } // namespace
@@ -339,8 +345,8 @@ TEST(FlatActiveWord, AndSaveexecKeepsTheOldActiveAddressDomain) {
 }
 
 TEST(FlatActiveWord, Andn2SaveexecCannotBorrowTheOldActiveAddressDomain) {
-    // ANDN2 activates parent & ~A. Neither address word was defined in those lanes.
-    missing(compile(saveexec_address(0x27, false), true), 7, true);
+    // ANDN2 activates parent & ~A. Both address words are unknown in those lanes.
+    missing(compile(saveexec_address(0x27, false), true), 9, true);
 }
 
 TEST(FlatActiveWord, Andn2SaveexecRetainsGenuineParentAddressWords) {
@@ -349,14 +355,14 @@ TEST(FlatActiveWord, Andn2SaveexecRetainsGenuineParentAddressWords) {
 
 TEST(FlatActiveWord, AliasingAndn2SaveexecCannotBorrowTheOldActiveAddressDomain) {
     auto code = saveexec_address(0x27, false);
-    code[4] = 0xbe842704u; // destination aliases S0; the old parent must be read first
-    missing(compile(code, true), 7, true);
+    code[6] = 0xbe842704u;   // destination aliases S0; the old parent must be read first
+    missing(compile(code, true), 9, true);
 }
 
 namespace {
 std::vector<uint32_t> whole_entry_destination(unsigned destination, unsigned missing_word) {
     auto code = program();
-    if (missing_word) code[missing_word - 1] = 0xbf800000u;
+    if (missing_word) code[missing_word - 1] = missing_word == 1 ? kUnknownLow : kUnknownHigh;
     code[5] = (destination << 24u) | 0x007d0001u;
     code[6] = 0x7d280080u | (destination << 9u);
     if (destination == 3) code.insert(code.begin(), 0x7e060281u);
@@ -441,7 +447,7 @@ TEST(FlatActiveWord, RelayedAddressMustHaveACurrentOriginalSource) {
         for (bool supplied : {false, true}) {
             auto code = whole_entry_destination(3, 0);
             code[1] = 0x7e020309u; // address low v1 = v9, before the load writes v3
-            code.insert(code.begin(), supplied ? 0x7e12020cu : 0xbf800000u);
+            code.insert(code.begin(), supplied ? 0x7e12020cu : 0x7e12020eu);
             const auto result = compile(code, dispatcher);
             if (supplied)
                 accepted(result, dispatcher);

@@ -24,7 +24,7 @@ using namespace prosper::gpu;
 std::vector<uint32_t> program() {
     return {
         0x7e000f00u,                 // v0 = uint(FragCoord.x)
-        0x7e4a023cu,                 // old v37 = absent s60, unobservable outside the cohort
+        0x7e4a0227u,                 // old v37 = absent s39, unobservable outside the cohort
         0x7da6009fu,                 // EXEC = (31 <= v0), both Wave64 halves
         0x7e0802ffu, 0x3f800000u,    // v4 = 1.0 only in this cohort
         0x7e1002ffu, 0x40000000u,    // v8 = 2.0 only in this cohort
@@ -117,7 +117,7 @@ TEST(RelativeBankSource, BothWaveHalvesSelectTheirOwnWordAndKeepInactiveOutputUn
 }
 TEST(RelativeBankSource, MissingSelectedBankStillRefuses) {
     auto code = program();
-    code[5] = 0x7e10023cu; // v8 = absent s60
+    code[5] = 0x7e100227u; // v8 = absent s39
     code[6] = 0xbf800000u;
     EXPECT_TRUE(compile(code, 0x5497050200ull).empty());
     EXPECT_NE(
@@ -378,7 +378,7 @@ TEST(RelativeBankSource, DeferredM0CannotSkipAnExplicitOrImplicitM0OrIndexRead) 
         EXPECT_NE(last_terminal_reject_reason(address).find("hard-placeholder-read pc=1"),
                   std::string::npos)
             << word;
-        EXPECT_NE(last_terminal_reject_reason(address).find("origin=unknown-launch word=s60"),
+        EXPECT_NE(last_terminal_reject_reason(address).find("origin=unknown-launch word=s39"),
                   std::string::npos);
         // The public retry rejects the unrelated missing input first. Check the actual packet
         // certificate too, so that early refusal cannot mask a missing retirement guard.
@@ -393,7 +393,7 @@ TEST(RelativeBankSource, DeferredM0MissingBankAndExpandedReaderStillRefuse) {
         if (expanded) {
             code.insert(code.begin() + 23, 0xbefe04c1u);
         } else {
-            code[5] = 0x7e10023cu;
+            code[5] = 0x7e100227u;
             code[6] = 0xbf800000u;
         }
         EXPECT_TRUE(compile(code, 0x54970c0300ull + expanded).empty());
@@ -407,7 +407,7 @@ TEST(RelativeBankSource, DeferredM0RequiresAnIndependentUnconditionalOverwrite) 
         EXPECT_TRUE(compile(code, address).empty());
         const auto reason = last_terminal_reject_reason(address);
         EXPECT_NE(reason.find("hard-placeholder-read pc=1"), std::string::npos) << reason;
-        EXPECT_NE(reason.find("origin=unknown-launch word=s60"), std::string::npos) << reason;
+        EXPECT_NE(reason.find("origin=unknown-launch word=s39"), std::string::npos) << reason;
         std::vector<Rdna2Inst> ins;
         ASSERT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
         EXPECT_EQ(local_index_waterfall_latch(ins, 11), UINT32_MAX) << reason;

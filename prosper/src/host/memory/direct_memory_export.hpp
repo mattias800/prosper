@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace prosper::host {
@@ -25,6 +27,9 @@ struct DirectMemoryRun {
     bool operator==(const DirectMemoryRun&) const = default;
 };
 std::vector<DirectMemoryRun> direct_memory_runs();
+// The runs that make up [addr, addr+bytes), in order, written to `out`; returns how many. None when
+// part of it is not direct memory, or when `out` is too short.
+size_t guest_direct_memory_pieces(uint64_t addr, uint64_t bytes, std::span<DirectMemoryRun> out);
 
 enum class DirectMemoryExportKind : uint8_t { None, DmaBuf, Address };
 // What this machine lets the process export direct memory as; says why not on the first call.

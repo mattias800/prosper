@@ -17,8 +17,9 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
             stderr,
             "[guest-table-miss] a shader %s 0x%llx at pc=%u; the last program that reads by "
             "address was 0x%llx\n",
-            miss.what == GuestTableNote::NoMemory
-                ? "read where no direct memory is mapped:"
+            miss.what == GuestTableNote::NoMemory ? "read where no direct memory is mapped:"
+            : miss.what == GuestTableNote::SwizzledBuffer
+                ? "read zero through a loaded descriptor that swizzles, buffer"
                 : "tested a ray through a descriptor that is not translated, node",
             static_cast<unsigned long long>(miss.address), miss.pc,
             static_cast<unsigned long long>(last_program.load()));
@@ -27,6 +28,12 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
         add_guest_memory_table(resources, *table);
         last_program = program;
     }
+}
+
+void offer_guest_memory_table_to_draw(ShaderResourceTable& resources) {
+    if (!shared_vulkan_context().guest_memory_import) return;
+    if (const auto table = current_guest_memory_table())
+        add_guest_memory_table(resources, *table, /*with_misses*/ false);
 }
 
 }   // namespace prosper::gpu

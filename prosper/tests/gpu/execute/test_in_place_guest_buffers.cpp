@@ -391,6 +391,40 @@ TEST_F(InPlaceGuestBuffers, ReleasedMemoryStaysTheSamePages) {
     EXPECT_EQ(words_at(at(kTarget)), (Words{9, 8, 7, 6}));
 }
 
+#if !defined(_WIN32)
+// The guest mapped its array in pieces, and both buffers lie across a seam. A device that has no
+// sparse buffers copies them; the result is the same.
+TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
+    constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
+    uint8_t* shuffled = memory.map([](uint64_t page) { return page ^ 3u; });
+    ASSERT_NE(shuffled, nullptr);
+    uint8_t *const from = shuffled + 2 * kPage - 8, *const to = shuffled + 6 * kPage - 4;
+    const auto run = [&](const Words& words) {
+        std::memcpy(from, words.data(), sizeof words);
+        const ComputeItem item = copy_item(from, to);
+        const uint64_t before = live::live_compute_in_place_buffers();
+        EXPECT_FALSE(item.spirv.empty());
+        EXPECT_TRUE(live::execute_live_compute_items({item}));
+        EXPECT_EQ(words_at(to), words);
+        return live::live_compute_in_place_buffers() - before;
+    };
+    const uint64_t bound = run({1, 2, 3, 4});
+    EXPECT_EQ(run({5, 6, 7, 8}), bound);
+    // Shuffled page 5 is page 6, and 6 is 5: each word went to the page the guest has there.
+    EXPECT_EQ(words_at(at(6 * kPage + kPage - 4))[0], 5u);
+    EXPECT_EQ(words_at(at(5 * kPage))[0], 6u);
+
+    // Other memory at the same addresses: the views that were bound before show the old pages.
+    ASSERT_TRUE(memory.remap(shuffled + 6 * kPage, 9));
+    EXPECT_EQ(run({9, 10, 11, 12}), bound);
+    EXPECT_EQ(words_at(at(9 * kPage))[0], 10u);
+    EXPECT_EQ(words_at(at(5 * kPage))[0], 6u) << "the page that is gone from there keeps its words";
+    memory.unmap(shuffled);
+    if (!bound) GTEST_SKIP() << "this device binds no sparse buffers";
+    EXPECT_EQ(bound, per_dispatch);
+}
+#endif
+
 TEST_F(InPlaceGuestBuffers, OnlyOneRunOfDirectMemoryCounts) {
     uint64_t phys = 0;
     const auto view = reinterpret_cast<uint64_t>(at(0));

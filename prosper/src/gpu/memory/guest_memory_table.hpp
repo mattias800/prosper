@@ -42,18 +42,29 @@ build_guest_memory_table(std::span<const host::DirectMemoryRun> runs, uint64_t m
 // address of the guest's.
 std::optional<uint64_t> guest_table_element(const ShaderResource& element);
 
-// The three resources a module needs: the directory, the memory, and where a miss is noted.
+// The three resources a module needs: the directory, the memory, and where a miss is noted. A draw
+// does without the last.
 enum class GuestTableResource : uint32_t { Directory, Memory, Misses };
-void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table);
+void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
+                            bool with_misses = true);
 const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
                                            GuestTableResource which);
+
+// `resources` without the table, for a recording: it is all of guest memory, and a replay makes one of
+// its own. Null when there is none to leave out.
+std::optional<ShaderResourceTable> without_guest_memory_table(const ShaderResourceTable& resources);
 
 // The table of the memory as it is mapped now, or null.
 std::shared_ptr<const GuestMemoryTable> current_guest_memory_table();
 
 // What a shader tells the host: a load where no direct memory is, or a ray test through a descriptor
 // of a kind that is not translated.
-enum class GuestTableNote : uint32_t { Nothing, NoMemory, UnknownBvhDescriptor };
+enum class GuestTableNote : uint32_t {
+    Nothing,
+    NoMemory,
+    UnknownBvhDescriptor,
+    SwizzledBuffer,   // a loaded descriptor that swizzles or adds the thread id
+};
 
 // The last note since the previous call.
 struct GuestTableMiss {

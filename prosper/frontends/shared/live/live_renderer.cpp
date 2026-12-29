@@ -45,7 +45,7 @@
 
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/execute/gpu_execute.hpp"          // DrawItem, set_submit_renderer
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/timeline/gpu_timeline.hpp"         // phase-gated detailed-capture policy
 #include "gpu/capture/writer_provenance.hpp"
 #include "gpu/capture/gpu_capture.hpp"          // temporal RTT capture/replay seeds

@@ -126,8 +126,8 @@ bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backe
                           const std::set<int>& carried);
 
 // True, with a named reject line, for a Wave32 mask the loop overwrites as a scalar or whose
-// lifetime the header cannot carry.
-bool refuse_loop_b32_masks(const RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
+// lifetime the header cannot carry. Forgets the masks that are dead at the header.
+bool refuse_loop_b32_masks(RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
                            const std::set<int>& scalar_may_writes);
 
 }   // namespace prosper::gpu::structured

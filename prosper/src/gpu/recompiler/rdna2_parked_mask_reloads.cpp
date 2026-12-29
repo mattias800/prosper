@@ -88,12 +88,16 @@ private:
     bool runs_straight(size_t from, size_t to) const {
         return to == from + 1 && edges_[from].size() == 1 && incoming_[to] == 1;
     }
-    bool join(size_t next, const State& state, State& into) const;
+    enum class Met { Same, New, Differs };
+    Met join(size_t next, const State& state, State& into);
+    void forget_after(size_t head, std::vector<State>& before, std::set<size_t>& pending) const;
 
     const std::vector<Rdna2Inst>& program_;
     const std::vector<std::vector<size_t>>& edges_;
     std::map<Slot, int> slots_;
     std::vector<uint32_t> incoming_;
+    // For an instruction where paths meet: the registers and slots whose values differ there.
+    std::map<size_t, std::set<size_t>> differs_;
 };
 
 void Parking::step(size_t i, State& state) const {
@@ -170,20 +174,36 @@ void Parking::transfer(size_t i, State& state) const {
 }
 
 // Into the state in front of `next`. A register whose values differ gets a name of its own there.
-bool Parking::join(size_t next, const State& state, State& into) const {
+Parking::Met Parking::join(size_t next, const State& state, State& into) {
     if (into.empty()) into.assign(state.size(), kUnseen);
     const Value first = joined(next, 0);
-    bool changed = false;
+    auto& differs = differs_[next];
+    Met outcome = Met::Same;
     for (size_t k = 0; k < state.size(); ++k) {
         const Value own = k < kRegisters ? joined(next, k) : kUnknown;
         // A name given here on an earlier pass of a loop is a value from before this one.
         const bool stale = state[k] >= first && state[k] < first + kRegisters && state[k] != own;
         const Value incoming = stale || (k < kRegisters && state[k] == kUnknown) ? own : state[k];
-        const Value met = into[k] == kUnseen || into[k] == incoming ? incoming : own;
-        changed |= met != into[k];
+        if (into[k] != kUnseen && into[k] != incoming && into[k] != own) differs.insert(k);
+        const Value met = differs.contains(k) ? own : into[k] == kUnseen ? incoming : into[k];
+        if (met == into[k]) continue;
+        if (outcome != Met::Differs) outcome = into[k] == kUnseen ? Met::New : Met::Differs;
         into[k] = met;
     }
-    return changed;
+    return outcome;
+}
+
+// A loop's first pass took the value a register had on the way in for the one it has on every trip.
+// Where that proved wrong at the loop's head, what followed from it is computed again: met with the
+// value that is right, it would only look like a second one.
+void Parking::forget_after(size_t head, std::vector<State>& before,
+                           std::set<size_t>& pending) const {
+    pending.erase(pending.upper_bound(head), pending.end());
+    for (size_t i = head + 1; i < before.size(); ++i) before[i].clear();
+    for (size_t i = 0; i < head; ++i)
+        if (!before[i].empty() &&
+            std::ranges::any_of(edges_[i], [&](size_t next) { return next > head; }))
+            pending.insert(i);
 }
 
 ParkedMasks Parking::solve() {
@@ -216,7 +236,11 @@ ParkedMasks Parking::solve() {
         for (const size_t next : edges_[i]) {
             if (!runs_straight(i, next))
                 std::fill(state.end() - static_cast<ptrdiff_t>(kRegisters), state.end(), kUnknown);
-            if (join(next, state, before[next])) pending.insert(next);
+            const Met met = join(next, state, before[next]);
+            if (met != Met::Same) pending.insert(next);
+            if (met != Met::Differs || next > i) continue;
+            forget_after(next, before, pending);
+            break;
         }
     }
     for (size_t i = 0; i < count; ++i) {

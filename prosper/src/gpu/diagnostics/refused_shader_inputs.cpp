@@ -175,19 +175,8 @@ FragmentCompileCase carrier_for(uint64_t address, const ShaderResourceTable* tab
     c.reason = kCarrierReason;
     c.compiler = "refused-shader-inputs";
     c.program_address = address;
-    // The guest memory table is all of guest memory. A replay makes one of its own.
-    std::optional<ShaderResourceTable> without_guest_memory;
-    if (table && std::ranges::any_of(table->resources, &ShaderResource::guest_table)) {
-        without_guest_memory.emplace(*table);
-        std::erase_if(without_guest_memory->resources,
-                      [](const ShaderResource& r) { return r.guest_table != 0u; });
-        const auto directory =
-            guest_table_resource(*table, GuestTableResource::Directory)->host_data;
-        std::erase_if(without_guest_memory->owned_host_data,
-                      [&](const auto& bytes) { return bytes && bytes->data() == directory; });
-        table = &*without_guest_memory;
-    }
-    own_fragment_compile_case_resources(c, table);
+    const auto rest = table ? without_guest_memory_table(*table) : std::nullopt;
+    own_fragment_compile_case_resources(c, rest ? &*rest : table);
     uint64_t payload = 0;
     for (const auto& blob : c.blobs)
         if (!blob.opaque && blob.alias_of == UINT32_MAX && blob.bytes)
@@ -396,22 +385,20 @@ bool write_refused_compute_inputs(const std::filesystem::path& path, uint64_t pr
     return installed;
 }
 
-namespace {
-// What the live front end offers a program that loads by address (ADR 0042), over one made-up page:
-// the module does not depend on what is mapped.
-void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources) {
+// The module does not depend on what is mapped, so one made-up page will do.
+void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources,
+                              bool draw) {
     std::vector<Rdna2Inst> program;
     rdna2_walk(code.data(), code.size(), program);
-    if (!has_unresolved_address_load(program, resources)) return;
+    if (!has_unresolved_address_load(address_load_pcs(program), resources)) return;
     const std::array<host::DirectMemoryRun, 1> page{{{0x4000000000ull, 0x4000, 0}}};
     uint32_t binding = 4;
     for (const ShaderResource& r : resources.resources) binding = std::max(binding, r.binding + 1);
     const size_t first = resources.resources.size();
-    add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000));
+    add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000), !draw);
     for (size_t i = first; i < resources.resources.size(); ++i)
         resources.resources[i].binding = binding++;
 }
-}   // namespace
 
 RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& code,
                                                  const RefusedShaderInputs& inputs,

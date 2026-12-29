@@ -61,17 +61,17 @@ void collective(Interpreter& vm, std::vector<Lane>& lanes, const CollectiveSite&
     }
 }
 
-Words run_pixel(const Words& module) {
+Words run_pixel(const Words& module, uint32_t count) {
     Interpreter vm(module, 4);
     if (!vm.error.empty()) throw std::runtime_error(vm.error);
     std::vector<Lane> lanes;
     uint32_t output = 0;
-    for (uint32_t i = 0; i < kLanes; ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
         auto [lane, sink] = test::native_fragment_lane(
             vm, {},
             {{15, {0x3f000000u, 0x3f000000u, 0, 0x3f800000u}},   // FragCoord
              {23, {}},   // HelperInvocation
-             {36, {kLanes, 0, 0, 0}},
+             {36, {count, 0, 0, 0}},
              {41, {i, 0, 0, 0}}});
         lanes.push_back(std::move(lane));
         output = sink;
@@ -120,9 +120,9 @@ Words recompile(const Words& code, Target target, std::string& reason) {
     const uint64_t address = 0x5f00000000ull + (static_cast<uint64_t>(target) << 8);
     Words module;
     if (is_pixel(target)) {
-        module =
-            gpu::recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr,
-                                    false, {gpu::RecompileDiagnosticStage::Fragment, address});
+        module = gpu::recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
+                                         nullptr, lanes(target) == 32,
+                                         {gpu::RecompileDiagnosticStage::Fragment, address});
     } else {
         auto resources = test::arbitrary_placeholder::table();
         resources.resources.at(0).size = size_t{kSlots} * kLanes * sizeof(uint32_t);
@@ -141,7 +141,7 @@ Words recompile(const Words& code, Target target, std::string& reason) {
 Execution interpret(const Words& module, Target target) {
     if (is_pixel(target)) {
         try {
-            return {run_pixel(module), {}};
+            return {run_pixel(module, lanes(target)), {}};
         } catch (const std::exception& error) { return {{}, error.what()}; }
     }
     Interpreter vm(module);

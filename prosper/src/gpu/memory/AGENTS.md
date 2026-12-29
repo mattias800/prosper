@@ -43,6 +43,11 @@ of the bytes that they changed. The pages come from `src/host/memory/direct_memo
 stay the guest's pages because releasing direct memory clears exported pages instead of cutting them
 out of the file. Do not punch holes into the backing file anywhere else.
 
+`guest_memory_mirror_vk` is the same for a range the guest mapped in several pieces of direct memory:
+one sparse buffer with the guest's page layout, bound to the blocks that the import made. A piece that
+the guest maps elsewhere later is bound anew before the next use, and the CPU waits for that bind only.
+Without it such a range was copied for every draw, or a dispatch that stores there was skipped.
+
 `guest_memory_table` is all of direct memory for one shader (ADR 0042): a directory from guest page to
 physical block and page, and the blocks as one array of buffers. It is for loads whose address is itself
 data; a load with a known allocation keeps its own window. The shader half is

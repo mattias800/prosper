@@ -20,7 +20,7 @@ TEST_P(CountedLoopPrelude, EveryLaneTakesTheArmTheWaveChose) {
     std::string error;
     const auto body = parse(GetParam().text, error);
     if (!body) FAIL() << error;
-    for (Target target : kTargets) {
+    for (Target target : kWave64Targets) {
         const Outcome out = Harness{}.run(*body, target);
         EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << name(target) << ": " << out.detail;
     }

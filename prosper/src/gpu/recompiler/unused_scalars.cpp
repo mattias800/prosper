@@ -1,6 +1,7 @@
 // unused_scalars.cpp -- see unused_scalars.hpp.
 #include "gpu/recompiler/unused_scalars.hpp"
 
+#include "gpu/recompiler/decided_branches.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
@@ -32,11 +33,32 @@ std::optional<uint32_t> low_word_form(const Rdna2Inst& in) {
     return in.words[0] - (move ? 1u << 8 : 1u << 23);   // one less in the opcode field
 }
 
+// Whether the code at `pc` ends the program without reading a register: the exit of a discard,
+// `s_mov_b64 exec, 0; exp null done; s_endpgm`.
+bool ends_unread(const uint32_t* code, size_t dwords, size_t pc) {
+    std::vector<Rdna2Inst> tail;
+    if (pc >= dwords) return false;
+    rdna2_walk(code + pc, dwords - pc, tail);
+    if (tail.empty() || !tail.back().is_end) return false;
+    tail.pop_back();
+    return std::ranges::all_of(tail, [](const Rdna2Inst& in) {
+        const bool clears_exec = in.fmt == Rdna2Format::SOP1 &&
+                                 (in.opcode == 0x03 || in.opcode == kSop1OpcodeMovB64) &&
+                                 in.src[0].kind == OperandKind::InlineInt;
+        const bool exports_nothing = in.fmt == Rdna2Format::EXP && in.exp_en == 0;
+        return clears_exec || exports_nothing || (in.fmt == Rdna2Format::SOPP && in.opcode == 0x00);
+    });
+}
+
 // The walk ends at the first s_endpgm. What stands behind it can use any word.
-bool leaves_the_walk(const std::vector<Rdna2Inst>& ins) {
+bool leaves_the_walk(const std::vector<Rdna2Inst>& ins, const uint32_t* code, size_t dwords) {
     return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
-        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
-               in.opcode != 0x03 && int64_t{in.pc} + 1 + in.simm16 > int64_t{ins.back().pc};
+        if (in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 || in.opcode > 0x09 ||
+            in.opcode == 0x03)
+            return false;
+        const int64_t target = int64_t{in.pc} + 1 + in.simm16;
+        return target > int64_t{ins.back().pc} &&
+               !ends_unread(code, dwords, static_cast<size_t>(target));
     });
 }
 
@@ -52,7 +74,7 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
     if (ins.empty() || ins.back().fmt != Rdna2Format::SOPP || ins.back().opcode != 0x01 ||
-        leaves_the_walk(ins))
+        leaves_the_walk(ins, code, dwords))
         return {};
     const ir::analysis::ValueUses uses(ins, {.wave_size = wave_size},
                                        ir::analysis::Use::ValueOrResource);
@@ -72,6 +94,15 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
             out[in.pc] = *narrow;
     }
     return out;
+}
+
+std::vector<uint32_t> reduced_program(const uint32_t* code, size_t dwords, uint32_t wave_size) {
+    if (as_written.load(std::memory_order_relaxed)) return {};
+    std::vector<uint32_t> decided = with_decided_branches(code, dwords);
+    std::vector<uint32_t> useful =
+        decided.empty() ? without_unused_scalars(code, dwords, wave_size)
+                        : without_unused_scalars(decided.data(), decided.size(), wave_size);
+    return useful.empty() ? decided : useful;
 }
 
 }   // namespace prosper::gpu

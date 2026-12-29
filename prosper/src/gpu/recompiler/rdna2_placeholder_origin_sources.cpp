@@ -174,8 +174,10 @@ PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
     // loaded SGPRs include it. EXEC and M0 are not covered here.
     const int possible_scratch =
         program.loaded_scalars.empty() ? 0 : *program.loaded_scalars.rbegin() + 1;
-    const bool unloaded = program.scalar_profile_known && word.file == PlaceholderFile::Scalar &&
-                          word.reg >= 0 && word.reg <= 107 && word.reg != possible_scratch;
+    const bool unloaded = word.file == PlaceholderFile::Scalar && word.reg >= 0 &&
+                          word.reg <= 107 &&
+                          (word.reg >= program.unloaded_scalars_from ||
+                           (program.scalar_profile_known && word.reg != possible_scratch));
     return {{unloaded ? PlaceholderOrigin::Unloaded : PlaceholderOrigin::UnknownLaunch, word}};
 }
 }   // namespace prosper::gpu::detail

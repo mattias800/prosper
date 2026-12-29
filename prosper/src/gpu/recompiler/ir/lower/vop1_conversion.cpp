@@ -1,4 +1,5 @@
 // Existing VOP1 conversion routes and values, mechanically extracted from emit_alu.
+#include "gpu/recompiler/ir/lower/float_output_modifiers.hpp"
 #include "gpu/recompiler/ir/lower/vop1_conversion_lowering.hpp"
 #include <cstdint>
 #include <optional>
@@ -68,11 +69,14 @@ std::optional<bool> Vop1ConversionLowering::route_half_integer() {
 std::optional<bool> Vop1ConversionLowering::route_pack_word() {
     // v_cvt_f16_f32_sdwa inserts the converted half into the selected destination word and
     // preserves the other word (unlike the plain form, whose result occupies the low half).
-    if (in.opcode == 0x0A && in.sdwa_dst_sel != 6) {
+    // CLAMP acts on the number before it is packed: 0 and 1 are the same in both formats, and
+    // rounding keeps the order of numbers. CONFIDENCE: HIGH.
+    if (in.opcode == 0x0A && (in.sdwa_dst_sel != 6 || (in.clamp && !in.omod))) {
         const auto* def = find_vector_conversion_op(in.fmt, in.opcode);
         if (!def) return std::nullopt;
-        const uint32_t r16 = emit_conversion_op(b, *def, a);
-        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
+        const uint32_t number = in.clamp ? modify_float_result(b, in, a, ok) : a;
+        const uint32_t r16 = emit_conversion_op(b, *def, number);
+        d = in.sdwa_dst_sel == 6 ? r16 : emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }

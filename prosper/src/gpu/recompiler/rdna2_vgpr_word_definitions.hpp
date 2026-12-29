@@ -34,7 +34,6 @@ inline uint32_t ordinary_vgpr_consumed_source_words(const Rdna2Inst& in, uint32_
         const bool idxen = (in.literal & (1u << 13u)) != 0u;
         return static_cast<uint32_t>(offen) + static_cast<uint32_t>(idxen);
     }
-    if (in.fmt == Rdna2Format::FLAT && source_index == 0u) return in.flat_segment == 1u ? 1u : 2u;
     if (in.fmt == Rdna2Format::MIMG && source_index == 0u) {
         // This local lifetime proof covers actual ordinary 2D word addresses. Other dimensional
         // and packed forms need their own consumed-word inventory before expiring a spill.

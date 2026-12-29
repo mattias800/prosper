@@ -34,6 +34,7 @@ struct WaveInput {
     // False: a branch on an empty EXEC around code without a loop is not taken. Compilers place it only
     // to save time, so a program may not depend on it; loop exits always branch.
     bool skips_empty_code = true;
+    uint32_t lanes = kLanes;   // 32: a lane mask is one word
     bool exports_v3 = false;   // pixel: v3 of every lane is the result
 };
 

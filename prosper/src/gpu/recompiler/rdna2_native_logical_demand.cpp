@@ -332,7 +332,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         const bool any_lane_compare =
             zero_compared >= 0 &&
             (fragment_copy_domain(b) || (b.is_compute && !b.ngg_workgroup_shell)) &&
-            mask_source(masks_before[i], in.src[in.src[0].kind == OperandKind::InlineInt], in);
+            mask_source(masks_before[i],
+                        in.src[in.src[0].kind == OperandKind::InlineInt ||
+                               in.src[0].value != zero_compared],
+                        in);
         if (relays[i] || mask_reduction || mask_compare || lane_mask_compare || any_lane_compare)
             continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
@@ -403,6 +406,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             if (in.fmt == Rdna2Format::MIMG) {
                 if (source == 2 && !rdna2_mimg_reads_sampler(in)) continue;   // SSAMP is unused
                 width = source == 1 ? rdna2_mimg_resource_words(in) : (source == 2 ? 4u : 1u);
+            }
+            if (in.fmt == Rdna2Format::FLAT) {
+                width = rdna2_flat_saddr_words(in);
+                if (!width) continue;
             }
             if (width == UINT32_MAX) continue;   // the shared inventory says this field is not read
             if (!width) width = 128;

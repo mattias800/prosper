@@ -30,7 +30,7 @@ constexpr uint32_t branch(uint32_t op, int16_t offset) {
 
 std::vector<uint32_t> program() {
     return {
-        0xbe840380u,   // pc0: genuine s4 = 0
+        0xbe840b80u,   // pc0: genuine s4 = s_brev_b32 0, so that nothing decides pc2 for it
         0xbf068004u,   // pc1: compare supplies SCC
         branch(4, 1),   // pc2: conditional one-arm join at pc4
         0xbe82047eu,   // pc3: s_mov_b64 s[2:3], EXEC, only one predecessor
@@ -156,7 +156,8 @@ TEST_F(FragmentTerminalTail, EmptyUncompressedDepthExportCompletesTheDeadPredica
 
 TEST_F(FragmentTerminalTail, EnabledDepthComponentsAndOtherTargetsDoNotSupplyTheProof) {
     // All four component bits can carry observable depth/stencil/mask outputs. COMPR, enabled NULL
-    // and vertex exports remain outside the newly established uncompressed depth contract.
+    // and vertex exports remain outside the newly established uncompressed depth contract. One that
+    // enables no component is still an exit that draws nothing, as EXEC is zero there.
     for (uint32_t export_word : {0xf8001881u, 0xf8001882u, 0xf8001884u, 0xf8001888u, 0xf8001c80u,
                                  0xf8001891u, 0xf80018c0u}) {
         auto code = program();
@@ -164,8 +165,9 @@ TEST_F(FragmentTerminalTail, EnabledDepthComponentsAndOtherTargetsDoNotSupplyThe
         EXPECT_TRUE(proof(code).instructions.empty()) << std::hex << export_word;
         EXPECT_EQ(proof(code).retained_dwords, 11u);
         const uint64_t address = 0x50981000ull + export_word;
-        EXPECT_TRUE(compile(code, address).empty()) << std::hex << export_word;
-        EXPECT_TRUE(refused_for_its_branch(address)) << last_terminal_reject_reason(address);
+        const bool exports = (export_word & 0xfu) != 0u;
+        EXPECT_EQ(compile(code, address).empty(), exports) << std::hex << export_word;
+        EXPECT_EQ(refused_for_its_branch(address), exports) << last_terminal_reject_reason(address);
     }
 }
 

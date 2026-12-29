@@ -3,6 +3,7 @@
 // the recompiler anything.
 #include "shader_fuzz/generate.hpp"
 #include "shader_fuzz/model.hpp"
+#include "shader_fuzz/wave32.hpp"
 #include "shader_fuzz/program.hpp"
 #include "shader_fuzz/target.hpp"
 
@@ -31,6 +32,7 @@ const std::vector<Encoded>& encoded() {
         {"s_cmov_b64 vcc, s[16:17]", {0xbeea0610u}},
         {"s_not_b32 s20, vcc_lo", {0xbe94076au}},
         {"s_not_b64 vcc, s[14:15]", {0xbeea080eu}},
+        {"s_wqm_b32 exec_lo, exec_lo", {0xbefe097eu}},
         {"s_wqm_b64 exec, exec", {0xbefe0a7eu}},
         {"s_brev_b32 s20, s21", {0xbe940b15u}},
         {"s_bcnt1_i32_b32 s20, s21", {0xbe940f15u}},
@@ -39,6 +41,16 @@ const std::vector<Encoded>& encoded() {
         {"s_ff1_i32_b64 s20, s[14:15]", {0xbe94140eu}},
         {"s_flbit_i32_b32 s20, s21", {0xbe941515u}},
         {"s_flbit_i32_b64 s20, exec", {0xbe94167eu}},
+        {"s_and_saveexec_b32 s40, s14", {0xbea83c0eu}},
+        {"s_or_saveexec_b32 s40, s14", {0xbea83d0eu}},
+        {"s_xor_saveexec_b32 s40, s14", {0xbea83e0eu}},
+        {"s_andn2_saveexec_b32 s40, s14", {0xbea83f0eu}},
+        {"s_orn2_saveexec_b32 s40, s14", {0xbea8400eu}},
+        {"s_nand_saveexec_b32 s40, s14", {0xbea8410eu}},
+        {"s_nor_saveexec_b32 s40, s14", {0xbea8420eu}},
+        {"s_xnor_saveexec_b32 s40, s14", {0xbea8430eu}},
+        {"s_andn1_saveexec_b32 s40, s14", {0xbea8440eu}},
+        {"s_orn1_saveexec_b32 s40, s14", {0xbea8450eu}},
         {"s_and_saveexec_b64 s[40:41], vcc", {0xbea8246au}},
         {"s_or_saveexec_b64 s[40:41], s[14:15]", {0xbea8250eu}},
         {"s_xor_saveexec_b64 s[40:41], s[14:15]", {0xbea8260eu}},
@@ -69,6 +81,9 @@ const std::vector<Encoded>& encoded() {
         {"s_andn2_b64 s[42:43], s[42:43], vcc", {0x8aaa6a2au}},
         {"s_orn2_b32 s20, s21, s22", {0x8b141615u}},
         {"s_orn2_b64 s[14:15], s[16:17], exec", {0x8b8e7e10u}},
+        {"s_nand_b32 s20, s21, s22", {0x8c141615u}},
+        {"s_nor_b32 s20, s21, s22", {0x8d141615u}},
+        {"s_xnor_b32 s20, s21, s22", {0x8e141615u}},
         {"s_nand_b64 s[14:15], s[16:17], s[18:19]", {0x8c8e1210u}},
         {"s_nor_b64 s[14:15], s[16:17], s[18:19]", {0x8d8e1210u}},
         {"s_xnor_b64 s[14:15], s[16:17], s[18:19]", {0x8e8e1210u}},
@@ -258,6 +273,7 @@ TEST(ShaderFuzzModel, EveryScalarInstructionHasAValueComputedByHand) {
         {Op::SNot32, 12, 0, false, 0xfffffff3u, 1},
         {Op::SNot32, 0xffffffffu, 0, true, 0, 0},
         {Op::SNot64, a, 0, false, 0xfffffffefffffff3u, 1},
+        {Op::SWqm32, 0x80000010u, 0, true, 0xf00000f0u, 1},
         {Op::SWqm64, 0, 0, true, 0, 0},
         {Op::SBrev32, 6, 0, true, 0x60000000u, kKeeps},
         {Op::SBcnt32, 0xf0f, 0, false, 8, 1},
@@ -290,6 +306,9 @@ TEST(ShaderFuzzModel, EveryScalarInstructionHasAValueComputedByHand) {
         {Op::SAndn2_64, b, a, false, 0x200000002u, 1},
         {Op::SOrn2_32, 12, 10, false, 0xfffffffdu, 1},
         {Op::SOrn2_64, a, b, false, 0xfffffffdfffffffdu, 1},
+        {Op::SNand32, 12, 10, false, 0xfffffff7u, 1},
+        {Op::SNor32, 12, 10, false, 0xfffffff1u, 1},
+        {Op::SXnor32, 12, 10, false, 0xfffffff9u, 1},
         {Op::SNand64, a, b, false, 0xfffffffefffffff7u, 1},
         {Op::SNor64, a, b, false, 0xfffffffcfffffff1u, 1},
         {Op::SXnor64, a, b, false, 0xfffffffdfffffff9u, 1},
@@ -320,7 +339,7 @@ TEST(ShaderFuzzModel, EveryScalarInstructionHasAValueComputedByHand) {
         seen.insert(row.op);
     }
     for (auto at = static_cast<size_t>(Op::SMov32); at < static_cast<size_t>(Op::VMov); ++at)
-        if (at < static_cast<size_t>(Op::SAndSave) || at > static_cast<size_t>(Op::SOrn1Save))
+        if (at < static_cast<size_t>(Op::SAndSave) || at > static_cast<size_t>(Op::SOrn1Save32))
             EXPECT_TRUE(seen.contains(static_cast<Op>(at))) << info(static_cast<Op>(at)).text;
 }
 
@@ -346,6 +365,49 @@ TEST(ShaderFuzzModel, EverySaveexecCombinesItsMaskWithTheOldExec) {
     expect_scalar("s_mov_b32 s20, 1\ns_cmp_eq_u32 s20, 2\ns_cmov_b32 s20, 7", 1);
     expect_scalar("s_mov_b64 s[20:21], 1\ns_cmp_eq_u32 s20, 1\ns_cmov_b64 s[20:21], 7", 7);
     expect_scalar("s_mov_b64 s[20:21], 1\ns_cmp_eq_u32 s20, 2\ns_cmov_b64 s[20:21], 7", 1);
+}
+
+TEST(ShaderFuzzModel, AWaveOf32LanesHasOneWordMasks) {
+    const auto run = [](const std::string& text) {
+        std::string error;
+        const auto body = parse("v_mbcnt_lo_u32_b32 v0, -1, 0\n" + text, error);
+        EXPECT_TRUE(body) << error;
+        return run_model(body.value_or(Program{}), {.slots = 0, .lanes = 32, .exports_v3 = true});
+    };
+    // The mask is 12 and EXEC is 10, as above.
+    const std::pair<const char*, uint32_t> rows[] = {{"and", 8},
+                                                     {"or", 14},
+                                                     {"xor", 6},
+                                                     {"andn2", 4},
+                                                     {"orn2", 0xfffffffdu},
+                                                     {"nand", 0xfffffff7u},
+                                                     {"nor", 0xfffffff1u},
+                                                     {"xnor", 0xfffffff9u},
+                                                     {"andn1", 2},
+                                                     {"orn1", 0xfffffffbu}};
+    for (const auto& [operation, want] : rows) {
+        const auto got =
+            run("s_mov_b32 s18, exec_lo\ns_mov_b32 s14, 12\ns_mov_b32 exec_lo, 10\ns_" +
+                std::string(operation) +
+                "_saveexec_b32 s16, s14\ns_mov_b32 s22, exec_lo\n"
+                "s_mov_b32 exec_lo, s18\ns_add_u32 s20, s22, s16\n"
+                "v_mov_b32_e32 v3, s20\n");
+        EXPECT_EQ(got.exported, Words(32, want + 10)) << operation;
+    }
+    // Lanes 5 and up; a selector wraps at 32; the carry of lane 31 has a place to go.
+    Words want(32, 1);
+    for (size_t lane = 5; lane < want.size(); ++lane) want[lane] = 2;
+    want[4] = 9;
+    EXPECT_EQ(run("v_cmp_le_u32_e32 vcc, 5, v0\nv_cndmask_b32_e32 v3, 1, 2, vcc\n"
+                  "s_mov_b32 s4, 9\nv_writelane_b32 v3, s4, 36\n")
+                  .exported,
+              want);
+    EXPECT_EQ(run("v_cmp_eq_u32_e32 vcc, 31, v0\nv_add_co_ci_u32_e32 v3, vcc, -1, v0, vcc\n"
+                  "s_mov_b32 s4, vcc_lo\nv_mov_b32_e32 v3, s4\n")
+                  .exported,
+              Words(32, 0xfffffffeu));
+    EXPECT_EQ(run("s_mov_b32 s4, vcc_hi\nv_mov_b32_e32 v3, s4\n").status,
+              WaveResult::Status::Undefined);
 }
 
 TEST(ShaderFuzzModel, EveryVectorInstructionHasAValueComputedByHand) {
@@ -537,4 +599,6 @@ TEST(ShaderFuzzGenerator, ItsProgramsHaveAnAnswerAndUseEveryInstruction) {
     EXPECT_GE(answered, kSeeds * 98 / 100);
     EXPECT_GT(used.size(), 95u);
     EXPECT_EQ(generate(1), generate(1));
+    const auto narrow = wave32_form(generate(1));
+    EXPECT_EQ(narrow, wave32_form(narrow));
 }

@@ -71,6 +71,11 @@ bool arbitrary_read_form(const Rdna2Inst& in) {
         case Rdna2Format::MTBUF:
         case Rdna2Format::MIMG:
             return !rdna2_instruction_may_write_memory(in) && rdna2_vgpr_write_count(in) != 0;
+        case Rdna2Format::FLAT:
+            // CONFIDENCE: HIGH -- a load from an address is served by a window or by the table of
+            // guest memory, and both read zero where there is nothing.
+            return (in.flat_segment == 0 || in.flat_segment == 2) && !in.flat_lds &&
+                   in.opcode >= 0x08 && in.opcode <= 0x0f;
         case Rdna2Format::DS:
             if (in.ds_gds) return false;
             // CONFIDENCE: HIGH -- the plain LDS reads: each EXEC lane loads at its own VGPR address
@@ -102,6 +107,9 @@ bool reads_embedded_table(const RegState& rs, const Rdna2Inst& in) {
 bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
     switch (in.fmt) {
         case Rdna2Format::DS: return true;   // LDS has no descriptor and no scalar address input
+        case Rdna2Format::FLAT:
+            return scalar_words_genuine(rs, in.src[1].value,
+                                        static_cast<int>(rdna2_flat_saddr_words(in)));
         case Rdna2Format::MUBUF:
         case Rdna2Format::MTBUF: {
             // CONFIDENCE: HIGH -- a table inside the program is folded by pc
@@ -133,9 +141,9 @@ bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
 bool dispatcher_arbitrary_read(const Rdna2Inst& in, const std::set<int>& scalar_words,
                                const std::set<int>& relayed, bool definite_scc,
                                const IndirectPointerRelocationProof* relocation) {
-    if (in.fmt == Rdna2Format::FLAT)
-        return relocation && rdna2_indirect_pointer_access(*relocation, in) &&
-               !rdna2_instruction_may_write_memory(in);
+    if (in.fmt == Rdna2Format::FLAT && relocation &&
+        rdna2_indirect_pointer_access(*relocation, in) && !rdna2_instruction_may_write_memory(in))
+        return true;
     if (!arbitrary_read_form(in)) return false;
     // As scalar_word_genuine: only a relayed (MAY fabricated) word is a hard descriptor word. A
     // scalar offset is DATA, which must also be a MUST-defined word, as the address charge needs.
@@ -147,6 +155,8 @@ bool dispatcher_arbitrary_read(const Rdna2Inst& in, const std::set<int>& scalar_
     };
     switch (in.fmt) {
         case Rdna2Format::DS: return true;
+        case Rdna2Format::FLAT:
+            return genuine(in.src[1].value, static_cast<int>(rdna2_flat_saddr_words(in)));
         case Rdna2Format::MUBUF:
         case Rdna2Format::MTBUF: {
             if (in.src[1].kind != OperandKind::SGPR || !genuine(in.src[1].value, 4)) return false;
@@ -176,8 +186,8 @@ void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& i
     if (in.fmt == Rdna2Format::FLAT || in.fmt == Rdna2Format::MUBUF ||
         in.fmt == Rdna2Format::MTBUF) {
         // CONFIDENCE: HIGH -- a bounded read at an address that turns out arbitrary still loads a
-        // value hardware could have loaded (#5193); FLAT has no bound, and a write or atomic at the
-        // wrong address changes memory hardware did not. Those need the address DEFINED.
+        // value hardware could have loaded (#5193); a write or atomic at the wrong address changes
+        // memory hardware did not. Those need the address DEFINED.
         if (!arbitrary_read_form(in) && !relocated)
             b.loop_blanket_roots_strong.insert(source.blanket_roots.begin(),
                                                source.blanket_roots.end());

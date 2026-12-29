@@ -49,7 +49,7 @@
 #include "gpu/recompiler/original_fragment_producer.hpp"
 #include "gpu/recompiler/original_graphics_draw_effects.hpp"
 #include "gpu/execute/fragment_draw_plan.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/ngg_draw_admission.hpp"   // #3135 P4/P5: merged-NGG draws
 #include "diagnostics/exit_census.hpp"       // one-line end-of-run reports
 #include "diagnostics/persistent_target_census.hpp"  // is the colour-target cache at its bound?
@@ -1477,6 +1477,8 @@ inline const RenderVkCtx& render_vk_ctx() {
         barycentric_device.request(r.phys, dci, dev_exts);
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
+        prosper::gpu::GuestMemoryMirrorQueue mirror_queue;
+        if (guest_memory_import) mirror_queue.request(r.phys, feats, dci);
         if (vkCreateDevice(r.phys, &dci, nullptr, &r.dev) != VK_SUCCESS || !r.dev) return r;
         r.fragment_reconvergence = reconvergence_enabled;
         r.shader_int64_enabled = feats.shaderInt64;
@@ -1614,6 +1616,7 @@ inline const RenderVkCtx& render_vk_ctx() {
                 guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Shaders;
             shared.guest_memory_copies =
                 guest_memory_import && guest_use == prosper::gpu::GuestMemoryUse::Copies;
+            shared.guest_memory_mirror_family = mirror_queue.family();
             // Publish the third term of the storage-image contract (#3531). Same rule as the two
             // above: this is what device creation REQUESTED, so an adopting consumer can refuse the
             // recompiled storage-image path rather than execute out-of-range reads undefined.
@@ -9925,11 +9928,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     };
     auto direct_range_eligible = [](const FrameBufferResource& r) {
-        return !r.is_internal_gds && r.table_entries.empty() &&
-            r.dwords.empty() && r.direct_guest_buffer_addr != 0 &&
-            r.direct_guest_buffer_addr == r.buffer_identity &&
-            r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
-            r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
+        return !r.is_internal_gds && r.descriptor_arity() == 1 && r.dwords.empty() &&
+               r.direct_guest_buffer_addr != 0 && r.direct_guest_buffer_addr == r.buffer_identity &&
+               r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
+               r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
     };
     std::vector<BufferRangeGroup> buffer_range_groups;
     double res_buffer_range_plan_ms = 0;
@@ -12509,6 +12511,19 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         draw_wr[i].dstBinding = r.binding; draw_wr[i].descriptorCount = 1;
                         draw_wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                         draw_wr[i].pBufferInfo = &draw_dbi[i];
+                        continue;
+                    }
+                    if (!r.guest_blocks.empty()) {
+                        if (!bind_guest_blocks(ctx, r, pass_only_reads_buffers(),
+                                               &draw_dbi[draw_dbi_offset[i]])) {
+                            buffer_resources_ready = false;
+                            break;
+                        }
+                        draw_wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                        draw_wr[i].dstBinding = r.binding;
+                        draw_wr[i].descriptorCount = r.descriptor_arity();
+                        draw_wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                        draw_wr[i].pBufferInfo = &draw_dbi[draw_dbi_offset[i]];
                         continue;
                     }
                     // One upload per descriptor this binding occupies. Uniform over entries on

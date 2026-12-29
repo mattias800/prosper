@@ -101,12 +101,12 @@ void CaseReload::copy_region_analyses() {
     state.smem_raw_offset_scalar_source_pcs = e.initial.smem_raw_offset_scalar_source_pcs;
     state.smem_raw_owned_wide_data_loads = e.initial.smem_raw_owned_wide_data_loads;
     state.smem_raw_nested_wide_data_loads = e.initial.smem_raw_nested_wide_data_loads;
-    state.smem_owned_nested_wide_chains = e.initial.smem_owned_nested_wide_chains;
     state.smem_raw_wide_data_loads = e.initial.smem_raw_wide_data_loads;
     state.smem_pointer_analysis_done = e.initial.smem_pointer_analysis_done;
     state.smem_x2_descriptor_fragment_loads = e.initial.smem_x2_descriptor_fragment_loads;
     state.smem_x2_descriptor_fragment_analysis_done =
         e.initial.smem_x2_descriptor_fragment_analysis_done;
+    state.loaded_descriptor_reads = e.initial.loaded_descriptor_reads;
     state.reads_scc = e.initial.reads_scc;
     state.native_saved_mask_words = uses_native_saved_mask_words(b);
     state.invalidated_vgpr_lane_slots = e.initial.invalidated_vgpr_lane_slots;
@@ -213,7 +213,7 @@ void CaseReload::join_mask_halves() {
 // receive on every path here. Load just the live one, so emit_alu reloads the domain the
 // CFG analysis typed (#4600); an untyped slot keeps both views.
 bool CaseReload::slot_holds(const std::pair<int, int>& slot, bool mask) const {
-    if (dispatch_ == kTerminalState || !b.is_compute || !tags_) return false;
+    if (dispatch_ == kTerminalState || (!b.is_compute && b.wave_size != 32) || !tags_) return false;
     const auto found = tags_->slot_domains.find(slot);
     return found != tags_->slot_domains.end() &&
            (mask ? is_mask_domain(found->second) : found->second == SpillSlotDomain::Data);

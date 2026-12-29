@@ -197,6 +197,10 @@ std::optional<bool> BufferCaseRoutes::resolve_raw() {
     if (!res && has_srt_tag) res = rt->by_srt_offset(srt_tag);
     if (!res && !sreg_range_written(rs, in.src[1].value, 4))
         res = rt->by_sgpr_base(in.src[1].value);
+    if (!res && through_loaded_descriptor()) {
+        buf_op.how = "by-address";
+        return true;
+    }
     if (!res) {
         // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
         if (getenv("PROSPER_DBG")) {

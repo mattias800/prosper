@@ -34,6 +34,14 @@ bounded terminal-tail inventory. It adds no mask/entry fact or numerical M0 bind
 retained instruction still passes the original closed-service checks.
 Memory addresses and descriptor spans use legacy memory widths, separately from ALU widths.
 
+A refused program gets a second compile of `reduced_program` (`unused_scalars`): branches that an earlier
+branch settles are taken at their word (`decided_branches`) and scalar instructions whose result nobody
+reads are left out. Accepted modules never see it.
+
+`rdna2_table_load_reach` answers which load a descriptor register comes from on every way to a read. A
+buffer read whose descriptor the shader itself chose goes through the guest memory table
+(`ir/lower/guest_table_load`, ADR 0042).
+
 `rdna2_loop_vcc_carry` owns the VCC exit merge separately from numeric register PHIs. A mask
 retired on both incoming paths has no mask view at the merge; scalar words retain their own
 values and placeholder obligations. Mixed mask/DATA exits keep their existing refusal.
