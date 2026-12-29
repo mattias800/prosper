@@ -99,10 +99,14 @@ TEST(AddtidSpillCases, AReloadInALaterCaseIsAccepted) {
     accepted(cat({kSpillV5, kNewCase, kNarrow, kSpillV6, kRestore, kReload}));
 }
 
-TEST(AddtidSpillCases, ALaneThatNeverSpilledRefusesTheReload) {
-    refused(cat({kNarrow, kSpillV5, kNewCase, kRestore, kReload}));
+// A lane that never spilled reads what an earlier wave left in memory that only spills use: some word,
+// which the guest does not depend on.
+TEST(AddtidSpillCases, ALaneThatNeverSpilledReloadsAnArbitraryWord) {
+    accepted(cat({kNarrow, kSpillV5, kNewCase, kRestore, kReload}));
     accepted(cat({kNarrow, kSpillV5, kNewCase, kReload}));
-    refused(cat({kSkipTwo, kSpillV5, kReload}));   // one path spills nothing
+    accepted(cat({kSkipTwo, kSpillV5, kReload}));   // one path spills nothing
+    // Another spill of the program reaches the same memory, so the word may be a lost one.
+    refused(cat({kSpillV6At4, kNarrow, kSpillV5, kNewCase, kRestore, kReload}));
 }
 
 // The spill before the reload reached fewer lanes than the reload asks for. The others read what the
@@ -111,7 +115,7 @@ TEST(AddtidSpillCases, APartialSpillInTheSameCaseIsNotEveryLanes) {
     const auto partial = cat({kNarrow, kSpillV6, kRestore, kReload});
     const auto twice = cat({partial, kNewCase, kReload});
     accepted(partial);
-    refused(twice);   // a dispatcher case reloads the variable, which does not say who spilled
+    accepted(twice);
     refused(cat({kSpillV6At4, partial}));
     refused(cat({kSpillV6At4, twice}));
     accepted(cat({kNarrow, kSpillV6, kReload, kRestore}));

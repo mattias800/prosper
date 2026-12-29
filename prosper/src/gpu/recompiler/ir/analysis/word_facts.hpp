@@ -57,6 +57,9 @@ struct WordFactOptions {
     // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
     // access to shared LDS.
     bool addtid_is_spill_slot = false;
+    // The region finds every such slot unspilled, and nothing else uses LDS: a lane that reads one
+    // before it spills gets what an earlier wave left there, a real word that nothing fixes.
+    bool addtid_slots_unspilled = false;
     // Only ask whether a word is genuine: every scalar counts as a dword, also half of a lane mask.
     // For a reader that knows from elsewhere which of the two prosper holds (Domain).
     bool guest_words = false;

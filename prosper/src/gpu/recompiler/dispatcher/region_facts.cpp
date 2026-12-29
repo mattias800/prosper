@@ -43,6 +43,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     if (b.is_fragment_packet() && ins.front().pc == 0) enter_packet(initial, from);
     options = from.options;
     options.addtid_is_spill_slot = !b.is_compute;   // as the lowering has it
+    options.addtid_slots_unspilled = b.separate_addtid_spills && initial.lds_addtid.empty();
     options.lanes_from_zero = b.is_compute && !b.is_fragment_packet();
     // The launch profile is a compute program's alone: a primitive shader's v0 is something else.
     const auto& [x, y, z] = b.guest_compute_launch.local;

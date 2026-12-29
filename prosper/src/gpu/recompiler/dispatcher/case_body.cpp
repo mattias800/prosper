@@ -3,6 +3,7 @@
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/fragment_packet_definedness.hpp"
 #include "gpu/recompiler/rdna2_dpp_quad_or.hpp"
@@ -271,9 +272,15 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     auto& b = e.b;
     const auto& validity = e.plan.validity;
     const auto& request = e.request;
-    if (e.plan.addtid_slots.unproven_reloads.contains(in.pc))
+    const bool arbitrary_reload =
+        validity.at_pc.addtid_reload_arbitrary.contains(in.pc) &&
+        admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::SpillReload,
+                                         {{PlaceholderOrigin::Unloaded,
+                                           {PlaceholderFile::AddtidSlot, int(in.literal)}}});
+    if (e.plan.addtid_slots.unproven_reloads.contains(in.pc) && !arbitrary_reload)
         return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
-    if (validity.at_pc.addtid_reload.contains(in.pc)) state.proven_addtid_reload = in.pc;
+    if (validity.at_pc.addtid_reload.contains(in.pc) || arbitrary_reload)
+        state.proven_addtid_reload = in.pc;
     if (reads_lost_word(b, state, in)) return reject_cfg(b, in.pc, "defined-word-not-kept");
     if (const auto key = e.plan.buffer_keys.find(in.pc); key != e.plan.buffer_keys.end())
         for (int word = 0; word < 4; ++word)

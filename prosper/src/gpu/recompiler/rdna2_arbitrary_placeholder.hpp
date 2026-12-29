@@ -11,10 +11,10 @@ struct RecompileDiagnosticContext;
 struct Rdna2Inst;
 struct RegState;
 struct Operand;
-enum class ArbitraryPlaceholderRead { FreshMask, LoopCarry };
+enum class ArbitraryPlaceholderRead { FreshMask, LoopCarry, SpillReload };
 struct ArbitraryPlaceholderReads {
-    uint64_t fresh_mask = 0, loop_carry = 0;
-    uint64_t total() const { return fresh_mask + loop_carry; }
+    uint64_t fresh_mask = 0, loop_carry = 0, spill_reload = 0;
+    uint64_t total() const { return fresh_mask + loop_carry + spill_reload; }
 };
 bool placeholder_roots_are_unloaded(const PlaceholderRoots&);
 void append_unproved_loop_reads(PlaceholderRoots&, const SpirvCompute&, uint32_t header,

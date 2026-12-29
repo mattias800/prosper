@@ -143,10 +143,12 @@ void GuestValidity::replay_block(uint32_t block) {
         const Step& step = program.steps[inst];
         const LaneSet before = facts.exec_before(inst), after = facts.exec_after(inst);
         for (const WordRead& read : program.reads_of(step))
-            if (addtid_m0_ && is_addtid_slot(read.word) &&
-                facts.lanes().validity(state[program.words.index(read.word)], before) ==
-                    Validity::Defined)
-                addtid_reloads_.insert(ins_[inst].pc);
+            if (addtid_m0_ && is_addtid_slot(read.word)) {
+                const Validity slot =
+                    facts.lanes().validity(state[program.words.index(read.word)], before);
+                if (slot == Validity::Defined) addtid_reloads_.insert(ins_[inst].pc);
+                if (slot == Validity::Arbitrary) arbitrary_addtid_reloads_.insert(ins_[inst].pc);
+            }
         apply_step(program, step, facts.lanes(), before, state);
         bool scalars = step.unknown;
         std::set<int> genuine;
@@ -270,6 +272,7 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     validity.at_pc.first_lane_defined = first_lanes_defined_;
     validity.at_pc.first_lane_arbitrary = first_lanes_arbitrary_;
     validity.at_pc.addtid_reload = addtid_reloads_;
+    validity.at_pc.addtid_reload_arbitrary = arbitrary_addtid_reloads_;
     validity.at_pc.relative_indices = region_.options.relative_indices;
     validity.addtid_m0 = addtid_m0_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
