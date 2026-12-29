@@ -51,6 +51,8 @@ void emit_ds_subword(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& o
         if (!ok) return;
         if (op.half == Half::High) value = b.ibin(Op_ShiftRightLogical, value, b.uconst(16));
         value = b.ibin(Op_BitwiseAnd, value, b.uconst(mask));
+        // Lanes that store different values into one byte race on the console too, where one of them
+        // wins. Here the bits of both may remain.
         const uint32_t kept = b.iun(
             Op_Not, b.ibin(Op_ShiftLeftLogical, b.uconst(mask), shift));
         b.lds_atomic(Op_AtomicAnd, word, kept, rs.exec_narrowed, rs.exec);

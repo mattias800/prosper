@@ -149,7 +149,7 @@ bool SmemCaseRoutes::through_loaded_descriptor(uint32_t n, uint32_t byte_offset)
     return true;
 }
 
-// CONFIDENCE: MED for a descriptor that swizzles or adds the thread id: it is read as if it did not.
+// A descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) reads zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
     if (is_store || is_atomic || is_format || raw_subword) return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
@@ -172,6 +172,11 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
     const uint32_t first = b.ibin(
         Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, in_buffer.lo, b.uconst(2)),
         b.ibin(Op_ShiftLeftLogical, in_buffer.hi, b.uconst(30)));
+    const uint32_t linear = b.ucmp(
+        Op_IEqual,
+        b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, buffer->word[1], b.uconst(1u << 31)),
+               b.ibin(Op_BitwiseAnd, buffer->word[3], b.uconst(1u << 23))),
+        b.uconst(0));
     const uint32_t addressable = b.ucmp(Op_ULessThan, in_buffer.hi, b.uconst(4));
     std::array<uint32_t, 4> values{};
     for (uint32_t k = 0; k < n; ++k) {
@@ -181,11 +186,14 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
         const uint32_t in_bytes =
             b.land(addressable,
                    b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, first, b.uconst(k)), buffer->dwords));
-        const uint32_t inside = b.bsel(by_record, b.land(record_exists, in_record), in_bytes);
+        const uint32_t inside =
+            b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
         values[k] =
             buffer->load(start.plus(b, b.uconst(k * 4), b.uconst(0)), inside, coherent_load);
     }
     buffer->note(rs, in.pc);
+    buffer->table.note(rs, b.logical_not(linear), GuestTableNote::SwizzledBuffer, buffer->base(),
+                       in.pc);
     for (uint32_t k = 0; k < n; ++k) {
         const int reg = in.dst.value + static_cast<int>(k);
         const uint32_t old_value = vreg_old(b, rs, reg);

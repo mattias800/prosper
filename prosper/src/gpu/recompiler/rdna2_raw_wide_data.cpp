@@ -6,7 +6,6 @@
 #include "gpu/recompiler/rdna2_raw_wide_lifetime.hpp"
 #include "gpu/recompiler/rdna2_wave_event_flow.hpp"
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
-#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <bitset>

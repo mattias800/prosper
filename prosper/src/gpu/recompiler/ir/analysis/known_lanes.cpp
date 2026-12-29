@@ -151,8 +151,8 @@ int scalar_operand(const Operand& operand) {
 
 // The EXEC value whose negative the mask operand `source` of `inst` is: 0 - EXEC, in Wave64 dword
 // by dword with the borrow. kNone where it is not one.
-// CONFIDENCE: HIGH -- ISA 70648 12.1: S_SUB_U32/I32 and S_SUBB_U32 subtract S1 from S0, and SCC is
-// the borrow of the first.
+// CONFIDENCE: HIGH -- ISA 70648 12.1: S_SUB_U32/I32 and S_SUBB_U32 subtract S1 from S0. SCC is the
+// borrow after S_SUB_U32 and signed overflow after S_SUB_I32, so only Wave32 may use the latter.
 uint32_t negated_exec(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                       const cfg::ExecValues& values, uint32_t inst, const Operand& source,
                       bool wave32) {
@@ -161,7 +161,8 @@ uint32_t negated_exec(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     const auto negates = [&](uint32_t at, uint32_t half, bool borrows) {
         if (at == kNone || ins[at].fmt != Rdna2Format::SOP2) return false;
         const Rdna2Inst& in = ins[at];
-        const bool opcode = borrows ? in.opcode == 0x05 : in.opcode == 0x01 || in.opcode == 0x03;
+        const bool opcode = borrows ? in.opcode == 0x05
+                                    : in.opcode == 0x01 || (wave32 && in.opcode == 0x03);
         return opcode && in.src[0].kind == OperandKind::InlineInt && in.src[0].value == 0 &&
                (in.src[1].kind == OperandKind::SGPR || in.src[1].kind == OperandKind::Special) &&
                in.src[1].value == kExecWord + static_cast<int>(half);

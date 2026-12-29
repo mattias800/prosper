@@ -12515,7 +12515,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         continue;
                     }
                     if (!r.guest_blocks.empty()) {
-                        if (!bind_guest_blocks(ctx, r, &draw_dbi[draw_dbi_offset[i]])) {
+                        if (!bind_guest_blocks(ctx, r, pass_only_reads_buffers(),
+                                               &draw_dbi[draw_dbi_offset[i]])) {
                             buffer_resources_ready = false;
                             break;
                         }

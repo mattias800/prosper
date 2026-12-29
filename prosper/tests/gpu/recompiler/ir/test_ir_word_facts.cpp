@@ -775,6 +775,7 @@ TEST(IrWordFacts, MinusExecIsItsLowestLane) {
     EXPECT_EQ(first({low, v_mov(7, 128), high}), D);
     EXPECT_EQ(first({low, high}, false), H);   // a stage whose lanes need not start at 0
     EXPECT_EQ(first({low, 0xBF000000u, high}), H);   // S_CMP replaces the borrow
+    EXPECT_EQ(first({sop2(0x03, kVcc, 128, kExec), high}), H);   // S_SUB_I32 leaves no borrow
     EXPECT_EQ(first({low, sop2(0x05, kVcc + 1, bit(1), kExec + 1)}), H);
     EXPECT_EQ(first({low, sop2(0x05, kVcc + 1, 128, 12)}), H);
 }
