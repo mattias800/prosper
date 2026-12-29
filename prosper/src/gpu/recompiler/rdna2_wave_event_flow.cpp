@@ -185,7 +185,8 @@ std::vector<uint32_t> rdna2_wave_dependent_loads(const std::vector<Rdna2Inst>& i
         const auto pc = std::ranges::find(pcs, ins[i].pc);
         if (pc == pcs.end() || ins[i].fmt != Rdna2Format::SMEM) continue;
         // A load that nothing reaches is not proven either way.
-        if (before[i] && !flow.address_depends(ins[i], *before[i])) pcs.erase(pc);
+        const auto& reaching = before[i];
+        if (reaching && !flow.address_depends(ins[i], *reaching)) pcs.erase(pc);
     }
     return pcs;
 }

@@ -531,10 +531,11 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
         const uint64_t word = address[load.parent] + load.parent_word * sizeof(uint32_t);
         const std::array sources{&read->pointer_lo, &read->pointer_hi, &read->size_lo,
                                  &read->size_hi};
-        for (uint32_t k = 0; k < load.through; ++k)
-            if (!*sources[k] || (*sources[k])->pc != parent_pc ||
-                (*sources[k])->addr != word + k * sizeof(uint32_t))
+        for (uint32_t k = 0; k < load.through; ++k) {
+            const auto& source = *sources[k];
+            if (!source || source->pc != parent_pc || source->addr != word + k * sizeof(uint32_t))
                 return false;
+        }
     }
     // Each word the fold read must be the word of its producer that reaches the use on every path.
     for (size_t lane = 0; lane < 8; ++lane) {
