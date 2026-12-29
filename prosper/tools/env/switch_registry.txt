@@ -748,6 +748,7 @@ PROSPER_NO_VOLUME_SEED  diagnostic  # control arm: a renderer-drawn volume goes 
 PROSPER_NO_VRAM_BUDGET  unclassified
 PROSPER_NO_WAIT_TIMEOUT  unclassified
 PROSPER_NO_WORKER_SPAWN_CENSUS  unclassified
+PROSPER_NP_SIGNED_IN  selector  #5756  # the console's user is signed in to a local account; the online service stays unreachable
 PROSPER_NULL_IMAGE_SOURCE_PROBE  unclassified
 PROSPER_NULL_PAGE  unclassified
 PROSPER_NULL_PAGE_LOG  unclassified

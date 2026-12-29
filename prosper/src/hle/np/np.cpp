@@ -55,6 +55,7 @@
 #endif
 #include "hle/service/service_trace.hpp"
 #include "hle/np/state_callbacks.hpp"
+#include "hle/np/user_sign_in.hpp"
 #include "hle/service/hle_handles.hpp"
 #ifdef _WIN32
 #include <bcrypt.h>     // BCryptGenRandom (prosper_core already links bcrypt on Windows)
@@ -93,24 +94,48 @@ namespace {
 // semantic (shadPS4 returns exactly this from sceNpGetOnlineId/sceNpGetAccountIdA when no user is
 // signed in), MED that the PS5 errno value is unchanged (same 0x8055 Np facility, same API).
 static constexpr uint64_t NP_ERR_SIGNED_OUT = 0x80550006ull;   // SCE_NP_ERROR_SIGNED_OUT
-HLE(s_np_state)       { if (a1) *(int32_t*)PW(a1) = 1; return 0; }           // SCE_NP_STATE_SIGNED_OUT
+// The answers below describe the user of user_sign_in.hpp: signed out, unless PROSPER_NP_SIGNED_IN=1.
+HLE(s_np_state) {
+    if (a1) *(int32_t*)PW(a1) = np::user_sign_in_state();
+    return 0;
+}
 HLE(s_np_reach)       { if (a1) *(int32_t*)PW(a1) = 0; return 0; }
 // sceNpGetAccountIdA(userId, u64* accountId): signed-out consoles zero the id AND return the
 // signed-out error (shadPS4 np_manager.cpp:579 does exactly this). The previous success+0 was
 // contradictory garbage ("you have a user; their account id is 0").
-HLE(s_np_accountid)   { if (a1) *(uint64_t*)PW(a1) = 0; return NP_ERR_SIGNED_OUT; }
+HLE(s_np_accountid) {
+    const bool in = np::user_signed_in();
+    if (a1) *(uint64_t*)PW(a1) = in ? np::kLocalAccountId : 0;
+    return in ? 0 : NP_ERR_SIGNED_OUT;
+}
+// Writes what a signed-in user's getter answers. Signed out: the error, `out` untouched.
+template <class T>
+static uint64_t np_answer_when_signed_in(uint64_t out, const T& value) {
+    if (!np::user_signed_in()) return NP_ERR_SIGNED_OUT;
+    if (out) std::memcpy(PW(out), &value, sizeof value);
+    return 0;
+}
 // sceNpGetAccountCountryA: signed-out, out-struct untouched (matching the sibling getters). Was returning
 // SUCCESS with a zeroed country code -> the guest reads a blank as a valid region key and takes an
 // age/region/store path (the #306 success-masks-offline wedge) instead of the clean offline branch.
-HLE(s_np_country)     { return NP_ERR_SIGNED_OUT; }
+HLE(s_np_country) {
+    return np_answer_when_signed_in(
+        a1, np::NpCountryCode{{np::kLocalCountry[0], np::kLocalCountry[1]}, 0, {0}});
+}
 // sceNpGetOnlineId(userId, SceNpOnlineId* out): the signed-out error, out untouched (shadPS4
 // np_manager.cpp:618). The unimplemented success+garbage here is what faked the sign-in.
-HLE(s_np_getonlineid) { svc_log("sceNpGetOnlineId", a0,a1,a2,a3,a4,a5); return NP_ERR_SIGNED_OUT; }
+HLE(s_np_getonlineid) {
+    svc_log("sceNpGetOnlineId", a0, a1, a2, a3, a4, a5);
+    return np_answer_when_signed_in(a1, np::local_online_id());
+}
 // sceNpGetNpId(userId, SceNpId* out): the signed-out error, out untouched (shadPS4 np_manager.cpp) — the
 // most common identity getter. Was MISSING -> the return-0 stub told the guest a valid online identity
 // existed (a garbage ~40-byte SceNpId), pushing it onto online/entitlement branches that dead-end. This
 // was a direct hole in the #306 signed-out fix (the sibling getters below were done, this one wasn't).
-HLE(s_np_getnpid)     { svc_log("sceNpGetNpId", a0,a1,a2,a3,a4,a5); return NP_ERR_SIGNED_OUT; }
+HLE(s_np_getnpid) {
+    svc_log("sceNpGetNpId", a0, a1, a2, a3, a4, a5);
+    return np_answer_when_signed_in(a1, np::NpId{np::local_online_id(), {}, {}});
+}
 // sceNpCheckNpAvailability / ...A / CheckNpReachability: an honest signed-out console. Were MISSING -> the
 // return-0 stub answered "PSN is available", pushing the guest onto online branches that then wait forever
 // (the #306 wedge class). NOTE: the async poll/request pairing (sceNpPollAsync / CreateAsyncRequest) is

@@ -13,6 +13,7 @@
 // registered siblings (CheckNpAvailability, GetAccountIdA, UnregisterStateCallbackA).
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "hle/np/user_sign_in.hpp"
 
 #include <gtest/gtest.h>
 
@@ -117,4 +118,77 @@ TEST(NpManager, CallbacksAndSettersAcknowledged) {
     EXPECT_EQ(restriction(0, 0, 0, 0, 0, 0), 0u);
     EXPECT_EQ(title_id(0, 0, 0, 0, 0, 0), 0u);
     EXPECT_EQ(unregister(0, 0, 0, 0, 0, 0), 0u);
+}
+
+namespace {
+struct SignIn {
+    explicit SignIn(bool in) { np::set_user_signed_in_for_test(in); }
+    ~SignIn() { np::set_user_signed_in_for_test(std::nullopt); }
+};
+uint64_t ask(const char* name, uint64_t a0, void* out) {
+    HleFn fn = Hle::lookup(nid_hash(name));
+    EXPECT_NE(fn, nullptr) << name << " is not registered";
+    return fn ? fn(a0, ptr(out), 0, 0, 0, 0) : ~0ull;
+}
+}   // namespace
+
+TEST(NpManager, SignedOutUserHasNoIdentity) {
+    register_builtin_hle();
+    const SignIn user(false);
+    int32_t state = 0;
+    EXPECT_EQ(ask("sceNpGetState", 1, &state), 0u);
+    EXPECT_EQ(state, 1);
+    for (const char* getter : {"sceNpGetAccountIdA", "sceNpGetAccountId"}) {
+        uint64_t account = 0xAAAA;
+        EXPECT_EQ(ask(getter, 1, &account), kSignedOut) << getter;
+        EXPECT_EQ(account, 0u) << getter;
+    }
+    for (const char* getter : {"sceNpGetOnlineId", "sceNpGetNpId", "sceNpGetAccountCountryA"}) {
+        uint8_t out[40], before[40];
+        std::memset(out, 0xAA, sizeof out);
+        std::memcpy(before, out, sizeof out);
+        EXPECT_EQ(ask(getter, 1, out), kSignedOut) << getter;
+        EXPECT_EQ(std::memcmp(out, before, sizeof out), 0) << getter << " leaves the output alone";
+    }
+}
+
+TEST(NpManager, SignedInUserHasOneConsistentIdentity) {
+    register_builtin_hle();
+    const SignIn user(true);
+    int32_t state = 0;
+    EXPECT_EQ(ask("sceNpGetState", 1, &state), 0u);
+    EXPECT_EQ(state, 2);
+    for (const char* getter : {"sceNpGetAccountIdA", "sceNpGetAccountId"}) {
+        uint64_t account = 0;
+        EXPECT_EQ(ask(getter, 1, &account), 0u) << getter;
+        EXPECT_NE(account, 0u) << getter;
+    }
+    // {getter, bytes it may write, text at the start}
+    struct {
+        const char* getter;
+        size_t size;
+        const char* text;
+    } const rows[] = {{"sceNpGetOnlineId", 20, "Player"},
+                      {"sceNpGetNpId", 36, "Player"},
+                      {"sceNpGetAccountCountryA", 4, "us"}};
+    for (const auto& row : rows) {
+        uint8_t out[40];
+        std::memset(out, 0xAA, sizeof out);
+        EXPECT_EQ(ask(row.getter, 1, out), 0u) << row.getter;
+        EXPECT_STREQ(reinterpret_cast<const char*>(out), row.text) << row.getter;
+        EXPECT_EQ(out[row.size - 1], 0u) << row.getter << " fills the struct";
+        EXPECT_EQ(out[row.size], 0xAAu) << row.getter << " writes nothing past it";
+    }
+}
+
+// A signed-in user does not make the online service reachable, and buys nothing.
+TEST(NpManager, SignedInUserStaysOfflineAndWithoutPremium) {
+    register_builtin_hle();
+    const SignIn user(true);
+    int32_t reachability = 7;
+    EXPECT_EQ(ask("sceNpGetNpReachabilityState", 1, &reachability), 0u);
+    EXPECT_EQ(reachability, 0);
+    uint8_t out[32] = {};
+    EXPECT_EQ(ask("sceNpCheckPremium", 1, out), kSignedOut);
+    EXPECT_EQ(ask("sceNpCheckNpAvailability", 1, out), kSignedOut);
 }
