@@ -38,7 +38,7 @@
 #include "gpu/execute/fragment_packet_preparation.hpp"   // FragmentPacketPreparation: complete type for executor users
 #include "gpu/execute/dcc_helper_program.hpp"   // AGC colour-block utility program
 #include "gpu/execute/efc_helper_program.hpp"   // AGC eliminate-fast-clear rectangle (#1588)
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
 #include "gpu/execute/layered_draw.hpp"   // draws that choose their slice
@@ -96,7 +96,6 @@ class OriginalGraphicsDrawEffects;
 
 struct GraphicsReadSource {
     SharedShaderWords words;
-    std::shared_ptr<const std::vector<RawNestedWideChain>> chains;
     // Full-original packet facts alias the registered decoded version, not native-module
     // ShaderCodeAnalysis or another VA lookup. The issuer retains this exact association.
     std::shared_ptr<const FragmentPacketVgprRequirements> packet_requirements;
@@ -143,8 +142,6 @@ struct DrawItem {
     uint32_t ngg_depth_slice_count = 0;
     uint32_t ngg_depth_first_slice = 0;
     uint32_t ngg_layer_select = 0;
-    // Ordered source authority only. Never serialized or interpreted as ready resource backing.
-    std::shared_ptr<const OrderedGraphicsReadPoint> ordered_read_point;
     std::vector<uint32_t> vs, gs, fs;                 // recompiled/generated SPIR-V
     // The live path can retain warm-cache shader modules by shared ownership instead of copying the
     // same SPIR-V words twice per draw (cache -> DrawItem -> BackendDraw). Capture/replay and direct
@@ -632,15 +629,15 @@ std::shared_ptr<ShaderResourceTable> merge_vertex_chain_resource_tables(
 // by its bound code address, read its user-data SGPR block from the sh register file, decode the V#/T#/S#
 // descriptors, and assign bindings matching the recompiler+backend convention (constant buffer -> binding
 // 2, vertex buffer -> binding 3, textures -> binding 4+). Returns null if the stage has no shader header
-// or no resources, except an explicit empty table retains a nested numeric refusal. Such loads
-// require an ordered raw context and owned exact-PC parent/child observations; eager callers
-// cannot use a descriptor placeholder. `draw_vertex_count` bounds dynamic descriptors whose V# publishes zero records;
+// or no resources. `draw_vertex_count` bounds dynamic descriptors whose V# publishes zero records;
 // indexed draws are grown to their decoded max-index range later in realize_draw_item. Implemented in
 // gpu_executor.cpp (needs the AGC registry + descriptor decode).
 struct GraphicsRawSnapshotContext;
-bool draw_requires_owned_nested_snapshot(const GpuState& state,
-                                         const OrderedScalarBankReadPoint* captured = nullptr,
-                                         uint64_t command_order = 0);
+// Does a stage of this draw run as owned waves, so that its inputs are copied at its own position?
+// A captured point that cannot name a source answers yes.
+bool draw_requires_owned_waves(const GpuState& state,
+                               const OrderedScalarBankReadPoint* captured = nullptr,
+                               uint64_t command_order = 0);
 // Code-free physical launch hint. It chooses ordered realization, not a completion wait or
 // resource admission. The real issuer separately authenticates the current original version.
 bool draw_requires_original_scalar_bank(const GpuState& state);
@@ -661,11 +658,10 @@ bool graphics_program_requires_owned_waves(uint64_t address,
 // extents), or null. No producer publication can change it, so prepare_draw_owned_waves asks it
 // before the producer check and the executor asks it before an authoritative flush.
 const char* owned_wave_draw_state_refusal(const GpuState& state, bool fragment);
-// True when the owned snapshot this draw asks for exists only for owned waves AND
-// owned_wave_draw_state_refusal already refuses them: the authoritative flush buys nothing.
-bool owned_nested_snapshot_is_futile(const GpuState& state,
-                                     const OrderedScalarBankReadPoint* captured,
-                                     uint64_t command_order);
+// True when this draw asks for owned waves and owned_wave_draw_state_refusal already refuses
+// them: the authoritative flush buys nothing.
+bool owned_waves_are_futile(const GpuState& state, const OrderedScalarBankReadPoint* captured,
+                            uint64_t command_order);
 // Aliasing immutable analysis owner for the complete registered stream; no caller rereads code.
 SharedShaderWords registered_graphics_original(uint64_t address);
 bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
@@ -677,7 +673,6 @@ bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
 std::shared_ptr<ShaderResourceTable>
 build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps,
                   uint32_t draw_vertex_count = 0, uint64_t draw_command_order = 0,
-                  const GraphicsRawSnapshotContext* raw_context = nullptr,
                   const CheckedGraphicsSource* checked_source = nullptr,
                   GraphicsReadSource* original_source = nullptr,
                   // #3135 P5: fold these linked prolog+main words under code_addr's header.
@@ -2472,18 +2467,18 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     }
     std::shared_ptr<const DecodedShader> vertex_code, chain_code, pixel_code;
     std::shared_ptr<ShaderResourceTable> vrt =
-        owned_vertex ? nullptr
-                     : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false,
-                                         vcount_hint, draw ? draw->command_order : 0,
-                                         vertex_chain ? nullptr : raw_context, checked_vertex.get(),
-                                         checked_vertex ? &out.original_vs_source : nullptr, {},
-                                         &vertex_code);
+        owned_vertex
+            ? nullptr
+            : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false, vcount_hint,
+                                draw ? draw->command_order : 0, checked_vertex.get(),
+                                checked_vertex ? &out.original_vs_source : nullptr, {},
+                                &vertex_code);
     std::shared_ptr<ShaderResourceTable> chain_vrt;
     if (vertex_chain) {
         const size_t prolog_resource_count = vrt ? vrt->resources.size() : 0;
         chain_vrt =
             build_stage_table(ds, chain_addr, false, vcount_hint, draw ? draw->command_order : 0,
-                              nullptr, nullptr, nullptr, {}, &chain_code);
+                              nullptr, nullptr, {}, &chain_code);
         vrt = merge_vertex_chain_resource_tables(vrt, chain_vrt,
                                                   static_cast<uint32_t>(vertex_prolog.prefix_dwords));
         if (getenv("PROSPER_DBG")) {
@@ -2504,7 +2499,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         owned_fragment || scalar_bank || pixel_shader_unused
             ? nullptr
             : build_stage_table(ds, rs.ps_addr, true, vcount_hint, draw ? draw->command_order : 0,
-                                raw_context, checked_fragment.get(),
+                                checked_fragment.get(),
                                 checked_fragment ? &out.original_ps_source : nullptr, {},
                                 &pixel_code);
     if (scalar_bank)
@@ -2953,8 +2948,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             // The shell runs the LINKED program, so its table is folded over the linked words.
             if (ngg.linked)
                 ngg_vrt = build_stage_table(ds, rs.es_addr, false, ngg_vertex_range,
-                                            draw ? draw->command_order : 0, raw_context, nullptr,
-                                            nullptr, *ngg.linked);
+                                            draw ? draw->command_order : 0, nullptr, nullptr,
+                                            *ngg.linked);
             ngg.resources = ngg_vrt.get();
             ngg.pixel_inputs = pixel_input_ptr;
             ngg.interpolation = interpolation;

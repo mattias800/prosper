@@ -235,7 +235,6 @@ struct RegState {
     std::unordered_set<uint32_t> smem_raw_offset_scalar_source_pcs;
     std::unordered_set<uint32_t> smem_raw_owned_wide_data_loads;
     std::unordered_set<uint32_t> smem_raw_nested_wide_data_loads;
-    std::vector<RawNestedWideChain> smem_owned_nested_wide_chains;
     std::unordered_set<uint32_t> smem_raw_wide_data_loads;
     bool smem_pointer_analysis_done = false;
     // Register-offset S_LOAD_DWORDX2 is likewise typeless. GTA V uses it to fetch the first two

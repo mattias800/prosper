@@ -179,7 +179,7 @@ struct MetadataHasher {
     }
     void value(const ShaderResource& r) {
         resource(*this, r);
-        (*this)(r.owned_raw_snapshot_bytes, r.owned_nested_snapshot_bytes, r.host_data != nullptr,
+        (*this)(r.owned_raw_snapshot_bytes, r.host_data != nullptr,
                 r.dcc_metadata_host_data != nullptr);
     }
     void value(const ShaderBufferTableEntry& v) {
@@ -199,11 +199,8 @@ uint64_t compile_case_resource_metadata_identity(const ShaderResourceTable* tabl
         h.value(table->vertices_per_instance);
         h.value(table->vertex_wave64);
         h.sequence(table->resources, kCompileCaseMaxResources);
-        for (const auto& requirements : {&table->owned_raw_snapshot_requirements,
-                                         &table->owned_nested_snapshot_requirements}) {
-            h.value(uint64_t(requirements->size()));
-            for (const auto& [pc, words] : *requirements) h(pc, words);
-        }
+        h.value(uint64_t(table->owned_raw_snapshot_requirements.size()));
+        for (const auto& [pc, words] : table->owned_raw_snapshot_requirements) h(pc, words);
     }
     return h.hash;
 }
@@ -229,9 +226,9 @@ std::vector<uint8_t> encode_fragment_compile_case(const FragmentCompileCase& c) 
     // Independent launch flags follow the unchanged schema-3 transport tail.
     w(c.float_flags.available, c.float_flags.ieee_mode, c.float_flags.dx10_clamp);
     w(c.launch_rsrc1.available, c.launch_rsrc1.value);
-    // Schema 5 appends nested observations after the actual schema-4 launch inputs.
+    // Schema 5 appended one word per resource, of a snapshot kind no shader has any more.
     w.count(c.resources.resources.size(), kCompileCaseMaxResources);
-    for (const auto& resource : c.resources.resources) w.value(resource.owned_nested_snapshot_bytes);
+    for (size_t k = 0; k < c.resources.resources.size(); ++k) w.value(uint32_t{0});
     // Schema 6 appends the colour-export compile input (#4703).
     w(c.export_formats.compressed_formats, c.export_formats.uint_outputs,
       c.export_formats.sint_outputs);
@@ -274,7 +271,8 @@ FragmentCompileCase decode_fragment_compile_case(std::span<const uint8_t> bytes)
     if (schema >= 5) {
         const size_t count = r.count(kCompileCaseMaxResources);
         check(count == c.resources.resources.size(), "compile-case nested marker/resource count");
-        for (auto& resource : c.resources.resources) r.value(resource.owned_nested_snapshot_bytes);
+        uint32_t ignored = 0;
+        for (size_t k = 0; k < count; ++k) r.value(ignored);
     }
     if (schema >= 6)
         r(c.export_formats.compressed_formats, c.export_formats.uint_outputs,

@@ -191,7 +191,6 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             decoded, &result->raw_offset_scalar_source_pcs, WaveWidth::Wave64);
         result->raw_owned_wide_data_load_pcs = rdna2_owned_raw_wide_data_loads(decoded);
         result->raw_nested_wide_data_load_pcs = rdna2_proven_raw_nested_wide_data_loads(decoded);
-        result->owned_nested_wide_chains = rdna2_owned_nested_wide_chains(decoded);
         retain_fold_instructions(decoded, result->instructions);
         if (!decoded.empty() && decoded.back().is_end) {
             result->fold_tail.end_pc = decoded.back().pc + decoded.back().len_dwords;
@@ -236,8 +235,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
              result->raw_offset_scalar_source_pcs.capacity() +
              result->raw_owned_wide_data_load_pcs.capacity() +
              result->raw_nested_wide_data_load_pcs.capacity()) *
-                sizeof(uint32_t) +
-            result->owned_nested_wide_chains.capacity() * sizeof(RawNestedWideChain);
+                sizeof(uint32_t);
         return result;
     };
 

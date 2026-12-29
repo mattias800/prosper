@@ -49,7 +49,7 @@
 #include "gpu/recompiler/original_fragment_producer.hpp"
 #include "gpu/recompiler/original_graphics_draw_effects.hpp"
 #include "gpu/execute/fragment_draw_plan.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/ngg_draw_admission.hpp"   // #3135 P4/P5: merged-NGG draws
 #include "diagnostics/exit_census.hpp"       // one-line end-of-run reports
 #include "diagnostics/persistent_target_census.hpp"  // is the colour-target cache at its bound?

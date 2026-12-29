@@ -1,6 +1,6 @@
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include <gtest/gtest.h>
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -92,16 +92,12 @@ TEST(NestedWideDataAdmission, Contract) {
                            std::vector<uint32_t>({0u, 2u}),
                    "x4/x8 boundary fixture keeps the child numeric backing obligation");
             if (straddles_vcc) {
-                expect(rdna2_proven_raw_nested_wide_data_loads(boundary).empty() &&
-                           rdna2_owned_nested_wide_chains(boundary).empty(),
-                       "x4/x8 writes through s106/s107 refuse nested owned admission");
+                expect(rdna2_proven_raw_nested_wide_data_loads(boundary).empty(),
+                       "x4/x8 writes through s106/s107 refuse nested admission");
             } else {
                 expect(rdna2_proven_raw_nested_wide_data_loads(boundary) ==
-                           std::vector<uint32_t>{2u} &&
-                           rdna2_owned_nested_wide_chains(boundary) ==
-                               std::vector<RawNestedWideChain>({{0u, 2u, width * 4u,
-                                   width * 4u, 0u, 16u}}),
-                       "x4/x8 ending at s105 retain the exact-PC parent/child proof");
+                           std::vector<uint32_t>{2u},
+                       "x4/x8 ending at s105 retain the exact-PC proof");
             }
         }
     }

@@ -472,7 +472,6 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     const auto original_raw_immediate_wide_data =
         rdna2_proven_raw_immediate_wide_data_loads(ins);
     const auto original_owned_raw_wide_data = rdna2_owned_raw_wide_data_loads(ins);
-    const auto original_owned_nested_wide = rdna2_owned_nested_wide_chains(ins);
     if (pcrel_dispatch_target != UINT32_MAX) {
         const PcrelDispatchInfo dispatch = rdna2_pcrel_dispatch_info(code, dwords);
         if (!specialize_pcrel_dispatch(ins, dispatch, pcrel_dispatch_target)) {
@@ -616,11 +615,6 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     seed_smem_pointer_provenance(rs, ins, b.wave_size);
     load_graphics_user_data(b, rs, ins, rt);
     rt = guest_resources(rt);
-    if (!retain_original_owned_nested_wide_proof(rs, original_owned_nested_wide)) {
-        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
-                                 "specialization lacks original nested wide source authority");
-        return {};
-    }
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) {
         log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                  "specialization lacks original owned raw wide source authority");

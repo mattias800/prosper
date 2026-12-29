@@ -21,7 +21,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/split_t8_proof.hpp"
 #include "diagnostics/env_submit.hpp"
@@ -131,7 +131,6 @@ struct ShaderResourceCompileKey {
     uint32_t sgpr_base = 0;
     uint32_t fetch_pc = 0;
     uint32_t nested_raw_snapshot_bytes = 0;
-    uint32_t owned_nested_snapshot_bytes = 0;
     uint32_t raw_register_snapshot_bytes = 0;
     uint32_t raw_offset_scalar_snapshot_bytes = 0;
     uint32_t raw_owned_wide_snapshot_bytes = 0;
@@ -517,7 +516,6 @@ struct ShaderCompileKeyHash {
             field(resource.sgpr_base);
             field(resource.fetch_pc);
             field(resource.nested_raw_snapshot_bytes);
-            field(resource.owned_nested_snapshot_bytes);
             field(resource.raw_register_snapshot_bytes);
             field(resource.raw_offset_scalar_snapshot_bytes);
             field(resource.raw_owned_wide_snapshot_bytes);
@@ -701,7 +699,6 @@ struct DecodedShader {
     std::vector<uint32_t> raw_offset_scalar_source_pcs;
     std::vector<uint32_t> raw_owned_wide_data_load_pcs;
     std::vector<uint32_t> raw_nested_wide_data_load_pcs;
-    std::vector<RawNestedWideChain> owned_nested_wide_chains;
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order

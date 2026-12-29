@@ -64,7 +64,7 @@ uint64_t interpolation_hash(const FragmentInterpolationLayout& layout) {
 struct ResourceKey {
     bool present = false;
     uint32_t vertices_per_instance = 0;
-    std::vector<std::pair<uint32_t, uint32_t>> owned_raw, owned_nested;
+    std::vector<std::pair<uint32_t, uint32_t>> owned_raw;
     std::vector<ShaderResourceCompileKey> resources;
     bool operator==(const ResourceKey&) const = default;
 };
@@ -76,7 +76,6 @@ ResourceKey resource_key(const ShaderResourceTable* table,
     key.present = true;
     key.vertices_per_instance = table->vertices_per_instance;
     key.owned_raw = table->owned_raw_snapshot_requirements;
-    key.owned_nested = table->owned_nested_snapshot_requirements;
     append_shader_resource_compile_keys(ShaderProgramStage::Compute, *table, program,
                                         key.resources);
     return key;

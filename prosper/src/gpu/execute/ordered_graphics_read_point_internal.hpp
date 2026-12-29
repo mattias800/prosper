@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "gpu/execute/scalar_bank_read_point.hpp"
 
@@ -16,8 +16,8 @@ struct OrderedGraphicsReadPointIssuer {
 
 private:
     const GraphicsExecutionActivity& execution_;
-    const std::shared_ptr<OrderedGraphicsReadPoint::Epoch> epoch_ =
-        std::make_shared<OrderedGraphicsReadPoint::Epoch>();
+    const std::shared_ptr<OrderedScalarBankReadPoint::Epoch> epoch_ =
+        std::make_shared<OrderedScalarBankReadPoint::Epoch>();
     // Actual executor append/submission events cover this exact queued span. Origins retain
     // original physical allocation births through later VA reuse, not just current target VAs.
     bool scalar_effects_known_ = true;
@@ -34,9 +34,10 @@ public:
     OrderedGraphicsReadPointIssuer& operator=(const OrderedGraphicsReadPointIssuer&) = delete;
     ~OrderedGraphicsReadPointIssuer() { epoch_->active.store(false, std::memory_order_release); }
     void advance() { epoch_->sequence.fetch_add(1, std::memory_order_acq_rel); }
-    std::shared_ptr<const OrderedGraphicsReadPoint> issue(uint64_t submit, uint64_t order,
-                                                          const std::vector<DrawItem>& pending,
-                                                          uint64_t vertex, uint64_t fragment) const;
+    // Every earlier producer of this submit has finished and succeeded, nothing is queued, and both
+    // programs are complete registered ones: owned waves may copy guest bytes now.
+    bool owned_wave_inputs_current(uint64_t submit, const std::vector<DrawItem>& pending,
+                                   uint64_t vertex, uint64_t fragment) const;
     void record_queued_draw(const GpuState&, const DrawItem&, uint64_t submit);
     void submitted_span() {
         scalar_effects_known_ = true;

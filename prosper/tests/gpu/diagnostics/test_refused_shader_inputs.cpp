@@ -360,7 +360,6 @@ TEST(RefusedShaderInputs, IdentityIncludesCompilerChoicesAndCompleteDescriptors)
     resource_change([](auto& r) { r.depth_compare = true; });
     resource_change([](auto& r) { r.swizzle[0] = 5; });
     resource_change([](auto& r) { r.owned_raw_snapshot_bytes = 16; });
-    resource_change([](auto& r) { r.owned_nested_snapshot_bytes = 32; });
     resource_change([](auto& r) { r.table_index_count = 2; });
     auto table = in.table;
     table.resources[0].table_entries.resize(1);

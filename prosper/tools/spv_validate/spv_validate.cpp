@@ -1021,10 +1021,8 @@ int main(int argc, char** argv) {
       dump(dir, wide8 ? "owned_raw_wide_x8" : "owned_raw_wide_x4",
            recompile_valu(c, std::size(c), 1u, 0u, &table), "recompile_valu");
     }
-    // One-hop direct graphics consumes two complete owners, not a descriptor placeholder.
-    // Independently pin the numeric-child census and the parent/child proof before validating
-    // both widths in both actual stage emitters. This proves module legality, not guest-byte
-    // visibility, renderer upload, executing-device features or numeric execution.
+    // A load through a pointer that an earlier load produced, in both graphics stages. Each load
+    // reads its own binding, which starts at the pointer. This proves module legality only.
     for (bool wide8 : {false, true}) for (bool fragment : {false, true}) {
       const uint32_t width = wide8 ? 32u : 16u;
       const uint32_t code[] = {
@@ -1033,40 +1031,19 @@ int main(int argc, char** argv) {
           0x7e000200u | (wide8 ? 51u : 47u),
           0x7e020280u, 0x7e0402f2u, 0x7e0602f2u,
           fragment ? 0xf800180fu : 0xf80008cfu, 0x03020100u, 0xbf810000u};
-      const std::string name = std::string("owned_nested_") +
-          (fragment ? "fragment_" : "vertex_") + (wide8 ? "x8" : "x4");
-      std::vector<Rdna2Inst> decoded;
-      if (rdna2_walk(code, std::size(code), decoded) != std::size(code) ||
-          !std::ranges::binary_search(rdna2_raw_wide_data_loads(decoded), 2u) ||
-          rdna2_owned_nested_wide_chains(decoded) !=
-              std::vector<RawNestedWideChain>{{0u, 2u, width, width, 4u, 16u}}) {
-          printf("  [FAIL] %s exact numeric census and parent/child chain\n", name.c_str());
-          ++fails;
-      }
+      const std::string name = std::string("nested_load_") + (fragment ? "fragment_" : "vertex_") +
+                               (wide8 ? "x8" : "x4");
       ShaderResourceTable table;
       for (uint32_t pc : {0u, 2u}) {
-          auto owner = std::make_shared<std::vector<uint8_t>>(width, 0u);
-          if (pc == 0u) {
-              const uint64_t child_pointer = 0x300000u;
-              std::memcpy(owner->data(), &child_pointer, sizeof(child_pointer));
-          } else {
-              const uint32_t numeric_bits = 0x3f000000u;
-              std::memcpy(owner->data() + width - sizeof(numeric_bits),
-                          &numeric_bits, sizeof(numeric_bits));
-          }
           ShaderResource resource;
           resource.cls = ResourceClass::ConstantBuffer;
           resource.format = DataFormat::Uint32;
           resource.num_components = 1u;
           resource.binding = pc ? 3u : 2u;
           resource.fetch_pc = pc;
-          resource.gpu_addr = pc ? 0x300010u : 0x200004u;
-          resource.size = resource.host_data_size = width;
-          resource.host_data = owner->data();
-          resource.owned_nested_snapshot_bytes = width;
+          resource.gpu_addr = pc ? 0x300000u : 0x200000u;
+          resource.size = (pc ? 16u : 4u) + width;   // the load's literal, then its words
           table.resources.push_back(resource);
-          table.owned_host_data.push_back(std::move(owner));
-          table.owned_nested_snapshot_requirements.emplace_back(pc, width);
       }
       dump(dir, name.c_str(), fragment
           ? recompile_fragment(code, std::size(code), &table)

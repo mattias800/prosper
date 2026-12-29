@@ -11,7 +11,6 @@ namespace prosper::gpu {
 // HLE submits already serialize their execution. Concurrent direct backing writes remain unsupported.
 class GraphicsExecutionActivity {
     friend struct OrderedGraphicsReadPointIssuer;
-    friend class OrderedGraphicsReadPoint;
     friend class OrderedScalarBankReadPoint;
     static uint64_t current_version();
 
