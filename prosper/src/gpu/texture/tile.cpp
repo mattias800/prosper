@@ -1781,24 +1781,32 @@ bool tile_msaa_surface(uint8_t* dst, size_t dst_bytes, const uint8_t* src,
     return sw64kb_zx_4xaa_copy<true>(dst, expected, src, width, height, bytes_per_texel);
 }
 
-size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
-                                       uint32_t tile_mode, uint32_t sample_count,
-                                       bool pipe_aligned) {
-    if (!width || !height || sample_count != 4u || !pipe_aligned ||
+size_t gfx10_htile_metadata_bytes(uint32_t width, uint32_t height, uint32_t layers,
+                                  uint32_t tile_mode, bool pipe_aligned) {
+    if (!width || !height || !layers || !pipe_aligned ||
         tile_mode != static_cast<uint32_t>(TileMode::Sw64KbZX))
         return 0;
     // AMD AddrLib HwlComputeHtileInfo/GetMetaBlkSize, 16-pipe GFX10 configuration:
     //   ROCm/ROCR-Runtime d614ea8bbd73, src/image/addrlib/src/gfx10/gfx10addrlib.cpp
     // Pipe-aligned thin Z_X uses a 2^15-byte meta block. Its 2^19 covered pixels split
-    // width-precedent into 1024x512. HTILE sizing is independent of the depth sample count, but
-    // this API deliberately retains the observed 4xaa gate rather than claiming broader support.
+    // width-precedent into 1024x512. HTILE sizing is independent of the depth sample count, and
+    // every layer has whole meta blocks of its own.
     constexpr uint64_t meta_width = 1024u;
     constexpr uint64_t meta_height = 512u;
     constexpr uint64_t meta_block_bytes = 1u << 15;
     const uint64_t blocks_x = (static_cast<uint64_t>(width) + meta_width - 1u) / meta_width;
     const uint64_t blocks_y = (static_cast<uint64_t>(height) + meta_height - 1u) / meta_height;
-    if (blocks_x && blocks_y > SIZE_MAX / blocks_x / meta_block_bytes) return 0;
-    return static_cast<size_t>(blocks_x * blocks_y * meta_block_bytes);
+    if (blocks_y > SIZE_MAX / blocks_x / meta_block_bytes / layers) return 0;
+    return static_cast<size_t>(blocks_x * blocks_y * meta_block_bytes * layers);
+}
+
+// The observed 4xaa surface only.
+size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
+                                       uint32_t tile_mode, uint32_t sample_count,
+                                       bool pipe_aligned) {
+    return sample_count == 4u
+               ? gfx10_htile_metadata_bytes(width, height, 1, tile_mode, pipe_aligned)
+               : 0;
 }
 
 bool gfx10_htile_metadata_is_decompressed(const uint8_t* metadata, size_t metadata_bytes,

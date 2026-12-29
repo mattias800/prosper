@@ -6032,6 +6032,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_cube_image.cpp
+                                               frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
@@ -6472,6 +6473,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_cube_image.cpp
+                                               frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
@@ -7040,6 +7042,11 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=100000 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=100000
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_cleared_depth_array
+        SOURCES tests/shared/live/test_cleared_depth_array.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_changing_textures
         SOURCES tests/gpu/execute/test_changing_textures.cpp

@@ -212,6 +212,9 @@ bool tile_msaa_surface(uint8_t* dst, size_t dst_bytes, const uint8_t* src,
 // initialization values that disable Z compression and make ordinary base texels authoritative.
 // The helpers stay fail-closed outside 4xaa, pipe-aligned mode 24. The classifier requires the
 // complete expected plane so a short or mixed metadata read cannot authorize base decoding.
+// The HTILE plane of `layers` single-sample layers, pipe-aligned, mode 24; 0 for anything else.
+size_t gfx10_htile_metadata_bytes(uint32_t width, uint32_t height, uint32_t layers,
+                                  uint32_t tile_mode, bool pipe_aligned);
 size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
                                        uint32_t tile_mode, uint32_t sample_count,
                                        bool pipe_aligned);

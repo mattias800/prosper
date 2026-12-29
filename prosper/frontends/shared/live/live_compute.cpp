@@ -40,6 +40,7 @@
 #include "shared/live/idle_compute_memory.hpp"
 #include "shared/live/kept_retile_output.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
+#include "shared/live/cleared_depth_array.hpp"
 #include "shared/live/sampled_clear_color.hpp"
 #include "shared/live/pipeline_observe_hook.hpp"
 #include "shared/compute/compute_buffer_timing.hpp"
@@ -9628,7 +9629,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 bi.sampled_metadata = sampled_dcc_metadata;
                 bi.sampled_metadata_bytes = sampled_dcc_metadata_bytes;
-                const auto clear = prosper::frontend::sampled_clear_color(
+                auto clear = prosper::frontend::sampled_clear_color(
                     *r, !bi.storage && !renderer_owned && !bi.imported,
                     image_descriptors[i].image_arrayed, sampled_dcc_fast_clear_disabled,
                     sampled_dcc_metadata, sampled_dcc_metadata_bytes, sampled_guest_need, [&] {
@@ -9639,6 +9640,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                  static_cast<uint32_t>(sampled_guest_need));
                         return readable ? resource_bytes_for(r, sampled_guest_need) : nullptr;
                     });
+                // The same for a depth array, whose plane is HTILE. Not once prosper has drawn with
+                // it: the plane does not show that.
+                if (!clear && !bi.storage && !renderer_owned && !bi.imported &&
+                    prosper::frontend::depth_array_is_cleared(*r) &&
+                    !prosper::gpu::overlaps_retained_depth_metadata(r->metadata_addr, 1))
+                    clear = prosper::frontend::ClearColor{0.0f, 0.0f, 0.0f, 1.0f};
                 sampled_dcc_fast_clear = prosper::frontend::record_uniform_clear(bi, clear);
                 if (sampled_dcc_fast_clear && live_target_other_extent)
                     prosper::frontend::announce_clear_over_live_target(*r, item.code_addr);
@@ -9647,7 +9654,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  "[compute]   sampled DCC fast-clear binding=%u addr=0x%llx "
                                  "meta=0x%llx code=0x%02x -> GPU clear\n",
                                  bi.binding, (unsigned long long)r->gpu_addr,
-                                 (unsigned long long)r->metadata_addr, sampled_dcc_metadata[0]);
+                                 (unsigned long long)r->metadata_addr,
+                                 sampled_dcc_metadata ? sampled_dcc_metadata[0] : 0);
 
                 if (!sampled_dcc_fast_clear) {
                     // The bytes below are read as plain texels. A level-zero IMAGE_LOAD_MIP is

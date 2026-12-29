@@ -3,6 +3,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/live/cleared_depth_array.hpp"
 #include "shared/live/submit_renderer/changing_textures.hpp"
 #include "shared/live/submit_renderer/declared_array.hpp"
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
@@ -26,6 +27,27 @@ namespace prosper::frontend::submit_renderer {
 
 
 namespace {
+// The words that a surface's metadata holds, for a log line: the four most common and their counts.
+std::string most_common_words(std::vector<uint32_t> words) {
+    std::ranges::sort(words);
+    std::vector<std::pair<size_t, uint32_t>> counts;
+    for (size_t i = 0; i < words.size();) {
+        size_t end = i;
+        while (end < words.size() && words[end] == words[i]) ++end;
+        counts.emplace_back(end - i, words[i]);
+        i = end;
+    }
+    std::ranges::sort(counts, std::greater{});
+    std::string text = counts.empty() ? "nothing readable" : "";
+    for (size_t i = 0; i < std::min<size_t>(counts.size(), 4); ++i) {
+        std::array<char, 40> part{};
+        std::snprintf(part.data(), part.size(), "%s%08x x%zu", i ? ", " : "", counts[i].second,
+                      counts[i].first);
+        text += part.data();
+    }
+    return text;
+}
+
 // The images come from the heap's own descriptor set. The binding that the shader has for the resource
 // supplies the sampler, and gets one black texel for its image.
 void bind_texture_heap(const prosper::gpu::ShaderResource& r, uint64_t span,
@@ -1006,7 +1028,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       }
                       // Layers no retained identity names are read from guest memory
                       // (#3893). HTILE-compressed arrays keep the old all-retained rule:
-                      // their guest depth bytes are not the whole sampled value.
+                      // their guest depth bytes are not the whole sampled value. When HTILE says
+                      // that everything is cleared, it alone is.
                       const uint64_t scan_epoch =
                           guest_gpu_write_drain_epoch().load(std::memory_order_relaxed);
                       if (scan_epoch != depth_array_guest_scan_epoch) {
@@ -1030,8 +1053,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       prosper::test::DepthArrayGuestSource guest_source_storage{
                           r.tile_mode, r.layer_stride_bytes, r.linear_row_pitch_bytes,
                           r.host_data, static_cast<size_t>(r.host_data_size),
-                          &depth_array_guest_scans, &overlaps_color_target};
-                      const auto* guest_source = retained_exact && !r.compression_enabled &&
+                          &depth_array_guest_scans, &overlaps_color_target,
+                          prosper::frontend::depth_array_is_cleared(r)};
+                      const auto* guest_source = (guest_source_storage.cleared ||
+                                                  (retained_exact && !r.compression_enabled)) &&
                                                          r.layer_stride_bytes &&
                                                          !disable_guest_depth_layers
                                                      ? &guest_source_storage
@@ -1051,7 +1076,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           }
                           // A guest layer's CONTENT is part of the identity: the memo must
                           // not serve a snapshot taken before the guest rewrote it.
-                          if (guest_source && !planes.empty()) {
+                          if (guest_source && (!planes.empty() || guest_source->cleared)) {
                               std::vector<prosper::test::DepthArrayGuestLayer> guest;
                               std::string guest_error;
                               if (!prosper::test::collect_depth_array_guest_layers(
@@ -1218,10 +1243,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
                   if (r.compression_enabled && !retained_depth_array && !retained_depth_array_gpu) {
                       static thread_local uint32_t array_reject_logged = 0;
-                      if (log_array_rejection(array_reject_logged, "compressed-no-depth"))
+                      if (log_array_rejection(array_reject_logged, "compressed-no-depth")) {
+                          std::vector<uint32_t> words(16384);
+                          words.resize(copy_resource(reinterpret_cast<uint8_t*>(words.data()),
+                                                     r.metadata_addr, words.size() * 4) / 4);
                           std::fprintf(stderr,
-                              "[render-array-reject] binding=%u compressed Float32 array has no retained depth addr=0x%llx\n",
-                              r.binding, (unsigned long long)r.gpu_addr);
+                              "[render-array-reject] binding=%u compressed Float32 array has no retained depth addr=0x%llx "
+                              "%ux%ux%u meta=0x%llx holding %s\n",
+                              r.binding, (unsigned long long)r.gpu_addr, tw, th, r.depth,
+                              (unsigned long long)r.metadata_addr, most_common_words(words).c_str());
+                      }
                       return {ImageDisposition::Reject, DropReason::ArrayCompressedNoDepth};
                   }
               }

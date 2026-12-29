@@ -7053,6 +7053,8 @@ struct DepthArrayGuestSource {
     // Optional: true when [addr, addr+bytes) overlaps renderer-owned pixels its guest bytes do not
     // show (a live colour target). Such a layer is refused rather than read from guest memory.
     const std::function<bool(uint64_t, size_t)>* renderer_owned = nullptr;
+    // The array's metadata says that every texel is 0.0; the bytes above are no texels.
+    bool cleared = false;
 };
 
 struct DepthArrayGuestLayer {
@@ -7163,6 +7165,11 @@ inline bool collect_depth_array_guest_layers(uint64_t base, uint32_t width, uint
             error = "retained depth array guest layer footprint exceeds its layer stride";
             return false;
         }
+        if (source.cleared) {
+            guest.uniform = true;
+            out.push_back(guest);
+            continue;
+        }
         if (source.host_data) {
             const uint64_t offset = guest.addr - base;
             if (offset > source.host_size || footprint > source.host_size - offset) {
@@ -7266,7 +7273,7 @@ inline PersistentDsDepthArrayStatus select_persistent_ds_depth_array(
     };
     if (!base || !width || !height || !layer_count)
         return unavailable("invalid retained depth array extent");
-    bool known = false;
+    bool known = guest_source && guest_source->cleared;
     for (const auto& [key, image] : persistent_ds_cache()) {
         (void)image;
         if (key.dr == base || key.dw == base) { known = true; break; }
