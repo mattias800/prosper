@@ -1,5 +1,6 @@
 // Pure textual relocation by tools/refactor/extract_case_routes.py; no new image semantics.
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
+#include "gpu/recompiler/ir/lower/image_one_row.hpp"
 #include "gpu/recompiler/ir/lower/image_storage_routes.hpp"
 #include "gpu/recompiler/ir/lower/image_store_values_lowering.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -173,9 +174,14 @@ bool ImageStorageRoutes::lower() {
     // Non-NSA coords follow VADDR; NSA coord0=VADDR, coord k>=1 is byte (k-1) of
     // words[2..3] (dword2=addr1..4, dword3=addr5..8), verified via llvm-mc gfx1010.
     // A16 packs two unsigned 16-bit components into each address word, the first in its low half.
-    const auto address = [&](uint32_t k) {
-        if (!in.mimg_a16) return vread(mimg_address_vgpr(rs, in, k));
-        return emit_select_half(b, vread(mimg_address_vgpr(rs, in, k / 2)), (k & 1u) != 0);
+    const auto address = [&](uint32_t operand) {
+        const int slot =
+            one_row ? one_row_guest_slot(in.opcode, operand) : static_cast<int>(operand);
+        if (slot < 0) return b.uconst(0);   // the one row
+        const auto k = static_cast<uint32_t>(slot);
+        const Rdna2Inst& guest = one_row ? *one_row : in;
+        if (!in.mimg_a16) return vread(mimg_address_vgpr(rs, guest, k));
+        return emit_select_half(b, vread(mimg_address_vgpr(rs, guest, k / 2)), (k & 1u) != 0);
     };
     uint32_t coords[3] = {0, 0, 0};
     for (uint32_t k = 0; k < ncoord; k++) coords[k] = address(k);

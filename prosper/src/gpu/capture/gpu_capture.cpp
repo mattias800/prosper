@@ -533,7 +533,7 @@ public:
     }
     bool restore_nested_inputs(const std::shared_ptr<ShaderResourceTable>& resources,
                                const GpuCapturedTable& captured_table, uint32_t raw_index,
-                               WaveWidth width, bool compute_x2 = false) {
+                               WaveWidth width) {
         const bool marked = resources && std::any_of(resources->resources.begin(),
             resources->resources.end(), [](const auto& resource) {
                 return resource.owned_nested_snapshot_bytes != 0u;
@@ -548,8 +548,7 @@ public:
         const auto& raw = c.raw_shader_versions[raw_index].words;
         std::vector<Rdna2Inst> decoded;
         const size_t consumed = rdna2_walk(raw.data(), raw.size(), decoded);
-        const auto chains = compute_x2 ? rdna2_owned_raw_x2_chains(decoded)
-                                       : rdna2_owned_nested_wide_chains(decoded);
+        const auto chains = rdna2_owned_nested_wide_chains(decoded);
         if ((marked || !chains.empty()) && (!consumed ||
                 rdna2_recompile_code_span(raw.data(), raw.size()) != raw.size() || !resources)) {
             error = "owned nested replay lacks complete original shader or resource table";
@@ -981,10 +980,12 @@ public:
             std::any_of(x.resources.resources.begin(), x.resources.resources.end(),
                         captured_resource_has_indirect_pointer_state);
         if (!table(x.resources, true, compute.resources)) return false;
-        if (!restore_owned_raw_inputs(compute.resources, x.resources, x.raw_shader_index) ||
-            !restore_nested_inputs(compute.resources, x.resources, x.raw_shader_index,
-                                   WaveWidth::Unknown, true))
+        if (!restore_owned_raw_inputs(compute.resources, x.resources, x.raw_shader_index))
             return false;
+        // Older captures mark a dispatch's x2 loads as owned; their bytes are ordinary buffers.
+        if (compute.resources)
+            for (auto& resource : compute.resources->resources)
+                resource.owned_nested_snapshot_bytes = 0;
         const bool has_cf9200_no_backing =
             captured_compute_has_gta5_cf9200_no_backing(x);
         if (has_cf9200_no_backing &&

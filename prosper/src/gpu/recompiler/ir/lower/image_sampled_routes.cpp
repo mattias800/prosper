@@ -342,7 +342,7 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     const bool planar = in.mimg_dim == SQ_DIM_2D &&
                         (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
     const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
-    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || nsa)) {
+    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || nsa || one_row)) {
         return refuse_here();
     }
     return std::nullopt;

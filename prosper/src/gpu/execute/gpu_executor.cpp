@@ -1635,16 +1635,6 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
                                  : UINT32_MAX;
                 }
             }
-            if (stage == ShaderProgramStage::Compute && scalar_source_proof)
-                for (const auto& chain : scalar_source_proof->owned_raw_x2_chains) {
-                    if (resource.fetch_pc != chain.parent_pc && resource.fetch_pc != chain.child_pc)
-                        continue;
-                    compiled.owned_nested_snapshot_bytes =
-                        owned_nested_snapshot_at(resources, chain.parent_pc, 8u) &&
-                                owned_nested_snapshot_at(resources, chain.child_pc, 8u)
-                            ? 8u
-                            : UINT32_MAX;
-                }
             if (resource.owned_nested_snapshot_bytes && !compiled.owned_nested_snapshot_bytes)
                 compiled.owned_nested_snapshot_bytes = UINT32_MAX;
         }
@@ -1712,6 +1702,12 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
                 if (scalar_source_proof && scalar_source_proof->gathers_at_lod)
                     compiled.gather_lod = terms;
             }
+        }
+        // one_row_image_query (ir/lower/image_one_row.hpp) chooses the declared shape by the height.
+        if (texture && resource.img_dim == 1u && resource.height == 1u && code && !code->empty()) {
+            if (!scalar_source_proof)
+                scalar_source_proof = decode_shader_cached(code->data(), code->size());
+            compiled.one_row = scalar_source_proof && scalar_source_proof->queries_1d;
         }
         compiled.normalize_unnormalized_coordinates = normalize_unnormalized;
         compiled.emitted_dst_sel = compile_key_dst_sel(resource);
@@ -7849,7 +7845,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                         // Left at the struct default when the use carries no MIMG dim, which keeps
                         // the previous behaviour for anything that is not a MIMG consumer.
                         if (u.mimg_dim != 0xFFFFFFFFu) {
-                            rn.img_dim = u.mimg_dim;
+                            // A 1D consumer reads a one-row 2D image (image_descriptor_dim).
+                            rn.img_dim = u.mimg_dim == 0u ? 1u : u.mimg_dim == 4u ? 5u : u.mimg_dim;
                             // Restating the struct default (`ShaderResource::depth = 1`), NOT setting
                             // it: `rn` is default-constructed, so this assignment is a no-op today and
                             // removing it changes nothing. It is kept only so a future change to that
@@ -8369,7 +8366,7 @@ uint64_t compute_dispatch_code_addr(const GpuState& submit, const GpuState::Disp
 
 // Some of this program's loads are answered from bytes copied while its dispatch is realized.
 static bool snapshots_guest_memory(const DecodedShader& program) {
-    return !program.raw_nested_wide_data_load_pcs.empty() || !program.owned_raw_x2_chains.empty();
+    return !program.raw_nested_wide_data_load_pcs.empty();
 }
 static bool dispatch_snapshots_guest_memory(uint64_t code_addr) {
     const auto* header =
@@ -8472,7 +8469,6 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 : nullptr;
         if (mapping_lease && raw_source && snapshots_guest_memory(*raw_source))
             *mapping_lease = std::make_unique<GuestMappingLease>();
-        std::unique_ptr<GraphicsNestedWideReader> raw_x2_reader;
 
         // COMPUTE_USER_DATA_n is s[n] in the program, and the header's offsets count from s0 too. A
         // header whose user-data range starts at 4 only says that other code sets s0..s3.
@@ -8482,21 +8478,6 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         auto field = [&](uint32_t shift, uint32_t mask) { return (rsrc2 >> shift) & mask; };
         const uint32_t user_count = field(P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT,
                                           P::COMPUTE_PGM_RSRC2_USER_SGPR_MASK);
-        // PM4 storage past the declared user block is not a hardware entry value. Keep exact-PC
-        // ownership on refusal, so padded/stale SH words cannot acquire a nested snapshot.
-        if (raw_source && !raw_source->owned_raw_x2_chains.empty()) {
-            raw_x2_reader = std::make_unique<GraphicsNestedWideReader>(
-                raw_source->owned_raw_x2_chains,
-                mapping_lease && *mapping_lease &&
-                        raw_source->owned_raw_x2_write_plan.required_user_words <=
-                            std::min(user_count, kUserSgprs)
-                    ? raw_context
-                    : nullptr,
-                mapping_lease ? mapping_lease->get() : nullptr);
-            raw_x2_reader->branch_exclusive_disabled =
-                // NOLINTNEXTLINE(concurrency-mt-unsafe): Existing helper samples per submit; environment arms occur between submissions.
-                PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BRANCH_EXCLUSIVE");
-        }
         const uint32_t compute_wave_size = ((dispatch.modifier >>
             P::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN_SHIFT) &
             P::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN_MASK) ? 32u : 64u;
@@ -8562,7 +8543,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 linear_store_proof_context ? user_count : UINT32_MAX,
                 // #3656: the nullable-output proof compares the launch extent with a guest-supplied
                 // record count. With the counts unresolved there is nothing to compare.
-                dispatch.indirect ? nullptr : &resource_dispatch_context, raw_x2_reader.get());
+                dispatch.indirect ? nullptr : &resource_dispatch_context);
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
             for (const auto& u : srt_uses) {
@@ -8806,12 +8787,6 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         }
         bool native_multiwave_wave_work = false;
         {
-            // The fold already resolved each child's exact current pointer. Only the ordered
-            // live path carries a mapping lease; offline realization remains fail-closed. The
-            // admission helper freezes parent/child bytes and rejects any possible write alias.
-            if (raw_x2_reader)
-                (void)raw_x2_reader->publish_compute_x2(*table, raw_source->owned_raw_x2_write_plan,
-                                                        compute_srt_uses);
             // The inventory is a pure function of the program's bytes, so it is taken from the
             // memoized facts; the decision itself still reads this dispatch's table and memory.
             if (compute_nested_wide_facts_memo_enabled())

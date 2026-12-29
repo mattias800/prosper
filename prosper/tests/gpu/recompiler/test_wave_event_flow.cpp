@@ -54,7 +54,7 @@ TEST(WaveEventFlow, ALaneMaskIsAWordOfTheWave) {
 TEST(WaveEventFlow, ASpilledPointerComesBackAsItWas) {
     EXPECT_FALSE(depends({kSave, kSaveS10, kMovS10S20, kReload, kReloadLane3}));
     EXPECT_TRUE(depends({kSave, kSaveS20, kReload, kReloadLane3}));
-    // The register also holds a vector value, so the lane is no spill slot.
+    // A vector value replaces the lane that held the pointer.
     EXPECT_TRUE(depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
 }
 

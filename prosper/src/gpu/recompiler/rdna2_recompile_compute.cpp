@@ -436,7 +436,6 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
     const auto original_raw_nested_wide_data =
         rdna2_proven_raw_nested_wide_data_loads(ins);
     const auto original_owned_raw_wide_data = rdna2_owned_raw_wide_data_loads(ins);
-    const auto original_owned_raw_x2 = rdna2_owned_raw_x2_chains(ins);
     // This shell publishes register state after the structured region, so both terminal arms can
     // converge in the host SPIR-V without inventing further guest execution. Graphics exports keep
     // separate side-effect bookkeeping and remain on the conservative reject path for this shape.
@@ -465,7 +464,6 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
     b.declare_guest_scratch(scratch);
     RegState rs; rs.vcc = b.bfalse(); rs.scc = b.bfalse(); rs.exec = b.btrue();
     seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
-    if (!retain_original_owned_raw_x2_proof(rs, original_owned_raw_x2)) return {};
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) return {};
     rs.smem_raw_x2_data_loads.insert(original_raw_x2_data.begin(),
                                      original_raw_x2_data.end());
@@ -959,7 +957,6 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     const auto original_raw_nested_wide_data =
         rdna2_proven_raw_nested_wide_data_loads(ins);
     const auto original_owned_raw_wide_data = rdna2_owned_raw_wide_data_loads(ins);
-    const auto original_owned_raw_x2 = rdna2_owned_raw_x2_chains(ins);
     // Only the authenticated outer guest entry owns these physical constants. Phases inherit the
     // transformed instructions, not a reusable proof, and every native saved-word proof still
     // authenticates its original bytes/domain independently.
@@ -1201,7 +1198,6 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     rs.scc = b.bfalse();
     rs.exec = b.btrue();
     seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
-    if (!retain_original_owned_raw_x2_proof(rs, original_owned_raw_x2)) return {};
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) {
         log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
                                  "specialization lacks original owned raw wide source authority");
@@ -1494,8 +1490,8 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                     // #325) — so array-sampling draws recompile+render instead of being skipped.
                     // 0xa0 is the high-bit sibling of image_sample (0x20), lowered identically (GTA V, #1145).
                     if (i.opcode == 0x20u || i.opcode == 0x27u || i.opcode == 0xa0u)
-                        return i.mimg_dim == 1u || i.mimg_dim == 2u || i.mimg_dim == 5u;
-                    if (i.opcode == 0x22u) return i.mimg_dim == 1u || i.mimg_dim == 5u;
+                        return st_dim;
+                    if (i.opcode == 0x22u) return st_dim && i.mimg_dim != 2u;
                     if (i.opcode == 0x2fu)
                         return i.mimg_dim == 1u || i.mimg_dim == 3u || i.mimg_dim == 5u;
                     if (i.opcode == kMimgOpcodeGather4L || i.opcode == kMimgOpcodeSampleLO)

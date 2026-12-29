@@ -90,12 +90,10 @@ std::vector<uint32_t> rdna2_raw_data_loads(const std::vector<Rdna2Inst>& ins) {
              !rdna2_x2_load_is_half_a_descriptor(ins, i)))
             loads.push_back(in.pc);
     }
-    const auto chains = {rdna2_owned_raw_x2_chains(ins), rdna2_owned_nested_wide_chains(ins)};
+    const auto chains = rdna2_owned_nested_wide_chains(ins);
     std::erase_if(loads, [&](uint32_t pc) {
-        for (const auto& list : chains)
-            for (const auto& chain : list)
-                if (chain.parent_pc == pc || chain.child_pc == pc) return true;
-        return false;
+        return std::ranges::any_of(
+            chains, [&](const auto& chain) { return chain.parent_pc == pc || chain.child_pc == pc; });
     });
     std::sort(loads.begin(), loads.end());
     return loads;
@@ -106,11 +104,6 @@ void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& in
     if (rs.smem_pointer_analysis_done) return;
     rs.smem_pointer_loads = rdna2_proven_smem_pointer_loads(ins);
     rs.smem_launch_bases = rdna2_launch_base_loads(ins);
-    rs.smem_owned_raw_x2_chains = rdna2_owned_raw_x2_chains(ins);
-    for (const auto& chain : rs.smem_owned_raw_x2_chains) {
-        rs.smem_raw_x2_data_loads.insert(chain.parent_pc);
-        rs.smem_raw_x2_data_loads.insert(chain.child_pc);
-    }
     const auto raw_x2_data = rdna2_proven_raw_x2_data_loads(ins);
     rs.smem_raw_x2_data_loads.insert(raw_x2_data.begin(), raw_x2_data.end());
     const auto raw_immediate_wide_data = rdna2_proven_raw_immediate_wide_data_loads(ins);

@@ -13,7 +13,15 @@
 namespace prosper::gpu::ir {
 
 uint32_t ImageCaseRoutes::vread(int r) {
-    return read_mimg_source_for_arbitrary_retry(b, rs, in, r, ok);
+    if (r == kOneRowGradient) return b.uconst(0);
+    if (r == kOneRowY) return b.uconst(rdna2_mimg_sample_opcode(in.opcode) < 0x20u ? 0u : fbits(0.5f));
+    return read_mimg_source_for_arbitrary_retry(b, rs, one_row ? *one_row : in, r, ok);
+}
+
+int ImageCaseRoutes::cvg(uint32_t k) {
+    if (!one_row) return mimg_address_vgpr(rs, in, k);
+    const int slot = one_row_guest_slot(in.opcode, k);
+    return slot < 0 ? slot : mimg_address_vgpr(rs, *one_row, static_cast<uint32_t>(slot));
 }
 
 bool ImageCaseRoutes::write_mimg_results(const uint32_t out[4]) {
@@ -155,6 +163,14 @@ bool ImageCaseRoutes::lower() {
 }
 
 bool ImageCaseRoutes::lower_resolved(bool for_this_pc) {
+    if (!one_row && one_row_image_access(in, *res)) {
+        Rdna2Inst planar = in;
+        planar.mimg_dim = in.mimg_dim == kDim1d ? kDim2d : kDim2dArray;
+        ImageCaseRoutes routes{{b, rs, planar, ok, allow_wave}, allow_smem, rt};
+        routes.one_row = &in;
+        routes.res = res;
+        return routes.lower_resolved(for_this_pc);
+    }
     // An entry found by its registers describes the sampler they held at launch, or the one a load
     // brought in whole. Only an entry for this pc speaks for words the program put there itself.
     // A pixel program that computes a word from the launch keeps its table sampler (#5616).
@@ -199,7 +215,8 @@ bool ImageCaseRoutes::lower_resolved(bool for_this_pc) {
             SQ_DIM_3D,
             SQ_DIM_2D_ARRAY,
             [this](int r) { return vread(r); },
-            [this](const uint32_t* out) { return write_mimg_results(out); }}
+            [this](const uint32_t* out) { return write_mimg_results(out); },
+            one_row}
             .lower();
     }
 
@@ -222,7 +239,12 @@ std::optional<bool> ImageCaseRoutes::resinfo() {
     // corresponding sampled-image representations.
     if (in.opcode == 0x0e) {
         uint32_t dim;
-        if (in.mimg_dim == 0u)
+        // A query names no texel, so compilers ask a 1D size of any image, and one that is only asked
+        // needs no pixels. A one-row image is bound as 2D for its other accesses.
+        const bool planar_view = one_row_image_query(in, *res);
+        if (planar_view)
+            dim = Dim_2D;
+        else if (in.mimg_dim == 0u)
             dim = Dim_1D;
         else if (in.mimg_dim == 1u)
             dim = Dim_2D;
@@ -250,6 +272,7 @@ std::optional<bool> ImageCaseRoutes::resinfo() {
         }
         uint32_t out[4];
         b.image_get_resinfo(res->binding, dim, vread(in.src[0].value), out);
+        if (planar_view) out[1] = b.uconst(1);   // a 1D query has no height
         int vd = in.dst.value, w = 0;
         for (uint32_t c = 0; c < 4; c++)
             if (in.mimg_dmask & (1u << c)) {

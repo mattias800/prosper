@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_wave_event_flow.hpp"
 
+#include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_raw_wide_lifetime.hpp"
@@ -123,6 +124,10 @@ private:
                 state.set(kFirstSlot + *slot, reads_dependent_word(in, state));
             return state;
         }
+        // A vector value over a spill's register replaces the lanes that held the scalars.
+        for_each_possible_vector_write(in, 255, [&](int vgpr) {
+            slots_.for_each_slot_of(vgpr, [&](size_t slot) { state.set(kFirstSlot + slot); });
+        });
         const bool depends = result_depends(in, state);
         for_each_scalar_write(in, [&](int base, uint32_t words) {
             for (uint32_t w = 0; w < words; ++w) {

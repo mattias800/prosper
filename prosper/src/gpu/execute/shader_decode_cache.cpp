@@ -174,6 +174,9 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 return in.fmt == Rdna2Format::MIMG && (in.opcode == kMimgOpcodeGather4L ||
                                                         in.opcode == kMimgOpcodeSampleLO);
             });
+        result->queries_1d = std::ranges::any_of(decoded, [](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::MIMG && in.opcode == 0x0eu && in.mimg_dim == 0u;
+        });
         result->loads_at_mip = std::ranges::any_of(decoded, [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::MIMG && in.opcode == kMimgOpcodeLoadMip;
         });
@@ -188,10 +191,6 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         result->raw_owned_wide_data_load_pcs = rdna2_owned_raw_wide_data_loads(decoded);
         result->raw_nested_wide_data_load_pcs = rdna2_proven_raw_nested_wide_data_loads(decoded);
         result->owned_nested_wide_chains = rdna2_owned_nested_wide_chains(decoded);
-        result->owned_raw_x2_chains = rdna2_owned_raw_x2_chains(decoded);
-        if (!result->owned_raw_x2_chains.empty())
-            result->owned_raw_x2_write_plan =
-                raw_snapshot_write_plan(decoded, result->owned_raw_x2_chains);
         retain_fold_instructions(decoded, result->instructions);
         if (!decoded.empty() && decoded.back().is_end) {
             result->fold_tail.end_pc = decoded.back().pc + decoded.back().len_dwords;
@@ -235,12 +234,9 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
              result->raw_register_wide_data_load_pcs.capacity() +
              result->raw_offset_scalar_source_pcs.capacity() +
              result->raw_owned_wide_data_load_pcs.capacity() +
-             result->raw_nested_wide_data_load_pcs.capacity() +
-             result->owned_raw_x2_write_plan.descriptor_pcs.capacity() +
-             result->owned_raw_x2_write_plan.storage_write_pcs.capacity()) *
+             result->raw_nested_wide_data_load_pcs.capacity()) *
                 sizeof(uint32_t) +
-            (result->owned_nested_wide_chains.capacity() + result->owned_raw_x2_chains.capacity()) *
-                sizeof(RawNestedWideChain);
+            result->owned_nested_wide_chains.capacity() * sizeof(RawNestedWideChain);
         return result;
     };
 

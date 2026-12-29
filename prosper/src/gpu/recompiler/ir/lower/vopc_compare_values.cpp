@@ -17,6 +17,7 @@ uint32_t VopcLowering::compare_value() {
     if ((eff >= 0xc8 && eff <= 0xcf) || (eff >= 0xe8 && eff <= 0xef)) return compare_f16();
     switch (eff) {
         case 0x88: return compare_class_f32();
+        case 0x8f: return compare_class_f16();
         case 0xa8: return compare_class_f64();
         default: break;
     }
@@ -40,6 +41,20 @@ uint32_t VopcLowering::compare_class_f32() {
         return emit_vector_compare(b, *def, class_raw, rc);
     ok = false;
     return 0;
+}
+
+// An inline constant supplies its half; a float would not survive the trip through f32 as a NaN.
+uint32_t VopcLowering::compare_class_f16() {
+    const auto half = [&](int k, uint32_t raw, uint8_t sel) {
+        if (in.src[k].kind == OperandKind::InlineFloat)
+            return b.uconst(inline_float_f16_bits(in.src[k].value));
+        return sel == 5u ? b.ibin(Op_ShiftRightLogical, raw, b.uconst(16))
+                         : b.ibin(Op_BitwiseAnd, raw, b.uconst(0xffffu));
+    };
+    uint32_t value = half(0, ra, in.sdwa_src0_sel);
+    if (in.src_abs[0]) value = b.ibin(Op_BitwiseAnd, value, b.uconst(0x7fffu));
+    if (in.src_neg[0]) value = b.ibin(Op_BitwiseXor, value, b.uconst(0x8000u));
+    return emit_vector_compare(b, *find_vector_compare(eff), value, half(1, rc, in.sdwa_src1_sel));
 }
 
 // f16 compares (0xC8-0xCF and 0xE8-0xEF; cmpx at +0x10 folds here too — DOLL's title

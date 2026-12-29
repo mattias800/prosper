@@ -4172,6 +4172,7 @@ if(TARGET prosper_core)
           ir_vector_compare_i16_u16_execution
           ir_vector_compare_f16_execution
           ir_vector_compare_class_f32_execution
+          ir_vector_compare_class_f16_execution
           ir_vector_compare_class_f64_execution
           ir_vector_compare_i64_u64_execution
           ir_core_integer64
@@ -4874,9 +4875,6 @@ if(TARGET prosper_core)
   add_test(NAME raw_wide_mask_lifetime COMMAND test_raw_wide_mask_lifetime)
   prosper_add_gtest(test_raw_nested_numeric_width
     SOURCES tests/gpu/recompiler/test_raw_nested_numeric_width.cpp
-    LIBRARIES prosper_core)
-  prosper_add_gtest(test_owned_raw_x2
-    SOURCES tests/gpu/execute/test_owned_raw_x2.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_read_point
     SOURCES tests/gpu/recompiler/test_raw_wide_read_point.cpp
@@ -6972,8 +6970,8 @@ endif()
         SOURCES tests/gpu/execute/test_raw_register_wide_exec.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
-      prosper_add_gtest(test_owned_raw_x2_exec
-        SOURCES tests/gpu/execute/test_owned_raw_x2_exec.cpp
+      prosper_add_gtest(test_raw_x2_vcc_exec
+        SOURCES tests/gpu/execute/test_raw_x2_vcc_exec.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
       prosper_add_gtest(test_memory_fed_raw_wide_exec
@@ -7230,6 +7228,12 @@ endif()
 
       prosper_add_gtest(test_ir_image_mip_clamp_execution
         SOURCES tests/gpu/recompiler/ir/test_ir_image_mip_clamp_execution.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 180)
+
+      prosper_add_gtest(test_ir_image_one_row_execution
+        SOURCES tests/gpu/recompiler/ir/test_ir_image_one_row_execution.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 180)

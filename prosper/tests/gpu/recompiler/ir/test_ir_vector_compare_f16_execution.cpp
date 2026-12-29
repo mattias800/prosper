@@ -284,7 +284,6 @@ TEST(IrVectorCompareF16Execution, MissingInputsAndUnadmittedRelationsStayUnknown
         EXPECT_EQ(eval_vector_compare(def, 0, Known{}).has_value(), constant);
         EXPECT_EQ(find_vector_compare(def.opcode + 0x10u), nullptr);
     }
-    EXPECT_EQ(find_vector_compare(0x8f), nullptr) << "v_cmp_class_f16";
 }
 TEST(IrVectorCompareF16Execution, EffectsAndDefinitionOperationsAgree) {
     std::set<Opcode> seen;

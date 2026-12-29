@@ -219,7 +219,10 @@ inline bool valid_image_type(uint8_t type) { return type >= 8 && type <= 15; }
 // selected slice's byte origin is BASE + BASE_ARRAY * chain-bytes. 3D and MSAA resources have
 // different slice semantics and stay fail-closed. Named once and consulted by both the view
 // computation and the descriptor validator so the two can never drift apart.
-inline bool image_type_has_modeled_layer_stride(uint8_t type) { return type == 11 || type == 13; }
+// A 1D array (12) is a 2D array whose slices have one row.
+inline bool image_type_has_modeled_layer_stride(uint8_t type) {
+    return type == 11 || type == 12 || type == 13;
+}
 
 // Why a decoded T# cannot become a shader resource, or nullptr when it can. Returns a short stable
 // reason string so a dropped texture is diagnosable rather than silently absent: a sampling draw

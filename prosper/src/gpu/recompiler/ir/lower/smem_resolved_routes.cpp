@@ -77,7 +77,6 @@ std::optional<bool> SmemCaseRoutes::resolved(uint32_t n) {
         }
         return true;
     }
-    if (emit_owned_raw_x2(b, rs, in, rt, ok)) return true;
     // The whole-CFG proof established that this register-offset or aligned-immediate
     // S_LOAD_DWORDX2 feeds only a complete V# (possibly after an exact scalar carry-pair
     // relocation), never ordinary scalar/address or mask state. Every descriptor observation

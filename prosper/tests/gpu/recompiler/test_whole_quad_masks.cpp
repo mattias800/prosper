@@ -131,7 +131,8 @@ TEST(WholeQuadMaskRelations, TheQuadsOfANarrowerMaskLieWithinThoseOfTheWiderOne)
     if (!code) FAIL() << "not a program";
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code->data(), code->size(), ins);
-    const auto values = ir::cfg::build_exec_values(ir::cfg::build_guest_cfg(ins, {}), ins);
+    const auto values = ir::cfg::build_exec_values(ir::cfg::build_guest_cfg(ins, {}), ins,
+                                                   {.ancestor_relations = true});
     const uint32_t first = values.exec_after[1], second = values.exec_after[3],
                    unrelated = values.exec_after[4];
     EXPECT_TRUE(values.within(second, first));

@@ -656,17 +656,6 @@ inline bool retain_original_owned_nested_wide_proof(
     return true;
 }
 
-inline bool retain_original_owned_raw_x2_proof(RegState& rs,
-                                               const std::vector<RawNestedWideChain>& original) {
-    for (const auto& chain : rs.smem_owned_raw_x2_chains)
-        if (std::find(original.begin(), original.end(), chain) == original.end()) return false;
-    rs.smem_owned_raw_x2_chains = original;
-    for (const auto& chain : original) {
-        rs.smem_raw_x2_data_loads.insert(chain.parent_pc);
-        rs.smem_raw_x2_data_loads.insert(chain.child_pc);
-    }
-    return true;
-}
 // The value a structured emitter seeds a phi or merge with for register `r`: the register's value,
 // including genuine ordinary launch data, or the fabricated zero when it is absent.
 // CONFIDENCE: HIGH -- operand_bits reads these same producing sreg_input words. An arm-local
@@ -1703,7 +1692,5 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                bool force_lds_fminmax_dispatcher = false);
 
 std::unordered_set<uint32_t> rdna2_proven_smem_pointer_loads(const std::vector<Rdna2Inst>&);
-bool emit_owned_raw_x2(SpirvCompute&, RegState&, const Rdna2Inst&, const ShaderResourceTable*,
-                       bool&);
 void end_smem_vcc_data_lifetime(RegState&, const Rdna2Inst&, uint32_t);
 }  // namespace prosper::gpu

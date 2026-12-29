@@ -11,6 +11,8 @@ struct ImageStorageRoutes : LoweringContext {
     uint32_t SQ_DIM_2D, SQ_DIM_3D, SQ_DIM_2D_ARRAY;
     std::function<uint32_t(int)> vread;
     std::function<bool(const uint32_t*)> write_mimg_results;
+    // The guest's 1D instruction when `in` is its 2D form (image_one_row.hpp).
+    const Rdna2Inst* one_row = nullptr;
     bool lower();
 };
 } // namespace prosper::gpu::ir

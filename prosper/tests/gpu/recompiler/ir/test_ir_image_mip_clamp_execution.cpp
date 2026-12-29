@@ -166,12 +166,20 @@ TEST(IrImageMipClampExecution, SampleAtALevelMovesByThatLevelsTexels) {
             const float lod = std::min(std::max(s.lod + g.lod_bias, g.min_lod), g.max_lod);
             const int level = static_cast<int>(std::min(std::floor(lod + 0.5f), 6.0f));
             const int width = 64 >> level;
+            // Linear filtering: the two texels around the point, moved and then clamped one by one.
             const auto place = [&](float at, int moved) {
-                const float texel = std::floor(at * static_cast<float>(width));
-                return std::clamp(static_cast<int>(texel) + moved, 0, width - 1);
+                const float point = at * static_cast<float>(width) - 0.5f;
+                const int first = static_cast<int>(std::floor(point)) + moved;
+                const float share = point - std::floor(point);
+                const auto texel = [&](int t) {
+                    return static_cast<float>(std::clamp(t, 0, width - 1));
+                };
+                return (1.0f - share) * texel(first) + share * texel(first + 1);
             };
-            EXPECT_EQ(std::bit_cast<float>(out[lane]),
-                      static_cast<float>(place(s.u, kRight) + 64 * place(s.v, kUp) + 4096 * level))
+            EXPECT_NEAR(std::bit_cast<float>(out[lane]),
+                        place(s.u, kRight) + 64.0f * place(s.v, kUp) +
+                            4096.0f * static_cast<float>(level),
+                        0.3f)   // the sampler weighs with 8 bits
                 << "sample " << lane;
         }
     }
