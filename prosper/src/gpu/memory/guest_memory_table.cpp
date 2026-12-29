@@ -164,7 +164,8 @@ const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
     return found == resources.resources.end() ? nullptr : &*found;
 }
 
-std::optional<ShaderResourceTable> without_guest_memory_table(const ShaderResourceTable& resources) {
+std::optional<ShaderResourceTable>
+without_guest_memory_table(const ShaderResourceTable& resources) {
     const ShaderResource* const directory =
         guest_table_resource(resources, GuestTableResource::Directory);
     if (!directory) return std::nullopt;

@@ -9928,11 +9928,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     };
     auto direct_range_eligible = [](const FrameBufferResource& r) {
-        return !r.is_internal_gds && r.descriptor_arity() == 1 &&
-            r.dwords.empty() && r.direct_guest_buffer_addr != 0 &&
-            r.direct_guest_buffer_addr == r.buffer_identity &&
-            r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
-            r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
+        return !r.is_internal_gds && r.descriptor_arity() == 1 && r.dwords.empty() &&
+               r.direct_guest_buffer_addr != 0 && r.direct_guest_buffer_addr == r.buffer_identity &&
+               r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
+               r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
     };
     std::vector<BufferRangeGroup> buffer_range_groups;
     double res_buffer_range_plan_ms = 0;

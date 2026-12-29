@@ -724,7 +724,8 @@ Validity served_word(const std::vector<uint32_t>& enter, const std::vector<uint3
     const std::vector<uint32_t> read = readlane(kActing);
     loop.insert(loop.end(), read.begin(), read.end());
     loop.push_back(v_mov(6, 8));
-    const auto asked = static_cast<uint32_t>(words.size() + loop.size() - 2);   // readlane is two words
+    const auto asked =
+        static_cast<uint32_t>(words.size() + loop.size() - 2);   // readlane is two words
     loop.insert(loop.end(), clear.begin(), clear.end());
     words.insert(words.end(), loop.begin(), loop.end());
     words.push_back(sopp(kScc1, -static_cast<int>(loop.size()) - 1));
@@ -759,9 +760,10 @@ TEST(IrWordFacts, MinusExecIsItsLowestLane) {
     const auto first = [](std::vector<uint32_t> negate, bool lanes_from_zero = true) {
         std::vector<uint32_t> words = {s_mov64(kExec, 193)};
         words.insert(words.end(), negate.begin(), negate.end());
-        const std::vector<uint32_t> rest = {s_mov64(kExec, kVcc), v_mov(3, 128), s_mov64(kExec, 193),
-                                            0x7E100503u /* v_readfirstlane_b32 s8, v3 */, v_mov(6, 8),
-                                            kEndpgm};
+        const std::vector<uint32_t> rest = {
+            s_mov64(kExec, kVcc), v_mov(3, 128),
+            s_mov64(kExec, 193),  0x7E100503u /* v_readfirstlane_b32 s8, v3 */,
+            v_mov(6, 8),          kEndpgm};
         words.insert(words.end(), rest.begin(), rest.end());
         WordFactOptions options;
         options.lanes_from_zero = lanes_from_zero;

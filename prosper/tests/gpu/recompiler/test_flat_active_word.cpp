@@ -134,10 +134,10 @@ TEST(FlatActiveWord, ActiveAddressWordsSurviveARealDispatcherEdge) {
 
 TEST(FlatActiveWord, WideningAtTheDispatcherEdgeDoesNotCreateAddressWords) {
     const std::vector<uint32_t> code{
-        kUnknownLow, kUnknownHigh,
-        0xbe84047eu, 0x7daa0080u, 0x7e02020cu, 0x7e04020du, 0xbf060000u, 0xbf850001u, 0xbf800000u,
-        0xbefe0404u, // restore the wider mask whose inactive pointer words are unknown
-        0xdc308000u, 0x037d0001u, 0x7d280680u, 0xbf810000u,
+        kUnknownLow, kUnknownHigh, 0xbe84047eu, 0x7daa0080u, 0x7e02020cu,
+        0x7e04020du, 0xbf060000u,  0xbf850001u, 0xbf800000u,
+        0xbefe0404u,   // restore the wider mask whose inactive pointer words are unknown
+        0xdc308000u, 0x037d0001u,  0x7d280680u, 0xbf810000u,
     };
     missing(compile(code, true), 12, true);
 }
@@ -159,14 +159,14 @@ std::vector<uint32_t> backedge_address(bool genuine) {
         0x7daa0080u,
         0x7e02020cu,
         0x7e04020du,
-        0xbe860380u, // genuine scalar loop counter s6=0
+        0xbe860380u,   // genuine scalar loop counter s6=0
         0xdc308000u,
         0x037d0001u,
         0x7d280680u,
-        genuine ? 0x7e04020du : kUnknownHigh, // replace v2 from genuine s13 or unknown s14
+        genuine ? 0x7e04020du : kUnknownHigh,   // replace v2 from genuine s13 or unknown s14
         0x80068106u,
         0xbf0a8206u,
-        0xbf85fff9u, // counter++; counter<2; backedge -> load
+        0xbf85fff9u,   // counter++; counter<2; backedge -> load
         0xbf810000u,
     };
 }
@@ -226,9 +226,9 @@ namespace {
 std::vector<uint32_t> saved_backedge_address(bool genuine) {
     return {
         0xbe84047eu, 0x7daa0080u, 0x7e02020cu, 0x7e04020du,
-        0xbe86047eu, 0xbe880380u, // save current EXEC in s[6:7], genuine s8=0
+        0xbe86047eu, 0xbe880380u,   // save current EXEC in s[6:7], genuine s8=0
         0xdc308000u, 0x037d0001u, 0x7d280680u, genuine ? 0x7e04020du : kUnknownHigh,
-        0xbefe0406u, // this identical mask value must not revive an overwritten DATA generation
+        0xbefe0406u,   // this identical mask value must not revive an overwritten DATA generation
         0x80088108u, 0xbf0a8208u, 0xbf85fff8u, 0xbf810000u,
     };
 }
@@ -355,7 +355,7 @@ TEST(FlatActiveWord, Andn2SaveexecRetainsGenuineParentAddressWords) {
 
 TEST(FlatActiveWord, AliasingAndn2SaveexecCannotBorrowTheOldActiveAddressDomain) {
     auto code = saveexec_address(0x27, false);
-    code[6] = 0xbe842704u; // destination aliases S0; the old parent must be read first
+    code[6] = 0xbe842704u;   // destination aliases S0; the old parent must be read first
     missing(compile(code, true), 9, true);
 }
 

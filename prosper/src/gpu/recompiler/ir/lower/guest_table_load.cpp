@@ -104,12 +104,12 @@ struct LoadedBuffer {
         const uint32_t unit = b.sel(b.ucmp(Op_IEqual, stride, b.uconst(0)), b.uconst(1), stride);
         // The size as scalar_buffer_dword_count has it. 2^34 bytes or more is no limit.
         const uint32_t high = b.umul_hi(unit, word[2]);
-        const uint32_t dwords = b.sel(
-            b.ucmp(Op_ULessThan, high, b.uconst(4)),
-            b.ibin(Op_BitwiseOr,
-                   b.ibin(Op_ShiftRightLogical, b.ibin(Op_IMul, unit, word[2]), b.uconst(2)),
-                   b.ibin(Op_ShiftLeftLogical, high, b.uconst(30))),
-            b.uconst(~0u));
+        const uint32_t dwords =
+            b.sel(b.ucmp(Op_ULessThan, high, b.uconst(4)),
+                  b.ibin(Op_BitwiseOr,
+                         b.ibin(Op_ShiftRightLogical, b.ibin(Op_IMul, unit, word[2]), b.uconst(2)),
+                         b.ibin(Op_ShiftLeftLogical, high, b.uconst(30))),
+                  b.uconst(~0u));
         return LoadedBuffer{b, *table, word, stride, dwords, b.bfalse()};
     }
     [[nodiscard]] GuestAddress base() const {
@@ -130,8 +130,8 @@ struct LoadedBuffer {
 bool SmemCaseRoutes::through_loaded_descriptor(uint32_t n, uint32_t byte_offset) {
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[0].value);
     if (!buffer) return false;
-    const uint32_t first =
-        b.ibin(Op_ShiftRightLogical, b.ibin(Op_IAdd, byte_offset, b.uconst(in.literal)), b.uconst(2));
+    const uint32_t first = b.ibin(Op_ShiftRightLogical,
+                                  b.ibin(Op_IAdd, byte_offset, b.uconst(in.literal)), b.uconst(2));
     std::array<uint32_t, 16> values{};
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t dword = k ? b.ibin(Op_IAdd, first, b.uconst(k)) : first;
@@ -161,31 +161,30 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
                         val(Operand{OperandKind::VGPR, in.src[0].value + (idxen ? 1 : 0)}));
     const uint32_t from_base = b.ibin(Op_IAdd, within, val(in.src[2]));
     const uint32_t records = b.ibin(Op_IMul, index, buffer->stride);
-    const GuestAddress in_buffer = GuestAddress{records, b.umul_hi(index, buffer->stride)}.plus(
-        b, from_base, b.uconst(0));
+    const GuestAddress in_buffer =
+        GuestAddress{records, b.umul_hi(index, buffer->stride)}.plus(b, from_base, b.uconst(0));
     const GuestAddress start = buffer->base().plus(b, in_buffer.lo, in_buffer.hi);
     // OOB_SELECT 0 and 1 count records, and 0 also keeps an access inside its record.
     const uint32_t oob = b.bfe_u(buffer->word[3], b.uconst(28), b.uconst(2));
     const uint32_t by_record = b.land(b.ucmp(Op_INotEqual, buffer->stride, b.uconst(0)),
                                       b.ucmp(Op_ULessThan, oob, b.uconst(2)));
     const uint32_t record_exists = b.ucmp(Op_ULessThan, index, buffer->word[2]);
-    const uint32_t first = b.ibin(
-        Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, in_buffer.lo, b.uconst(2)),
-        b.ibin(Op_ShiftLeftLogical, in_buffer.hi, b.uconst(30)));
-    const uint32_t linear = b.ucmp(
-        Op_IEqual,
-        b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, buffer->word[1], b.uconst(1u << 31)),
-               b.ibin(Op_BitwiseAnd, buffer->word[3], b.uconst(1u << 23))),
-        b.uconst(0));
+    const uint32_t first =
+        b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, in_buffer.lo, b.uconst(2)),
+               b.ibin(Op_ShiftLeftLogical, in_buffer.hi, b.uconst(30)));
+    const uint32_t linear =
+        b.ucmp(Op_IEqual,
+               b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, buffer->word[1], b.uconst(1u << 31)),
+                      b.ibin(Op_BitwiseAnd, buffer->word[3], b.uconst(1u << 23))),
+               b.uconst(0));
     const uint32_t addressable = b.ucmp(Op_ULessThan, in_buffer.hi, b.uconst(4));
     std::array<uint32_t, 4> values{};
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t in_record =
             b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
                   b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, b.uconst(k * 4)), buffer->stride));
-        const uint32_t in_bytes =
-            b.land(addressable,
-                   b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, first, b.uconst(k)), buffer->dwords));
+        const uint32_t in_bytes = b.land(
+            addressable, b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, first, b.uconst(k)), buffer->dwords));
         const uint32_t inside =
             b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
         values[k] =
@@ -204,8 +203,7 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
 }
 
 std::optional<bool> FlatCaseRoutes::guest_table() {
-    if (!rt || !access.valid || access.store || in.flat_lds ||
-        in.src[0].kind != OperandKind::VGPR)
+    if (!rt || !access.valid || access.store || in.flat_lds || in.src[0].kind != OperandKind::VGPR)
         return std::nullopt;
     const bool global = in.flat_segment == 2u;
     const bool no_scalar = in.src[1].kind == OperandKind::Special && in.src[1].value == 125;

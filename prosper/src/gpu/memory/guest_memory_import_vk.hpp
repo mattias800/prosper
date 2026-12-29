@@ -197,9 +197,10 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
     std::fprintf(stderr, "[guest-import] %s (up to %llu MiB)\n",
                  copies_only_ ? "the GPU copies compute buffers from and to guest memory itself"
-                 : mirror_.ready() ? "shaders bind guest memory in place, also where it is mapped in "
-                                     "pieces"
-                                   : "shaders bind guest memory in place",
+                 : mirror_.ready()
+                     ? "shaders bind guest memory in place, also where it is mapped in "
+                       "pieces"
+                     : "shaders bind guest memory in place",
                  static_cast<unsigned long long>(import_limit_ >> 20));
 }
 

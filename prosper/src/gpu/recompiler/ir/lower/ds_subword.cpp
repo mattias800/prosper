@@ -18,13 +18,13 @@ struct Subword {
 };
 
 constexpr Subword kSubwords[] = {
-    {0x1e, 8, true, false, Half::None},   {0x1f, 16, true, false, Half::None},
-    {0xa0, 8, true, false, Half::High},   {0xa1, 16, true, false, Half::High},
-    {0x39, 8, false, true, Half::None},   {0x3a, 8, false, false, Half::None},
-    {0x3b, 16, false, true, Half::None},  {0x3c, 16, false, false, Half::None},
-    {0xa2, 8, false, false, Half::Low},   {0xa3, 8, false, false, Half::High},
-    {0xa4, 8, false, true, Half::Low},    {0xa5, 8, false, true, Half::High},
-    {0xa6, 16, false, false, Half::Low},  {0xa7, 16, false, false, Half::High},
+    {0x1e, 8, true, false, Half::None},  {0x1f, 16, true, false, Half::None},
+    {0xa0, 8, true, false, Half::High},  {0xa1, 16, true, false, Half::High},
+    {0x39, 8, false, true, Half::None},  {0x3a, 8, false, false, Half::None},
+    {0x3b, 16, false, true, Half::None}, {0x3c, 16, false, false, Half::None},
+    {0xa2, 8, false, false, Half::Low},  {0xa3, 8, false, false, Half::High},
+    {0xa4, 8, false, true, Half::Low},   {0xa5, 8, false, true, Half::High},
+    {0xa6, 16, false, false, Half::Low}, {0xa7, 16, false, false, Half::High},
 };
 
 const Subword* find(const Rdna2Inst& in) {
@@ -36,7 +36,9 @@ const Subword* find(const Rdna2Inst& in) {
 
 }   // namespace
 
-bool ds_is_subword(const Rdna2Inst& in) { return find(in) != nullptr; }
+bool ds_is_subword(const Rdna2Inst& in) {
+    return find(in) != nullptr;
+}
 
 void emit_ds_subword(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok) {
     const Subword& op = *find(in);
@@ -53,11 +55,10 @@ void emit_ds_subword(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& o
         value = b.ibin(Op_BitwiseAnd, value, b.uconst(mask));
         // Lanes that store different values into one byte race on the console too, where one of them
         // wins. Here the bits of both may remain.
-        const uint32_t kept = b.iun(
-            Op_Not, b.ibin(Op_ShiftLeftLogical, b.uconst(mask), shift));
+        const uint32_t kept = b.iun(Op_Not, b.ibin(Op_ShiftLeftLogical, b.uconst(mask), shift));
         b.lds_atomic(Op_AtomicAnd, word, kept, rs.exec_narrowed, rs.exec);
-        b.lds_atomic(Op_AtomicOr, word, b.ibin(Op_ShiftLeftLogical, value, shift),
-                     rs.exec_narrowed, rs.exec);
+        b.lds_atomic(Op_AtomicOr, word, b.ibin(Op_ShiftLeftLogical, value, shift), rs.exec_narrowed,
+                     rs.exec);
         return;
     }
     const uint32_t old = vreg_old(b, rs, in.dst.value);

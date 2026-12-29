@@ -13,9 +13,15 @@ constexpr uint32_t kS4IsZero = 0xbf068004u;   // s_cmp_eq_u32 s4, 0
 constexpr uint32_t kZeroIsS4 = 0xbf060480u;   // s_cmp_eq_u32 0, s4
 constexpr uint32_t kS4IsNotZero = 0xbf078004u;   // s_cmp_lg_u32 s4, 0
 constexpr uint32_t kSetS4 = 0xbe840305u;   // s_mov_b32 s4, s5
-constexpr uint32_t scc0(uint16_t skip) { return 0xbf840000u | skip; }
-constexpr uint32_t scc1(uint16_t skip) { return 0xbf850000u | skip; }
-constexpr uint32_t branch(uint16_t skip) { return 0xbf820000u | skip; }
+constexpr uint32_t scc0(uint16_t skip) {
+    return 0xbf840000u | skip;
+}
+constexpr uint32_t scc1(uint16_t skip) {
+    return 0xbf850000u | skip;
+}
+constexpr uint32_t branch(uint16_t skip) {
+    return 0xbf820000u | skip;
+}
 
 // The words that change, by position.
 std::map<uint32_t, uint32_t> decided(const std::vector<uint32_t>& code) {
@@ -41,8 +47,9 @@ TEST(DecidedBranches, TheSameQuestionHasTheSameAnswer) {
 TEST(DecidedBranches, ANewWordIsANewQuestion) {
     EXPECT_EQ(decided({kS4IsZero, scc0(4), kSetS4, kS4IsZero, scc0(1), kNop, kEnd}), Changed{});
     // s_load_dwordx2 s[4:5], s[0:1]
-    EXPECT_EQ(decided({kS4IsZero, scc0(5), 0xf4040100u, 0xfa000000u, kS4IsZero, scc0(1), kNop, kEnd}),
-              Changed{});
+    EXPECT_EQ(
+        decided({kS4IsZero, scc0(5), 0xf4040100u, 0xfa000000u, kS4IsZero, scc0(1), kNop, kEnd}),
+        Changed{});
 }
 
 TEST(DecidedBranches, WhereTwoWaysMeetOnlyWhatBothKnowIsKnown) {

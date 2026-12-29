@@ -125,9 +125,8 @@ public:
         Stretch* stretch = nullptr;
         for (Stretch& known : stretches_)
             if (known.base == base && known.backing == backing && !known.outdated) stretch = &known;
-        if (stretch && std::ranges::any_of(runs, [&](const auto& run) {
-                return contradicts(*stretch, run);
-            })) {
+        if (stretch && std::ranges::any_of(
+                           runs, [&](const auto& run) { return contradicts(*stretch, run); })) {
             // The guest mapped other memory here. The GPU may still read the old one.
             stretch->outdated = true;
             stretch = nullptr;
@@ -171,8 +170,9 @@ private:
     Stretch* add_stretch(uint64_t base, uint64_t backing) {
         if (stretches_.size() >= kMostStretches) {
             if (!full_)
-                std::fprintf(stderr, "[guest-import] %zu views of guest memory in pieces: no more, "
-                                     "and what needs one is copied\n",
+                std::fprintf(stderr,
+                             "[guest-import] %zu views of guest memory in pieces: no more, "
+                             "and what needs one is copied\n",
                              stretches_.size());
             full_ = true;
             return nullptr;
