@@ -1580,12 +1580,13 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
             rs.portable_mask_half_types.words.contains(base) &&
             (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 ||
              in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32);
-        // Wave32 compute (the only stage the VCC bridge flag admits): every mask is one word, so a
-        // mask reloaded into a register that held a B32 mask stays one. Dropping the marker here
-        // also dropped the Bool, and a data read then took the untracked SGPR's silent 0 (#4607).
+        // Every mask of a Wave32 program is one word, so a mask reloaded into a register that is
+        // marked as one stays one. Dropping the marker here also dropped the Bool, and a data read
+        // then took the untracked SGPR's silent 0 (#4607). V_READLANE sets the marker, and outside
+        // of compute it ends one that is older.
         // Within one block: the Wave32 dispatcher still loses the reload at an edge (#4613).
-        const bool keeps_b32_reload = publishes_reloaded_mask && allow_compute_scalar_vcc_bridge &&
-                                      rs.sreg_bool_b32.contains(base);
+        const bool keeps_b32_reload =
+            publishes_reloaded_mask && rs.sreg_bool_b32.contains(base);
         for (uint32_t word = 0; word < effective_width; ++word) {
             const int reg = base + static_cast<int>(word);
             if (!publishes_wave64_mask_half || reg != base) {

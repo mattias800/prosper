@@ -360,6 +360,8 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                         if (b.wave_size == 32 && b.allow_b32_masks && !data_too) {
                             rs.sreg_bool_b32.insert(in.dst.value);
                             if (in.dst.value == 106) rs.vcc = sit->second;
+                        } else if (!b.is_compute) {
+                            rs.sreg_bool_b32.erase(in.dst.value);
                         }
                         // Ends the comparison that was in VCC. Completing the new mask from its high
                         // half is not implemented for VCC: a reader is refused.

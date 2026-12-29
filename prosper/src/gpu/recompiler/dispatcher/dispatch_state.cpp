@@ -213,7 +213,7 @@ void CaseReload::join_mask_halves() {
 // receive on every path here. Load just the live one, so emit_alu reloads the domain the
 // CFG analysis typed (#4600); an untyped slot keeps both views.
 bool CaseReload::slot_holds(const std::pair<int, int>& slot, bool mask) const {
-    if (dispatch_ == kTerminalState || !b.is_compute || !tags_) return false;
+    if (dispatch_ == kTerminalState || (!b.is_compute && b.wave_size != 32) || !tags_) return false;
     const auto found = tags_->slot_domains.find(slot);
     return found != tags_->slot_domains.end() &&
            (mask ? is_mask_domain(found->second) : found->second == SpillSlotDomain::Data);
