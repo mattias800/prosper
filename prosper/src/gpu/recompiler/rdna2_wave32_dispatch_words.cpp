@@ -288,7 +288,10 @@ bool analyze_wave32_dispatch_words(
                 bool writes_b64_mask = false;
                 if (in.fmt == Rdna2Format::SOP1 && in.dst.value <= 105) {
                     if (in.opcode == 0x04 || in.opcode == 0x08 || in.opcode == 0x0a)
-                        writes_b64_mask = source_mask(in.src[0]);
+                        // A literal is two numbers, as emit_alu moves it, and no pair of masks.
+                        writes_b64_mask = source_mask(in.src[0]) &&
+                                          (in.opcode != 0x04 ||
+                                           in.src[0].kind != OperandKind::Literal);
                     else if ((in.opcode >= 0x24 && in.opcode <= 0x2b) || in.opcode == 0x37 ||
                              in.opcode == 0x38)
                         writes_b64_mask = true;
