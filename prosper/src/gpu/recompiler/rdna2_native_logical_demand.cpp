@@ -407,6 +407,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                 if (source == 2 && !rdna2_mimg_reads_sampler(in)) continue;   // SSAMP is unused
                 width = source == 1 ? rdna2_mimg_resource_words(in) : (source == 2 ? 4u : 1u);
             }
+            if (in.fmt == Rdna2Format::FLAT) {
+                width = rdna2_flat_saddr_words(in);
+                if (!width) continue;
+            }
             if (width == UINT32_MAX) continue;   // the shared inventory says this field is not read
             if (!width) width = 128;
             mark(reads[i], operand.value, width);

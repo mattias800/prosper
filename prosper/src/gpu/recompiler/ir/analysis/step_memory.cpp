@@ -67,7 +67,7 @@ uint32_t image_address_count(const Rdna2Inst& in, const Rdna2MemoryEffects& row)
     }
     if (in.mimg_a16) {
         // CONFIDENCE: HIGH -- an A16 load packs its coordinates two to a dword (ISA 70648 8.2.4).
-        if (in.opcode > 0x01u || in.mimg_nsa) return 0;
+        if (in.opcode > 0x01u) return 0;
         Rdna2Inst full = in;
         full.mimg_a16 = false;
         return (rdna2_mimg_read_address_count(full) + 1u) / 2u;

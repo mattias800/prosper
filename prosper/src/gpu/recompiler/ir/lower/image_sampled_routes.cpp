@@ -333,18 +333,18 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     if (in.mimg_unorm && !is_load) { return refuse_here(); }
     // coords (normalized float for sample, integer texel for load). Non-NSA: consecutive from VADDR.
     // NSA (len>2): coord0 = VADDR, coord k>=1 = byte (k-1) of the extra address dwords words[2..3].
-    const bool nsa = in.len_dwords > 2;
     // GTA V's FSR1 RCAS packet uses ordinary 2D IMAGE_LOAD with A16: unsigned x/y
     // texel coordinates occupy the low/high 16-bit halves of ONE VADDR VGPR (LLVM prints
     // `image_load ..., v0, ... a16 d16`, not `v[0:1]`). Sample-family A16 carries fp16
-    // addresses, and NSA/array/MSAA have different operand shapes; retain only the exact
+    // addresses, and array/MSAA have different operand shapes; retain only the exact
     // integer-load contract until those forms have independent evidence. The address has the shape
     // the instruction says: a 2D load of an arrayed image gives x and y, and reads its first slice.
-    // A 3D load has z in the low half of the next VGPR (ISA 70648 8.2.4: two components a word).
+    // A 3D load has z in the low half of the next address word (ISA 70648 8.2.4: two components a
+    // word), which NSA names on its own.
     const bool planar = in.mimg_dim == SQ_DIM_2D &&
                         (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
     const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
-    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || nsa || one_row)) {
+    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || one_row)) {
         return refuse_here();
     }
     return std::nullopt;

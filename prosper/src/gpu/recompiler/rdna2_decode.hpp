@@ -363,6 +363,8 @@ uint32_t rdna2_vgpr_write_count(const Rdna2Inst& in);
 // sources name one dword; a small set of B64 operations names a pair through one base operand.
 // Keeping this beside destination accounting makes CFG register discovery and shader sizing agree.
 uint32_t rdna2_vgpr_source_span(const Rdna2Inst& in, uint32_t source_index);
+// SGPR dwords a FLAT, GLOBAL or SCRATCH instruction reads as its SADDR: an address, an offset, or none.
+uint32_t rdna2_flat_saddr_words(const Rdna2Inst& in);
 // Appended TFE status destination, or -1 when the instruction has none. Unlike the consecutive data
 // result above, a store's decoded VDATA is a source prefix and only the trailing status is written.
 // This remains exact for decoded MTBUF forms that emission rejects, including packed-D16 forms.

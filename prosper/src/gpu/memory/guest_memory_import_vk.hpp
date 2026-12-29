@@ -84,11 +84,12 @@ public:
     // The same for physical [phys, phys+bytes).
     GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
 
-    enum class Refusal : uint8_t { None, NotOneDirectRun, TooLarge, NotImportable, Misaligned };
+    enum class Refusal : uint8_t { None, NotDirect, TooLarge, NotImportable, Misaligned, Pieces };
     Refusal last_refusal() const { return refusal_; }   // why the latest window was empty
     const char* last_refusal_name() const {
         switch (refusal_) {
-            case Refusal::NotOneDirectRun: return "it is not one run of direct memory";
+            case Refusal::NotDirect: return "it is not direct memory";
+            case Refusal::Pieces: return "it is direct memory in several pieces";
             case Refusal::TooLarge: return "it is too large";
             case Refusal::NotImportable: return "its memory cannot be imported";
             case Refusal::Misaligned: return "it is misaligned";
@@ -308,7 +309,11 @@ inline GuestMemoryWindow GuestMemoryImport::window(uint64_t addr, uint64_t bytes
     if (!device_ || !bytes) return refuse(Refusal::None);
     if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
     if (!host::guest_range_in_direct_memory(addr, bytes, phys))
-        return refuse(Refusal::NotOneDirectRun);
+    {
+        std::array<host::DirectMemoryRun, 64> pieces;
+        return refuse(host::guest_direct_memory_pieces(addr, bytes, pieces) ? Refusal::Pieces
+                                                                            : Refusal::NotDirect);
+    }
     return physical_window(phys, bytes);
 }
 
