@@ -19,6 +19,39 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-29
+
+Five games tried for the first time, and all five play.
+
+### Nine Sols
+
+From the title through its hand-drawn opening to the first cave you can walk in ([tracker](https://github.com/mattias800/prosper/issues/5760)).
+
+![Nine Sols, title screen](assets/screenshots/nine-sols-title-20261229.webp)
+![Nine Sols, the opening: the cliff](assets/screenshots/nine-sols-opening-1-20261229.webp)
+![Nine Sols, the opening: under the hat](assets/screenshots/nine-sols-opening-2-20261229.webp)
+![Nine Sols, talking to Shuanshuan by the fire](assets/screenshots/nine-sols-campfire-20261229.webp)
+![Nine Sols, the player has control](assets/screenshots/nine-sols-20261229.webp)
+![Nine Sols, jumping to the first ledge](assets/screenshots/nine-sols-jump-20261229.webp)
+
+### Planet of Lana 2
+
+The menu, the prologue and the start of the first chapter ([tracker](https://github.com/mattias800/prosper/issues/5753)).
+
+![Planet of Lana 2, main menu](assets/screenshots/planet-of-lana-2-title-20261229.webp)
+![Planet of Lana 2, the prologue](assets/screenshots/planet-of-lana-2-prologue-20261229.webp)
+![Planet of Lana 2, the first chapter](assets/screenshots/planet-of-lana-2-20261229.webp)
+
+### Monument Valley 1, 2 and 3
+
+The first level of all three (trackers [1](https://github.com/mattias800/prosper/issues/5751), [2](https://github.com/mattias800/prosper/issues/5752), [3](https://github.com/mattias800/prosper/issues/5758)). The third needs a setting that says the
+player is signed in; without it the picture stays white.
+
+![Monument Valley, first level](assets/screenshots/monument-valley-20261229.webp)
+![Monument Valley 2, first level](assets/screenshots/monument-valley-2-20261229.webp)
+![Monument Valley 3, the first level opens](assets/screenshots/monument-valley-3-opening-20261229.webp)
+![Monument Valley 3, first level](assets/screenshots/monument-valley-3-20261229.webp)
+
 ## 2026-12-28
 
 ### Dragon Quest VII plays its opening movie, and its world has colors again
