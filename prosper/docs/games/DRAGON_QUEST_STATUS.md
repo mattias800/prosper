@@ -14,8 +14,9 @@ status: current
   keeps its reflection probes in one array of cubes, and prosper gave every draw the first cube's six
   faces (#4767, fixed by #5741).
 
-Seen on Windows, RTX 4090, from a saved game in Pilchard Bay. For about 40 s after loading the picture is
-still nearly white, at 1 to 2 frames per second; that is not explained. Not looked at on AMD yet.
+Seen on Windows, RTX 4090, from a saved game in Pilchard Bay. The first load on a new
+shader cache is nearly white for about 40 s, at 1 to 2 frames per second, while pipelines compile. With a
+warm cache only the game's own short white fades remain. Not looked at on AMD yet.
 
 **NVIDIA, 2026-12-27.** The title screen on an RTX 4090 (Windows, `prosper-app`) had only the logo: sky,
 clouds and sea were black. They were drawn, and then multiplied by the game's fog volume, which said
