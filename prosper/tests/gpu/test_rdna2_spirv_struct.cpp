@@ -5281,7 +5281,8 @@ int main() {
     same_site[7] = 0x0001007eu; // EXEC_LO is a live Boolean-domain mask, not numeric DATA
     const auto peer_count = prosper::test::compile_fragment_control_flow_fixture(same_site);
     if (!has_opcode(peer_count, 349) || !type_result_ids_are_nonzero(peer_count, nullptr)) {
-        printf("  [FAIL] #1474: peer-mask MBCNT in a crossing fragment CFG must count across the wave\n");
+        printf("  [FAIL] #1474: peer-mask MBCNT in a crossing fragment CFG must count across the "
+               "wave\n");
         return 1;
     }
     printf("  [ok]   #1474: local numeric/lane-ID MBCNT compiles; same-site peer-mask scan rejects\n");

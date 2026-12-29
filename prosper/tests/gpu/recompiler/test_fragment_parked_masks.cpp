@@ -169,24 +169,21 @@ std::vector<Case> cases() {
         Case{"used_before_the_second_half", kMask + kPark + kClobber +
                                                 "s_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
                                                 kIntoExec + "v_readlane_b32 s7, v9, 4\n"},
-        Case{"half_of_exec",
-             kMask +
-                 "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
-                 "v_writelane_b32 v9, exec_lo, 3\ns_mov_b64 exec, s[10:11]\n"
-                 "s_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
-                 kIntoExec},
+        Case{"half_of_exec", kMask +
+                                 "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
+                                 "v_writelane_b32 v9, exec_lo, 3\ns_mov_b64 exec, s[10:11]\n"
+                                 "s_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
+                                 kIntoExec},
         // Half of an EXEC, or of a VCC, that is gone by the time it is parked.
-        Case{"exec_overwritten",
-             kMask +
-                 "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
-                 "v_writelane_b32 v9, exec_lo, 3\ns_mov_b32 exec_lo, 0\n"
-                 "v_writelane_b32 v9, exec_hi, 4\ns_mov_b64 exec, s[10:11]\n" +
-                 kReload + kSelect},
-        Case{"vcc_overwritten",
-             kMask +
-                 "s_mov_b64 vcc, s[4:5]\nv_writelane_b32 v9, vcc_lo, 3\n"
-                 "s_not_b32 vcc_lo, vcc_lo\nv_writelane_b32 v9, vcc_hi, 4\n" +
-                 kReload + kSelect},
+        Case{"exec_overwritten", kMask +
+                                     "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
+                                     "v_writelane_b32 v9, exec_lo, 3\ns_mov_b32 exec_lo, 0\n"
+                                     "v_writelane_b32 v9, exec_hi, 4\ns_mov_b64 exec, s[10:11]\n" +
+                                     kReload + kSelect},
+        Case{"vcc_overwritten", kMask +
+                                    "s_mov_b64 vcc, s[4:5]\nv_writelane_b32 v9, vcc_lo, 3\n"
+                                    "s_not_b32 vcc_lo, vcc_lo\nv_writelane_b32 v9, vcc_hi, 4\n" +
+                                    kReload + kSelect},
         // Control flow without a structure: the parked mask goes from one dispatcher case to another.
         Case{"through_the_dispatcher",
              kMask + kPark +
@@ -226,9 +223,8 @@ std::vector<Case> cases() {
         Case{"number_read_in_the_loop",
              kLoop + "v_readlane_b32 s14, v9, 3\nv_add_nc_u32_e32 v3, s14, v3\n" + kPark +
                  kClobber + kReload + kSum + kLoopEnd},
-        Case{"number_read_on_one_way",
-             kLoop + "s_cmp_eq_u32 s12, 1\ns_cbranch_scc1 L2\n" + kPark + "L2:\n" + kClobber +
-                 kReload + kSum + kLoopEnd}};
+        Case{"number_read_on_one_way", kLoop + "s_cmp_eq_u32 s12, 1\ns_cbranch_scc1 L2\n" + kPark +
+                                           "L2:\n" + kClobber + kReload + kSum + kLoopEnd}};
 }
 
 class FragmentParkedMask : public testing::TestWithParam<Case> {};

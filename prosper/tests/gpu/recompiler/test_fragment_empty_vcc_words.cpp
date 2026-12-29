@@ -62,9 +62,9 @@ INSTANTIATE_TEST_SUITE_P(
                  "v_add_nc_u32_e32 v3, vcc_lo, v0\n"},
         // A number computed into one half ends the mask. A later reader of the mask must not get the
         // old one, but one of the number and the half that is left.
-        Case{"half_a_mask_replaced",
-             saved_mask("5") + "s_mov_b64 vcc, s[4:5]\ns_mul_i32 vcc_hi, 9, 1\n"
-                               "v_cndmask_b32_e64 v3, 3, 7, vcc\n"},
+        Case{"half_a_mask_replaced", saved_mask("5") +
+                                         "s_mov_b64 vcc, s[4:5]\ns_mul_i32 vcc_hi, 9, 1\n"
+                                         "v_cndmask_b32_e64 v3, 3, 7, vcc\n"},
         // A half reloaded from a lane ends the comparison that was in VCC in the same way.
         Case{"half_a_mask_reloaded",
              saved_mask("5") + "v_writelane_b32 v5, exec_hi, 0\ns_mov_b64 vcc, s[4:5]\n"
@@ -76,7 +76,8 @@ INSTANTIATE_TEST_SUITE_P(
                  "s_mov_b32 vcc_hi, 7\nL1:\n" +
                  kReadBoth},
         // A loop whose body keeps numbers in VCC: behind it, and in front of its test, are a mask's.
-        Case{"read_behind_a_loop", std::string("s_mov_b32 s12, 0\nL1:\n") + kCountingLoop + kReadBoth},
+        Case{"read_behind_a_loop",
+             std::string("s_mov_b32 s12, 0\nL1:\n") + kCountingLoop + kReadBoth},
         Case{"read_in_a_loop_header", std::string("s_mov_b32 s12, 0\nv_mov_b32_e32 v3, 0\n"
                                                   "v_cmp_gt_u32_e32 vcc, 5, v0\nL1:\n"
                                                   "v_add_nc_u32_e32 v3, vcc_lo, v3\n") +

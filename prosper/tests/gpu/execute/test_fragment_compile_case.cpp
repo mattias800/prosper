@@ -272,7 +272,7 @@ static void codec_tests(const FragmentCompileCase& produced) {
     CHECK(replay_fragment_compile_case(decode_fragment_compile_case(encode_fragment_compile_case(refused)), true).empty());
     CHECK(replay_fragment_compile_case(refused, false).empty());
     std::string actual_refusal;
-    CHECK(replay_fragment_compile_case(refused, false, &actual_refusal).empty() && 
+    CHECK(replay_fragment_compile_case(refused, false, &actual_refusal).empty() &&
           recompile_refusal_identity(actual_refusal) == refused.expected_reject);
     CHECK(replay_fragment_compile_case(produced, false, &actual_refusal) == produced.source && actual_refusal.empty());
     auto unrecorded = refused; unrecorded.expected_reject.clear();

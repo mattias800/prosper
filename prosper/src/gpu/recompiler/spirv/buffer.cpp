@@ -77,24 +77,23 @@ uint32_t SpirvCompute::cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value
                            uconst(MemSem_UniformAcqRel), value});
             return result;
         });
-    }
+}
 
-    uint32_t SpirvCompute::cbuf_atomic_compare_swap_rtn(uint32_t idx, uint32_t value,
-                                                        uint32_t compare, uint32_t binding,
-                                                        bool predicated, uint32_t pred,
-                                                        uint32_t fallback) {
-        cbuf_ordinary_accesses.insert(binding);
-        if (cbuf_table_arity.contains(binding)) invalid_cbuf_array_access = true;
-        const uint32_t buf = buf_for_binding(binding);
-        return where_active(predicated, pred, fallback, [&] {
-            const uint32_t pointer = cbuf_element_ptr(buf, binding, idx);
-            const uint32_t result = id();
-            put(code, Op_AtomicCompareExchange,
-                {t_u32, result, pointer, uconst(Scope_Device), uconst(MemSem_UniformAcqRel),
-                 uconst(MemSem_UniformAcquire), value, compare});
-            return result;
-        });
-    }
+uint32_t SpirvCompute::cbuf_atomic_compare_swap_rtn(uint32_t idx, uint32_t value, uint32_t compare,
+                                                    uint32_t binding, bool predicated,
+                                                    uint32_t pred, uint32_t fallback) {
+    cbuf_ordinary_accesses.insert(binding);
+    if (cbuf_table_arity.contains(binding)) invalid_cbuf_array_access = true;
+    const uint32_t buf = buf_for_binding(binding);
+    return where_active(predicated, pred, fallback, [&] {
+        const uint32_t pointer = cbuf_element_ptr(buf, binding, idx);
+        const uint32_t result = id();
+        put(code, Op_AtomicCompareExchange,
+            {t_u32, result, pointer, uconst(Scope_Device), uconst(MemSem_UniformAcqRel),
+             uconst(MemSem_UniformAcquire), value, compare});
+        return result;
+    });
+}
 
 uint32_t SpirvCompute::cbuf_atomic_fminmax_rtn(uint32_t idx, uint32_t value, uint32_t binding,
                                      bool is_min, bool predicated, uint32_t pred,
