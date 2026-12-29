@@ -65,8 +65,8 @@ void* allocate_value(const Variable& v) {
     return value;
 }
 
-[[gnu::noinline]] void* first_use(Variable& v) {
-    const DWORD error = GetLastError();
+// Gives the variable its index, once in the process.
+void name_variable(Variable& v) {
     AcquireSRWLockExclusive(&g_lock);
     if (g_tls_slot.load(std::memory_order_relaxed) == 0) {
         const DWORD slot = TlsAlloc();
@@ -76,7 +76,13 @@ void* allocate_value(const Variable& v) {
     if (v.index.load(std::memory_order_relaxed) == 0)
         v.index.store(g_variables.fetch_add(1) + 1, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_lock);
+}
 
+// This thread's first use of the variable.
+[[gnu::noinline]] void* first_use(Variable& v) {
+    const DWORD error = GetLastError();
+    // The lock only for a variable nobody has used: prosper stops threads wherever they are.
+    if (v.index.load(std::memory_order_acquire) == 0) name_variable(v);
     const DWORD slot = g_tls_slot.load(std::memory_order_acquire) - 1;
     const uintptr_t index = v.index.load(std::memory_order_relaxed);
     Block* block = current_block(slot);
@@ -95,7 +101,8 @@ void* allocate_value(const Variable& v) {
     return value;
 }
 
-// A main-thread or process-exit call frees nothing: destructors of statics may still read a value.
+// Only when a thread ends. At process exit nothing is freed: destructors of statics may still read a
+// value.
 void NTAPI free_thread_values(void*, DWORD reason, void*) {
     if (reason != DLL_THREAD_DETACH) return;
     const DWORD slot = g_tls_slot.load(std::memory_order_acquire);

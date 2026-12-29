@@ -86,6 +86,11 @@ thread_local char t_text[24] = "initial";
 constexpr size_t kBigBytes = size_t{8} << 20;
 thread_local char t_big[kBigBytes];
 
+[[gnu::noinline]] int later_use() {
+    thread_local volatile int value = 7;
+    return value;
+}
+
 size_t private_bytes() {
     PROCESS_MEMORY_COUNTERS_EX counters{};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
@@ -146,17 +151,19 @@ TEST(ThreadLocalRuntime, AnEndedThreadGivesItsMemoryBack) {
     EXPECT_LT(private_bytes(), before + 8 * kBigBytes) << "kept would be " << kThreads << " times";
 }
 
-// A variable may be read between a failed Windows call and GetLastError().
+// A variable may be read between a failed Windows call and GetLastError(). Each step reads another
+// variable, because the compiler looks an address up once and keeps it.
 TEST(ThreadLocalRuntime, AccessKeepsTheLastError) {
     std::thread([] {
+        EXPECT_EQ(later_use(), 7);
         SetLastError(1234);
         volatile char first = t_text[0];
         EXPECT_EQ(GetLastError(), 1234u) << "first use in this thread";
         SetLastError(1235);
-        volatile char again = t_text[1];
+        const int value = later_use();
         EXPECT_EQ(GetLastError(), 1235u) << "later use";
         EXPECT_EQ(first, 'i');
-        EXPECT_EQ(again, 'n');
+        EXPECT_EQ(value, 7);
     }).join();
 }
 #endif
