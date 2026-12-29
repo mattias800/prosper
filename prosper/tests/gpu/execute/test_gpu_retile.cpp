@@ -450,7 +450,7 @@ int run_case(int argc, char** argv) {
             r.metadata_addr = 1;   // the footprint of a plane without an address is zero
             ShaderResource layers = r;
             if (depth > 1) layers.img_dim = 2;   // a volume's slices lie as an array's layers do
-            // An array's clear is not applied yet: that one starts out as plain texels.
+            // An array's clear is not applied yet (#5762): that one starts out as plain texels.
             metadata.resize(gpu_capture_dcc_metadata_footprint(layers), depth > 1 ? 0xff : 0x00);
             r.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
             if (metadata.empty()) continue;   // a layout without compression
