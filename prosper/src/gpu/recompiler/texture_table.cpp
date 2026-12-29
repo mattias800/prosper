@@ -16,7 +16,7 @@ std::optional<TextureTableShape> texture_table_shape(std::span<const Rdna2Inst> 
         offset.value == static_cast<int>(kSgprNull))
         return {};
     const ScalarOffsetForm form = scalar_offset_form(ins, at, offset.value);
-    if (!form.multiple || form.multiple % kTextureBytes) return {};
+    if (form.multiple < kTextureBytes || form.multiple % 4u) return {};
     return TextureTableShape{form.multiple, static_cast<int32_t>(form.constant)};
 }
 
@@ -28,6 +28,8 @@ std::map<uint32_t, TextureTableUse> texture_table_uses(const std::vector<Rdna2In
     for (const ShaderResource& resource : resources->resources)
         if (resource.fetch_pc != UINT32_MAX && resource.fetch_pc >> 31)
             uses[resource.fetch_pc & 0xfffffu].elements.push_back(resource.fetch_pc >> 20 & 0x7ffu);
+        else if (resource.heap_records)
+            uses[resource.fetch_pc];
     for (auto use = uses.begin(); use != uses.end();) {
         for (size_t at = 0; at < ins.size(); ++at) {
             const auto shape = texture_table_shape(ins, at);

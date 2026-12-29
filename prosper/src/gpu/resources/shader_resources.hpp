@@ -455,6 +455,10 @@ struct ShaderResource {
     // Which part of the guest memory table this is, as GuestTableResource + 1; 0 for none.
     uint32_t guest_table = 0;
 
+    // A texture that the program picks from a heap (texture_heap.hpp). The other fields describe a
+    // stand-in for all of its elements, and the binding holds the sampler alone.
+    uint32_t heap_region = 0, heap_records = 0, heap_stride = 0;
+
     // Texture-only (cls == Texture). img_dim mirrors the MIMG dim field (1D=0, 2D=1, 3D=2, ...).
     // width/height/depth are the complete base-level extent (depth is >1 for 3D only), used by image
     // queries, uploads, and image_load/texelFetch. sampler_sgpr_base = the paired sampler's S# base SGPR (SSAMP); with a Vulkan

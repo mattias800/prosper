@@ -60,7 +60,7 @@
                 raw_offset_scalar_snapshot_bytes) X(raw_owned_wide_snapshot_bytes)                 \
                 X(fetch_index_mode) X(table_index_count) X(table_entry_stride) X(table_index_sgpr) \
                     X(table_selector_mode) X(table_load_pc) X(table_contract_valid) X(             \
-                        flat_base_sgpr) X(guest_table) X(bvh_box_grow) X(bvh_sort_enabled) X(null_bvh)            \
+                        flat_base_sgpr) X(guest_table) X(heap_region) X(heap_records) X(heap_stride) X(bvh_box_grow) X(bvh_sort_enabled) X(null_bvh)            \
                         X(zero_record_raw) X(optional_null_raw_load) X(                            \
                             proven_null_guarded_raw_store) X(proven_null_nullable_raw_buffer)      \
                             X(gta5_cf9200_no_backing) X(selected_sbuffer_soffset) X(               \

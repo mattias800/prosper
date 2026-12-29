@@ -386,6 +386,7 @@ struct SrtUse {
                                      // 3 = proven guarded null BVH, 4 = raw register-offset snapshot,
                                      // 5 = latched immediate-zero x1 offset source: v4={addr lo,hi,word,0}
                                      // 6 = owned immediate-wide read: v4={effective addr lo,hi,0,0}
+                                     // 7 = texture heap: table_base, _entry_stride, _record_count
     uint32_t key = 0;                // the s_load immediate byte offset (== emit_alu's sreg_srt tag);
                                      // 0xFFFFFFFF = key-less (direct entry V#, register-SOFFSET, or
                                      // negative-imm load; resolve by the exact instruction pc instead)

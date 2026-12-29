@@ -89,8 +89,7 @@ void SpirvCompute::image_sample_dref_manual_2d(uint32_t binding, uint32_t u_bits
     const bool coord_arrayed =
         arrayed || (tex_binding_arrayed.count(binding) && tex_binding_arrayed[binding]);
 
-    uint32_t si = id();
-    put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});
+    uint32_t si = load_sampled_image(binding);
     if (linear_filter) {
         if (!declared_image_query) {
             put(caps, Op_Capability, {Cap_ImageQuery});

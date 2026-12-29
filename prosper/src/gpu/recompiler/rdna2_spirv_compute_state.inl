@@ -59,10 +59,12 @@
     // different guest pc range. Numbering them lets a diagnostic name which one it means.
     uint32_t cfg_phase_ordinal = 0;
     bool descriptor_indexing_declared = false;
+    std::set<uint32_t> nonuniform_capabilities;   // declared
     // Declare the capability set and extension for an indexed descriptor array, once per module and
     // only when one is actually declared, so every module that does not use one is byte-identical to
     // what this emitter produced before stage 4b.
     void declare_descriptor_indexing();
+    void declare_nonuniform_indexing(uint32_t capability);   // of one kind of descriptor array
     // GUEST FLOAT SEMANTICS ARE INF/NAN-EXACT; VULKAN'S DEFAULT IS NOT (#3479).
     // RDNA2 VALU arithmetic defines Inf, NaN and signed zero exactly, and real guest programs rely
     // on it. Worked example, the one that found this: Unity's `sign()` idiom synthesises +Inf with

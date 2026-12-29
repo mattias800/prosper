@@ -21,6 +21,7 @@ struct FoldTableSource {
     uint32_t element_offset = 0;   // byte offset of the V# inside each table record
     bool textures = false;   // T#s: `base` is the first one, and `records` may be a guess
     bool counted = true;   // `records` is the guest's own bound
+    uint32_t whole_records = 0;   // T#s: how many the guest's own bound allows; 0 without one
 };
 // A V# table that the four-dword load `ins[at]` reads through the bounded buffer `outer`.
 std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,

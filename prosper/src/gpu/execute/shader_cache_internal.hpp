@@ -143,6 +143,7 @@ struct ShaderResourceCompileKey {
     bool table_contract_valid = true;
     uint32_t flat_base_sgpr = 0;
     uint32_t guest_table = 0;
+    uint32_t heap_region = 0, heap_records = 0, heap_stride = 0;
     uint32_t bvh_box_grow = 0;
     bool bvh_sort_enabled = false;
     bool null_bvh = false;

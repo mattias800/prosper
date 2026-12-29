@@ -18,6 +18,17 @@
     std::unordered_map<uint32_t, uint32_t> tex_binding_img;
     std::unordered_map<uint32_t, bool> tex_binding_uint;
     std::unordered_map<uint32_t, uint32_t> tex_binding_key;
+    // The texture of a binding that reads a heap (spirv/texture_heap.cpp): by binding, the slot this
+    // instruction chose, and by image type the array of the heaps' images.
+    struct HeapImages { uint32_t array = 0, image_pointer = 0; };
+    std::map<uint32_t, uint32_t> texture_heap_choice;
+    std::map<uint32_t, HeapImages> texture_heap_images;
+    uint32_t texture_heap_slots = 0, texture_heap_word_pointer = 0, sampler_type = 0;
+    void declare_texture_heap_slots();
+    void choose_heap_texture(const ShaderResource& heap, const TextureTableShape& shape, uint32_t offset);
+    bool declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed, bool depth);
+    // The sampled image of a declared texture binding, for one instruction.
+    uint32_t load_sampled_image(uint32_t binding);
     uint32_t t_v3f_cache = 0;
     uint32_t t_v3f() { if (!t_v3f_cache) { t_v3f_cache = id(); put(types, Op_TypeVector, {t_v3f_cache, t_f32, 3}); } return t_v3f_cache; }
     uint32_t t_v3i_cache = 0;

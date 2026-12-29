@@ -57,6 +57,7 @@
 #include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
 #include "gpu/execute/guest_table_offer.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
 #include "gpu/execute/qword_atomic_shape.hpp"
 #include "gpu/execute/oversize_buffer_window.hpp"   // resolve_oversized_buffer_windows
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
@@ -1633,6 +1634,9 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.table_contract_valid = valid_shader_buffer_table_contract(resource);
         compiled.flat_base_sgpr = resource.flat_base_sgpr;
         compiled.guest_table = resource.guest_table;
+        compiled.heap_region = resource.heap_region;
+        compiled.heap_records = resource.heap_records;
+        compiled.heap_stride = resource.heap_stride;
         compiled.bvh_box_grow = resource.bvh_box_grow;
         compiled.bvh_sort_enabled = resource.bvh_sort_enabled;
         compiled.null_bvh = is_proven_null_bvh(resource);
@@ -5260,6 +5264,17 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             publish_image(words, 0, UINT32_MAX,
                                           texture_table_element_pc(in.pc, element));
                         note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
+                        const FoldTableSource& table = table_source[(size_t)tbase];
+                        if (table.whole_records > kMaxTextureTableElements) {
+                            // One stand-in for all elements, with the instruction's own sampler.
+                            publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu},
+                                          0, UINT32_MAX, in.pc);
+                            SrtUse& heap = srt_uses->back();
+                            heap.kind = 7;
+                            heap.table_base = table.base;
+                            heap.table_entry_stride = table.stride;
+                            heap.table_record_count = table.whole_records;
+                        }
                     }
                 }
                 break;
@@ -7619,8 +7634,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         {
             // One publication per key, or per consuming pc: see srt_publication_dedupe.hpp.
             SrtPublicationDedupe dedupe(!linked.empty());
+            add_texture_heaps(t, srt_uses);
             for (const auto& u : srt_uses) {
-                if (!dedupe.admit(u)) continue;
+                if (texture_heap_serves(t, u) || !dedupe.admit(u)) continue;
                 const bool exact_mtbuf = u.kind == 1 && u.instruction_format != UINT32_MAX;
                 bool clash = exact_mtbuf || dedupe.keyless(u);
                 if (!clash)

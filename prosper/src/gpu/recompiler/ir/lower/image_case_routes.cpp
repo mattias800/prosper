@@ -161,6 +161,7 @@ bool ImageCaseRoutes::lower() {
                 .route())
         return *routed;
     if (!res) { return refuse_here(); }
+    if (res->heap_records && !choose_from_heap()) return refuse_here();
     return lower_resolved(resolved_for_this_pc);
 }
 

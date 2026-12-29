@@ -52,6 +52,7 @@ std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins
         const uint64_t records = (end - start - sizeof(TextureWords)) / table.stride + 1u;
         table.counted = records <= table.records;
         table.records = static_cast<uint32_t>(std::min<uint64_t>(records, table.records));
+        table.whole_records = static_cast<uint32_t>(std::min<uint64_t>(records, UINT32_MAX));
     }
     return table;
 }
