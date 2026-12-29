@@ -3796,7 +3796,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         forget(in.dst.value);
                 } else if ((in.opcode == kSop1OpcodeBitset0B32 ||
                             in.opcode == kSop1OpcodeBitset1B32) &&
-                           in.dst.kind == OperandKind::SGPR) {  // s_bitset{0,1}_b32
+                           in.dst.kind == OperandKind::SGPR) {   // s_bitset{0,1}_b32
                     // These are in-place read/modify/write operations: SDST is both the old value
                     // and destination, while SRC0 is only the bit index. Astro sets the descriptor's
                     // SORT bit after extracting a zero BVH base, so preserve the exact null-root
@@ -3815,7 +3815,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     if (old_known && bit_known) {
                         const uint32_t bit = 1u << (bit_index & 31u);
                         set_value(in.dst.value, in.opcode == kSop1OpcodeBitset0B32
-                            ? old_value & ~bit : old_value | bit);
+                                                    ? old_value & ~bit
+                                                    : old_value | bit);
                     } else {
                         forget(in.dst.value);
                     }
@@ -3847,7 +3848,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         forget(in.dst.value);
                         forget(in.dst.value + 1);
                     }
-                } else if (in.opcode == 0x04 &&                 // s_mov_b64
+                } else if (in.opcode == 0x04 &&   // s_mov_b64
                            in.dst.kind == OperandKind::SGPR &&
                            in.src[0].kind == OperandKind::SGPR) {
                     // Capture both source lanes before touching either destination: source and
@@ -3915,7 +3916,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     }
                     if (valid_reg(in.dst.value))
                         mask_state[(size_t)in.dst.value] = source_mask_state;
-                } else if (in.opcode == 0x04 &&                 // s_mov_b64 sDST, exec
+                } else if (in.opcode == 0x04 &&   // s_mov_b64 sDST, exec
                            in.dst.kind == OperandKind::SGPR &&
                            in.src[0].kind == OperandKind::Special &&
                            (in.src[0].value == 126 || in.src[0].value == 127)) {
