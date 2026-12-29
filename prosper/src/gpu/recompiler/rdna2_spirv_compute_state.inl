@@ -463,6 +463,7 @@
     // This attempt takes the dwords of a wave mask by ballot wherever they are wanted
     // (mask_gives_words).
     bool mask_words_by_ballot = false;
+    bool mask_words_taken_by_ballot = false;   // a pixel program did so
     bool     declared_subgroup=0, declared_subgroup_vote=0, declared_subgroup_arithmetic=0;
     bool declared_subgroup_quad = false;
     // An s_wqm stands in a loop of a pixel module whose lanes leave it one by one: there a quad

@@ -190,6 +190,17 @@ inline bool leaves_test_alone(const Rdna2Inst& in, const Rdna2Inst& test) {
 // in the same block, with that mask and EXEC unchanged since, and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
 // and takes the wave's vote. Returns the pc of each such branch.
 // This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
+// Whether the program does nothing after `pc` but export and end.
+bool only_exports_follow(const std::vector<Rdna2Inst>& ins, uint32_t pc) {
+    for (const auto& in : ins) {
+        if (in.pc <= pc) continue;
+        if (in.is_end) return true;
+        const bool waits = in.fmt == Rdna2Format::SOPP && (in.opcode == 0x00 || in.opcode == 0x0c);
+        if (in.fmt != Rdna2Format::EXP && !waits) return false;
+    }
+    return false;
+}
+
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
                                                          std::span<const uint32_t> code,
                                                          bool allow_b32_masks) {
@@ -685,7 +696,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.loop_widens_quads =
         !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
-    b.structured_body_failed = branches == BranchRoute::Dispatcher;
+    b.mask_words_by_ballot = branches == BranchRoute::MaskWords;
+    b.structured_body_failed = branches == BranchRoute::Dispatcher || b.mask_words_by_ballot;
+    b.whole_body_dispatcher = b.mask_words_by_ballot;
     if (branches == BranchRoute::NestedIfs)
         safe_branches.merge(nested_execz_ifs(ins, safe_branches));
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
@@ -705,7 +718,10 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         // was never narrowed this is a no-op — the common sRGB/tonemap restore-then-export path.)
         if (state.exec_narrowed) {
             // The mask is true for every lane that is left, and keeps what is known of those lanes.
+            const bool lanes_discarded = b.lanes_discarded;
             b.discard_unless(state.exec);
+            // Nothing is left that could miss them.
+            if (only_exports_follow(ins, in.pc)) b.lanes_discarded = lanes_discarded;
             state.exec_narrowed = false;
         }
         // MRTZ (target 8): EN bit 0 exports depth from VSRC0 and bit 2 exports sample coverage from
@@ -808,6 +824,12 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                      "pcrel target=%u body failed", pcrel_dispatch_target);
         return {};
     }
+    if (b.mask_words_taken_by_ballot && b.lanes_discarded) {
+        // A lane the program discards takes no part in a ballot, and the guest's masks keep its bit.
+        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                 "mask-words-by-ballot in a program that discards lanes");
+        return {};
+    }
     // ANY colour slot counts, not just the first two. This tested `exported[0] || exported[1]` while
     // the array was sized 2, which read as "did anything export"; once the shell carries eight
     // outputs it silently became "did MRT0 or MRT1 export", and a shader whose only colour output is
@@ -878,6 +900,9 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         // no other refusal of the structured body is its to overrule.
         if (module.empty() && structure_cannot_hold_a_mask &&
             retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
+            return module;
+        if (module.empty() && !wave32 &&
+            retry("mask-words-by-ballot", InterpolationWordUse::Observed, BranchRoute::MaskWords))
             return module;
         if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
             const auto useful = reduced_program(code, dwords, wave32 ? 32u : 64u);

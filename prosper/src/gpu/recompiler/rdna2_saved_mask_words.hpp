@@ -11,7 +11,11 @@ struct SavedMaskDispatcherScope {
     SavedMaskDispatcherScope(SpirvCompute& b, uint32_t initial_active)
         : builder(b), previous(std::exchange(b.saved_mask_in_dispatcher, true)),
           previous_whole(
-              std::exchange(b.dispatcher_holds_whole_wave, b.is_compute && initial_active == 0)) {}
+              std::exchange(b.dispatcher_holds_whole_wave,
+                            initial_active == 0 &&
+                                // The cases of a pixel program branch on votes, so its wave stays
+                                // together as well. Only the attempt that asks relies on it.
+                                (b.is_compute || (b.is_fragment && b.mask_words_by_ballot)))) {}
     ~SavedMaskDispatcherScope() {
         builder.saved_mask_in_dispatcher = previous;
         builder.dispatcher_holds_whole_wave = previous_whole;

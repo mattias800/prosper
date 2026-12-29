@@ -308,7 +308,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                       in.opcode == kSop1OpcodeQuadmaskB64 || saveexec(in)));
         const bool mask_reduction =
             in.fmt == Rdna2Format::SOP1 && source_mask &&
-            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64);
+            (in.opcode == kSop1OpcodeBcnt1I32B64 ||
+             (in.opcode == kSop1OpcodeFf1I32B64 && !fragment_copy_domain(b)));
         // CONFIDENCE: HIGH -- S_CMP_{EQ,LG}_U64 of two masks is a vote on the lanes where they differ
         // (SopcLowering::route_b64_mask_compare), which reads no word of either. Without the vote
         // the emitter asks for the words and refuses a mask that has none.

@@ -55,10 +55,13 @@ bool has_prior_partial_control(const SpirvCompute& b) {
     return false;
 }
 
-bool numeric_pair_source(const Rdna2Inst& in) {
+bool numeric_pair_source(const SpirvCompute& b, const Rdna2Inst& in) {
     // MOV/NOT/WQM/save-EXEC and mask reductions can consume a Bool without reading two DATA
     // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain,
     // and the highest set bit (S_FLBIT_I32_B64) has no per-lane reduction: it scans the words.
+    // The first set bit has a reduction in compute only.
+    if (b.is_fragment && in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeFf1I32B64)
+        return true;
     if (in.fmt == Rdna2Format::SOP1)
         return in.opcode != kSop1OpcodeMovB64 && in.opcode != 0x08 && in.opcode != 0x0a &&
                !(in.opcode >= kSop1OpcodeAndSaveexecB64 &&
@@ -386,7 +389,7 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
                  (in.src[k].kind == OperandKind::Special &&
                   (in.src[k].value == 106 || in.src[k].value == 107))) &&
                 (scalar_alu_source_words(in, k) == 1 ||
-                 (scalar_alu_source_words(in, k) == 2 && numeric_pair_source(in)))) {
+                 (scalar_alu_source_words(in, k) == 2 && numeric_pair_source(b, in)))) {
                 demand_word(in.src[k].value);
                 if (scalar_alu_source_words(in, k) == 2) demand_word(in.src[k].value + 1);
             }
@@ -524,9 +527,15 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         const Operand& source = in.src[k];
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
         const uint32_t words = scalar_alu_source_words(in, k);
-        // s_cmp_*_u64 compares two dwords; shifts and bit fields move them.
+        // s_cmp_*_u64 compares two dwords; shifts and bit fields move them, and scans go through them.
+        const bool scans = in.fmt == Rdna2Format::SOP1 &&
+                           (in.opcode == kSop1OpcodeFlbitI32B64 ||
+                            in.opcode == kSop1OpcodeFlbitI32I64 ||
+                            in.opcode == kSop1OpcodeFf0I32B64 || in.opcode == kSop1OpcodeBcnt0I32B64 ||
+                            (b.is_fragment && (in.opcode == kSop1OpcodeFf1I32B64 ||
+                                               in.opcode == kSop1OpcodeBcnt1I32B64)));
         const bool wide_data =
-            in.fmt == Rdna2Format::SOPC ||
+            scans || in.fmt == Rdna2Format::SOPC ||
             (in.fmt == Rdna2Format::SOP2 && (in.opcode == 0x1f || in.opcode == 0x21 ||
                                              in.opcode == 0x23 || in.opcode == kSop2OpcodeBfeU64));
         if (words == 1 || wide_data)
@@ -595,11 +604,11 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
 }
 
 bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask) {
-    return !b.is_compute || !b.lost_scalars.loops_lanes_leave || exec_within(rs, mask, rs.exec);
+    return !b.lost_scalars.loops_lanes_leave || exec_within(rs, mask, rs.exec);
 }
 
 bool mask_gives_words(const SpirvCompute& b) {
-    if (!b.mask_words_by_ballot || !b.is_compute || !b.dispatcher_holds_whole_wave ||
+    if (!b.mask_words_by_ballot || b.is_fragment_packet() || !b.dispatcher_holds_whole_wave ||
         !uses_native_saved_mask_words(b))
         return false;
     // The merged-NGG shell dispatches whole waves of its own making, one native subgroup each.
@@ -621,6 +630,10 @@ uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
             root != 106 && saved != rs.sreg_bool.end() && !rs.sreg_bool_b32.contains(root))
             mask = saved->second;
         if (!mask) continue;
+        if (b.is_fragment) {
+            b.mask_words_taken_by_ballot = true;
+            return b.fragment_wave_ballot_half(mask, static_cast<uint32_t>(half));
+        }
         b.mark_subgroup_min64();
         return b.native_wave_ballot_half(mask, static_cast<uint32_t>(half));
     }

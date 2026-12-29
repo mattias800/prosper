@@ -17,7 +17,7 @@ using bpermute_oracle::Interpreter;
 using bpermute_oracle::Lane;
 constexpr uint32_t kOutputBinding = 3;
 constexpr uint32_t kAll = 334, kAny = 335, kBallot = 339, kShuffle = 345, kQuadAny = 5111;
-constexpr uint32_t kQuadBroadcast = 365;
+constexpr uint32_t kQuadBroadcast = 365, kSum = 349, kExclusiveScan = 2;
 
 // One subgroup operation of a pixel module, done by the lanes that are at it. The others have left the
 // loop or the module; a real subgroup operation leaves them out too.
@@ -36,6 +36,14 @@ void collective(Interpreter& vm, std::vector<Lane>& lanes, const CollectiveSite&
             if (from >= lanes.size() || !here(lanes[from]))
                 throw std::runtime_error("shuffle from an absent lane");
             results[i] = vm.value(lanes[from], a.at(3)).words;
+        }
+    } else if (inst.op == kSum) {
+        if (a.at(3) != kExclusiveScan) throw std::runtime_error("unsupported pixel sum");
+        uint32_t sum = 0;
+        for (size_t i = 0; i < lanes.size(); ++i) {
+            if (!here(lanes[i])) continue;
+            results[i] = {sum};
+            sum += vm.word(lanes[i], a.at(4));
         }
     } else {
         const auto operand = a.at(inst.op == kQuadAny ? 2 : 3);
@@ -82,7 +90,7 @@ Words run_pixel(const Words& module, uint32_t count) {
         if (site.none()) break;
         const auto op = vm.ins.at(site.pc()).op;
         if (op != kAll && op != kAny && op != kBallot && op != kShuffle && op != kQuadAny &&
-            op != kQuadBroadcast)
+            op != kQuadBroadcast && op != kSum)
             throw std::runtime_error("unsupported pixel barrier " + std::to_string(op));
         collective(vm, lanes, site);
     }
