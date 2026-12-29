@@ -6999,6 +6999,12 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_growable_buffers
+        SOURCES tests/gpu/execute/test_growable_buffers.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        LABELS gpu
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_constant_qword_atomic
         SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
         INCLUDES src tests frontends

@@ -19,19 +19,20 @@ inline constexpr uint32_t kDim1d = 0u, kDim2d = 1u, kDim1dArray = 4u, kDim2dArra
 inline constexpr int kOneRowY = -1;          // the middle of the row, or texel row 0
 inline constexpr int kOneRowGradient = -2;   // y does not change
 
-// Whether `in` addresses a published one-row image without y. An offset packs one field per axis
+// Whether `in` addresses a published one-row image without y. The shader cache keys a program with
+// such an instruction by the height. An offset packs one field per axis
 // and a level changes the address length, so those forms stay refused.
 inline bool one_row_image_access(const Rdna2Inst& in, const ShaderResource& resource) {
     if (in.mimg_dim != kDim1d && in.mimg_dim != kDim1dArray) return false;
     if (resource.img_dim != kDim2d && resource.img_dim != kDim2dArray) return false;
+    if (resource.height != 1u) return false;
     const uint32_t sample = rdna2_mimg_sample_opcode(in.opcode);
     const bool sampled = sample >= 0x20u && sample <= 0x4fu && (sample & 0x10u) == 0u;
     const bool atomic = in.opcode == 0x0fu || (in.opcode >= 0x11u && in.opcode <= 0x1au);
     return in.opcode == 0x00u || in.opcode == 0x08u || atomic || sampled;
 }
 
-// Whether IMAGE_GET_RESINFO asks the 1D size of an image that may be a one-row one. The shader cache
-// keys a program with such a query by the answer.
+// Whether IMAGE_GET_RESINFO asks the 1D size of a one-row image.
 inline bool one_row_image_query(const Rdna2Inst& in, const ShaderResource& resource) {
     return in.opcode == 0x0eu && in.mimg_dim == kDim1d && resource.img_dim == kDim2d &&
            resource.height == 1u;

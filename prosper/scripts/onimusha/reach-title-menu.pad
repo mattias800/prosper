@@ -1,11 +1,12 @@
 # Onimusha: Way of the Sword (PPSA27836) — boot to the title menu, on a fresh save.
 #
-# Observed once (2026-12-29, Linux, RADV, windowed prosper-app): language, licence, brightness,
-# initial settings, age, saving and autosave notice, then the title menu within 300 s.
+# Observed 2026-12-29 (Linux, RADV, windowed prosper-app): language, licence, brightness, initial
+# settings, age, saving and autosave notice, then the title menu within 300 s.
 #
-# The licence is accepted by HOLDING Cross; a tap does nothing there. The other dialogs take a tap,
-# and a hold counts as one press on them. So this ladder alternates both and does not depend on
-# which screen a slow boot has reached. It stops pressing once the menu should be up.
+# Two screens need more than a tap of Cross. The licence is accepted by HOLDING Cross, and "Initial
+# Settings" is closed with OPTIONS; Cross only changes a setting there. A hold counts as one press on
+# the other dialogs. So this ladder repeats all three and does not depend on which screen a slow
+# boot has reached. It stops pressing once the menu should be up.
 4-4.3:cross
 8-8.3:cross
 12-12.3:cross
@@ -18,54 +19,65 @@
 44-44.3:cross
 48-52:cross
 54-54.3:cross
+56-56.3:options
 58-58.3:cross
 62-66:cross
 68-68.3:cross
 72-76:cross
 78-78.3:cross
+80-80.3:options
 82-82.3:cross
 86-90:cross
 92-92.3:cross
 96-100:cross
 102-102.3:cross
+104-104.3:options
 106-106.3:cross
 110-114:cross
 116-116.3:cross
 120-124:cross
 126-126.3:cross
+128-128.3:options
 130-130.3:cross
 134-138:cross
 140-140.3:cross
 144-148:cross
 150-150.3:cross
+152-152.3:options
 154-154.3:cross
 158-162:cross
 164-164.3:cross
 168-172:cross
 174-174.3:cross
+176-176.3:options
 178-178.3:cross
 182-186:cross
 188-188.3:cross
 192-196:cross
 198-198.3:cross
+200-200.3:options
 202-202.3:cross
 206-210:cross
 212-212.3:cross
 216-220:cross
 222-222.3:cross
+224-224.3:options
 226-226.3:cross
 230-234:cross
 236-236.3:cross
 240-244:cross
 246-246.3:cross
+248-248.3:options
 250-250.3:cross
 254-258:cross
 260-260.3:cross
 264-268:cross
 270-270.3:cross
+272-272.3:options
 274-274.3:cross
 278-282:cross
 284-284.3:cross
 288-292:cross
 294-294.3:cross
+296-296.3:options
 298-298.3:cross

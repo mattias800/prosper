@@ -8,11 +8,14 @@
 //  - Time. A name of an EXEC value is its latest instance. Its definition dominates the deciding
 //    instruction D, and every path back from the reader meets D first; so it was not defined again
 //    in between, and the instance at D is the one the reader's lanes lie within.
+//
+// A scalar counter has two such instructions, its start and its step: see counted().
 #include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -64,7 +67,7 @@ public:
     IndexRange at(uint32_t inst, WordId word, LaneSet lanes, int depth = 0) const {
         if (depth > kDepth) return {};
         const auto decided = decider(inst, word, lanes);
-        if (!decided) return {};
+        if (!decided) return is_scalar(word) ? counted(inst, word, depth) : IndexRange{};
         const uint32_t by = *decided;
         if (!writes(by, word)) return guarded(by, word, depth);
         const LaneSet written = facts_.exec_before(by);
@@ -160,6 +163,137 @@ private:
         }
         return found;
     }
+
+    static bool is_scalar(WordId word) { return word < kVgprWords; }
+
+    // What an edge of a scalar branch says about `word`: at most `last`, or only that it is not
+    // `last + 1`.
+    struct EdgeBound {
+        uint32_t last = 0;
+        bool only_differs = false;
+        bool operator==(const EdgeBound&) const = default;
+    };
+    // `s_cmp_* word, constant` that decides the branch at the end of `from`, on its way to `to`.
+    std::optional<EdgeBound> edge_bound(uint32_t from, uint32_t to, WordId word) const {
+        const Rdna2Inst& branch = ins_[cfg_.blocks[from].last];
+        if (branch.fmt != Rdna2Format::SOPP || (branch.opcode != 0x04 && branch.opcode != 0x05))
+            return std::nullopt;
+        const uint32_t next = branch.pc + branch.len_dwords;
+        const uint32_t target = next + static_cast<uint32_t>(branch.simm16);
+        const uint32_t entered = ins_[cfg_.blocks[to].first].pc;
+        if (target == next || (entered != target && entered != next)) return std::nullopt;
+        const bool holds = (entered == target) == (branch.opcode == 0x05);   // SCC on this edge
+        for (uint32_t at = cfg_.blocks[from].last; at-- > cfg_.blocks[from].first;) {
+            const Rdna2Inst& in = ins_[at];
+            if (writes(at, word)) return std::nullopt;
+            if (!scalar_instruction_writes_scc(in)) continue;
+            if (in.fmt != Rdna2Format::SOPC || operand_word(in.src[0]) != word) return std::nullopt;
+            uint32_t bound = 0;
+            if (in.src[1].kind == OperandKind::InlineInt)
+                bound = static_cast<uint32_t>(in.src[1].value);
+            else if (in.src[1].kind == OperandKind::Literal)
+                bound = in.literal;
+            if (!bound || bound > kLargestCount) return std::nullopt;
+            switch (in.opcode) {
+                case 0x04:   // s_cmp_lt_i32, s_cmp_lt_u32
+                case 0x0a: return holds ? std::optional(EdgeBound{bound - 1u}) : std::nullopt;
+                case 0x05:   // s_cmp_le_i32, s_cmp_le_u32
+                case 0x0b: return holds ? std::optional(EdgeBound{bound}) : std::nullopt;
+                case 0x03:   // s_cmp_ge_i32, s_cmp_ge_u32
+                case 0x09: return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u});
+                case 0x02:   // s_cmp_gt_i32, s_cmp_gt_u32
+                case 0x08: return holds ? std::nullopt : std::optional(EdgeBound{bound});
+                case 0x00:   // s_cmp_eq_i32, s_cmp_eq_u32
+                case 0x06:
+                    return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u, true});
+                case 0x01:   // s_cmp_lg_i32, s_cmp_lg_u32
+                case 0x07:
+                    return holds ? std::optional(EdgeBound{bound - 1u, true}) : std::nullopt;
+                default: return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // The writers of `word` that reach `inst`, each with the bound every path from it passes.
+    struct Arrival {
+        uint32_t writer = 0;
+        std::optional<EdgeBound> bound;
+        bool operator==(const Arrival&) const = default;
+    };
+    std::optional<std::vector<Arrival>> arrivals(uint32_t inst, WordId word) const {
+        struct Walk {
+            uint32_t block, end;
+            std::optional<EdgeBound> bound;
+        };
+        std::vector<Arrival> found;
+        std::vector<std::pair<uint32_t, std::optional<EdgeBound>>> seen;
+        std::vector<Walk> work{{block_of(cfg_, inst), inst, std::nullopt}};
+        while (!work.empty()) {
+            const Walk walk = work.back();
+            work.pop_back();
+            uint32_t at = walk.end;
+            bool stopped = false;
+            while (at > cfg_.blocks[walk.block].first && !stopped) stopped = writes(--at, word);
+            if (stopped) {
+                if (const Arrival arrival{at, walk.bound}; std::ranges::find(found, arrival) == found.end())
+                    found.push_back(arrival);
+                if (found.size() > 2) return std::nullopt;
+                continue;
+            }
+            if (walk.block == 0) return std::nullopt;
+            for (const uint32_t pred : cfg_.preds[walk.block]) {
+                if (!cfg_.reachable[pred]) continue;
+                // The nearest branch is the last one passed, and the word has not changed since.
+                const auto bound =
+                    walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                if (std::ranges::find(seen, std::pair{pred, bound}) != seen.end()) continue;
+                seen.emplace_back(pred, bound);
+                work.push_back({pred, cfg_.blocks[pred].last + 1, bound});
+            }
+        }
+        return found;
+    }
+
+    // The constant that `inst` adds to `word`; 0 when it does something else.
+    uint32_t step_of(uint32_t inst, WordId word) const {
+        const Rdna2Inst& in = ins_[inst];
+        const bool adds = in.fmt == Rdna2Format::SOP2 &&
+                          (in.opcode == 0x00 || in.opcode == 0x02);   // s_add_u32, s_add_i32
+        if (!adds || scalar_word(in.dst.value) != word) return 0;
+        for (const uint32_t side : {0u, 1u}) {
+            const Operand& by = in.src[1 - side];
+            if (operand_word(in.src[side]) == word && by.kind == OperandKind::InlineInt &&
+                by.value > 0)
+                return static_cast<uint32_t>(by.value);
+        }
+        return 0;
+    }
+
+    // A counter: a small start, a step by a small constant, and a compare that every path from the
+    // step passes before the word is read or stepped again. By induction over the steps the word is
+    // then between the start and the larger of the start and the compare's bound: a step begins at
+    // such a value, cannot wrap from there, and its result gets no further unless it is in bounds.
+    IndexRange counted(uint32_t inst, WordId word, int depth) const {
+        const auto here = arrivals(inst, word);
+        if (!here || here->size() != 2) return {};
+        const bool first_steps = step_of(here->front().writer, word) != 0;
+        const Arrival& again = first_steps ? here->front() : here->back();
+        const Arrival& start = first_steps ? here->back() : here->front();
+        const uint32_t step = again.writer, by = step_of(step, word);
+        if (!by || start.writer == step || !again.bound) return {};
+        const auto before_step = arrivals(step, word);
+        if (!before_step) return {};
+        for (const Arrival& arrival : *before_step)
+            if (arrival.writer != start.writer &&
+                (arrival.writer != step || arrival.bound != again.bound))
+                return {};
+        const IndexRange first = result(start.writer, kNoLanes, depth);
+        if (first.last > kLargestCount) return {};
+        if (again.bound->only_differs && (by != 1 || first.last > again.bound->last)) return {};
+        return {first.first, std::max(first.last, again.bound->last)};
+    }
+    static constexpr uint32_t kLargestCount = 1u << 16;
 
     static WordId operand_word(const Operand& operand) {
         if (operand.kind == OperandKind::VGPR) return vgpr_word(operand.value);

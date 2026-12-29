@@ -14,7 +14,9 @@
 // exactly the tile padding.
 #include "gpu/resources/atomic_image_staging.hpp"
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <cstdio>
+#include <vector>
 
 using namespace prosper::gpu;
 
@@ -144,5 +146,64 @@ TEST(AtomicImageStaging, ATiledVolumeIsStagedWhole) {
     EXPECT_EQ(e.linear_bytes, 36u * 36u * 144u * 4u);
     EXPECT_EQ(e.guest_bytes, tiled_volume_bytes(36, 36, 144, 27, 4));
     r.declared_mip_levels = 2;
+    EXPECT_FALSE(shader_resource_supports_atomic_image_buffer(r));
+}
+
+// Onimusha's 64x64 level of nine layers lies within a block that it shares with the smaller levels.
+TEST(AtomicImageStaging, AnImageInTheMipTailLeavesTheRestOfItsBlock) {
+    const TiledMipLevelLayout place = tiled_mip_level_layout(256, 256, 4, 27, 8, 2);
+    ASSERT_TRUE(place.supported && place.in_tail);
+    ASSERT_NE(place.tail_x + place.tail_y, 0u);
+    ShaderResource r = crossworlds_surface();
+    r.img_dim = 5;
+    r.width = r.height = 64;
+    r.depth = 9;
+    r.in_mip_tail = true;
+    r.mip_tail_bytes = place.tail_block_bytes;
+    r.mip_tail_x = place.tail_x;
+    r.mip_tail_y = place.tail_y;
+    r.layer_stride_bytes = 2 * place.tail_block_bytes;   // as if the chain had a larger level
+    ASSERT_TRUE(shader_resource_supports_atomic_image_buffer(r));
+    EXPECT_FALSE(atomic_image_guest_layout(r));
+    const AtomicImageStagingExtents e = atomic_image_staging_extents(r);
+    ASSERT_TRUE(e.valid);
+    EXPECT_EQ(e.guest_bytes, size_t{17} * place.tail_block_bytes);
+    EXPECT_EQ(e.linear_bytes, 64u * 64u * 9u * 4u);
+
+    constexpr uint8_t kOther = 0xa5;
+    std::vector<uint32_t> texels(e.linear_bytes / 4), back(texels.size());
+    for (size_t i = 0; i < texels.size(); ++i) texels[i] = static_cast<uint32_t>(i) * 0x01010101u;
+    std::vector<uint8_t> guest(e.guest_bytes, kOther);
+    ASSERT_TRUE(
+        tile_atomic_image(guest.data(), reinterpret_cast<const uint8_t*>(texels.data()), r, e));
+    ASSERT_TRUE(detile_atomic_image(reinterpret_cast<uint8_t*>(back.data()), guest.data(), r, e));
+    EXPECT_EQ(back, texels);
+
+    // The texel of the third layer, by the block's own equation.
+    ShaderResource block = crossworlds_surface();
+    block.width = block.height = 128;
+    std::vector<uint32_t> plane(size_t{128} * 128);
+    const size_t third = size_t{2} * r.layer_stride_bytes;
+    ASSERT_TRUE(detile_atomic_image(reinterpret_cast<uint8_t*>(plane.data()), guest.data() + third,
+                                    block, [&] {
+                                        AtomicImageStagingExtents linear =
+                                            atomic_image_staging_extents(block);
+                                        linear.guest_order = false;
+                                        return linear;
+                                    }()));
+    size_t others = 0;
+    for (uint32_t y = 0; y < 128; ++y)
+        for (uint32_t x = 0; x < 128; ++x) {
+            const uint32_t got = plane[y * 128 + x];
+            const uint32_t lx = x - place.tail_x, ly = y - place.tail_y;
+            if (lx < 64 && ly < 64) {
+                ASSERT_EQ(got, texels[(2 * 64 + ly) * 64 + lx]) << x << "," << y;
+            } else {
+                others += got == 0xa5a5a5a5u;
+            }
+        }
+    EXPECT_EQ(others, 128u * 128u - 64u * 64u);
+
+    r.compression_enabled = true;
     EXPECT_FALSE(shader_resource_supports_atomic_image_buffer(r));
 }

@@ -1704,11 +1704,12 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
                     compiled.gather_lod = terms;
             }
         }
-        // one_row_image_query (ir/lower/image_one_row.hpp) chooses the declared shape by the height.
-        if (texture && resource.img_dim == 1u && resource.height == 1u && code && !code->empty()) {
+        // ir/lower/image_one_row.hpp accepts a 1D instruction by the height.
+        if ((texture || resource.cls == ResourceClass::StorageImage) && resource.height == 1u &&
+            (resource.img_dim == 1u || resource.img_dim == 5u) && code && !code->empty()) {
             if (!scalar_source_proof)
                 scalar_source_proof = decode_shader_cached(code->data(), code->size());
-            compiled.one_row = scalar_source_proof && scalar_source_proof->queries_1d;
+            compiled.one_row = scalar_source_proof && scalar_source_proof->addresses_1d;
         }
         compiled.normalize_unnormalized_coordinates = normalize_unnormalized;
         compiled.emitted_dst_sel = compile_key_dst_sel(resource);

@@ -18,6 +18,7 @@
 #include "shared/compute/native_bc_compute.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/compute/mapped_buffer_run.hpp"
 #include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
@@ -7803,6 +7804,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             in_place[k] =
                 in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],
                                  buffer_resources[k], reads_all_memory);
+        for (size_t k = 0; k < buffers.size(); ++k) {
+            ShaderResource& r = buffer_resources[k];
+            if ((!in_place.empty() && in_place[k].window) || r.host_data ||
+                prosper::gpu::guest_table_element(r) || guest_mapped_readable(r.gpu_addr, r.size) ||
+                !prosper::frontend::shorten_to_mapped_run(r))
+                continue;
+            alias_keys[k].size = r.size;
+            if (!in_place.empty())
+                in_place[k] =
+                    in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index], r,
+                                     reads_all_memory);
+        }
         drop_overwritten_windows(in_place);
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere = nullptr;
@@ -7915,6 +7928,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // totals coincide.
                     buffers[j].atomic_layers != buffers[i].atomic_layers ||
                     buffers[j].atomic_slice_bytes != buffers[i].atomic_slice_bytes ||
+                    (buffers[i].atomic_image && (prior->mip_tail_x != resource->mip_tail_x ||
+                                                 prior->mip_tail_y != resource->mip_tail_y)) ||
                     buffers[j].bytes != buffers[i].bytes ||
                     buffers[j].guest_bytes != buffers[i].guest_bytes ||
                     prior->host_data != resource->host_data ||

@@ -109,7 +109,7 @@ struct ShaderResourceCompileKey {
     uint32_t height = 0;
     uint32_t depth = 0;
     uint32_t img_dim = 0;
-    bool one_row = false;   // only for a program that queries a 1D image size
+    bool one_row = false;   // only for a program that addresses 1D images
     uint32_t sample_count = 1;
     uint32_t declared_mip_levels = 1;   // set_mip_shape
     uint32_t atomic_guest_tile_mode = 0;   // of an atomic image's texel index in the module
@@ -708,7 +708,7 @@ struct DecodedShader {
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
-    bool queries_1d = false;       // issues IMAGE_GET_RESINFO of a 1D image
+    bool addresses_1d = false;     // has an image instruction of a 1D image or 1D array
     bool loads_at_mip = false;   // issues IMAGE_LOAD_MIP
     bool terminated = false;
     uint64_t bytes = 0;

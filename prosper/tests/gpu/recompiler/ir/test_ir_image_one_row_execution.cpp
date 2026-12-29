@@ -272,3 +272,14 @@ TEST(IrImageOneRow, AQueryBesideALoadAgreesOnTheView) {
 }
 
 }   // namespace
+
+TEST(IrImageOneRow, OnlyAnImageOfOneRowTakesA1dInstruction) {
+    prosper::gpu::Rdna2Inst load;
+    load.fmt = prosper::gpu::Rdna2Format::MIMG;
+    prosper::gpu::ShaderResource image{};
+    image.img_dim = 1;
+    image.height = 1;
+    EXPECT_TRUE(prosper::gpu::ir::one_row_image_access(load, image));
+    image.height = 2;
+    EXPECT_FALSE(prosper::gpu::ir::one_row_image_access(load, image));
+}

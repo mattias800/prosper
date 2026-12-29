@@ -66,3 +66,21 @@ TEST(WaveEventFlow, EveryPathIsFollowed) {
     EXPECT_TRUE(depends({0xbe80201eu}));   // s_setpc_b64 s[30:31]: where to is not known
     EXPECT_TRUE(depends({0xbf840100u}));   // a branch out of the listing
 }
+
+TEST(WaveEventFlow, UnnamedReadsOfTheWaveCount) {
+    // s_or_saveexec_b64 s[2:3], -1; s_ff1_i32_b64 s10, s[2:3]
+    EXPECT_TRUE(depends({0xbe8225c1u, 0xbe8a1402u}));
+    EXPECT_TRUE(depends({0xbe8a2e08u}));   // s_movrels_b32 s10, s8
+    EXPECT_TRUE(depends({0xbe883009u}));   // s_movreld_b32 s8, s9 may write any word
+    EXPECT_TRUE(depends({0xb90af801u}));   // s_getreg_b32 s10, hwreg(1)
+    EXPECT_TRUE(depends({0xbb1e0000u}));   // s_call_b64 s[30:31]
+    EXPECT_TRUE(depends({kReload, kReloadLane3}));   // a lane that nothing saved
+}
+
+TEST(WaveEventFlow, TheCountsOfAMergedWaveAreItsOwn) {
+    constexpr uint32_t kAddS3 = 0x800a030au, kAddS4 = 0x800a040au;   // s_add_u32 s10, s10, s3 | s4
+    constexpr uint32_t kExportPrimitive = 0xf8000941u;
+    EXPECT_FALSE(depends({kAddS3}));
+    EXPECT_TRUE(depends({kAddS3, kExportPrimitive, 0u}));
+    EXPECT_FALSE(depends({kAddS4, kExportPrimitive, 0u}));
+}

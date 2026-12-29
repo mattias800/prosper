@@ -406,9 +406,16 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         const auto number = [](uint32_t value) {
             return value == UINT32_MAX ? std::string("-") : std::to_string(value);
         };
-        std::printf("inputs-resource class=%s pc=%s sgpr=%s table_offset=%s bytes=%u\n",
+        std::printf("inputs-resource class=%s pc=%s sgpr=%s table_offset=%s bytes=%u",
                     cls < std::size(kClass) ? kClass[cls] : "unknown", number(r.fetch_pc).c_str(),
                     number(r.sgpr_base).c_str(), number(r.srt_offset).c_str(), r.size);
+        if (r.cls == ResourceClass::Texture || r.cls == ResourceClass::StorageImage)
+            std::printf(" image=%ux%ux%u dim=%u format=%u components=%u tile=%u levels=%u%s%s%s",
+                        r.width, r.height, r.depth, r.img_dim, static_cast<unsigned>(r.format),
+                        r.num_components, r.tile_mode, r.declared_mip_levels,
+                        r.compression_enabled ? " compressed" : "", r.in_mip_tail ? " mip-tail" : "",
+                        r.depth_compare ? " depth" : "");
+        std::printf("\n");
     }
     const auto line = [](const char* label, const RefusedShaderReplay& r) {
         const char* status = !r.incomplete.empty() ? "incomplete" : r.produced ? "ok" : "rejected";

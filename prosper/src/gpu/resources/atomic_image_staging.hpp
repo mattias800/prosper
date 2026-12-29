@@ -53,9 +53,12 @@ struct GuestTexelLayout {
 };
 
 // Nothing for rows one after another, whose index is the linear one, nor for a layout without an
-// equation, which is staged in linear order.
+// equation, which is staged in linear order. A level within a mip tail is staged too, so that writing
+// it back leaves the other levels of its block alone.
 inline std::optional<GuestTexelLayout> atomic_image_guest_layout(const ShaderResource& resource) {
-    if (!resource.tile_mode || !shader_resource_supports_atomic_image_buffer(resource)) return {};
+    if (!resource.tile_mode || resource.in_mip_tail ||
+        !shader_resource_supports_atomic_image_buffer(resource))
+        return {};
     const uint32_t texel = shader_resource_atomic_texel_bytes(resource);
     const bool volume = resource.img_dim == 2u;
     std::array<uint32_t, 16> equation{};
@@ -110,7 +113,11 @@ inline AtomicImageStagingExtents atomic_image_staging_extents(const ShaderResour
     const size_t tight_pitch = static_cast<size_t>(resource.width) * texel_bytes;
     // The slices of a tiled volume share its swizzle, so they have no stride of their own.
     const bool tiled_volume = resource.img_dim == 2u && resource.tile_mode;
-    e.slice_bytes = tiled_volume ? 0
+    // In a mip tail, a layer's block; the layers of a chain are the whole chain apart.
+    const size_t tail_stride =
+        resource.layer_stride_bytes ? resource.layer_stride_bytes : resource.mip_tail_bytes;
+    e.slice_bytes = tiled_volume           ? 0
+                    : resource.in_mip_tail ? tail_stride
                     : resource.tile_mode
                         ? tiled_surface_bytes(resource.width, resource.height, resource.tile_mode,
                                               0, texel_bytes)
@@ -121,10 +128,14 @@ inline AtomicImageStagingExtents atomic_image_staging_extents(const ShaderResour
     e.guest_bytes = tiled_volume
                         ? tiled_volume_bytes(resource.width, resource.height, resource.depth,
                                              resource.tile_mode, texel_bytes)
+                    : resource.in_mip_tail
+                        ? e.slice_bytes * (e.layers - 1) + resource.mip_tail_bytes
                         : e.slice_bytes * e.layers;
     e.valid = !(e.linear_bytes > UINT32_MAX ||
                 (!resource.tile_mode && resource.linear_row_pitch_bytes &&
                  resource.linear_row_pitch_bytes < tight_pitch) ||
+                (resource.in_mip_tail &&
+                 (!resource.mip_tail_bytes || e.slice_bytes < resource.mip_tail_bytes)) ||
                 !e.guest_bytes || e.guest_bytes > UINT32_MAX);
     e.guest_order = resource.tile_mode ? atomic_image_guest_layout(resource).has_value()
                                        : e.guest_bytes == e.linear_bytes;
@@ -169,6 +180,12 @@ inline bool detile_atomic_image(uint8_t* linear, const uint8_t* guest,
     detail::for_each_atomic_image_part(
         resource, e,
         [&](size_t to, size_t from) {
+            if (resource.in_mip_tail) {
+                detile_surface_level(linear + to, guest + from, resource.mip_tail_bytes,
+                                     resource.width, resource.height, resource.tile_mode,
+                                     texel_bytes, resource.mip_tail_x, resource.mip_tail_y);
+                return;
+            }
             detile_surface(linear + to, guest + from, resource.width, resource.height,
                            resource.tile_mode, 0, texel_bytes);
         },
@@ -192,6 +209,12 @@ inline bool tile_atomic_image(uint8_t* guest, const uint8_t* linear, const Shade
     detail::for_each_atomic_image_part(
         resource, e,
         [&](size_t from, size_t to) {
+            if (resource.in_mip_tail) {
+                tile_surface_level(guest + to, resource.mip_tail_bytes, linear + from,
+                                   resource.width, resource.height, resource.tile_mode, texel_bytes,
+                                   resource.mip_tail_x, resource.mip_tail_y);
+                return;
+            }
             tile_surface(guest + to, linear + from, resource.width, resource.height,
                          resource.tile_mode, 0, texel_bytes);
         },

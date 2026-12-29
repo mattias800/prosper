@@ -17,7 +17,8 @@
 namespace prosper::gpu {
 namespace {
 constexpr size_t kScalars = 128, kScc = kScalars, kFirstSlot = kScalars + 1;
-constexpr uint32_t kVop1ReadFirstLane = 2, kSop1GetPc = 0x1f, kSmemFirstTimer = 0x24;
+constexpr uint32_t kVop1ReadFirstLane = 2, kSop1GetPc = 0x1f, kSmemFirstTimer = 0x24,
+                   kSopkGetReg = 0x12;
 // Scalar registers, SCC, then the lanes that hold spilled scalars: set where a word may depend on
 // the wave.
 using Words = std::bitset<kFirstSlot + ScalarSpillSlots::kMax>;
@@ -43,12 +44,19 @@ public:
         Words entry;
         for (const size_t mask : {size_t{106}, size_t{107}, size_t{126}, size_t{127}, kScc})
             entry.set(mask);
+        for (size_t slot = kFirstSlot; slot < entry.size(); ++slot) entry.set(slot);
+        // The counts of a merged NGG wave (s2 and s3); only such a program exports primitives.
+        constexpr uint32_t kExportPrimitives = 20;
+        if (std::ranges::any_of(ins_, [](const Rdna2Inst& in) {
+                return in.fmt == Rdna2Format::EXP && in.exp_target == kExportPrimitives;
+            }))
+            entry.set(2).set(3);
         reach(0, entry);
         while (!work.empty()) {
             const size_t index = work.back();
             work.pop_back();
             const Rdna2Inst& in = ins_[index];
-            if (in.fmt == Rdna2Format::Unknown || jumps_through_registers(in)) return {};
+            if (in.fmt == Rdna2Format::Unknown || leaves_the_listing(in)) return {};
             if (in.is_end) continue;
             const Words after = apply(in, before[index].value_or(Words{}));
             if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
@@ -69,8 +77,15 @@ public:
     }
 
 private:
-    static bool jumps_through_registers(const Rdna2Inst& in) {
-        return in.fmt == Rdna2Format::SOP1 && (in.opcode == 0x20 || in.opcode == 0x21);
+    // Goes where a register says, or writes the register that M0 chooses.
+    static bool leaves_the_listing(const Rdna2Inst& in) {
+        const auto relative = rdna2_instruction_effects(in).m0_relative;
+        if (in.fmt == Rdna2Format::SOP1 &&
+            (relative == Rdna2M0Relative::Destination || relative == Rdna2M0Relative::Both))
+            return true;
+        constexpr uint32_t kSopkCall = 0x16;
+        return (in.fmt == Rdna2Format::SOP1 && (in.opcode == 0x20 || in.opcode == 0x21)) ||
+               (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkCall);
     }
 
     static uint32_t source_words(const Rdna2Inst& in, uint32_t source) {
@@ -100,13 +115,23 @@ private:
         return false;
     }
 
+    // The old EXEC of the SAVEEXEC group, and a register that M0 chooses.
+    static bool reads_unnamed_word(const Rdna2Inst& in) {
+        const auto effects = rdna2_instruction_effects(in);
+        return (effects.implicit_reads & kRdna2ImplicitExec) != 0 ||
+               effects.exec != Rdna2ExecEffect::None ||
+               effects.m0_relative != Rdna2M0Relative::None;
+    }
+
     // Whether the scalar words that `in` writes may depend on the wave.
     bool result_depends(const Rdna2Inst& in, const Words& state) const {
         switch (in.fmt) {
-            case Rdna2Format::SOP1: return in.opcode != kSop1GetPc && reads_dependent_word(in, state);
+            case Rdna2Format::SOP1:
+                return in.opcode != kSop1GetPc &&
+                       (reads_dependent_word(in, state) || reads_unnamed_word(in));
             case Rdna2Format::SOP2:
-            case Rdna2Format::SOPC:
-            case Rdna2Format::SOPK: return reads_dependent_word(in, state);
+            case Rdna2Format::SOPC: return reads_dependent_word(in, state);
+            case Rdna2Format::SOPK: return in.opcode == kSopkGetReg || reads_dependent_word(in, state);
             // The timers name no memory.
             case Rdna2Format::SMEM:
                 return in.opcode >= kSmemFirstTimer || reads_dependent_word(in, state);

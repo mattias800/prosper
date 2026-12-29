@@ -322,16 +322,20 @@ TEST(BuildShaderResources, Contract) {
               "2D-array T# selecting BASE_ARRAY=1 materializes at the second slice's origin");
 
         // Contract mutations. The gate is on the image TYPE, not on BASE_ARRAY being zero: only the
-        // types whose per-slice stride image_base_level_view actually computes (cube, 2D array) may
-        // carry a non-zero first slice. 1D_ARRAY, 2D_MSAA_ARRAY and a 3D UAV view have unmodelled
+        // types whose per-slice stride image_base_level_view actually computes (cube, 2D array, and a
+        // 1D array, which is one with a single row) may carry a non-zero first slice.
+        // 2D_MSAA_ARRAY and a 3D UAV view have unmodelled
         // slice origins and must still fail closed — binding them would silently sample slice zero.
         // Each of these arms materializes a resource (at the WRONG address) if the type gate is
         // dropped and the predicate merely deleted.
         uint32_t sg_1d_array[8];
         make_tsharp(sg_1d_array, 0x31465d0000ull, 256, 1, /*RGBA16F*/71,
                     /*SW_64KB_R_X*/27, /*1D array*/12, /*layers*/6, /*base array*/1);
-        CHECK(build_shader_resources(sh, sg_1d_array, 8).by_sgpr_base(0) == nullptr,
-              "1D_ARRAY T# with BASE_ARRAY=1 stays refused (per-slice origin unmodelled)");
+        const ShaderResourceTable rows = build_shader_resources(sh, sg_1d_array, 8);
+        const ShaderResource* row = rows.by_sgpr_base(0);
+        CHECK(row && row->img_dim == 5 && row->depth == 6 && row->height == 1 &&
+                  row->gpu_addr == 0x31465d0000ull + 2u * 65536u,
+              "1D_ARRAY T# selecting BASE_ARRAY=1 begins two 64 KiB blocks in, at its second row");
 
         uint32_t sg_msaa_array[8];
         make_tsharp(sg_msaa_array, 0x31465d0000ull, 256, 256, /*RGBA16F*/71,
