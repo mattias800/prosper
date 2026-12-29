@@ -334,7 +334,7 @@ TEST(BuildShaderResources, Contract) {
         const ShaderResourceTable rows = build_shader_resources(sh, sg_1d_array, 8);
         const ShaderResource* row = rows.by_sgpr_base(0);
         CHECK(row && row->img_dim == 5 && row->depth == 6 && row->height == 1 &&
-                  row->gpu_addr == 0x31465d0000ull + 2u * 65536u,
+                  row->gpu_addr == 0x31465d0000ull + 2ull * 65536ull,
               "1D_ARRAY T# selecting BASE_ARRAY=1 begins two 64 KiB blocks in, at its second row");
 
         uint32_t sg_msaa_array[8];

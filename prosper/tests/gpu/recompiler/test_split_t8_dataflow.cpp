@@ -291,7 +291,8 @@ TEST(SplitT8Dataflow, ADescriptorIsReadThroughABufferDescriptor) {
     uint64_t address = 0;
     const auto use = use_through_buffer({}, &address);
     ASSERT_TRUE(use.has_value());
-    for (uint32_t k = 0; k < 8; ++k) EXPECT_EQ(use->t8[k], 0xD1000008u + k) << k;
+    const auto words = use.value_or(decltype(use)::value_type{}).t8;
+    for (uint32_t k = 0; k < 8; ++k) EXPECT_EQ(words[k], 0xD1000008u + k) << k;
     // The buffer ends inside the second descriptor.
     EXPECT_FALSE(use_through_buffer({.records = 48}).has_value());
     // One way to the load has another address, size or format word in the buffer descriptor.
