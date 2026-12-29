@@ -1,5 +1,6 @@
 // test_dispatch_validity -- whole programs through the dispatcher, whose registers are genuine or not
 // by the validity analysis (dispatcher/guest_validity.hpp).
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
 #include "fixtures/dispatch_validity.hpp"
 #include "fixtures/dispatcher_route.hpp"
@@ -255,8 +256,8 @@ TEST(DispatchValidity, AnSccWrittenBeforeABarrierDecidesABranchBehindIt) {
     const auto defined = compile(program(kSccFromS12));
     EXPECT_FALSE(defined.module.empty()) << defined.rejection;
     const auto never = compile(program(kNothing));
-    EXPECT_TRUE(never.module.empty());
-    EXPECT_NE(never.rejection.find("poisoned-scc"), std::string::npos) << never.rejection;
+    // No instruction fixed that SCC, so either value is one the guest could have had (ADR 0038).
+    EXPECT_TRUE(prosper::test::refused_or_unloaded_only(never.module));
 }
 
 // The same for a lane mask in VCC: behind the barrier it is the EXEC under which v20 is loaded and

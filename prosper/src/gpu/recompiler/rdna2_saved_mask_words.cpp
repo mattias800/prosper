@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -607,8 +608,11 @@ bool mask_gives_words(const SpirvCompute& b) {
 }
 
 uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
-    // A word nobody wrote has no value in a mask either. One without a variable is the case here.
-    if (!mask_gives_words(b) || rs.sreg_merge_placeholder.contains(word)) return 0;
+    // A word nobody wrote has no value in a mask either. One without a variable is the case here. The
+    // retry gives it one; the mark stays, and each reader asks where the word comes from.
+    if (!mask_gives_words(b) ||
+        (rs.sreg_merge_placeholder.contains(word) && !arbitrary_placeholder_retry_active()))
+        return 0;
     for (const int half : {0, 1}) {
         const int root = word - half;
         if (root == 107) continue;   // VCC, not a pair of its own: root 106 answers

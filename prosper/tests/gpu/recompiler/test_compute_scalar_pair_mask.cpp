@@ -79,7 +79,8 @@ ShaderResourceTable output_table() {
 enum class Stage { Compute, Fragment };
 
 Words compile_whole(Stage stage, const Words& code,
-                    const PixelSystemInputMapping* system_inputs = nullptr) {
+                    const PixelSystemInputMapping* system_inputs = nullptr,
+                    size_t user_sgprs = 0) {
     if (stage == Stage::Fragment)
         return recompile_fragment(code.data(), code.size(), nullptr, system_inputs, UINT32_MAX,
                                   nullptr, false, {RecompileDiagnosticStage::Fragment, kAddress});
@@ -88,6 +89,7 @@ Words compile_whole(Stage stage, const Words& code,
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;
+    config.user_sgprs.resize(user_sgprs);
     prosper::test::complete_compute_launch(config);
     const ShaderResourceTable table = output_table();
     return recompile_compute(code.data(), code.size(), &table, config,
@@ -161,12 +163,12 @@ void expect_refused_for_the_mark(Stage stage, const Words& code, const Probe& pr
 
 // The same VCC-writing probes with VCC consumed only as scalar DATA (v_mov v3, vcc_lo / v1 for the
 // fragment): no mask read, so the marked source is irrelevant and the program must compile.
-Words compile_vcc_as_data(Stage stage, const Words& body) {
+Words compile_vcc_as_data(Stage stage, const Words& body, size_t user_sgprs = 0) {
     const Words tail = stage == Stage::Fragment
                            ? Words{0x7e02026au, 0x7e000280u, 0x7e040280u, 0x7e0602f2u,
                                    0xf800180fu, 0x03020100u, 0xbf810000u}
                            : Words{0x7e06026au, 0xe0702000u, 0x80020300u, 0xbf810000u};
-    return compile_whole(stage, cat({&body, &tail}));
+    return compile_whole(stage, cat({&body, &tail}), nullptr, user_sgprs);
 }
 
 }   // namespace
@@ -942,7 +944,7 @@ TEST(ScalarPairMask, Wave64VccLoAndAfterAnUnrelatedMergeKeepsSccForTheCselect) {
 // word would otherwise define SCC for the select. Making b32_source_word_defined() ignore
 // sreg_merge_placeholder turns the VCC_LO arm red; ignoring sreg_word_may_be_fabricated turns the
 // SGPR arm red.
-TEST(ScalarPairMask, Wave64VccLoAndReadingAOnePathWordStillRefuses) {
+TEST(ScalarPairMask, Wave64VccLoAndReadingAOnePathLaunchWordStillRefuses) {
     // VCC_LO written on one path only: s_mov s15,7 | s_bitcmp1_b32 s15,1 | s_cbranch_scc0 +1 |
     // s_mov vcc_lo,s15 | s_and_b32 vcc_lo,vcc_lo,12 | s_cselect_b32 vcc_lo,4,5
     const Words one_path_vcc_lo = {0xbe8f0387u, 0xbf0d810fu, 0xbf840001u,
@@ -952,8 +954,12 @@ TEST(ScalarPairMask, Wave64VccLoAndReadingAOnePathWordStillRefuses) {
     // s14 written on one path only, read by `s_and_b32 vcc_lo, vcc_lo, s14` (PPSA02154's word).
     const Words one_path_sgpr = {0xbe8f0387u, 0xbeea030fu, 0xbf0d8d6au, 0xbf840001u,
                                  0xbe8e0385u, 0x876a0e6au, 0x856a8584u};
-    EXPECT_TRUE(compile_vcc_as_data(Stage::Compute, one_path_sgpr).empty())
-        << "a one-path s14 is the structured emitter's fabricated zero";
+    // On the other path s14 is the number it had at launch. Behind 14 user SGPRs that is the scratch
+    // offset, which prosper does not know. Without them hardware loads nothing there, so any number is
+    // one the guest could have had (ADR 0038).
+    EXPECT_TRUE(compile_vcc_as_data(Stage::Compute, one_path_sgpr, 14).empty())
+        << "the structured emitter's zero is not the scratch offset";
+    EXPECT_FALSE(compile_vcc_as_data(Stage::Compute, one_path_sgpr).empty());
 }
 
 // #4846: a structured if can create placeholders in unrelated words, while fresh compares and

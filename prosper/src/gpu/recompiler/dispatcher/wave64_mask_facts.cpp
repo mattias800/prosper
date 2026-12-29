@@ -217,11 +217,22 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     auto& halves = state.halves;
     auto& slot_domains = state.tags.slot_domains;
     bool& scalar_scc = state.tags.scalar_scc;
-    const bool definite_scc = scalar_scc && guest.defined(in, kSccOperand);
+    const bool written_scc = guest.defined(in, kSccOperand);
+    const bool definite_scc = scalar_scc && (unloaded_words_flow || written_scc);
+    if (scalar_scc && !written_scc && rdna2_reads_scc_as_data(in.fmt, in.opcode) != Rdna2Answer::No)
+        doubt_unwritten_word();
+    const auto definite_mask_word = [&](int word) {
+        const bool written = guest.defined(in, word);
+        if (!written) doubt_unwritten_word();
+        return written || unloaded_words_flow;
+    };
     // That a variable holds a word does not make it one the guest wrote on every path. The retry
     // that lets such words through asks each reader for the word's origins instead.
     const auto definite_word = [&](int word) {
-        return holds_word(state.tags, word) && (unloaded_words_flow || guest.defined(in, word));
+        if (!holds_word(state.tags, word)) return false;
+        if (unloaded_words_flow || guest.defined(in, word)) return true;
+        doubt_unwritten_word();
+        return false;
     };
     auto source_is_scalar_word = [&](const Operand& source) {
         switch (source.kind) {
@@ -534,7 +545,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         for (const int pair : before)
             if (!masks.contains(pair)) {
                 for (const int word : {pair, pair + 1})
-                    if (scalar_words.contains(word) || guest.defined(in, word))
+                    if (scalar_words.contains(word) || definite_mask_word(word))
                         kept_words.insert(word);
                 ambiguous.erase(pair);
             }
@@ -742,7 +753,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             tags.mask_writelane_pcs.insert(in.pc);
     }
     if (record_compare && in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) &&
-        definite_scc)
+        scalar_scc && written_scc)
         proofs.scc_branch.insert(in.pc);
     return true;
 }

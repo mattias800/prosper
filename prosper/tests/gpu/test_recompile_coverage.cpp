@@ -797,15 +797,19 @@ int main() {
                              wave64_vcc_lo_scalar_config).empty(),
           "GTA V pc79 scalar-only VCC_LO descriptor offset survives Wave64 CFG dispatch");
 
-    // Same production site, but now the scalar operation observes VCC_HI. The dead-high proof must
-    // disappear and the unavailable physical word must remain fail-visible.
-    std::vector<uint32_t> wave64_vcc_lo_reads_high = wave64_vcc_lo_scalar_offset;
-    wave64_vcc_lo_reads_high[79] = 0x876a6b6au; // s_and_b32 vcc_lo,vcc_lo,vcc_hi
-    CHECK(recompile_compute(wave64_vcc_lo_reads_high.data(),
-                            wave64_vcc_lo_reads_high.size(),
-                            &wave64_vcc_lo_scalar_rt,
-                            wave64_vcc_lo_scalar_config).empty(),
-          "GTA V pc79 same-site VCC_HI read remains fail-visible");
+    // Same production site, but now the scalar operation observes VCC_HI, which nothing has loaded:
+    // any number there is one the guest could have had. s25 is the scratch offset, which prosper does
+    // not know, so a read of that one must remain fail-visible.
+    const auto compiles_with_second_source = [&](uint32_t word) {
+        std::vector<uint32_t> code = wave64_vcc_lo_scalar_offset;
+        code[79] = word;
+        return !recompile_compute(code.data(), code.size(), &wave64_vcc_lo_scalar_rt,
+                                  wave64_vcc_lo_scalar_config).empty();
+    };
+    CHECK(compiles_with_second_source(0x876a6b6au),   // s_and_b32 vcc_lo,vcc_lo,vcc_hi
+          "GTA V pc79 same-site read of an unloaded VCC_HI compiles");
+    CHECK(!compiles_with_second_source(0x876a196au),   // s_and_b32 vcc_lo,vcc_lo,s25
+          "GTA V pc79 same-site read of an unknown launch word remains fail-visible");
 
     // Program 0x413dc3400 loads a V# fragment at pc137 and ORs the descriptor's high control bits
     // into the loaded second word at pc141. Keep the production PCs and packets: the RMW is still
