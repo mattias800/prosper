@@ -566,3 +566,6 @@ overloads derive bounded hosted views at that common boundary, preserving each c
 
 `output_write_content` exposes a bounded hosted-byte view only during the existing synchronous
 write callback. Its one native TLS slot restores nested scopes and never owns a resource pointer.
+
+`cleared_depth_array` answers per layer what the HTILE of a sampled depth array says: a cleared layer
+is 0.0 everywhere, and the bytes at its base are not texels.

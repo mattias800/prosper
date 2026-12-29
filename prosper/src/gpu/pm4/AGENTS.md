@@ -36,3 +36,7 @@ wrong extent, or a resource bound from the wrong address.
 **A builder's dword count is an ABI contract with the guest's own reservations.** See
 `docs/gpu/AGC_PACKET_SIZES.md` before changing any packet's size; getting it wrong desynchronises the
 stream rather than failing locally.
+
+`indirect_draw_registers.hpp` names the user registers in which an indirect draw's program finds its
+start vertex, start index and start instance: from the packet's dwords, or from the shader's draw
+modifier for the wrapped form. `execute/indirect_draw` puts the values there.

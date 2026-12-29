@@ -76,3 +76,6 @@ wide reader retains one exact-PC parent/child observation shared by folding and 
 Its mapping lease protects topology, while producer completion and retained physical-allocation
 origin checks separately establish visibility and isolation. Offline readers
 match ordered logical requests and must never dereference captured guest addresses.
+
+`texture_heap` is a guest array of T#s too long for a binding per element (`texture_table` is the short
+form). It gives each heap a region of one slot buffer; compiled modules hold the region's number.

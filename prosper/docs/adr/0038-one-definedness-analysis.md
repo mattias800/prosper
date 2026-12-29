@@ -187,9 +187,14 @@ change most, is almost entirely compute: 366 of the 373 programs that try it.
    - **Data loaded at arbitrary addresses is Arbitrary** (#5193). This applies to reads only, and
      every condition must hold. The descriptor and every scalar address input are not Hard. The
      form is a bounds-checked, side-effect-free load or sample whose out-of-bounds result prosper
-     reproduces; stores, atomics, GDS and forms whose result depends on other lanes' addresses
-     (`ds_bpermute`, append/consume) are Hard. The rule applies per lane: a lane with a defined
+     reproduces; stores, GDS, LDS and FLAT atomics and forms whose result depends on other lanes' addresses
+     (`ds_bpermute`, append/consume) are Hard. Amended 2026-12-29: a buffer or image ATOMIC that is
+     bounds-checked gives Arbitrary data at an Arbitrary address, like a load: the write lands inside
+     the bound resource or nowhere, as it does on hardware. The rule applies per lane: a lane with a defined
      address keeps its ordinary loaded-data status.
+   - **A lane mask made from an Arbitrary word is Arbitrary, not refused** (2026-12-29). This holds
+     for a compare, for a scalar pair used as a mask, and for a `s_cselect` whose SCC is Arbitrary:
+     hardware picks some lanes there as well. One Hard source refuses the program as before.
    - A read is admitted when its lanes are Defined, or Arbitrary where the consumer allows arbitrary
      input (fresh-mask sources and #5193 addresses). Anything else refuses visibly (FAIL-1).
 
@@ -244,8 +249,8 @@ explained before the step merges. Each step also gets a *Kena* title-screen burs
 source, such as the defining write or the narrowing that set the owner, and asserts that the read
 now refuses. The refused twins of #5180, #5186 and #5193 stay red under the new analysis. Those are
 a hard launch input, a hard accumulator, a relay chain ending at a hard input, a cross-lane pull of
-a hard lane, a hard descriptor, a store or atomic at an arbitrary address, a cross-lane LDS form and
-a read with a hard address lane. A further arm makes the transfer treat an untabulated row as
+a hard lane, a hard descriptor, a store or an LDS or FLAT atomic at an arbitrary address, a
+cross-lane LDS form and a read with a hard address lane. A further arm makes the transfer treat an untabulated row as
 Defined and must turn the census red.
 
 **Corpus-gate coverage (the plan's open question 4). Recommended: do not wait for general corpus

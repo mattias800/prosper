@@ -693,3 +693,9 @@ The Arbitrary old-destination guard separates active accumulator/partial-word re
 preservation for plain lane-mapped writes and native interpolation. Existing cohort marks retain
 Hard outside lanes; a later expanded reader still requires the actual old input. Other memory
 and cross-lane forms keep their existing guard.
+
+`spirv/texture_heap.cpp` emits the reads of a texture heap: the slot buffer gives the image's number in
+the array of its shape, and slot 0 is an image of zeros.
+
+A wide descriptor load gives its key to every group of four words it loads, not only to the first
+(`rdna2_table_load_reach`): the second half of an `s_load_dwordx8` is a descriptor of its own.
