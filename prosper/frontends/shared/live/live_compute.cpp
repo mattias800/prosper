@@ -7851,11 +7851,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                           window);
         }
         // What it stores into a copy, it could not load again by address.
-        const InPlaceBinding* stores_elsewhere = nullptr;
-        for (size_t k = 0; k < in_place.size() && reads_all_memory && !stores_elsewhere; ++k)
-            if (in_place[k].writable && !in_place[k].window && !buffer_resources[k].host_data &&
-                in_place[k].addr)
-                stores_elsewhere = &in_place[k];
+        const InPlaceBinding* stores_elsewhere =
+            reads_all_memory
+                ? prosper::frontend::output_loads_would_miss(in_place, buffer_resources)
+                : nullptr;
         // Any of the results that are kept elsewhere may be what the shader looks for.
         if (reads_all_memory) prosper::host::bring_all_guest_results_home();
         for (size_t i = 0; i < buffers.size(); i++) {

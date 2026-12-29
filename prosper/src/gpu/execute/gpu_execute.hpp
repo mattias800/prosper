@@ -2813,6 +2813,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     uint32_t ngg_depth_first_slice = 0;
     const char* ngg_refusal = nullptr;
     uint32_t ngg_vertex_range = vcount_hint;   // an indexed NGG draw: max index + 1 (#3135 P6)
+    // What the hardware adds to every vertex number: GE_INDX_OFFSET, or an indirect draw's own.
+    const int32_t draw_vertex_offset = draw && draw->has_vertex_offset_override
+                                           ? draw->indirect_vertex_offset
+                                           : static_cast<int32_t>(rs.ge_indx_offset);
     // #3135 P7: an NGG VS without a GS (the VS is the primitive shader) runs through the same shell,
     // as its own program (no fetch prolog) or linked like a merged chain. A candidate the path is not
     // tried for says why: [lost-draws] prints it instead of a bare "recompile" (#4808).
@@ -2855,9 +2859,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         // The ordered executor clears indirect after validating/materializing its arguments.
         // indirect_args_addr remains source provenance, not an unresolved launch (CONFIDENCE: HIGH).
         ngg.facts.indirect = draw && draw->indirect;
-        ngg.facts.vertex_offset =
-            rs.ge_indx_offset != 0 ||
-            (draw && draw->has_vertex_offset_override && draw->indirect_vertex_offset != 0);
+        ngg.facts.vertex_offset = draw_vertex_offset;
         const auto volume = color_target_volume_view(rs.color_targets[0]);
         ngg.facts.target_slices = volume.slice_count;
         ngg.facts.target_first_slice = volume.first_slice;
@@ -2948,7 +2950,9 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                           vs_program_dwords);
             // The shell runs the LINKED program, so its table is folded over the linked words.
             if (ngg.linked)
-                ngg_vrt = build_stage_table(ds, rs.es_addr, false, ngg_vertex_range,
+                ngg_vrt = build_stage_table(ds, rs.es_addr, false,
+                                            ngg_vertex_range +
+                                                static_cast<uint32_t>(std::max(draw_vertex_offset, 0)),
                                             draw ? draw->command_order : 0, nullptr, nullptr,
                                             *ngg.linked);
             ngg.resources = ngg_vrt.get();
@@ -3037,7 +3041,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                 static_cast<unsigned long long>(draw ? draw->command_order : 0), rs.prim_type,
                 ngg.facts.vertex_count, ngg.facts.instance_count, ngg.facts.indexed ? 1 : 0,
                 draw ? draw->index_count : 0u, ds.index_type, ngg.facts.indirect ? 1 : 0,
-                ngg.facts.vertex_offset ? 1 : 0, ngg.registers.vgt_gs_out_prim_type,
+                ngg.facts.vertex_offset, ngg.registers.vgt_gs_out_prim_type,
                 ngg.registers.vgt_shader_stages_en, static_cast<unsigned long long>(rs.color0_base),
                 ngg.facts.target_slices,
                 ngg_rsrc2_gs_user_sgprs(ngg.registers.spi_shader_pgm_rsrc2_gs),
@@ -3506,12 +3510,12 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             // and cap the grown size to the same 256 MB plausibility ceiling the V# decode uses — a VB this
             // large is never real, and an unbounded r.size drives a multi-GB upload (#461). Vertices past
             // the real backing degrade safely (safe_copy stops at the mapping edge -> robust-0).
-            // A positive GE_INDX_OFFSET selects a later range in the same shared vertex pool. The
+            // A positive vertex offset selects a later range in the same shared vertex pool. The
             // capture/backend buffer must include that prefix because gl_VertexIndex includes the
             // Vulkan firstVertex/vertexOffset value before the translated shader fetches the V#.
             uint64_t addressed_vertices = vertex_count;
-            const int32_t vertex_offset = static_cast<int32_t>(rs.ge_indx_offset);
-            if (vertex_offset > 0) addressed_vertices += static_cast<uint32_t>(vertex_offset);
+            if (draw_vertex_offset > 0)
+                addressed_vertices += static_cast<uint32_t>(draw_vertex_offset);
             uint64_t need = addressed_vertices * r.stride;
             if (need > 0x10000000ull) need = 0x10000000ull;   // 256 MB cap
             if ((uint64_t)r.size < need) r.size = (uint32_t)need;
@@ -3736,9 +3740,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     out.raw_draw_count = vcount_hint; out.raw_indexed = (draw && draw->indexed);
     out.rect_list_synthesis = rect_list_synthesis;
     out.raw_draw_modifier = draw ? draw->modifier : 0;
-    out.vertex_offset = draw && draw->has_vertex_offset_override
-        ? draw->indirect_vertex_offset
-        : static_cast<int32_t>(rs.ge_indx_offset);
+    out.vertex_offset = draw_vertex_offset;
     // The draw record is authoritative even in folded mode: register state may change after the
     // last draw, while IT_NUM_INSTANCES belongs to the draw at the moment it executes.
     out.instance_count = draw ? draw->instance_count : ds.num_instances;

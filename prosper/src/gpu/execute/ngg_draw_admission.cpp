@@ -117,7 +117,6 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
         if (!facts.indices) return refuse("ngg-index-unavailable");
     }
     if (facts.indirect) return refuse("ngg-indirect");
-    if (facts.vertex_offset) return refuse("ngg-vertex-offset");
 
     const uint32_t vs_out = registers.pa_cl_vs_out_cntl;
     if (vs_out & kVsOutUseVtxViewportIndx) return refuse("ngg-viewport-index");
@@ -210,7 +209,9 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
         admission.shape.vertex_count = static_cast<uint32_t>(facts.indices->size());
     }
     admission.shape.instance_count = facts.instance_count;
-    admission.shape.first_vertex = 0;
+    // CONFIDENCE: HIGH -- it is added to the vertex number as in every other draw. A negative one is
+    // for indexed draws and wraps back into range.
+    admission.shape.first_vertex = static_cast<uint32_t>(facts.vertex_offset);
 
     NggLayerRouteQuery query;
     query.topology = admission.topology;

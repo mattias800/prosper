@@ -129,7 +129,7 @@ struct NggDrawFacts {
     std::shared_ptr<const std::vector<uint32_t>> indices;
     const char* index_refusal = nullptr;
     bool indirect = false;
-    bool vertex_offset = false;   // GE_INDX_OFFSET or an indirect vertex offset is non-zero
+    int32_t vertex_offset = 0;   // GE_INDX_OFFSET, or what an indirect draw brings instead
     // Colour target 0's renderable volume view (color_target_volume_view); zero slices = not layered.
     uint32_t target_slices = 0;
     uint32_t target_first_slice = 0;
@@ -212,7 +212,7 @@ struct NggDrawAdmission {
 //                                 count, an unknown element size, or unreadable bytes
 //   ngg-index-element-size / ngg-index-count / ngg-index-restart
 //                                 the index decode refused (ngg_draw_indices.hpp)
-//   ngg-indirect / ngg-vertex-offset   (P6)
+//   ngg-indirect                  the arguments have not been read (the ordered executor reads them)
 //   ngg-viewport-index / ngg-point-size / ngg-clip-cull-distance / ngg-user-clip-plane /
 //   ngg-vertex-kill-flag          per-vertex state the pass-through stage does not model
 //   ngg-vs-out-undecoded          PA_CL_VS_OUT_CNTL bits [31:25], until each is decoded

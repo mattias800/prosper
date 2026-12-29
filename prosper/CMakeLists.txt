@@ -5355,6 +5355,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_fragment_parked_masks.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_mask_words
+    SOURCES tests/gpu/recompiler/test_fragment_mask_words.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_mask_zero_compares
     SOURCES tests/gpu/recompiler/test_mask_zero_compares.cpp
     LIBRARIES prosper_shader_fuzz

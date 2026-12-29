@@ -29,6 +29,9 @@ inline bool shorten_to_mapped_run(prosper::gpu::ShaderResource& buffer) {
             {.window = 0, .run = prosper::gpu::kLargestRawBufferBytes}, mapped))
         return false;
     buffer.size = static_cast<uint32_t>(mapped);
+    // The dwords that scalar loads may read are those of the buffer, and are checked against its size.
+    if (buffer.scalar_buffer_dword_count)
+        buffer.scalar_buffer_dword_count = buffer.size / sizeof(uint32_t);
     return true;
 }
 
@@ -59,6 +62,7 @@ inline bool bind_unmapped_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
     }
     buffer.gpu_addr = 0;
     buffer.size = sizeof(uint32_t);
+    buffer.scalar_buffer_dword_count = 0;
     buffer.host_data = reinterpret_cast<uint8_t*>(zeros.data());
     buffer.host_data_size = zeros.size() * sizeof(uint32_t);
     buffer.host_data_prefix_bytes = 0;
