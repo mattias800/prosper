@@ -92,6 +92,7 @@ protected:
         g_net_events.clear();
         g_np_events.clear();
     }
+    void TearDown() override { np::set_user_signed_in_for_test(std::nullopt); }
 };
 
 }  // namespace

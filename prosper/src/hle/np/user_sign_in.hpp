@@ -1,9 +1,10 @@
 // user_sign_in.hpp — whether the console's one user is signed in to an online account, and who.
 //
-// Every NpManager answer that states the sign-in or names the account asks here, so the state
-// callback, sceNpGetState and the account getters cannot disagree.
+// These NpManager answers ask here, so they cannot disagree: the state callback, sceNpGetState,
+// sceNpHasSignedUp, and the account id, online id, NP id and country getters. The account's age and
+// language, the availability checks and everything that needs the service still answer "signed out".
 //
-// The default is signed OUT. A UE4 title that believed in a sign-in went on to wait for the online
+// The default is signed OUT. Dragon Quest VII, given a half-faked online user, waited for the online
 // service for ever (#306). PROSPER_NP_SIGNED_IN=1 models the other console, a user with an account
 // whose service cannot be reached: Monument Valley 3 starts only after it hears SIGNED_IN (#5756).
 //

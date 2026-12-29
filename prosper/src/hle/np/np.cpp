@@ -298,7 +298,7 @@ HLE(s_netctl_getresult) {
 HLE(s_np_has_signed_up) {
     svc_log("sceNpHasSignedUp", a0,a1,a2,a3,a4,a5);
     if (!svc_ptrish(a1)) return 0x80550003ull; // SCE_NP_ERROR_INVALID_ARGUMENT
-    *(uint8_t*)PW(a1) = 0;
+    *(uint8_t*)PW(a1) = np::user_signed_in() ? 1 : 0;
     return 0;
 }
 // --- libSceNpManager remainder (14 exports) -------------------------------------------------

@@ -158,6 +158,9 @@ TEST(NpManager, SignedInUserHasOneConsistentIdentity) {
     int32_t state = 0;
     EXPECT_EQ(ask("sceNpGetState", 1, &state), 0u);
     EXPECT_EQ(state, 2);
+    uint8_t signed_up = 0;
+    EXPECT_EQ(ask("sceNpHasSignedUp", 1, &signed_up), 0u);
+    EXPECT_EQ(signed_up, 1u);
     for (const char* getter : {"sceNpGetAccountIdA", "sceNpGetAccountId"}) {
         uint64_t account = 0;
         EXPECT_EQ(ask(getter, 1, &account), 0u) << getter;

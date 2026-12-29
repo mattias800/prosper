@@ -4,8 +4,8 @@ One honest, consistent answer to "is this console online and signed in?", which 
 
 `user_sign_in.hpp` holds the sign-in half of that answer. `PROSPER_NP_SIGNED_IN=1` changes it to a
 user with a local account whose online service cannot be reached (#5756: *Monument Valley 3* waits
-for such a user for ever). An answer that states the sign-in or names the account asks there. An
-answer about ownership or premium must not.
+for such a user for ever). That header lists the answers that ask there. An answer about ownership or
+premium must not.
 
 - `np` — libSceNpManager (sign-in state and its callbacks), libSceNpTrophy2, libSceNetCtl,
   libSceNpUniversalDataSystem, libSceShare / libSceGameLiveStreaming, and libSceSigninDialog —
