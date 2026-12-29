@@ -15,7 +15,8 @@ namespace prosper::gpu::ir {
 bool ImageCaseRoutes::reads_cube_image() const {
     const bool compute_program =
         b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane && !b.is_fragment_packet();
-    return !uint_texture && !compute_program && draw_samples_cube_image(*res);
+    return !uint_texture && (!compute_program || res->heap_records) &&
+           draw_samples_cube_image(*res);
 }
 
 std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
@@ -28,7 +29,7 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // AMD cube-processed form (Mesa ac_prepare_cube_coords): vaddr = { sc*rcp(|ma|)+1.5,
     // tc*rcp(|ma|)+1.5, face_id [, lod] } — face coords centered at 1.5 (span [1,2]),
     // face id an integral float from v_cubeid. A draw's colour cube is a real cube image
-    // (cube_sampling.hpp). The others and those of compute are uploaded as
+    // (cube_sampling.hpp), and so are a heap's. The others and those of compute are uploaded as
     // SIX FACES STACKED VERTICALLY in one 2D image (w x 6h — see the live_renderer cube
     // path), so the sample lowers to a plain 2D sample at u = x-1, v = (face + clamp
     // (y-1)) / 6 at base LOD (mips aren't uploaded; a >0 LOD clamps to the one level).

@@ -75,6 +75,8 @@ public:
     VkDescriptorSetLayout layout() const { return layout_; }
     VkDescriptorSetLayout empty_layout() const { return empty_layout_; }
     VkDescriptorSet set() const { return set_; }
+    // The image of zeros that slot 0 of the plain textures holds.
+    VkImageView nothing() const { return slots_.front().images.front().view; }
 
     // The slot that now holds `image`, or 0 when there is no room: 0 reads as zero.
     uint32_t add(TextureHeapShape shape, const TextureHeapImage& image) {
@@ -604,9 +606,10 @@ private:
 };
 
 inline void bind_texture_heap(VkCommandBuffer commands, const TextureHeapStore& heap,
-                              VkPipelineLayout layout) {
+                              VkPipelineLayout layout,
+                              VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS) {
     const VkDescriptorSet set = heap.set();
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+    vkCmdBindDescriptorSets(commands, point, layout,
                             kTextureHeapDescriptorSet, 1, &set, 0, nullptr);
 }
 }   // namespace prosper::gpu

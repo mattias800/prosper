@@ -23,9 +23,10 @@ void SpirvCompute::keep_texture_table_offset(const RegState& rs, const Rdna2Inst
 
 namespace ir {
 bool ImageCaseRoutes::choose_from_heap() {
-    // Only the draw pipelines have the set of the heaps' images.
-    if (!b.is_fragment || b.is_fragment_packet()) {
-        name_unresolved_operand(b, in.pc, "texture-heap-outside-a-draw");
+    // The other pipelines do not have the set of the heaps' images.
+    const bool dispatch = b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane;
+    if (!(b.is_fragment || dispatch) || b.is_fragment_packet()) {
+        name_unresolved_operand(b, in.pc, "texture-heap-in-another-stage");
         return false;
     }
     const auto use = b.texture_tables.find(in.pc);

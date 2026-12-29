@@ -10,7 +10,7 @@
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
-#include "shared/live/submit_renderer/texture_heap_contents.hpp"
+#include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/submit_renderer/guest_mip_levels.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
@@ -56,11 +56,7 @@ void bind_texture_heap(const prosper::gpu::ShaderResource& r, uint64_t span,
     fr.tex_rgba = kTexel.data();
     fr.tw = fr.th = 1;
     fr.texture_heap = true;
-    const auto& store = prosper::test::render_vk_ctx().texture_heap;
-    if (!store) return;
-    static TextureHeapContents contents(*store,
-                                        &prosper::test::backend_native_bc_sampled_supported);
-    contents.refresh(r.heap_region, span);
+    (void)refresh_texture_heap(r.heap_region, span);
 }
 }   // namespace
 

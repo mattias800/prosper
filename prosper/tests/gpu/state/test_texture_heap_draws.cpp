@@ -1,4 +1,4 @@
-// A draw that picks its texture from a heap of T#s with a number only the GPU knows
+// A draw or a dispatch that picks its texture from a heap of T#s with a number only the GPU knows
 // (gpu/resources/texture_heap.hpp): what it reads, and what it reads after the game changed the heap or
 // a texture of it.
 #include "fixtures/render_runner.h"
@@ -8,6 +8,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "host/image/exec_image.hpp"
+#include "shared/live/live_compute.hpp"
 #include "shared/live/submit_renderer/texture_heap_contents.hpp"
 
 #include <gtest/gtest.h>
@@ -30,7 +31,8 @@ namespace {
 constexpr uint32_t kSide = 8, kRecords = 100, kStride = 48, kInRecord = 16, kBinding = 4;
 constexpr uint32_t kWidth = 64, kHeight = 64;
 constexpr size_t kTextureBytes = size_t{kWidth} * kHeight * 4;   // rows of 256 bytes, as linear ones are
-constexpr uint64_t kTextures = 0x10000;   // behind the heap
+constexpr uint64_t kOutput = 0x8000;   // of a dispatch, behind the heap
+constexpr uint64_t kTextures = 0x10000;
 
 using Descriptor = std::array<uint32_t, 8>;
 using Colour = std::array<uint8_t, 4>;
@@ -98,17 +100,18 @@ protected:
         std::memcpy(at(uint64_t{element} * kStride + kInRecord), words.data(), sizeof words);
     }
 
-    // Draws with the texture of `element`; `layer` is the third coordinate, or the level of a load.
-    Colour draw(uint32_t element, const Kind& kind = kPlane, float layer = 0) {
-        // s14 = readfirstlane(element) * 48; s[16:23] = heap[s14 + 16]; mrt0 = image_sample_lz(
-        // (0.5, 0.5, layer), s[16:23], s[8:11]). The guest counts across a cube's face from 1.
+    // s14 = readfirstlane(element) * 48; s[16:23] = heap[s14 + 16]; v[0:3] = image_sample_lz(
+    // (0.5, 0.5, layer), s[16:23], s[8:11]). The guest counts across a cube's face from 1.
+    static std::vector<uint32_t> program(uint32_t element, const Kind& kind, float layer) {
         const auto across = kind.sample == kLoadMip.sample ? 5u
                             : std::bit_cast<uint32_t>(kind.type == kCube.type ? 1.5f : 0.5f);
-        const std::array code{0x7e0802ffu, element,     0x7e1c0504u, 0x930eb00eu,
-                              0xf42c0400u, 0x1c000010u, 0x7e0002ffu, across,
-                              0x7e0202ffu, across,      0x7e0402ffu, std::bit_cast<uint32_t>(layer),
-                              kind.sample, kind.sample == kLoadMip.sample ? 0x00040000u : 0x00440000u, 0xf800180fu, 0x03020100u,
-                              0xbf810000u};
+        return {0x7e0802ffu, element,     0x7e1c0504u, 0x930eb00eu,
+                0xf42c0400u, 0x1c000010u, 0x7e0002ffu, across,
+                0x7e0202ffu, across,      0x7e0402ffu, std::bit_cast<uint32_t>(layer),
+                kind.sample, kind.sample == kLoadMip.sample ? 0x00040000u : 0x00440000u};
+    }
+    // The heap that `code` reads, and the buffer of its T# load: the front end describes both.
+    ShaderResourceTable heap_table(const std::vector<uint32_t>& code) const {
         const uint64_t heap = address(0);
         const std::array<uint32_t, 16> user{static_cast<uint32_t>(heap),
                                             static_cast<uint32_t>(heap >> 32u) | kStride << 16u,
@@ -122,7 +125,6 @@ protected:
             return {};
         }
         table.resources[0].binding = kBinding;
-        // The front end describes the heap as the buffer of the T# load, too.
         ShaderResource buffer;
         buffer.cls = ResourceClass::ConstantBuffer;
         buffer.format = DataFormat::Uint32;
@@ -133,6 +135,14 @@ protected:
         buffer.sgpr_base = 0;
         buffer.binding = kBinding + 1;
         table.resources.push_back(buffer);
+        return table;
+    }
+    // Draws with the texture of `element`; `layer` is the third coordinate, or the level of a load.
+    Colour draw(uint32_t element, const Kind& kind = kPlane, float layer = 0) {
+        std::vector<uint32_t> code = program(element, kind, layer);
+        code.insert(code.end(), {0xf800180fu, 0x03020100u, 0xbf810000u});   // mrt0 = v[0:3]
+        const ShaderResourceTable table = heap_table(code);
+        if (table.resources.empty()) return {};
         BackendDraw draw;
         draw.vs = quad_vs();
         draw.fs = recompile_fragment(code.data(), code.size(), &table);
@@ -163,6 +173,47 @@ protected:
         if (image.size() < size_t{kSide} * kSide * 4) return {1, 2, 3, 4};
         std::copy_n(image.begin() + (kSide / 2 * kSide + kSide / 2) * 4, 4, middle.begin());
         return middle;
+    }
+
+    // The same instruction in a dispatch, whose lanes all store what they read.
+    Colour dispatch(uint32_t element, const Kind& kind = kPlane, float layer = 0) {
+        std::vector<uint32_t> code = program(element, kind, layer);
+        // buffer_store_dwordx4 v[0:3], s[4:7], 0; s_endpgm
+        code.insert(code.end(), {0xe0780000u, 0x80010000u, 0xbf810000u});
+        ShaderResourceTable table = heap_table(code);
+        if (table.resources.empty()) return {1, 2, 3, 4};
+        ShaderResource output = table.resources[1];
+        output.gpu_addr = address(kOutput);
+        output.size = 16;
+        output.stride = 0;
+        output.sgpr_base = 4;
+        output.binding = kBinding + 2;
+        table.resources.push_back(output);
+        ComputeShaderConfig config;
+        config.user_sgprs.resize(16);
+        config.local_x = 64;
+        config.local_y = config.local_z = 1;
+        ComputeItem item;
+        item.spirv = recompile_compute(code.data(), code.size(), &table, config);
+        EXPECT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(0);
+        if (item.spirv.empty()) return {1, 2, 3, 4};
+        item.user_sgprs = config.user_sgprs;
+        item.resources = std::make_shared<ShaderResourceTable>(table);
+        item.code_addr = 0x30590000u;
+        item.dispatch_index = item.command_order = ++span_;
+        item.launch.threads_x = item.launch.local_x = 64;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        std::array<float, 4> texel{-1, -1, -1, -1};
+        std::memcpy(at(kOutput), texel.data(), sizeof texel);
+        EXPECT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+        std::memcpy(texel.data(), at(kOutput), sizeof texel);
+        Colour colour{};
+        std::ranges::transform(texel, colour.begin(), [](float value) {
+            return value < 0 ? uint8_t{99} : static_cast<uint8_t>(value * 255.0f);
+        });
+        return colour;
     }
 
     // Covers the target: x = index & 2 ? 1 : -1, y = (index + 1) & 2 ? 1 : -1.
@@ -247,4 +298,39 @@ TEST_F(TextureHeapDraws, LoadATexelOfALevel) {
 TEST_F(TextureHeapDraws, ReadZeroWhereAnElementHasAnUnknownFormat) {
     put(3, texture(0, kPlane, 511));
     EXPECT_EQ(draw(3), kNothing);
+}
+
+TEST_F(TextureHeapDraws, ADispatchReadsTheElementItPicks) {
+    paint(0, kRed);
+    paint(1, kGreen);
+    put(3, texture(0, kPlane));
+    put(kRecords - 1, texture(1, kPlane));
+    EXPECT_EQ(dispatch(3), kRed);
+    EXPECT_EQ(dispatch(kRecords - 1), kGreen);
+    EXPECT_EQ(dispatch(4), kNothing) << "an empty element";
+    EXPECT_EQ(dispatch(kRecords), kNothing) << "behind the heap";
+    EXPECT_EQ(dispatch(3, kLoadMip), kRed);
+}
+
+TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {
+    paint(0, kRed);
+    paint(1, kGreen);
+    put(3, texture(0, kPlane));
+    ASSERT_EQ(dispatch(3), kRed);
+    paint(0, kBlue);
+    EXPECT_EQ(dispatch(3), kBlue);
+    put(3, texture(1, kPlane));
+    EXPECT_EQ(dispatch(3), kGreen);
+}
+
+TEST_F(TextureHeapDraws, ADispatchReadsLayersAndFaces) {
+    for (uint32_t index : {0u, 1u})
+        for (uint32_t face = 0; face < 6; ++face)
+            paint(index, face == 2 ? kBlue : kWhite, face);
+    put(3, texture(0, kPlanes));
+    put(4, texture(1, kCube));
+    EXPECT_EQ(dispatch(3, kPlanes, 2.0f), kBlue);
+    EXPECT_EQ(dispatch(3, kPlanes, 0.0f), kWhite);
+    EXPECT_EQ(dispatch(4, kCube, 2.0f), kBlue);
+    EXPECT_EQ(dispatch(4, kCube, 3.0f), kWhite);
 }

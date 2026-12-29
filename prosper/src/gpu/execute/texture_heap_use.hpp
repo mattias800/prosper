@@ -1,4 +1,4 @@
-// The image instructions of a draw whose texture comes from a texture heap (resources/texture_heap.hpp).
+// The image instructions whose texture comes from a texture heap (resources/texture_heap.hpp).
 #pragma once
 #include <cstdint>
 #include <span>
@@ -6,6 +6,7 @@
 namespace prosper::gpu {
 struct ShaderResourceTable;
 struct SrtUse;
+inline constexpr int kTextureHeapUse = 7;   // SrtUse::kind
 
 // Adds one resource for each such instruction among `uses` for which a renderer serves the heap.
 void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses);

@@ -34,6 +34,7 @@
 #include "shared/compute/compute_phase_attribution.hpp"
 #include "shared/compute/linear_image_pitch.hpp"
 #include "shared/live/borrowed_seed_copy.hpp"
+#include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/layered_image_sources.hpp"
 #include "shared/live/gpu_home_copies.hpp"
 #include "shared/live/home_copy_census.hpp"
@@ -8335,6 +8336,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             bi.resource = r;
             bi.binding = image_descriptors[i].binding;
             bi.storage = image_descriptors[i].kind == SpirvDescriptorKind::StorageImage;
+            if (r->heap_records) {
+                const auto heap = ctx.borrowed ? prosper::frontend::submit_renderer::
+                                                     dispatch_heap_sampler(*r, ctx.max_sampler_lod_bias)
+                                               : std::nullopt;
+                if (!heap) { skip_image(r, "texture heap without the renderer's device"); break; }
+                bi.sampler = heap->sampler;
+                bi.view = heap->view;
+                bi.alias_of = i;   // neither is this dispatch's, and there is no image to prepare
+                continue;
+            }
             if (bi.storage &&
                 image_descriptors[i].image_numeric_class != SpirvImageNumericClass::Float &&
                 image_descriptors[i].image_numeric_class != SpirvImageNumericClass::Uint) {
@@ -11208,42 +11219,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             view_ms = std::chrono::duration<double, std::milli>(
                 ComputeClock::now() - view_start).count();
             if (!bi.storage) {
-                // Sampler from the decoded S# (mag/min filter, SQ_TEX CLAMP wrap enums) — the same
-                // fields the renderer honors; defaults reproduce LINEAR/clamp.
-                auto wrap = [&](uint32_t m) {
-                    switch (m) {
-                        case 0: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
-                        case 1: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
-                        case 6: case 7: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-                        default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-                    }
-                };
-                VkSamplerCreateInfo smci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
                 // Integer sampled formats cannot be linearly filtered in Vulkan. DOLL's UINT8x4
                 // volume is consumed by image_load (texel fetch), so the sampler is unused there;
                 // nearest also preserves integer semantics if a shader samples such a descriptor.
                 const bool sampled_uint_native = sampled_uint8_native || sampled_uint16_native ||
                                                  sampled_uint32_native || sampled_uint2_10_10_10 ||
                                                  sampled_uint10_11_11;
-                smci.magFilter = sampled_uint_native ? VK_FILTER_NEAREST
-                                               : (r->mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-                smci.minFilter = sampled_uint_native ? VK_FILTER_NEAREST
-                                               : (r->min_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-                // Without the LOD terms Vulkan clamps every explicit level to zero, so a program
-                // that samples mip N silently read the base level.
-                smci.mipmapMode = r->mip_filter && !sampled_uint_native
-                                      ? VK_SAMPLER_MIPMAP_MODE_LINEAR
-                                      : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-                smci.minLod = r->min_lod;
-                smci.maxLod = std::max(r->min_lod, r->max_lod);
-                smci.mipLodBias =
-                    std::clamp(r->lod_bias, -ctx.max_sampler_lod_bias, ctx.max_sampler_lod_bias);
-                smci.addressModeU = wrap(r->addr_uvw[0]);
-                smci.addressModeV = wrap(r->addr_uvw[1]);
-                smci.addressModeW = wrap(r->addr_uvw[2]);
-                smci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-                smci.compareEnable = sampled_depth ? VK_TRUE : VK_FALSE;
-                smci.compareOp = static_cast<VkCompareOp>(r->depth_compare_func & 0x7u);
+                const VkSamplerCreateInfo smci = prosper::frontend::submit_renderer::guest_sampler(
+                    *r, ctx.max_sampler_lod_bias, sampled_uint_native, sampled_depth);
                 const auto sampler_start = ComputeClock::now();
                 if (!vk_ok(vkCreateSampler(ctx.device, &smci, nullptr, &bi.sampler), "image-sampler")) {
                     images_ready = false; break; }
@@ -11781,7 +11764,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             writes[descriptor_index].pBufferInfo = &buffer_infos[run.first_descriptor];
         }
         for (size_t i = 0; i < images.size(); i++) {
-            image_infos[i] = {images[i].sampler, images[i].view, VK_IMAGE_LAYOUT_GENERAL};
+            image_infos[i] = {images[i].sampler, images[i].view,
+                              images[i].resource->heap_records ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                               : VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet& w = writes[descriptors.size() + i];
             w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstSet = descriptor_set;
@@ -11837,8 +11822,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 "guest cs 0x%llx spv=%016llx", (unsigned long long)item.code_addr,
                 (unsigned long long)prosper::gpu::vk_name_spirv_digest(spirv.data(), spirv.size()));
             VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            plci.setLayoutCount = 1;
-            plci.pSetLayouts = &descriptor_layout;
+            std::array<VkDescriptorSetLayout, 4> set_layouts{descriptor_layout};
+            if (report.texture_heap)
+                set_layouts = prosper::frontend::submit_renderer::heap_pipeline_set_layouts(
+                    descriptor_layout);
+            plci.setLayoutCount = report.texture_heap ? 4 : 1;
+            plci.pSetLayouts = set_layouts.data();
             VkPushConstantRange push_range{};
             if (!item.user_sgprs.empty()) {
                 push_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -12788,6 +12777,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                 0, 1, &descriptor_set, 0, nullptr);
+        if (report.texture_heap)
+            prosper::frontend::submit_renderer::bind_dispatch_texture_heap(command, pipeline_layout);
         if (!item.user_sgprs.empty())
             vkCmdPushConstants(command, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                static_cast<uint32_t>(item.user_sgprs.size() * sizeof(uint32_t)),

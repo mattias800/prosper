@@ -8,8 +8,6 @@
 
 namespace prosper::gpu {
 namespace {
-constexpr int kTextureHeapUse = 7;
-
 bool has_heap(const ShaderResourceTable& table, uint32_t pc) {
     return std::ranges::any_of(table.resources, [pc](const ShaderResource& resource) {
         return resource.heap_records && resource.fetch_pc == pc;

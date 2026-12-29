@@ -5271,7 +5271,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu},
                                           0, UINT32_MAX, in.pc);
                             SrtUse& heap = srt_uses->back();
-                            heap.kind = 7;
+                            heap.kind = kTextureHeapUse;
                             heap.table_base = table.base;
                             heap.table_entry_stride = table.stride;
                             heap.table_record_count = table.whole_records;
@@ -6297,6 +6297,7 @@ std::vector<SrtUse> add_compute_buffer_resources(
 
     std::set<uint64_t> seen;
     for (const auto& u : srt_uses) {
+        if (u.kind == kTextureHeapUse) continue;   // add_texture_heaps
         if (u.kind == 6) {
             add_owned_raw_wide_snapshot(table, u, code, dwords);
             continue;
@@ -8504,8 +8505,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 dispatch.indirect ? nullptr : &resource_dispatch_context);
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
+            add_texture_heaps(*table, srt_uses);
             for (const auto& u : srt_uses) {
-                if (u.kind != 0) continue;                 // buffers were materialized by the shared helper
+                // Buffers were materialized by the shared helper.
+                if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
                 // Texture/storage uses are instruction-specific even when their table keys repeat.
                 const uint64_t dk = 0x8000000000000000ull | u.use_pc;
                 if (!srt_seen.insert(dk).second) continue;

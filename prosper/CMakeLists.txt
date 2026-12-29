@@ -6035,6 +6035,7 @@ endif()
                                                frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
@@ -6476,6 +6477,7 @@ endif()
                                                frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
