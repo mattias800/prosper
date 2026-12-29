@@ -215,8 +215,8 @@ uint32_t sop2_phi_words(const Rdna2Inst& in) {
 
 // One word, except a 64-bit result its lowering writes as scalar data in both words: the pair.
 // The table's pair rows split three ways:
-// - Scalar data (the pair): s_mov_b64, s_bitreplicate_b64_b32, s_getpc_b64 and the rows the
-//   lowering refuses (s_cmov_b64, s_brev_b64, s_bitset*_b64, s_movrels_b64, s_swappc_b64).
+// - Scalar data (the pair): s_mov_b64, s_bitset*_b64, s_bitreplicate_b64_b32, s_getpc_b64 and the
+//   rows the lowering refuses (s_cmov_b64, s_brev_b64, s_movrels_b64, s_swappc_b64).
 //   s_mov_b64 overwrites both words in every lowering (ir/lower/sop1_b64_mask_routes.cpp): it
 //   copies an SGPR pair, an inline constant or a literal, and a saved lane mask (EXEC, VCC)
 //   either publishes both ballot words or retires both. s_bitreplicate_b64_b32 publishes both

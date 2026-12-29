@@ -3794,7 +3794,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         set_value(in.dst.value, static_cast<int32_t>(v) < 0 ? 0u - v : v);
                     else
                         forget(in.dst.value);
-                } else if ((in.opcode == 0x1c || in.opcode == 0x1d) &&
+                } else if ((in.opcode == kSop1OpcodeBitset0B32 ||
+                            in.opcode == kSop1OpcodeBitset1B32) &&
                            in.dst.kind == OperandKind::SGPR) {  // s_bitset{0,1}_b32
                     // These are in-place read/modify/write operations: SDST is both the old value
                     // and destination, while SRC0 is only the bit index. Astro sets the descriptor's
@@ -3813,7 +3814,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         ? (bit_index = in.literal, true) : srcval(in.src[0], bit_index);
                     if (old_known && bit_known) {
                         const uint32_t bit = 1u << (bit_index & 31u);
-                        set_value(in.dst.value, in.opcode == 0x1c
+                        set_value(in.dst.value, in.opcode == kSop1OpcodeBitset0B32
                             ? old_value & ~bit : old_value | bit);
                     } else {
                         forget(in.dst.value);
@@ -3822,10 +3823,30 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     if (in.opcode == kSop1OpcodeBitset1B32 && bit_known && bit_index == 18u &&
                         old_optional_role == OptionalNullRole::BaseHi)
                         mark_optional_null_role(in.dst.value, OptionalNullRole::BaseHi);
-                    if (in.opcode == 0x1d && bit_known && bit_index == 31u &&
+                    if (in.opcode == kSop1OpcodeBitset1B32 && bit_known && bit_index == 31u &&
                         old_bvh_role == BvhBuildRole::BaseHi)
                         mark_bvh_build(in.dst.value, old_bvh_origin,
                                        BvhBuildRole::SortedBaseHi);
+                } else if ((in.opcode == kSop1OpcodeBitset0B64 ||
+                            in.opcode == kSop1OpcodeBitset1B64) &&
+                           in.dst.kind == OperandKind::SGPR) {
+                    std::array<uint32_t, 2> pair{};
+                    uint32_t index = 0;
+                    const bool index_known = in.src[0].kind == OperandKind::Literal
+                                                 ? (index = in.literal, true)
+                                                 : srcval(in.src[0], index);
+                    const bool set = in.opcode == kSop1OpcodeBitset1B64;
+                    if (index_known && known(in.dst.value, pair[0]) &&
+                        known(in.dst.value + 1, pair[1])) {
+                        uint32_t& word = pair.at((index >> 5) & 1u);
+                        const uint32_t bit = 1u << (index & 31u);
+                        word = set ? word | bit : word & ~bit;
+                        set_value(in.dst.value, pair[0]);
+                        set_value(in.dst.value + 1, pair[1]);
+                    } else {
+                        forget(in.dst.value);
+                        forget(in.dst.value + 1);
+                    }
                 } else if (in.opcode == 0x04 &&                 // s_mov_b64
                            in.dst.kind == OperandKind::SGPR &&
                            in.src[0].kind == OperandKind::SGPR) {

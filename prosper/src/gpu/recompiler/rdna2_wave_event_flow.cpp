@@ -110,6 +110,8 @@ private:
             const auto& source = in.src[k];
             if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
             if (source.value == 125) continue;   // the null register
+            // POPS_EXITING_WAVE_ID, VCCZ and EXECZ belong to the wave.
+            if (source.value == 239 || source.value == 251 || source.value == 252) return true;
             if (any(state, source.value, source_words(in, k))) return true;
         }
         return false;

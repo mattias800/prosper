@@ -1,5 +1,6 @@
 // S_BITSET0_B64 and S_BITSET1_B64 name one bit of a pair by S0[5:0]. The pair is a number, or the
 // lanes of a compare.
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "vector_lane_harness.hpp"
 
 #include <gtest/gtest.h>
@@ -71,4 +72,17 @@ TEST(ScalarPairBitWrite, AMaskIsWalkedLaneByLane) {
     uint32_t sum = 0;
     for (uint32_t lane = 0; lane < 64; ++lane) sum += (kLanes >> lane & 1u) ? lane : 0;
     for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(run.d[lane], sum) << "lane " << lane;
+}
+
+// An ordinary vertex shader has no lane number to compare with.
+TEST(ScalarPairBitWrite, AVertexShaderDoesNotGuessItsLane) {
+    std::vector<uint32_t> code = {
+        0xd4c5001eu, 0x00020080u,   // v_cmp_ne_u32 s[30:31], 0, v0
+        0xbe9e1c80u,                // s_bitset0_b64 s[30:31], 0
+        0xd5010001u, 0x00790280u,   // v_cndmask_b32 v1, 0, 1, s[30:31]
+        0xf80008cfu, 0x01010101u, 0xbf810000u,
+    };
+    EXPECT_TRUE(prosper::gpu::recompile_vertex(code.data(), code.size()).empty());
+    code[2] = 0xbf800000u;   // s_nop
+    EXPECT_FALSE(prosper::gpu::recompile_vertex(code.data(), code.size()).empty());
 }
