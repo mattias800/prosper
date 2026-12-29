@@ -161,8 +161,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
     if (is_zero_mip_load && (!b.is_compute || b.ngg_workgroup_shell))
         materialized_mip_levels = std::max(materialized_mip_levels, res->declared_mip_levels);
-    if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) && res->declared_mip_levels > 1u &&
-        materialized_mip_levels == 1u) {
+    if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) &&
+        res->declared_mip_levels > 1u && materialized_mip_levels == 1u) {
         // The module is right, but the image it samples has only its base level, so every other
         // level reads the wrong texels. Say so once per program and instruction.
         static std::mutex mutex;
@@ -339,8 +339,8 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // integer-load contract until those forms have independent evidence. The address has the shape
     // the instruction says: a 2D load of an arrayed image gives x and y, and reads its first slice.
     // A 3D load has z in the low half of the next VGPR (ISA 70648 8.2.4: two components a word).
-    const bool planar = in.mimg_dim == SQ_DIM_2D &&
-                        (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
+    const bool planar =
+        in.mimg_dim == SQ_DIM_2D && (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
     const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
     if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || nsa || one_row)) {
         return refuse_here();

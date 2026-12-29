@@ -16,7 +16,7 @@ namespace prosper::gpu::ir {
 inline constexpr uint32_t kDim1d = 0u, kDim2d = 1u, kDim1dArray = 4u, kDim2dArray = 5u;
 
 // Address operands the guest does not have, in place of a VGPR number.
-inline constexpr int kOneRowY = -1;          // the middle of the row, or texel row 0
+inline constexpr int kOneRowY = -1;   // the middle of the row, or texel row 0
 inline constexpr int kOneRowGradient = -2;   // y does not change
 
 // Whether `in` addresses a published one-row image without y. The shader cache keys a program with

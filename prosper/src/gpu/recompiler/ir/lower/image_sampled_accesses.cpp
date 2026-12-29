@@ -98,14 +98,13 @@ std::optional<bool> ImageCaseRoutes::sample_volume(uint32_t (&out)[4]) {
     if (!is_sample && !is_sample_l && !is_sample_lz && !is_load) { return refuse_here(); }
     if (!b.declare_texture(res->binding, Dim_3D, uint_texture)) { return refuse_here(); }
     // ir/ops/image_coordinates.cpp; the reader keeps the MIMG source proof per slot.
-    const auto coords3 = ir::lower_image_coordinates(b, ok,
-                                                     {3,
-                                                      in.mimg_a16
-                                                          ? ir::ImageCoordinateForm::Packed16
-                                                          : ir::ImageCoordinateForm::Separate,
-                                                      !is_load && normalize_sampler_coordinates,
-                                                      {res->width, res->height, res->depth}},
-                                                     [&](uint32_t k) { return vread(cvg(k)); });
+    const auto coords3 = ir::lower_image_coordinates(
+        b, ok,
+        {3,
+         in.mimg_a16 ? ir::ImageCoordinateForm::Packed16 : ir::ImageCoordinateForm::Separate,
+         !is_load && normalize_sampler_coordinates,
+         {res->width, res->height, res->depth}},
+        [&](uint32_t k) { return vread(cvg(k)); });
     const uint32_t cu = coords3[0], cv = coords3[1], cw = coords3[2];
     if (is_sample)
         b.image_sample_3d(res->binding, cu, cv, cw, out);

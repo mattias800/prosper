@@ -55,7 +55,8 @@ TEST(WaveEventFlow, ASpilledPointerComesBackAsItWas) {
     EXPECT_FALSE(depends({kSave, kSaveS10, kMovS10S20, kReload, kReloadLane3}));
     EXPECT_TRUE(depends({kSave, kSaveS20, kReload, kReloadLane3}));
     // A vector value replaces the lane that held the pointer.
-    EXPECT_TRUE(depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
+    EXPECT_TRUE(
+        depends({kSave, kSaveS10, 0x7e2e0300u, kReload, kReloadLane3}));   // v_mov_b32 v23, v0
 }
 
 TEST(WaveEventFlow, EveryPathIsFollowed) {

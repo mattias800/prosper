@@ -35,7 +35,8 @@ bool BufferAccessRoutes::lower() {
     bool dyn_int = false;   // integer sub-dword FORMAT component at a runtime (unaligned) byte addr
     bool dyn_norm = false;   // normalized sub-dword FORMAT component at an arbitrary byte addr
     bool base_aligned = true;
-    bool dyn_word = false;   // a whole packed dword (10_11_11, 2_10_10_10) at an arbitrary byte addr
+    bool dyn_word =
+        false;   // a whole packed dword (10_11_11, 2_10_10_10) at an arbitrary byte addr
     bool field_store = false;   // sub-dword FORMAT store whose fields never straddle a dword
     if (packed && !raw_subword) {
         if (folded_vfetch) {

@@ -413,8 +413,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
             std::printf(" image=%ux%ux%u dim=%u format=%u components=%u tile=%u levels=%u%s%s%s",
                         r.width, r.height, r.depth, r.img_dim, static_cast<unsigned>(r.format),
                         r.num_components, r.tile_mode, r.declared_mip_levels,
-                        r.compression_enabled ? " compressed" : "", r.in_mip_tail ? " mip-tail" : "",
-                        r.depth_compare ? " depth" : "");
+                        r.compression_enabled ? " compressed" : "",
+                        r.in_mip_tail ? " mip-tail" : "", r.depth_compare ? " depth" : "");
         std::printf("\n");
     }
     const auto line = [](const char* label, const RefusedShaderReplay& r) {

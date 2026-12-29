@@ -30,9 +30,8 @@ inline constexpr Arm kArms[] = {Arm::Load2d,    Arm::Load2dNsa,       Arm::Load2
                                 Arm::Load3dNsa, Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
                                 Arm::Load3dA16};
 inline const char* name(Arm a) {
-    constexpr const char* names[] = {"Load2d",    "Load2dNsa",       "Load2dA16",
-                                     "Load3dNsa", "SampleLz2dTexel", "SampleLz3dTexel",
-                                     "Load3dA16"};
+    constexpr const char* names[] = {"Load2d",          "Load2dNsa",       "Load2dA16", "Load3dNsa",
+                                     "SampleLz2dTexel", "SampleLz3dTexel", "Load3dA16"};
     return names[static_cast<uint32_t>(a)];
 }
 inline bool three_d(Arm a) {

@@ -4734,13 +4734,17 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         bvh_build_origin[(size_t)(sbase + 1)])
                     bvh_count_origin = bvh_build_origin[(size_t)sbase];
                 if (n >= 2 && imm_only && !is_buffer)
-                    descriptor_loads.push_back(
-                        {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1), {}, {}, {}});
+                    descriptor_loads.push_back({in.pc,
+                                                addr,
+                                                word_source_at(sbase),
+                                                word_source_at(sbase + 1),
+                                                {},
+                                                {},
+                                                {}});
                 if (n >= 2 && imm_only && live_sbase_vsharp_known && scalar_in_range_dwords == n)
-                    descriptor_loads.push_back({in.pc, addr, word_source_at(sbase),
-                                                word_source_at(sbase + 1), live_sbase_vsharp,
-                                                word_source_at(sbase + 2),
-                                                word_source_at(sbase + 3)});
+                    descriptor_loads.push_back(
+                        {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1),
+                         live_sbase_vsharp, word_source_at(sbase + 2), word_source_at(sbase + 3)});
                 for (uint32_t k = 0; k < n; k++) set_value(sdst + (int)k, mem[k]);
                 if (trc) {
                     // Report the consumed fold value; reading mem[k] again would reread the guest.

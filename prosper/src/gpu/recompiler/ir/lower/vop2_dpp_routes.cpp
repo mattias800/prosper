@@ -49,8 +49,8 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
         // CONFIDENCE: HIGH -- QUAD_PERM and ROW_SHR change where SRC0 comes from and nothing else.
         // When a host subgroup is the guest wave, all its lanes stand at this instruction, so the
         // integer operations that write VDST alone need no more than the float ones.
-        const bool integer_op = (in.opcode >= 0x11 && in.opcode <= 0x1e) ||
-                                (in.opcode >= 0x25 && in.opcode <= 0x27);
+        const bool integer_op =
+            (in.opcode >= 0x11 && in.opcode <= 0x1e) || (in.opcode >= 0x25 && in.opcode <= 0x27);
         const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
         if (row_ror8) {
             // The decoder admits only GTA V's full-mask, BC1, FI0 MIN/MAX packets here.

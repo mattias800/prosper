@@ -20,7 +20,6 @@ uint32_t emit_bitset_b32(SpirvCompute& b, uint32_t old, const std::function<uint
         b, block, [&](uint32_t slot) { return slot == 0 ? old : selector(); })[d.index];
 }
 
-
 Value bitset_b64_word(Builder& ir, Value old, Value selector, uint32_t word, bool set) {
     const Value here = ir.ieq(ir.and_(ir.lshr(selector, ir.c32(5)), ir.c32(1)), ir.c32(word));
     return ir.select(here, bitset_b32(ir, old, [&] { return selector; }, set), old);

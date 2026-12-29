@@ -20,7 +20,6 @@ Value bitset_b32(Builder& ir, Value old, const std::function<Value()>& selector,
 uint32_t emit_bitset_b32(SpirvCompute& b, uint32_t old, const std::function<uint32_t()>& selector,
                          bool set);
 
-
 // One word of the pair: word 0 holds the bits below 32.
 Value bitset_b64_word(Builder& ir, Value old, Value selector, uint32_t word, bool set);
 uint32_t emit_bitset_b64_word(SpirvCompute& b, uint32_t old, uint32_t selector, uint32_t word,

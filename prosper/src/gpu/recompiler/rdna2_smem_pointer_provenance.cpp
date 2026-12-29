@@ -92,8 +92,9 @@ std::vector<uint32_t> rdna2_raw_data_loads(const std::vector<Rdna2Inst>& ins) {
     }
     const auto chains = rdna2_owned_nested_wide_chains(ins);
     std::erase_if(loads, [&](uint32_t pc) {
-        return std::ranges::any_of(
-            chains, [&](const auto& chain) { return chain.parent_pc == pc || chain.child_pc == pc; });
+        return std::ranges::any_of(chains, [&](const auto& chain) {
+            return chain.parent_pc == pc || chain.child_pc == pc;
+        });
     });
     std::sort(loads.begin(), loads.end());
     return loads;

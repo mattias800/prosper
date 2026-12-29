@@ -1489,8 +1489,7 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                     // is accepted for all sample paths and handled as its base 2D slice (array index dropped,
                     // #325) — so array-sampling draws recompile+render instead of being skipped.
                     // 0xa0 is the high-bit sibling of image_sample (0x20), lowered identically (GTA V, #1145).
-                    if (i.opcode == 0x20u || i.opcode == 0x27u || i.opcode == 0xa0u)
-                        return st_dim;
+                    if (i.opcode == 0x20u || i.opcode == 0x27u || i.opcode == 0xa0u) return st_dim;
                     if (i.opcode == 0x22u) return st_dim && i.mimg_dim != 2u;
                     if (i.opcode == 0x2fu)
                         return i.mimg_dim == 1u || i.mimg_dim == 3u || i.mimg_dim == 5u;

@@ -15,7 +15,8 @@ namespace prosper::gpu::ir {
 
 uint32_t ImageCaseRoutes::vread(int r) {
     if (r == kOneRowGradient) return b.uconst(0);
-    if (r == kOneRowY) return b.uconst(rdna2_mimg_sample_opcode(in.opcode) < 0x20u ? 0u : fbits(0.5f));
+    if (r == kOneRowY)
+        return b.uconst(rdna2_mimg_sample_opcode(in.opcode) < 0x20u ? 0u : fbits(0.5f));
     return read_mimg_source_for_arbitrary_retry(b, rs, one_row ? *one_row : in, r, ok);
 }
 

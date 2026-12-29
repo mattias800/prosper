@@ -499,8 +499,7 @@ void decode_operands(Rdna2Inst& i) {
                 // canonical UNUSED_PRESERVE value is immaterial because all 32 bits are written.
                 // The output modifiers stay set for the output stage: Resident Evil Village
                 // 0x207c14e300 has v_cvt_f32_u32_sdwa v5, v0 mul:2 src0_sel:WORD_0.
-                else if (((w >> 9) & 0xFFu) == 0x05u ||
-                         ((w >> 9) & 0xFFu) == 0x06u) {
+                else if (((w >> 9) & 0xFFu) == 0x05u || ((w >> 9) & 0xFFu) == 0x06u) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
                     const bool signed_cvt = ((w >> 9) & 0xFFu) == 0x05u;
