@@ -4174,6 +4174,7 @@ if(TARGET prosper_core)
           ir_vector_compare_i16_u16_execution
           ir_vector_compare_f16_execution
           ir_vector_compare_class_f32_execution
+          ir_scalar_pair_bit_write_execution
           ir_vector_compare_class_f16_execution
           ir_vector_compare_class_f64_execution
           ir_vector_compare_i64_u64_execution

@@ -65,7 +65,9 @@ inline constexpr uint32_t kSop1OpcodeFlbitI32I64 = 0x18;
 inline constexpr uint32_t kSop1OpcodeSextI32I8 = 0x19;
 inline constexpr uint32_t kSop1OpcodeSextI32I16 = 0x1a;
 inline constexpr uint32_t kSop1OpcodeBitset0B32 = 0x1b;
+inline constexpr uint32_t kSop1OpcodeBitset0B64 = 0x1c;
 inline constexpr uint32_t kSop1OpcodeBitset1B32 = 0x1d;
+inline constexpr uint32_t kSop1OpcodeBitset1B64 = 0x1e;
 inline constexpr uint32_t kSop1OpcodeGetpcB64 = 0x1f;
 inline constexpr uint32_t kSop1OpcodeBitreplicateB64B32 = 0x3b;
 
