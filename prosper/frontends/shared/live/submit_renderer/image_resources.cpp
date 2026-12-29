@@ -9,6 +9,7 @@
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
+#include "shared/live/submit_renderer/texture_heap_contents.hpp"
 #include "shared/live/submit_renderer/guest_mip_levels.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
@@ -23,6 +24,23 @@
 
 namespace prosper::frontend::submit_renderer {
 
+
+namespace {
+// The images come from the heap's own descriptor set. The binding that the shader has for the resource
+// supplies the sampler, and gets one black texel for its image.
+void bind_texture_heap(const prosper::gpu::ShaderResource& r, uint64_t span,
+                       prosper::test::FrameResource& fr) {
+    static const std::array<uint8_t, 4> kTexel{0, 0, 0, 255};
+    fr.tex_rgba = kTexel.data();
+    fr.tw = fr.th = 1;
+    fr.texture_heap = true;
+    const auto& store = prosper::test::render_vk_ctx().texture_heap;
+    if (!store) return;
+    static TextureHeapContents contents(*store,
+                                        &prosper::test::backend_native_bc_sampled_supported);
+    contents.refresh(r.heap_region, span);
+}
+}   // namespace
 
 ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBindingContext& binding, const prosper::gpu::DrawItem& draw, prosper::test::BackendSubmissionBatch* producer_batch) {
     auto& g_rtt = ctx.g_rtt;
@@ -127,6 +145,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               fr.storage_image_contract_valid = !fr.is_storage_image ||
                   reflected_binding->image_numeric_class !=
                       prosper::gpu::SpirvImageNumericClass::Unknown;
+              if (r.heap_records) {
+                  bind_texture_heap(r, decode_span_ordinal, fr);
+                  copy_sampler_state(r, fr);
+                  return {ImageDisposition::Keep};
+              }
               uint32_t tw = r.width ? r.width : 4, th = r.height ? r.height : 4;
               const bool float32_layered_texture = r.cls == RC::Texture &&
                   r.img_dim == 5u && r.depth > 1u &&

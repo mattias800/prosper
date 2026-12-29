@@ -35,7 +35,11 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
         stand_in.num_components = 4;
         stand_in.gpu_addr = use.table_base;
         stand_in.size = 4;
-        stand_in.width = stand_in.height = stand_in.depth = 1;
+        stand_in.width = stand_in.height = 1;
+        // What the image routes need to read a real cube image or a real array, not a stack of layers.
+        stand_in.depth = *shape == TextureHeapShape::Cube     ? 6
+                         : *shape == TextureHeapShape::Planes ? 2
+                                                              : 1;
         stand_in.img_dim = use.mimg_dim;
         stand_in.fetch_pc = use.use_pc;
         stand_in.heap_region = region;

@@ -14,8 +14,8 @@ namespace prosper::gpu {
 inline constexpr uint32_t kTextureHeapDescriptorSet = 3;
 inline constexpr uint32_t kTextureHeapSlotsBinding = 0;
 // The binding of a shape's array of images is one more than its number.
-enum class TextureHeapShape : uint32_t { Plane = 0, Planes = 1, Cube = 2, Volume = 3 };
-inline constexpr uint32_t kTextureHeapShapes = 4;
+enum class TextureHeapShape : uint32_t { Plane = 0, Planes = 1, Cube = 2 };
+inline constexpr uint32_t kTextureHeapShapes = 3;
 constexpr uint32_t texture_heap_images_binding(TextureHeapShape shape) {
     return 1u + static_cast<uint32_t>(shape);
 }
@@ -23,7 +23,6 @@ constexpr uint32_t texture_heap_images_binding(TextureHeapShape shape) {
 constexpr std::optional<TextureHeapShape> texture_heap_shape(uint32_t mimg_dim) {
     switch (mimg_dim) {
         case 1: return TextureHeapShape::Plane;
-        case 2: return TextureHeapShape::Volume;
         case 3: return TextureHeapShape::Cube;
         case 5: return TextureHeapShape::Planes;
         default: return std::nullopt;
@@ -38,6 +37,7 @@ struct TextureHeap {
 };
 inline constexpr uint32_t kTextureHeapSlotEntries = 1u << 20;   // of the slot buffer, 4 MiB
 inline constexpr uint32_t kMaxTextureHeaps = 64;
+inline constexpr uint32_t kMaxTextureHeapLevels = 16;   // what a T# can declare
 
 // The region of `heap` in the slot buffer, which it keeps for the run: compiled modules hold the number.
 // 0 when no renderer serves heaps, or there is no room for another.

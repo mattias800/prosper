@@ -1,0 +1,250 @@
+// A draw that picks its texture from a heap of T#s with a number only the GPU knows
+// (gpu/resources/texture_heap.hpp): what it reads, and what it reads after the game changed the heap or
+// a texture of it.
+#include "fixtures/render_runner.h"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "hle/dispatch/nid.hpp"
+#include "host/image/exec_image.hpp"
+#include "shared/live/submit_renderer/texture_heap_contents.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <vector>
+
+using namespace prosper::gpu;
+using namespace prosper::test;
+using prosper::frontend::submit_renderer::TextureHeapContents;
+
+namespace {
+constexpr uint32_t kSide = 8, kRecords = 100, kStride = 48, kInRecord = 16, kBinding = 4;
+constexpr uint32_t kWidth = 64, kHeight = 64;
+constexpr size_t kTextureBytes = size_t{kWidth} * kHeight * 4;   // rows of 256 bytes, as linear ones are
+constexpr uint64_t kTextures = 0x10000;   // behind the heap
+
+using Descriptor = std::array<uint32_t, 8>;
+using Colour = std::array<uint8_t, 4>;
+constexpr Colour kNothing{0, 0, 0, 0}, kRed{255, 0, 0, 255}, kGreen{0, 255, 0, 255},
+    kBlue{0, 0, 255, 255}, kWhite{255, 255, 255, 255};
+
+// The instruction's dimension, the T#'s type and the images of the texture.
+struct Kind {
+    uint32_t sample;
+    uint32_t type;
+    uint32_t layers;
+};
+constexpr Kind kLoadMip{0xf0041f08u, 9, 1};   // image_load_mip v[0:3], v[0:2], s[16:23]
+constexpr Kind kPlane{0xf09c0f08u, 9, 1}, kPlanes{0xf09c0f28u, 13, 3}, kCube{0xf09c0f18u, 11, 6};
+
+// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): guest addresses are host addresses.
+// Direct memory from the emulated kernel: the renderer reads nothing else.
+uint8_t* guest_memory(size_t bytes) {
+    static const bool ready = [] {
+        prosper::register_builtin_hle();
+        prosper::install_trap_handler();
+        return true;
+    }();
+    (void)ready;
+    const auto allocate = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
+    const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
+    uint64_t guest = 0, physical = 0;
+    if (!allocate || !map ||
+        allocate(0, 0x200000000ull, bytes, 0x10000, 0, reinterpret_cast<uint64_t>(&physical)) ||
+        map(reinterpret_cast<uint64_t>(&guest), bytes, 3, 0, physical, 0x10000))
+        return nullptr;
+    return reinterpret_cast<uint8_t*>(guest);
+}
+// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+
+class TextureHeapDraws : public testing::Test {
+protected:
+    void SetUp() override {
+        ASSERT_NE(memory_, nullptr);
+        if (!render_vk_ctx().texture_heap) GTEST_SKIP() << "this device cannot index the images";
+        contents_.emplace(*render_vk_ctx().texture_heap, &backend_native_bc_sampled_supported);
+        state_.topology = 3;
+    }
+    uint8_t* at(uint64_t offset) const { return memory_ + offset; }
+    uint64_t address(uint64_t offset) const { return reinterpret_cast<uint64_t>(at(offset)); }
+
+    // Texture `index`, every texel of layer `layer` in one colour.
+    void paint(uint32_t index, Colour colour, uint32_t layer = 0) const {
+        uint8_t* texels = at(kTextures + (uint64_t{index} * 8 + layer) * kTextureBytes);
+        for (size_t texel = 0; texel < kTextureBytes; texel += 4)
+            std::ranges::copy(colour, texels + texel);
+    }
+    Descriptor texture(uint32_t index, const Kind& kind, uint32_t format = 56) const {
+        const uint64_t base = address(kTextures + uint64_t{index} * 8 * kTextureBytes) >> 8u;
+        return {static_cast<uint32_t>(base),
+                static_cast<uint32_t>(base >> 32u) | format << 20u | ((kWidth - 1u) & 3u) << 30u,
+                (kWidth - 1u) >> 2u | (kHeight - 1u) << 14u,
+                4u | 5u << 3u | 6u << 6u | 7u << 9u | kind.type << 28u,
+                kind.layers - 1u,
+                0u,
+                0u,
+                0u};
+    }
+    void put(uint32_t element, const Descriptor& words) const {
+        std::memcpy(at(uint64_t{element} * kStride + kInRecord), words.data(), sizeof words);
+    }
+
+    // Draws with the texture of `element`; `layer` is the third coordinate, or the level of a load.
+    Colour draw(uint32_t element, const Kind& kind = kPlane, float layer = 0) {
+        // s14 = readfirstlane(element) * 48; s[16:23] = heap[s14 + 16]; mrt0 = image_sample_lz(
+        // (0.5, 0.5, layer), s[16:23], s[8:11]). The guest counts across a cube's face from 1.
+        const auto across = kind.sample == kLoadMip.sample ? 5u
+                            : std::bit_cast<uint32_t>(kind.type == kCube.type ? 1.5f : 0.5f);
+        const std::array code{0x7e0802ffu, element,     0x7e1c0504u, 0x930eb00eu,
+                              0xf42c0400u, 0x1c000010u, 0x7e0002ffu, across,
+                              0x7e0202ffu, across,      0x7e0402ffu, std::bit_cast<uint32_t>(layer),
+                              kind.sample, kind.sample == kLoadMip.sample ? 0x00040000u : 0x00440000u, 0xf800180fu, 0x03020100u,
+                              0xbf810000u};
+        const uint64_t heap = address(0);
+        const std::array<uint32_t, 16> user{static_cast<uint32_t>(heap),
+                                            static_cast<uint32_t>(heap >> 32u) | kStride << 16u,
+                                            kRecords, 0x00004facu};
+        std::vector<SrtUse> uses;
+        (void)resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
+        ShaderResourceTable table;
+        add_texture_heaps(table, uses);
+        if (table.resources.size() != 1) {
+            ADD_FAILURE() << table.resources.size() << " heaps";
+            return {};
+        }
+        table.resources[0].binding = kBinding;
+        // The front end describes the heap as the buffer of the T# load, too.
+        ShaderResource buffer;
+        buffer.cls = ResourceClass::ConstantBuffer;
+        buffer.format = DataFormat::Uint32;
+        buffer.num_components = 1;
+        buffer.gpu_addr = heap;
+        buffer.size = kRecords * kStride;
+        buffer.stride = kStride;
+        buffer.sgpr_base = 0;
+        buffer.binding = kBinding + 1;
+        table.resources.push_back(buffer);
+        BackendDraw draw;
+        draw.vs = quad_vs();
+        draw.fs = recompile_fragment(code.data(), code.size(), &table);
+        EXPECT_FALSE(draw.fs.empty()) << last_terminal_reject_reason(0);
+        if (draw.vs.empty() || draw.fs.empty()) return {};
+        draw.ps = &state_;
+        draw.vcount = 4;
+        draw.indices = {0, 1, 2, 2, 3, 0};
+        contents_->refresh(table.resources[0].heap_region, ++span_);
+        static constexpr std::array<uint8_t, 4> kTexel{9, 9, 9, 9};
+        FrameResource stand_in;
+        stand_in.set = 1;
+        stand_in.binding = kBinding;
+        stand_in.tex_rgba = kTexel.data();
+        stand_in.tw = stand_in.th = 1;
+        stand_in.texture_heap = true;
+        draw.R.push_back(stand_in);
+        FrameResource words;
+        words.set = 1;
+        words.binding = kBinding + 1;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): guest memory as words.
+        words.dwords_view = reinterpret_cast<const uint32_t*>(at(0));
+        words.dwords_view_count = size_t{kRecords} * kStride / 4;
+        draw.R.push_back(words);
+        const float clear[4]{0.5f, 0.5f, 0.5f, 0.5f};
+        const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, clear);
+        Colour middle{};
+        if (image.size() < size_t{kSide} * kSide * 4) return {1, 2, 3, 4};
+        std::copy_n(image.begin() + (kSide / 2 * kSide + kSide / 2) * 4, 4, middle.begin());
+        return middle;
+    }
+
+    // Covers the target: x = index & 2 ? 1 : -1, y = (index + 1) & 2 ? 1 : -1.
+    static std::vector<uint32_t> quad_vs() {
+        const uint32_t code[]{0x36020082u, 0x4a040081u, 0x36040482u, 0x7e020b01u, 0x7e040b02u, 0x060202f3u, 0x060404f3u, 0x7e060280u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u};
+        return recompile_vertex(code, std::size(code));
+    }
+
+    uint8_t* memory_ = guest_memory(0x100000);
+    std::optional<TextureHeapContents> contents_;
+    ResolvedPipelineState state_;
+    uint64_t span_ = 0;
+};
+}   // namespace
+
+TEST_F(TextureHeapDraws, ReadTheElementTheyPick) {
+    paint(0, kRed);
+    paint(1, kGreen);
+    put(3, texture(0, kPlane));
+    put(kRecords - 1, texture(1, kPlane));
+    EXPECT_EQ(draw(3), kRed);
+    EXPECT_EQ(draw(kRecords - 1), kGreen);
+    EXPECT_EQ(draw(4), kNothing) << "an empty element";
+    EXPECT_EQ(draw(kRecords), kNothing) << "behind the heap";
+    EXPECT_EQ(contents_->stats().textures, 2u);
+    EXPECT_EQ(contents_->stats().uploads, 2u);
+    EXPECT_EQ(contents_->stats().tables_read, 1u);
+}
+
+TEST_F(TextureHeapDraws, FollowTheElementsOfTheHeap) {
+    paint(0, kRed);
+    paint(1, kGreen);
+    put(3, texture(0, kPlane));
+    put(5, texture(0, kPlane));
+    ASSERT_EQ(draw(3), kRed);
+    put(3, texture(1, kPlane));
+    EXPECT_EQ(draw(3), kGreen);
+    EXPECT_EQ(draw(5), kRed) << "another element still has the first texture";
+    EXPECT_EQ(contents_->stats().uploads, 2u);
+    put(5, {});
+    EXPECT_EQ(draw(5), kNothing);
+    EXPECT_EQ(contents_->stats().textures, 1u);
+}
+
+TEST_F(TextureHeapDraws, FollowTheTexelsOfATexture) {
+    paint(0, kRed);
+    put(3, texture(0, kPlane));
+    ASSERT_EQ(draw(3), kRed);
+    ASSERT_EQ(draw(3), kRed);
+    EXPECT_EQ(contents_->stats().uploads, 1u);
+    paint(0, kBlue);
+    EXPECT_EQ(draw(3), kBlue);
+}
+
+TEST_F(TextureHeapDraws, ReadTheLayersOfAnArray) {
+    paint(0, kRed, 0);
+    paint(0, kGreen, 1);
+    paint(0, kBlue, 2);
+    put(3, texture(0, kPlanes));
+    EXPECT_EQ(draw(3, kPlanes, 0.0f), kRed);
+    EXPECT_EQ(draw(3, kPlanes, 2.0f), kBlue);
+    EXPECT_EQ(draw(3), kRed) << "a 2D instruction reads the first layer";
+    put(4, texture(0, kPlane));
+    EXPECT_EQ(draw(4, kPlanes, 2.0f), kRed) << "a 2D texture has one layer";
+}
+
+TEST_F(TextureHeapDraws, ReadTheFacesOfACube) {
+    const std::array<Colour, 6> faces{kRed, kGreen, kBlue, kWhite, kRed, kGreen};
+    for (uint32_t face = 0; face < faces.size(); ++face) paint(0, faces[face], face);
+    put(3, texture(0, kCube));
+    EXPECT_EQ(draw(3, kCube, 0.0f), kRed);
+    EXPECT_EQ(draw(3, kCube, 3.0f), kWhite);
+    EXPECT_EQ(draw(3), kNothing) << "a 2D instruction reads nothing of a cube";
+}
+
+TEST_F(TextureHeapDraws, LoadATexelOfALevel) {
+    paint(0, kGreen);
+    put(3, texture(0, kPlane));
+    EXPECT_EQ(draw(3, kLoadMip), kGreen);
+}
+
+TEST_F(TextureHeapDraws, ReadZeroWhereAnElementHasAnUnknownFormat) {
+    put(3, texture(0, kPlane, 511));
+    EXPECT_EQ(draw(3), kNothing);
+}

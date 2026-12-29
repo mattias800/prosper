@@ -7634,7 +7634,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         {
             // One publication per key, or per consuming pc: see srt_publication_dedupe.hpp.
             SrtPublicationDedupe dedupe(!linked.empty());
-            add_texture_heaps(t, srt_uses);
+            if (is_ps) add_texture_heaps(t, srt_uses);
             for (const auto& u : srt_uses) {
                 if (texture_heap_serves(t, u) || !dedupe.admit(u)) continue;
                 const bool exact_mtbuf = u.kind == 1 && u.instruction_format != UINT32_MAX;
@@ -7953,42 +7953,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     }
                     ShaderResource r;
                     r.cls = wanted;
-                    r.format = fi.format; r.num_components = fi.num_components;
-                    r.gpu_addr = view.base;
-                    r.width = view.width;
-                    r.height = view.height;
-                    r.depth = view.depth;
-                    r.sample_count = d.sample_count;
-                    r.declared_mip_levels = d.sample_count > 1u ? 1u :
-                        (d.last_level >= d.base_level ?
-                            (uint32_t)(d.last_level - d.base_level) + 1u : 1u);
-                    shader_resource_apply_mip_chain_provenance(r, view);
-                    r.tile_mode = d.tile_mode; r.srgb = fi.srgb;
-                    r.in_mip_tail = view.in_mip_tail;
-                    r.mip_tail_offset = view.in_mip_tail
-                        ? static_cast<uint32_t>(view.mip_offset) : 0;
-                    r.mip_tail_bytes = view.mip_tail_bytes;
-                    r.mip_tail_x = view.mip_tail_x;
-                    r.mip_tail_y = view.mip_tail_y;
-                    r.layer_stride_bytes = static_cast<uint32_t>(view.layer_stride);
-                    r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
-                    r.max_uncompressed_block_size = d.max_uncompressed_block_size;
-                    r.max_compressed_block_size = d.max_compressed_block_size;
-                    const bool shifted_view =
-                        view.mip_offset != 0 || view.in_mip_tail || view.volume_chain;
-                    r.meta_pipe_aligned = shifted_view ? false : d.meta_pipe_aligned;
-                    r.write_compress_enabled = shifted_view ? false : d.write_compress_enabled;
-                    r.compression_enabled = shifted_view ? false : d.compression_enabled;
-                    r.alpha_is_on_msb = d.alpha_is_on_msb;
-                    r.color_transform = d.color_transform;
-                    r.metadata_addr = shifted_view ? 0 : d.metadata_addr;
-                    // T# TYPE -> MIMG dim (GFX10: 9=2D, 10=3D, 11=CUBE, 13=2D_ARRAY); a cube
-                    // uploads as six vertically-stacked faces (#273 — see agc_shader_layout).
-                    r.img_dim = img_dim;
+                    apply_image_view(r, d, fi, view);
                     r.depth_compare = u.is_depth_compare;
                     r.proven_zero_mip = proven_zero_mip;
-                    r.swizzle[0] = d.dst_sel[0]; r.swizzle[1] = d.dst_sel[1];
-                    r.swizzle[2] = d.dst_sel[2]; r.swizzle[3] = d.dst_sel[3];
                     const uint64_t backing_bytes_per_sample =
                         is_bcn ? static_cast<uint64_t>((view.width + 3) / 4) *
                                      ((view.height + 3) / 4) * view.depth * fi.bytes_per_block

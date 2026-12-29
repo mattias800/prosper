@@ -52,11 +52,10 @@ void SpirvCompute::choose_heap_texture(const ShaderResource& heap, const Texture
 bool SpirvCompute::declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed,
                                         bool depth) {
     if (is_uint || depth || (arrayed && dim != Dim_2D)) return false;
-    if (dim != Dim_2D && dim != Dim_3D && dim != Dim_Cube) return false;
-    const TextureHeapShape shape = dim == Dim_3D     ? TextureHeapShape::Volume
-                                   : dim == Dim_Cube ? TextureHeapShape::Cube
-                                   : arrayed         ? TextureHeapShape::Planes
-                                                     : TextureHeapShape::Plane;
+    if (dim != Dim_2D && dim != Dim_Cube) return false;
+    const TextureHeapShape shape = dim == Dim_Cube ? TextureHeapShape::Cube
+                                   : arrayed       ? TextureHeapShape::Planes
+                                                   : TextureHeapShape::Plane;
     const uint32_t key = sampled_image_key(dim, is_uint, arrayed, depth);
     const uint32_t combined = sampled_image_type(dim, is_uint, arrayed, depth);
     if (tex_var.contains(binding)) return tex_binding_key[binding] == key;

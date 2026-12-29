@@ -850,6 +850,42 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
     return view;
 }
 
+void apply_image_view(ShaderResource& r, const DecodedImageDescriptor& d,
+                      const Gen5ImageFormatInfo& format, const DecodedImageView& view) {
+    r.format = format.format;
+    r.num_components = format.num_components;
+    r.srgb = format.srgb;
+    r.gpu_addr = view.base;
+    r.width = view.width;
+    r.height = view.height;
+    r.depth = view.depth;
+    r.sample_count = d.sample_count;
+    r.declared_mip_levels = d.sample_count > 1u || d.last_level < d.base_level
+                                ? 1u
+                                : static_cast<uint32_t>(d.last_level - d.base_level) + 1u;
+    shader_resource_apply_mip_chain_provenance(r, view);
+    r.tile_mode = d.tile_mode;
+    r.in_mip_tail = view.in_mip_tail;
+    r.mip_tail_offset = view.in_mip_tail ? static_cast<uint32_t>(view.mip_offset) : 0;
+    r.mip_tail_bytes = view.mip_tail_bytes;
+    r.mip_tail_x = view.mip_tail_x;
+    r.mip_tail_y = view.mip_tail_y;
+    r.layer_stride_bytes = static_cast<uint32_t>(view.layer_stride);
+    r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
+    r.max_uncompressed_block_size = d.max_uncompressed_block_size;
+    r.max_compressed_block_size = d.max_compressed_block_size;
+    const bool shifted_view = view.mip_offset != 0 || view.in_mip_tail || view.volume_chain;
+    r.meta_pipe_aligned = !shifted_view && d.meta_pipe_aligned;
+    r.write_compress_enabled = !shifted_view && d.write_compress_enabled;
+    r.compression_enabled = !shifted_view && d.compression_enabled;
+    r.alpha_is_on_msb = d.alpha_is_on_msb;
+    r.color_transform = d.color_transform;
+    r.metadata_addr = shifted_view ? 0 : d.metadata_addr;
+    // T# TYPE -> MIMG dim (GFX10: 9=2D, 10=3D, 11=CUBE, 13=2D_ARRAY).
+    r.img_dim = image_descriptor_dim(d);
+    std::copy(std::begin(d.dst_sel), std::end(d.dst_sel), std::begin(r.swizzle));
+}
+
 void warn_unsupported_image_view(const DecodedImageDescriptor& d) {
     const uint32_t signature = static_cast<uint32_t>(d.type) |
                                (d.tile_mode << 8) |
