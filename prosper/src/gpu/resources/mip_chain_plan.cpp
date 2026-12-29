@@ -51,6 +51,7 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
         case DataFormat::Uint8:
             return components == 1 || components == 2 || components == 4;
         case DataFormat::Unorm8: return components == 1 || components == 2 || components == 4;
+        case DataFormat::Unorm5_6_5:
         case DataFormat::Float10_11_11: return !volume_chain && components == 3;
         case DataFormat::Unorm2_10_10_10:
         case DataFormat::Uint2_10_10_10: return !volume_chain && components == 4;

@@ -9098,7 +9098,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     (r->format == DataFormat::Float32 || r->format == DataFormat::Uint16 ||
                      r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10 ||
                      r->format == DataFormat::Unorm2_10_10_10 ||
-                     r->format == DataFormat::Uint10_11_11 ||
+                     r->format == DataFormat::Uint10_11_11 || r->format == DataFormat::Unorm5_6_5 ||
                      prosper::frontend::live_target_is_wide_unorm(live_target.format))) {
                     const uint64_t cached_bpp =
                         prosper::frontend::live_target_pixel_format_bytes(live_target.format);
@@ -9262,7 +9262,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                 sampled_components == 4);
             const uint32_t native_storage_bytes =
                 bi.exact_storage_bytes() ? (prosper::gpu::packed_image_texel_bytes(r->format)
-                                                ? 4u
+                                                ? prosper::gpu::packed_image_texel_bytes(r->format)
                                                 : data_format_bytes(r->format) * sampled_components)
                                          : 0u;
             // The one bytes call site where 0 does NOT mean decline: zero is already this
@@ -9276,6 +9276,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 : 0u;
             const bool sampled_uint10_11_11 =
                 !bi.storage && r->format == DataFormat::Uint10_11_11 && sampled_components == 3;
+            const bool sampled_unorm5_6_5 =
+                !bi.storage && r->format == DataFormat::Unorm5_6_5 && sampled_components == 3;
             const uint32_t texel_bytes = imported_color_bytes       ? imported_color_bytes
                                          : bi.unorm_rtt_value_reuse ? 4u
                                          : bi.exact_storage_bytes() ? native_storage_bytes
@@ -9285,6 +9287,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          : sampled_depth            ? data_format_bytes(r->format)
                                          : sampled_float16_native   ? sampled_components * 2u
                                          : sampled_uint10_11_11     ? 8u
+                                         : sampled_unorm5_6_5       ? 2u
                                          : sampled_uint32_native    ? sampled_components * 4u
                                          : sampled_uint16_native    ? sampled_components * 2u
                                          : sampled_unorm16_native   ? sampled_components * 2u
@@ -9334,6 +9337,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                            : sampled_components == 2 ? VK_FORMAT_R32G32_UINT
                                                                      : VK_FORMAT_R32G32B32A32_UINT)
                 : sampled_r11g11b10     ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                : sampled_unorm5_6_5      ? VK_FORMAT_B5G6R5_UNORM_PACK16
                 : sampled_unorm2_10_10_10 ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
                 : sampled_uint2_10_10_10  ? VK_FORMAT_A2B10G10R10_UINT_PACK32
                 : sampled_uint10_11_11    ? VK_FORMAT_R16G16B16A16_UINT
@@ -9541,13 +9545,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 } else if (sampled_rgba8 || sampled_uint8 || sampled_r8 || sampled_f16 ||
                            sampled_f32 || sampled_r11g11b10 || sampled_unorm8_native ||
                            sampled_unorm2_10_10_10 || sampled_uint2_10_10_10 ||
-                           sampled_uint10_11_11 || sampled_unorm16_native || sampled_snorm_native ||
+                           sampled_uint10_11_11 || sampled_unorm5_6_5 || sampled_unorm16_native ||
+                           sampled_snorm_native ||
                            sampled_uint8_native || sampled_uint16_native || sampled_uint32_native ||
                            sampled_depth) {
-                    const uint32_t bpt = (sampled_r11g11b10 || sampled_unorm2_10_10_10 ||
-                                          sampled_uint2_10_10_10 || sampled_uint10_11_11)
-                                             ? 4u
-                                             : sampled_cb * sampled_nc;
+                    const uint32_t packed_bytes = prosper::gpu::packed_image_texel_bytes(r->format);
+                    const uint32_t bpt = packed_bytes ? packed_bytes : sampled_cb * sampled_nc;
                     if (cube_face_as_2d && r->layer_stride_bytes) {
                         const size_t selected_slice = r->in_mip_tail
                             ? r->mip_tail_bytes
@@ -10522,7 +10525,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                          (sampled_unorm8_native || sampled_uint8_native)) ||
                         (source_rg8 && sampled_components == 2 &&
                          (sampled_unorm8_native || sampled_uint8_native)) ||
-                        ((source_exact_only || sampled_uint2_10_10_10 || sampled_uint10_11_11) &&
+                        ((source_exact_only || sampled_uint2_10_10_10 || sampled_uint10_11_11 ||
+                          sampled_unorm5_6_5) &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
                     // This is not redundant: the packed-view check above is written as
@@ -10581,7 +10585,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                     } else if (sampled_float32_native || sampled_uint16_native ||
                                sampled_uint32_native || sampled_uint2_10_10_10 ||
-                               source_exact_only) {
+                               sampled_unorm5_6_5 || source_exact_only) {
                         // A renderer-owned target is authoritative only when its cached texel is
                         // byte-identical to the UINT view.  Sonic aliases an RGBA16F render target
                         // as RGBA16_UINT for a compute resolve: those eight bytes must be
@@ -10786,6 +10790,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     }
                     const bool native_texels =
                         rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10 ||
+                        sampled_unorm5_6_5 ||
                         sampled_unorm8_native || sampled_unorm16_native || sampled_snorm_native ||
                         sampled_uint8_native || sampled_uint16_native || sampled_uint32_native ||
                         sampled_float32_native || sampled_float16_native || sampled_depth;
@@ -10894,8 +10899,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                         if (!images_ready) break;
                     } else if (needs_sampled_upload) {
-                        const uint32_t bpt =
-                            prosper::gpu::packed_image_texel_bytes(r->format) ? 4u : cb * nc;
+                        const uint32_t packed_bytes =
+                            prosper::gpu::packed_image_texel_bytes(r->format);
+                        const uint32_t bpt = packed_bytes ? packed_bytes : cb * nc;
                         const size_t linear_bytes = static_cast<size_t>(volume_texels) * bpt;
                         prosper::frontend::ScratchBuffer linear;
                         const uint8_t* sampled_source = src;
@@ -11470,10 +11476,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                     bi.guest_bytes == staging_bytes[i];
                 // One-layer array descriptors use the same physical 2D tiling,
                 // with either an ordinary or a reflected one-layer array view.
-                const uint32_t bpe = prosper::gpu::packed_image_texel_bytes(r->format)
-                                         ? 4u
-                                         : data_format_bytes(r->format) *
-                                               (r->num_components ? r->num_components : 1u);
+                const uint32_t packed_bytes = prosper::gpu::packed_image_texel_bytes(r->format);
+                const uint32_t bpe = packed_bytes ? packed_bytes
+                                                  : data_format_bytes(r->format) *
+                                                        (r->num_components ? r->num_components : 1u);
                 // Packed byte/halfword words require tight, single-mip ordinary planes.
                 // Ambiguous views/strides retain the established CPU layout path.
                 const bool packed = !linear && !volume && bpe < 4;

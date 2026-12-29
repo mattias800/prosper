@@ -351,6 +351,11 @@ bool gen5_image_format(uint32_t fmt, Gen5ImageFormatInfo* out) {
         case 128: plain(DataFormat::Unorm8, 1, true); break;   // 8_SRGB
         case 129: plain(DataFormat::Unorm8, 2, true); break;   // 8_8_SRGB
         case 130: plain(DataFormat::Unorm8, 4, true); break;   // 8_8_8_8_SRGB
+        case 133:
+            // GFX10_FORMAT_5_6_5_UNORM. RE Engine keeps a full-screen 1920x1080 image of it, with a
+            // DST_SEL of Z/Y/X/1. CONFIDENCE: HIGH (the same register database, and live T#s).
+            fi.format = DataFormat::Unorm5_6_5; fi.num_components = 3; fi.bytes_per_block = 2;
+            break;
         case 169: bcn(DataFormat::Bc1, 4,  8);        break;   // BC1_UNORM
         case 170: bcn(DataFormat::Bc1, 4,  8, true);  break;   // BC1_SRGB
         case 171: bcn(DataFormat::Bc2, 4, 16);        break;   // BC2_UNORM

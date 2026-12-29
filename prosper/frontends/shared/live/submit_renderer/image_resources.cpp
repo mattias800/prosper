@@ -1379,6 +1379,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool native_unorm16 = r.format == prosper::gpu::DataFormat::Unorm16 &&
                                           !fr.is_storage_image &&
                                           native_texel_format(r) != VK_FORMAT_UNDEFINED;
+              if (r.format == prosper::gpu::DataFormat::Unorm5_6_5)
+                  sampled_source_bpt = prosper::gpu::packed_image_texel_bytes(r.format);
               if (sampled_source_bpt == 0 ||
                   (sampled_source_bpt > 4 && !sampled_source_f16 && !sampled_source_f32 &&
                    !native_unorm16 && !(is_array && r.format == prosper::gpu::DataFormat::Unorm16)))
@@ -4557,8 +4559,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const uint8_t* narrow_source = snapshot_source
                       ? persistent_validation_scratch.data() : nlin.data();
                   const bool unorm16 = r.format == prosper::gpu::DataFormat::Unorm16;
+                  const bool unorm565 = r.format == prosper::gpu::DataFormat::Unorm5_6_5;
                   for (size_t t = 0; t < volume_texels; t++) {
                       uint8_t* p = &texture_pixels[t * 4];
+                      if (unorm565) {
+                          uint16_t raw = 0;
+                          std::memcpy(&raw, &narrow_source[t * bpt], sizeof(raw));
+                          prosper::gpu::unorm5_6_5_to_rgba8(raw, p);
+                          continue;
+                      }
                       p[0] = p[1] = p[2] = 0;
                       p[3] = 255;
                       for (uint32_t c = 0; c < bpt / prosper::gpu::data_format_bytes(r.format);

@@ -9444,6 +9444,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_unorm5_6_5_image_exec
+    SOURCES tests/gpu/execute/test_unorm5_6_5_image_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_compute_native_bc_exec
     SOURCES tests/gpu/execute/test_compute_native_bc_exec.cpp
     INCLUDES frontends tests

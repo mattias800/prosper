@@ -90,7 +90,10 @@ enum class DataFormat : uint32_t {
     Bc4Snorm,
     Bc5Snorm,
     Bc6Signed,
-    Last = Bc6Signed,   // captures reject a larger value
+    // Packed 16-bit UNORM (GFX10 IMG_FMT 133 "5_6_5"): X = bits[4:0], Y = [10:5], Z = [15:11], no
+    // alpha. An image format only.
+    Unorm5_6_5,
+    Last = Unorm5_6_5,   // captures reject a larger value
 };
 
 // Address source for a const-fold-resolved graphics buffer fetch. Automatic preserves the legacy
@@ -138,6 +141,7 @@ uint32_t data_format_bytes(DataFormat f);
 // The texel size of an image format that packs its channels into one word, or 0 for any other
 // format. data_format_bytes() answers 0 for these, because no channel has a byte size of its own.
 constexpr uint32_t packed_image_texel_bytes(DataFormat format) {
+    if (format == DataFormat::Unorm5_6_5) return 2u;
     return format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10 ||
                    format == DataFormat::Uint2_10_10_10 || format == DataFormat::Uint10_11_11
                ? 4u
@@ -307,6 +311,8 @@ uint16_t float_to_f10(float f);   // negative clamps to zero; round-to-nearest-e
 
 // GFX10_FORMAT_2_10_10_10_UNORM packed texel -> RGBA8, with nearest UNORM scaling. Pure + testable.
 void unorm2_10_10_10_to_rgba8(uint32_t packed, uint8_t rgba[4]);
+// The same of one 5_6_5 halfword, whose alpha reads one.
+void unorm5_6_5_to_rgba8(uint16_t packed, uint8_t rgba[4]);
 
 // Any access may go through a buffer window up to this size; a larger one is taken for raw ones only
 // (gpu/execute/oversize_buffer_window.hpp).

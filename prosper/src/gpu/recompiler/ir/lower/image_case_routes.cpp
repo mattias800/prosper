@@ -204,6 +204,7 @@ bool ImageCaseRoutes::lower_resolved(bool for_this_pc) {
                          res->format == DataFormat::Unorm16 || res->format == DataFormat::Snorm16 ||
                          res->format == DataFormat::Unorm8 || res->format == DataFormat::Snorm8 ||
                          res->format == DataFormat::Float10_11_11 ||
+                         res->format == DataFormat::Unorm5_6_5 ||
                          res->format == DataFormat::Unorm2_10_10_10 ||
                          res->format == DataFormat::Snorm2_10_10_10;
 

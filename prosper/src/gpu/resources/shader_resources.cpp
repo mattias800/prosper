@@ -179,6 +179,15 @@ uint16_t float_to_unsigned_small(float f, uint32_t mantissa_bits) {
 uint16_t float_to_f11(float f) { return float_to_unsigned_small(f, 6); }
 uint16_t float_to_f10(float f) { return float_to_unsigned_small(f, 5); }
 
+void unorm5_6_5_to_rgba8(uint16_t packed, uint8_t rgba[4]) {
+    const auto widen = [](uint32_t field, uint32_t max) {
+        return static_cast<uint8_t>((field * 255u + max / 2u) / max);
+    };
+    rgba[0] = widen(packed & 0x1fu, 31u);
+    rgba[1] = widen((packed >> 5) & 0x3fu, 63u);
+    rgba[2] = widen(packed >> 11, 31u);
+    rgba[3] = 255u;
+}
 void unorm2_10_10_10_to_rgba8(uint32_t packed, uint8_t rgba[4]) {
     // Mesa's GFX10 format table maps a logical R10G10B10A2 description to hardware IMG_FMT 50,
     // whose name lists the packed fields high-to-low. Scale with integer rounding so both endpoints

@@ -156,8 +156,11 @@ TEST_F(InPlaceDrawBuffers, TheGuestGetsWhatAPassStores) {
     static uint64_t announced = 0;
     announced = 0;
     set_guest_gpu_write_observer([](uint64_t address, uint64_t, const char*) { announced = address; });
+    // As the live renderer registers it. The query takes the lock that a pass already holds.
+    set_retained_depth_metadata_query(prosper::test::retained_depth_metadata_in);
     const uint64_t before = in_place();
     EXPECT_TRUE(green(true));
+    set_retained_depth_metadata_query(nullptr);
     set_guest_gpu_write_observer(nullptr);
     EXPECT_GT(in_place(), before);
     uint32_t now = old;

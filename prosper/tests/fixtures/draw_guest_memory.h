@@ -126,7 +126,7 @@ bool plan_guest_stores(const RenderVkCtx& ctx, const BackendDraw& draw, const Re
         // The null buffer: what is stored there goes nowhere.
         if (!r.direct_guest_buffer_addr && !r.buffer_identity) continue;
         if (!r.direct_guest_buffer_addr || r.descriptor_arity() != 1 || !bytes ||
-            prosper::gpu::overlaps_retained_depth_metadata(r.direct_guest_buffer_addr, bytes) ||
+            retained_depth_metadata_held_in(r.direct_guest_buffer_addr, bytes) ||
             !draw_guest_window(ctx, r.direct_guest_buffer_addr, bytes, true)) {
             static std::atomic<int> reports{0};
             if (reports.fetch_add(1) < 8)

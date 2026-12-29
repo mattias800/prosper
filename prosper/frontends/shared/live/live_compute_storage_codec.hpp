@@ -10,6 +10,7 @@
 #include "gpu/resources/shader_resources.hpp"        // DataFormat, f10/f11/half conversions
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -250,7 +251,7 @@ inline bool storage_unpack_supported(prosper::gpu::DataFormat f) {
            f == DF::Float16 || f == DF::Float32 || f == DF::Uint32 || f == DF::Sint32 ||
            f == DF::Float10_11_11 || f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 ||
            f == DF::Sint16 || f == DF::Unorm2_10_10_10 || f == DF::Uint2_10_10_10 ||
-           f == DF::Uint10_11_11;
+           f == DF::Uint10_11_11 || f == DF::Unorm5_6_5;
 }
 inline bool storage_pack_supported(prosper::gpu::DataFormat f) {
     using DF = prosper::gpu::DataFormat;
@@ -258,7 +259,7 @@ inline bool storage_pack_supported(prosper::gpu::DataFormat f) {
            f == DF::Float16 || f == DF::Float32 || f == DF::Uint32 || f == DF::Sint32 ||
            f == DF::Float10_11_11 || f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 ||
            f == DF::Sint16 || f == DF::Unorm2_10_10_10 || f == DF::Uint2_10_10_10 ||
-           f == DF::Uint10_11_11;
+           f == DF::Uint10_11_11 || f == DF::Unorm5_6_5;
 }
 // One 2_10_10_10_UINT word and its four integer channels. A store keeps the low bits of each value,
 // as every other integer store here does.
@@ -288,6 +289,25 @@ inline void pack_uint10_11_11(const uint32_t in[4], uint8_t* dst) {
     const uint32_t packed = (in[0] & 0x7ffu) | ((in[1] & 0x7ffu) << 11) | (in[2] << 22);
     std::memcpy(dst, &packed, sizeof(packed));
 }
+// One 5_6_5_UNORM halfword: red in the low five bits, six of green, five of blue. No alpha.
+inline void unpack_unorm5_6_5(const uint8_t* src, uint32_t out[4]) {
+    uint16_t packed = 0;
+    std::memcpy(&packed, src, sizeof(packed));
+    out[0] = std::bit_cast<uint32_t>(static_cast<float>(packed & 0x1fu) / 31.0f);
+    out[1] = std::bit_cast<uint32_t>(static_cast<float>((packed >> 5) & 0x3fu) / 63.0f);
+    out[2] = std::bit_cast<uint32_t>(static_cast<float>(packed >> 11) / 31.0f);
+    out[3] = std::bit_cast<uint32_t>(1.0f);
+}
+inline void pack_unorm5_6_5(const uint32_t in[4], uint8_t* dst) {
+    const auto steps = [](uint32_t bits, float scale) {
+        const auto value = std::bit_cast<float>(bits);
+        const float clamped = !(value > 0.0f) ? 0.0f : std::min(value, 1.0f);   // NaN stores 0
+        return static_cast<uint32_t>(clamped * scale + 0.5f);
+    };
+    const auto packed = static_cast<uint16_t>(steps(in[0], 31.0f) | (steps(in[1], 63.0f) << 5) |
+                                              (steps(in[2], 31.0f) << 11));
+    std::memcpy(dst, &packed, sizeof(packed));
+}
 inline void storage_unpack_texel(const uint8_t* src, prosper::gpu::DataFormat f, uint32_t ncomp, uint32_t out[4]) {
     using DF = prosper::gpu::DataFormat;
     const uint32_t one_f32 = 0x3f800000u;                 // hardware default: missing channels = (0,0,0,1)
@@ -310,6 +330,10 @@ inline void storage_unpack_texel(const uint8_t* src, prosper::gpu::DataFormat f,
     }
     if (f == DF::Uint10_11_11) {
         unpack_uint10_11_11(src, out);
+        return;
+    }
+    if (f == DF::Unorm5_6_5) {
+        unpack_unorm5_6_5(src, out);
         return;
     }
     if (f == DF::Unorm2_10_10_10) {
@@ -712,6 +736,10 @@ inline void storage_pack_texel(const uint32_t in[4], prosper::gpu::DataFormat f,
     }
     if (f == DF::Uint10_11_11) {
         pack_uint10_11_11(in, dst);
+        return;
+    }
+    if (f == DF::Unorm5_6_5) {
+        pack_unorm5_6_5(in, dst);
         return;
     }
     if (f == DF::Unorm2_10_10_10) {

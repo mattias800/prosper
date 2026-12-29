@@ -627,6 +627,14 @@ inline void backend_report_persistent_resource_contention(int in_flight) {
 class BackendPersistentResourceGuard {
 public:
     BackendPersistentResourceGuard() {
+        // The mutex is not recursive: a second guard on one thread would wait for itself, and the
+        // title would stand still without a word.
+        if (held_by_this_thread()) {
+            std::fputs("[render] FATAL: a thread that holds the backend's persistent-resource lock "
+                       "takes it again\n",
+                       stderr);
+            std::abort();
+        }
         const int in_flight =
             backend_persistent_resource_in_flight().fetch_add(1, std::memory_order_acq_rel) + 1;
         int peak = backend_persistent_resource_peak_in_flight().load(std::memory_order_relaxed);
@@ -636,18 +644,26 @@ public:
         }
         if (in_flight > 1) backend_report_persistent_resource_contention(in_flight);
         backend_persistent_resource_mutex().lock();
+        held_by_this_thread() = true;
         if (backend_persistent_resource_depth().fetch_add(1, std::memory_order_acq_rel) != 0)
             backend_persistent_resource_overlaps().fetch_add(1, std::memory_order_relaxed);
     }
 
     ~BackendPersistentResourceGuard() {
         backend_persistent_resource_depth().fetch_sub(1, std::memory_order_acq_rel);
+        held_by_this_thread() = false;
         backend_persistent_resource_mutex().unlock();
         backend_persistent_resource_in_flight().fetch_sub(1, std::memory_order_acq_rel);
     }
 
     BackendPersistentResourceGuard(const BackendPersistentResourceGuard&) = delete;
     BackendPersistentResourceGuard& operator=(const BackendPersistentResourceGuard&) = delete;
+
+private:
+    static bool& held_by_this_thread() {
+        static thread_local bool held = false;
+        return held;
+    }
 };
 
 inline std::unordered_map<PersistentPipelineKey, PersistentPipeline, PersistentPipelineKeyHash>&
@@ -5821,14 +5837,18 @@ inline uint64_t ds_htile_bytes(const PersistentDsKey& key) {
         ((static_cast<uint64_t>(key.w) + 7) / 8) * ((static_cast<uint64_t>(key.h) + 7) / 8);
     return (blocks * 4 + 0x7fff) & ~0x7fffull;
 }
-inline bool retained_depth_metadata_in(uint64_t addr, uint64_t size) {
-    const BackendPersistentResourceGuard guard;
+// The caller holds BackendPersistentResourceGuard.
+inline bool retained_depth_metadata_held_in(uint64_t addr, uint64_t size) {
     return std::ranges::any_of(persistent_ds_cache(), [&](const auto& entry) {
         const auto& [key, image] = entry;
         return key.htile && (image.depth_valid || image.stencil_valid) &&
                prosper::gpu::guest_write_may_alias_plane(addr, size, key.htile,
                                                          ds_htile_bytes(key));
     });
+}
+inline bool retained_depth_metadata_in(uint64_t addr, uint64_t size) {
+    const BackendPersistentResourceGuard guard;
+    return retained_depth_metadata_held_in(addr, size);
 }
 
 // The host image is deliberately detached from guest tiled depth/stencil memory. A guest-side GPU
