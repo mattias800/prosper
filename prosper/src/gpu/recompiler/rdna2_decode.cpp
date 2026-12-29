@@ -350,6 +350,8 @@ uint32_t rdna2_vgpr_destination_span(const Rdna2Inst& in) {
         default:
             break;
     }
+    // The second dword of VDATA is what CMPSWAP compares memory with.
+    if (in.fmt == Rdna2Format::MUBUF && in.opcode == kMubufOpcodeAtomicCompareSwap) span = 2;
     const int status_vgpr = rdna2_tfe_status_vgpr(in);
     if (status_vgpr >= in.dst.value)
         span = std::max(span, static_cast<uint32_t>(status_vgpr - in.dst.value + 1));

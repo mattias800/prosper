@@ -36,6 +36,7 @@
 #include <ios>
 #include <iterator>
 #include <optional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -284,6 +285,34 @@ size_t assume_live_supplies(RefusedGraphicsInputs& graphics) {
     return added;
 }
 
+// The compute half: a buffer access that the recording has no resource for gets that of the nearest
+// earlier access through the same descriptor registers. Builds that could not lower an instruction
+// did not look up its buffer. Assumes that nothing in between replaced the descriptor.
+size_t assume_live_buffers(RefusedShaderInputs& inputs, const std::vector<uint32_t>& words) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(words.data(), words.size(), program);
+    std::map<int, size_t> latest;
+    size_t added = 0;
+    for (const Rdna2Inst& in : program) {
+        if (in.fmt != Rdna2Format::MUBUF && in.fmt != Rdna2Format::MTBUF) continue;
+        auto& resources = inputs.resources.resources;
+        const auto own = std::ranges::find(resources, in.pc, &ShaderResource::fetch_pc);
+        if (own != resources.end()) {
+            latest[in.src[1].value] = static_cast<size_t>(own - resources.begin());
+            continue;
+        }
+        const auto from = latest.find(in.src[1].value);
+        if (from == latest.end()) continue;
+        ShaderResource resource = resources[from->second];
+        resource.fetch_pc = in.pc;
+        resources.push_back(resource);
+        inputs.backing_present.push_back(inputs.backing_present.at(from->second));
+        inputs.backing_owned.push_back(inputs.backing_owned.at(from->second));
+        ++added;
+    }
+    return added;
+}
+
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
                            bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
@@ -322,6 +351,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::printf("inputs-assumed raw-loads=%zu\n", assume_live_supplies(*graphics));
         inputs.graphics = std::move(graphics);
     }
+    if (supply_live && !inputs.graphics)
+        std::printf("inputs-assumed buffers=%zu\n", assume_live_buffers(inputs, words));
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;

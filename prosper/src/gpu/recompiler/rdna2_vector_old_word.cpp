@@ -7,7 +7,7 @@
 namespace prosper::gpu {
 namespace {
 bool buffer_atomic(uint32_t opcode) {
-    return opcode == 0x30 || opcode == 0x32 || opcode == 0x33 ||
+    return (opcode >= 0x30 && opcode <= 0x33) ||
            (opcode >= 0x35 && opcode <= 0x3b) || opcode == 0x3f || opcode == 0x40 ||
            opcode == 0x50 || opcode == 0x5a;
 }

@@ -5309,6 +5309,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 const bool atomic_buffer_use_32 =
                     !is_mtbuf &&
                     (in.opcode == kMubufOpcodeAtomicSwap ||
+                     in.opcode == kMubufOpcodeAtomicCompareSwap ||
                      in.opcode == kMubufOpcodeAtomicAdd ||
                      in.opcode == kMubufOpcodeAtomicSub ||
                      (in.opcode >= kMubufOpcodeAtomicSmin &&

@@ -191,6 +191,12 @@ bool unused_prim_mask(const SpirvCompute& b, const PlaceholderOriginProgram& pro
     return !uses.reads_value(static_cast<uint32_t>(at - program.instructions.begin()),
                              static_cast<ir::analysis::WordId>(word.reg));
 }
+
+// PlaceholderOriginTrace::before names a word whose trace ends in no root at the read itself.
+bool trace_found_no_root(const PlaceholderRoots& roots, const PlaceholderWord& word, uint32_t pc) {
+    return roots.size() == 1 &&
+           *roots.begin() == PlaceholderRoot{PlaceholderOrigin::LostDefinition, word, pc};
+}
 }   // namespace
 
 bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
@@ -216,6 +222,11 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         roots = trace.before(in.pc, {word});
+        // Every definition that reaches the read is the guest's: only the lanes beside those may hold
+        // what nothing fixed. The marks know that this is all they doubt.
+        if (!missing && word.file == PlaceholderFile::Vector && trace_found_no_root(roots, word, in.pc) &&
+            rs.vreg_source_marks.at(word.reg).arbitrary)
+            return false;
         if (missing && placeholder_roots_are_unloaded(roots))
             retain_dropped_definition(roots, trace, in.pc, word);
         if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector &&

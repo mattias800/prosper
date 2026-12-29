@@ -4807,14 +4807,14 @@ int main() {
           "BUFFER_ATOMIC_FMIN GLC returns pre-op bits while memory receives the minimum");
 
     // Mutation arm: perturb the production pc88 opcode itself to the still-deferred two-operand
-    // CMPSWAP shape. If admission drifts away from the exact FMIN/FMAX switch site this must fail.
+    // FCMPSWAP shape. If admission drifts away from the exact FMIN/FMAX switch site this must fail.
     uint32_t code_atomic_fmin_mutated[] = {
-        0xe0c40000u, 0x80010000u,  // buffer_atomic_cmpswap, deliberately unsupported here
+        0xe0f80000u, 0x80010000u,  // buffer_atomic_fcmpswap, deliberately unsupported here
         0xbf810000u,
     };
     CHECK(recompile_valu(code_atomic_fmin_mutated, std::size(code_atomic_fmin_mutated),
                          1, 0, &rt_atomic_float).empty(),
-          "GTA pc88 mutation to BUFFER_ATOMIC_CMPSWAP remains fail-visible");
+          "GTA pc88 mutation to BUFFER_ATOMIC_FCMPSWAP remains fail-visible");
 
     // GTA V rebuilds this exact stride-8 V# with a dispatch-sized record count. Use its live two-
     // record arm: two valid lanes prove the dynamic qword index, and indices {0,2} prove the compiled

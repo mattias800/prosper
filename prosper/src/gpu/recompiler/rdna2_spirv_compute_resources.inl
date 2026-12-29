@@ -409,6 +409,12 @@
     // clobber VDATA, hence the predicated path joins the old destination through OpPhi.
     uint32_t cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback);
+    template <typename Emit>
+    uint32_t where_active(bool predicated, uint32_t pred, uint32_t fallback, Emit emit);
+    // BUFFER_ATOMIC_CMPSWAP: stores `value` where memory held `compare`; returns what it held.
+    uint32_t cbuf_atomic_compare_swap_rtn(uint32_t idx, uint32_t value, uint32_t compare,
+                                          uint32_t binding, bool predicated, uint32_t pred,
+                                          uint32_t fallback);
     // RDNA2 BUFFER_ATOMIC_FMIN/FMAX and DS_MIN/MAX_F32 use floating min/max bit semantics, but
     // operate on memory for which SPIR-V 1.3 has no core floating-point min/max atomic. Keep the CAS
     // loop and all selection arithmetic in integer space so host-driver float controls cannot alter
