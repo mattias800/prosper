@@ -636,7 +636,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     std::vector<LaunchVgpr> launch_inventory;
     if (system_inputs)
         launch_inventory = pixel_launch_vgprs(
-            *system_inputs, derived_interpolation.requires_geometry, &ins, barycentric_lanes);
+            *system_inputs, derived_interpolation.requires_geometry, &ins, barycentric_lanes,
+            b.wave_size);
     if (system_inputs && !derived_interpolation.requires_geometry)
         announce_altered_interpolation(diagnostic.program_address, ins);
     uint32_t unbound_barycentrics = 0;
@@ -673,9 +674,10 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                 value = b.fragment_front_face_word(system_inputs->front_face_encoding);
             } else if (launch.field == 13) {
                 value = b.fragment_ancillary_layer_bits();
-                announce_unbound_ancillary_bits(diagnostic.program_address,
-                                                launch_word_bits_read(ins, launch.vgpr, 64) &
-                                                    ~ancillary_bound_bits(*system_inputs));
+                announce_unbound_ancillary_bits(
+                    diagnostic.program_address,
+                    ancillary_bits_to_announce(*system_inputs,
+                                               launch_word_bits_read(ins, launch.vgpr, b.wave_size)));
             }
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }

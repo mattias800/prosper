@@ -69,8 +69,8 @@ TEST(LaunchWordUse, AncillaryIsSuppliedExactlyWhenEveryReadBitIsBound) {
     using S = LaunchVgprState;
     EXPECT_EQ(ancillary_state({end}, false), S::Supplied);
     EXPECT_EQ(ancillary_state({bfe, bfe_layer, end}, false), S::Supplied);
-    // The sample number is bound (as 0) only for a draw proved to have one sample per pixel.
-    EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, false), S::Partial);
+    // Every draw is rasterized with one sample, so the sample number is 0 for a multisampled one too.
+    EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, false), S::Supplied);
     EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, true), S::Supplied);
     EXPECT_EQ(ancillary_state({read_whole, end}, true), S::Partial);
 }

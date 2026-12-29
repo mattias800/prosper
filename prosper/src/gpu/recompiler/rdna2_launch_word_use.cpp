@@ -166,7 +166,36 @@ uint32_t launch_word_bits_read(const std::vector<Rdna2Inst>& instructions, uint3
     using Flow = InterpolationWordUse::Flow;
     const Flow flow(instructions, wave_size);
     if (!flow.described) return kAllBits;
-    return flow.bits(vgpr, {0}, [](uint32_t) { return Flow::Step::Ordinary; });
+    const uint32_t reached =
+        flow.bits(vgpr, {0}, [](uint32_t) { return Flow::Step::Ordinary; });
+    if (!reached) return 0;
+    // That walk only believes a write under a full EXEC. Of the bits it found, keep those that some
+    // lane can still read once the masks are followed.
+    const PlaceholderWord word{PlaceholderFile::Vector, static_cast<int>(vgpr)};
+    const auto& code = flow.program.instructions;
+    std::vector<LaunchWordAccess> accesses;
+    std::vector<uint32_t> bits;
+    accesses.reserve(code.size());
+    bits.reserve(code.size());
+    for (uint32_t i = 0; i < code.size(); ++i) {
+        LaunchWordAccess access = flow.access(i, word);
+        access.keeps_old = vector_write_depends_on_old_word(code[i], /*full_exec=*/true);
+        accesses.push_back(access);
+        bits.push_back(access.writes && access.keeps_old ? kAllBits : bits_read(code[i], word.reg));
+    }
+    uint32_t read = 0;
+    for (const uint32_t group : std::set<uint32_t>(bits.begin(), bits.end())) {
+        if (!(group & reached & ~read)) continue;
+        const auto access_of_group = [&](uint32_t i) {
+            LaunchWordAccess access = accesses[i];
+            access.reads = bits[i] == group && bits_read(code[i], word.reg);
+            access.keeps_old = access.keeps_old && bits[i] == group;
+            return access;
+        };
+        if (launch_word_is_read(code, flow.trace->shape->cfg, wave_size, access_of_group))
+            read |= group;
+    }
+    return read & reached;
 }
 
 InterpolationWordUse::InterpolationWordUse(const std::vector<Rdna2Inst>& instructions)
@@ -182,7 +211,7 @@ bool InterpolationWordUse::reads_entry_word(uint32_t vgpr, Lanes lanes) const {
     };
     const PlaceholderWord word{PlaceholderFile::Vector, static_cast<int>(vgpr)};
     if (lanes == Observed) {
-        if (!launch_word_is_read(code, flow_->trace->shape->cfg,
+        if (!launch_word_is_read(code, flow_->trace->shape->cfg, flow_->program.wave_size,
                                  [&](uint32_t i) { return flow_->access(i, word); }))
             return false;
     } else {
