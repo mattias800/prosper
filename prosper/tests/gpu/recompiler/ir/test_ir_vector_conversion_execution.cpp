@@ -285,3 +285,33 @@ TEST(IrVectorConversionExecution, IntegerSourceSelectionsKeepUnsignedAndSignedWi
                                                            : in.old_d[lane]);
             }
 }
+// CLAMP is bit 13 of the second word. The number is limited to 0..1 before it becomes a half.
+TEST(IrVectorConversionExecution, ClampedHalfSdwaLimitsTheNumberFirst) {
+    struct Row {
+        uint32_t number, half;
+    };
+    constexpr Row kRows[] = {{0x3f000000u, 0x3800u},   // 0.5
+                             {0x3f800000u, 0x3c00u},   // 1
+                             {0x40400000u, 0x3c00u},   // 3
+                             {0xbf800000u, 0x0000u},   // -1
+                             {0x7f000000u, 0x3c00u},   // past the largest half
+                             {0x3e800000u, 0x3400u}};   // 0.25
+    auto in = lane_inputs(4711);
+    for (size_t lane = 0; lane < in.lanes(); ++lane)
+        in.s0[lane] = kRows[lane % std::size(kRows)].number;
+    for (const uint32_t wave : {64u, 32u})
+        for (const uint32_t selection : {4u, 5u, 6u}) {   // WORD_0, WORD_1, DWORD
+            auto code = sdwa(0x0a, 6, selection, selection != 6);
+            code[1] |= 1u << 13;
+            const auto run = run_vector_op_per_lane(code, in, wave, true);
+            ASSERT_TRUE(run.error.empty()) << run.error;
+            for (size_t lane = 0; lane < in.lanes(); ++lane) {
+                const uint32_t old = in.old_d[lane], half = kRows[lane % std::size(kRows)].half;
+                const uint32_t want = selection == 6   ? half
+                                      : selection == 5 ? (old & 0xffffu) | half << 16
+                                                       : (old & 0xffff0000u) | half;
+                ASSERT_EQ(run.d[lane], in.active[lane] ? want : old)
+                    << "lane " << lane << " wave " << wave << " selection " << selection;
+            }
+        }
+}
