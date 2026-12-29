@@ -38,7 +38,7 @@
 #include "gpu/execute/fragment_packet_preparation.hpp"   // FragmentPacketPreparation: complete type for executor users
 #include "gpu/execute/dcc_helper_program.hpp"   // AGC colour-block utility program
 #include "gpu/execute/efc_helper_program.hpp"   // AGC eliminate-fast-clear rectangle (#1588)
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
 #include "gpu/execute/layered_draw.hpp"   // draws that choose their slice

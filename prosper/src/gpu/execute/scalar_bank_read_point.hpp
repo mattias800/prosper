@@ -1,5 +1,5 @@
 #pragma once
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/recompiler/fragment_entry_facts.hpp"
 #include "host/memory/guest_direct_allocation.hpp"
 

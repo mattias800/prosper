@@ -344,7 +344,6 @@ host-throw|prosper/src/gpu/diagnostics/refused_shader_inputs.cpp 1  # one requir
 # #4877: the existing caught fragment capture throw moved with the compile boundary.
 host-throw|prosper/src/gpu/execute/draw_realization_pool.cpp 1  # moved from gpu_executor.cpp: rethrows a failed worker-thread start while the pool is constructed
 host-throw|prosper/src/gpu/execute/graphics_shader_compile.cpp 1
-host-throw|prosper/src/gpu/execute/nested_wide_data_admission.cpp 2
 host-throw|prosper/src/gpu/pm4/command_processor.hpp 2
 host-throw|prosper/src/gpu/recompiler/compiler_choices.cpp 2
 host-throw|prosper/src/gpu/recompiler/compiler_resource_access.cpp 4
@@ -357,11 +356,11 @@ layer-include|prosper/src/gpu/capture/serialize/capture_codecs.hpp|hle 1
 layer-include|prosper/src/gpu/capture/serialize/capture_deserialize.cpp|hle 1
 layer-include|prosper/src/gpu/capture/serialize/capture_serialize.cpp|hle 1
 layer-include|prosper/src/gpu/execute/gpu_executor.cpp|hle 1
-layer-include|prosper/src/gpu/execute/graphics_nested_wide_reader.hpp|hle 1
 layer-include|prosper/src/gpu/execute/nested_wide_data_admission.cpp|hle 1
 # note #3951: registered draw observation takes the existing HLE topology lease and readable
 # direct-window query before copying current input; this inversion grants no other layer precedent.
 layer-include|prosper/src/gpu/execute/owned_graphics_wave_draw.cpp|hle 1
+layer-include|prosper/src/gpu/execute/owned_graphics_waves.hpp|hle 1
 layer-include|prosper/src/gpu/pm4/command_processor.cpp|hle 3
 layer-include|prosper/src/host/image/boot_program.cpp|hle 1
 layer-include|prosper/src/host/image/exec_image.hpp|hle 1

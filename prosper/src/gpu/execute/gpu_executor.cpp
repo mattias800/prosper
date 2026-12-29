@@ -16,7 +16,7 @@
 #include "gpu/execute/draw_realization_pool.hpp"
 #include "gpu/execute/dma_span_authority.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/ngg_depth_slices.hpp"
 #include "gpu/execute/ordered_graphics_read_point_internal.hpp"
 #include "gpu/execute/checked_graphics_source.hpp"

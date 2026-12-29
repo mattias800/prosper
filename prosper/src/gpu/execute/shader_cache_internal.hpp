@@ -21,7 +21,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/split_t8_proof.hpp"
 #include "diagnostics/env_submit.hpp"

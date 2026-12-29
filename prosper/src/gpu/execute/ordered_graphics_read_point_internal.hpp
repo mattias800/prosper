@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/owned_graphics_waves.hpp"
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "gpu/execute/scalar_bank_read_point.hpp"
 
