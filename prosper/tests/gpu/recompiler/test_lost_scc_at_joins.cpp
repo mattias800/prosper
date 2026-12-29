@@ -224,5 +224,6 @@ TEST(LostSccAtJoins, ADeadWave32MaskDoesNotKeepTheLoopFromRunning) {
     code.insert(code.end(), {kSelect, kMove});
     const LaneRun refused = run(code, kWave32);
     EXPECT_TRUE(refused.d.empty());
-    EXPECT_NE(refused.error.find("scc is live after a per-invocation loop"), std::string::npos) << refused.error;
+    EXPECT_NE(refused.error.find("scc is live after a per-invocation loop"), std::string::npos)
+        << refused.error;
 }

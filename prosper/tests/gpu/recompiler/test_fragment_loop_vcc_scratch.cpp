@@ -655,7 +655,6 @@ TEST(FragmentLoopVccScratch, CountedLoopWithAVccHiCounterInWave32) {
     // filed as #4693.)
     const Compiled masked = compile(kCountedVccHiLoop, 0x4680A009ull, /*wave32=*/true);
     EXPECT_TRUE(masked.spirv.empty());
-    EXPECT_NE(masked.reason.find("loop B32 mask lifetime is not persisted"),
-              std::string::npos)
+    EXPECT_NE(masked.reason.find("loop B32 mask lifetime is not persisted"), std::string::npos)
         << masked.reason;
 }

@@ -4074,11 +4074,9 @@ int main() {
         return 1;
     }
     const uint32_t wave32_fragment_readlane32[] = {
-        0x7e140280u,                         // v_mov_b32 v10, 0
-        0xd7600000u, 0x0001410au,            // v_readlane_b32 s0, v10, 32: lane 0
-        0x7e000280u, 0x7e020280u, 0x7e040280u, 0x7e0602f2u,
-        0xf800000fu, 0x03020100u,
-        0xbf810000u,
+        0x7e140280u,   // v_mov_b32 v10, 0
+        0xd7600000u, 0x0001410au,   // v_readlane_b32 s0, v10, 32: lane 0
+        0x7e000280u, 0x7e020280u, 0x7e040280u, 0x7e0602f2u, 0xf800000fu, 0x03020100u, 0xbf810000u,
     };
     if (fragment_spirv_required_subgroup_size(recompile_fragment_wave32_for_test(
             wave32_fragment_readlane32, std::size(wave32_fragment_readlane32))) != 32) {

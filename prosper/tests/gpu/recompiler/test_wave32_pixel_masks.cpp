@@ -57,7 +57,8 @@ std::vector<Case> cases() {
                  kReload + kAdd},
         // Astro Bot's light loop: nothing reads the mask any more when the loop takes its register.
         Case{"loop_reuses_the_register_of_a_dead_mask",
-             "v_cmp_gt_u32_e32 vcc, 9, v0\nv_cndmask_b32_e32 v3, v0, v0, vcc\ns_mov_b32 s12, 0\nL1:\n"
+             "v_cmp_gt_u32_e32 vcc, 9, v0\nv_cndmask_b32_e32 v3, v0, v0, vcc\ns_mov_b32 s12, "
+             "0\nL1:\n"
              "s_mul_i32 vcc_lo, s12, 64\nv_add_nc_u32_e32 v3, vcc_lo, v3\ns_add_u32 s12, s12, 1\n"
              "s_cmp_lt_u32 s12, 3\ns_cbranch_scc1 L1\n"},
         Case{"first_lane_of_a_mask", kMask + "s_ff1_i32_b32 s6, s4\n" + kAdd},

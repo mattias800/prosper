@@ -424,7 +424,8 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     for (const bool swizzles : {true, false}) {
         auto other = descriptor;
         other[swizzles ? 1 : 3] |= swizzles ? kSwizzle : kAddThreadId;
-        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, other.data(), sizeof other);
+        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, other.data(),
+                    sizeof other);
         run(kCode, table, std::vector<uint32_t>(16));
         EXPECT_EQ(word(kResults), 0u);
         EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both

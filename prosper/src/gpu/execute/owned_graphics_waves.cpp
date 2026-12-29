@@ -281,8 +281,8 @@ bool prepare_owned_fragment_waves(const RasterQuadInputs& inputs, const RasterQu
             return reject("fragment-wave-owned-input-budget");
         window_bytes += window.words.size() * uint64_t(4);
     }
-    if (observed_windows.size() > 8u ||
-        window_bytes * (raster.quads.size() / 16u) > uint64_t{64} << 20u)
+    if (observed_windows.size() > 8u || window_bytes * (raster.quads.size() / 16u) > uint64_t{64}
+                                                                                         << 20u)
         return reject("fragment-wave-owned-input-budget");
     std::vector<std::vector<uint32_t>> quads = raster.quads;
     for (const auto& quad : quads)
@@ -568,7 +568,8 @@ bool prepare_owned_fragment_export_commit(const GraphicsWaveStagePlan& plan,
                                               identity.fragcoord[1]};
             if (!keys.insert(key).second)
                 return reject("fragment-wave-commit-invocation-duplicate");
-            const auto* record = checked.records[wave].data() + size_t{lane} * kFragmentPacketExportWords;
+            const auto* record =
+                checked.records[wave].data() + size_t{lane} * kFragmentPacketExportWords;
             const uint32_t enabled = record[0] && record[1] && record[2];
             pending.words.insert(pending.words.end(),
                                  {key[0], key[1], key[2], enabled, enabled ? record[8] : 0u,
