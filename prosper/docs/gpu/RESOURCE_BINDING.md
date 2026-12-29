@@ -138,6 +138,18 @@ Stage 2 was the high-value unlock (real VS recompile → real VS+PS frames from 
 depend only on this contract + the front-half filling the table for constant/vertex buffers; stage 4
 adds textures.
 
+### Rules added in December 2026
+
+- **A 1D image is a 2D image with one row, and a 1D array a 2D array of them** (`image_one_row.hpp`).
+  The row coordinate is the constant 0; there is no `Dim1D` image in a module.
+- **A buffer may declare far more than is mapped.** RE Engine declares 256 MiB and maps what it has
+  filled. Such a buffer is bound as the run of mapped memory that starts at its address
+  (`mapped_buffer_run.hpp`), and what lies beyond reads as zero.
+- **Only a load whose address depends on the wave needs an owned wave**
+  (`rdna2_wave_event_flow.hpp`). A wide load at an address every lane shares is an ordinary one.
+- **A draw whose multisampled image cannot be bound is dropped**, named `multisampled-image`. Leaving
+  the binding out of the pipeline layout crashes the driver.
+
 ## Historical front-half deliverable (implemented)
 
 The implemented producer walks the shader's `user_data`/SRT, reads each V#/T#/S# descriptor, decodes
