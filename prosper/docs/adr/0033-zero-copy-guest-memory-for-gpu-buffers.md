@@ -232,6 +232,10 @@ cave (680 s) about half of the large buffers qualify and 268 GB fewer are copied
 mapping changes or a compute result is hidden. The other half cannot be bound because their address range is
 not one physical run (the `[host-buffers] not in place` line counts them).
 
+Update, 2026-12-29: on a device with sparse buffers such a range is bound too, page by page, so the shader
+sees the pieces in the guest's order (`gpu/memory/guest_memory_mirror_vk.hpp`;
+`PROSPER_NO_GUEST_MEMORY_MIRROR=1` is the comparison arm). A changed mapping gives a new buffer.
+
 ## Open questions
 
 - Do NVIDIA and AMD Windows drivers accept pointers into `MapViewOfFile` section views? If not,

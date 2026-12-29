@@ -57,6 +57,24 @@ The table is rebuilt when the list of mappings changes, and not per dispatch. Ca
 all of guest memory. A recorded refusal is replayed against a made-up table of one page, which gives the
 same module.
 
+### Draws, and reads through a loaded descriptor (2026-12-29)
+
+- **Draws use the same table.** Vertex and pixel programs of *Onimusha* and *Resident Evil Village* load
+  by address too. The pass takes the directory and the blocks as ordinary read-only buffers
+  (`GuestBlock`, `submit_renderer/draw_resources.cpp`), and results that prosper keeps go home before the
+  draw. A draw through the merged geometry pipeline is still refused, and a capture has no table, so a
+  replay leaves such a draw out.
+- **A descriptor that the shader chose.** *Onimusha* keeps its descriptors in one buffer and computes which
+  to load. The front end then cannot name the memory of the reads behind it. When every way to a buffer
+  read brings a descriptor from a wide scalar buffer load
+  (`reads_through_loaded_descriptor`), the shader takes base, stride and record count from the
+  descriptor's own words and reads through the table. The bound of the descriptor still holds: a read past
+  the last record gives zero. Buffers only: an image would need its pixels, not its address.
+- **Memory in pieces.** Where a buffer's range is mapped in several physical runs, no single import shows it
+  as the guest does. A sparse buffer now does, bound page by page
+  (`gpu/memory/guest_memory_mirror_vk.hpp`). It serves windows with a known address; the table does not
+  need it.
+
 ## Alternatives
 
 - **`buffer_device_address`.** The guest address would still have to be translated: the host cannot place
@@ -70,7 +88,8 @@ same module.
 
 ## Consequences
 
-- One load costs two table reads and a non-uniform buffer index. These programs run a few times a frame.
+- One load costs two table reads and a non-uniform buffer index. The compute programs run a few times a
+  frame; a pixel program pays it per pixel.
 - Importing a step pins its 64 MiB. Only steps with a mapping are imported.
 - Dependency tracking treats the dispatch as reading everything. If a title runs many of them, that drain
   is the first cost to look at.
