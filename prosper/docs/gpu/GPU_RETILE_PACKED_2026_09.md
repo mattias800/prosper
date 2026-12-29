@@ -38,7 +38,9 @@ capture are identified in [the preceding measurement guide](RENDERER_BUFFER_RESI
   8/16-bit storage capability, atomics or vendor-specific feature is needed.
 - Ordinary 2D images, one-layer views and existing exact native multilayer images use independent
   planes. A row must contain complete words. Partial rows, non-native interchange, selected mips,
-  ambiguous metadata/pitches and unsupported equations retain CPU layout. Native shader declarations
+  ambiguous pitches and unsupported equations retain CPU layout. Compression metadata is no reason to
+  refuse: a dispatch's result is stored uncompressed, and its metadata then says so (#5763).
+  Native shader declarations
   are unchanged; RG8/R16F multilayer interchange remains the existing CPU path.
 - Padded dispatch and byte bounds are checked before allocation. Out-of-image output words are zeroed
   without reading the source. The linear result remains separate for exact comparison; the tiled

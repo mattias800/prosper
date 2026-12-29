@@ -6,6 +6,7 @@
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/perf/performance_capture.hpp"
+#include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <algorithm>
@@ -93,6 +94,9 @@ int run_case(int argc, char** argv) {
     const bool volume = argc == 2 && std::strstr(argv[1], "volume");
     const bool subword = argc == 2 && std::strstr(argv[1], "subword");
     const bool array16 = argc == 2 && std::strstr(argv[1], "array16");
+    // The destination has compression metadata, and a plane is "cleared to zero" at first.
+    const bool compressed = argc == 2 && std::strstr(argv[1], "compressed");
+    uint32_t compressed_results = 0;
     const bool shape_refusal = array16 && std::strstr(argv[1], "shape-refusal");
     const bool cpu = argc == 2 && std::strstr(argv[1], "cpu");
     const bool clean = argc == 2 && std::strstr(argv[1], "clean");
@@ -200,8 +204,11 @@ int run_case(int argc, char** argv) {
     check(!gpu_retile_packed_descriptor_supported(descriptor, 4, 1) &&
           !gpu_retile_packed_descriptor_supported(descriptor, 2, 2),
           "descriptor predicate excludes other native widths and backend mip counts");
-    uint8_t metadata_byte = 0xff;
-    for (unsigned field = 0; field < 16; ++field) {
+    descriptor.compression_enabled = descriptor.write_compress_enabled = true;
+    descriptor.metadata_addr = 0x1000;
+    check(gpu_retile_packed_descriptor_supported(descriptor, 2, 1),
+          "a compressed image is stored uncompressed, so its descriptor is accepted");
+    for (unsigned field = 0; field < 12; ++field) {
         auto changed = descriptor;
         switch (field) {
         case 0: changed.sample_count = 2; break;
@@ -213,16 +220,12 @@ int run_case(int argc, char** argv) {
         case 6: changed.mip_tail_bytes = 65536; break;
         case 7: changed.mip_tail_x = 1; break;
         case 8: changed.mip_tail_y = 1; break;
-        case 9: changed.compression_enabled = true; break;
-        case 10: changed.write_compress_enabled = true; break;
-        case 11: changed.metadata_addr = reinterpret_cast<uint64_t>(&metadata_byte); break;
-        case 12: changed.dcc_metadata_host_data = &metadata_byte; break;
-        case 13: changed.mip_chain_element_width = 256; break;
-        case 14: changed.mip_chain_element_height = 256; break;
-        case 15: changed.mip_chain_bytes_per_block = 4; break;
+        case 9: changed.mip_chain_element_width = 256; break;
+        case 10: changed.mip_chain_element_height = 256; break;
+        case 11: changed.mip_chain_bytes_per_block = 4; break;
         }
         check(!gpu_retile_packed_descriptor_supported(changed, 2, 1),
-              "descriptor-only sample/mip/metadata/pitch/hint change refuses paired retile");
+              "descriptor-only sample/mip/pitch/hint change refuses paired retile");
     }
     check(params.initialize_packed_array(512, 512, 6, 2, 24, limits) &&
           params.linear_bytes == 3145728 && params.tiled_bytes == 3145728 &&
@@ -440,6 +443,20 @@ int run_case(int argc, char** argv) {
             r.gpu_addr = reinterpret_cast<uint64_t>(binding == 4 ? source.data() : destination.data());
             resources.resources.push_back(r);
         }
+        std::vector<uint8_t> metadata;
+        if (compressed) {
+            ShaderResource& r = resources.resources.back();
+            r.compression_enabled = r.write_compress_enabled = true;
+            r.metadata_addr = 1;   // the footprint of a plane without an address is zero
+            ShaderResource layers = r;
+            if (depth > 1) layers.img_dim = 2;   // a volume's slices lie as an array's layers do
+            // An array's clear is not applied yet (#5762): that one starts out as plain texels.
+            metadata.resize(gpu_capture_dcc_metadata_footprint(layers), depth > 1 ? 0xff : 0x00);
+            r.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
+            if (metadata.empty()) continue;   // a layout without compression
+            ++compressed_results;
+            if (depth == 1) std::fill(expected_linear.begin(), expected_linear.end(), uint8_t{0});
+        }
         const uint64_t output_images =
             std::getenv("PROSPER_NO_READONLY_STORAGE_WRITEBACK_SKIP") ? 2 : 1;
         const auto before = gpu_retile_recordings().load();
@@ -623,6 +640,9 @@ int run_case(int argc, char** argv) {
                       "first dispatch records host availability for every output the host reads");
             std::vector<uint8_t> expected(tiled_bytes, 0xcc);
             tile(expected.data(), expected_linear.data());
+            check(
+                std::all_of(metadata.begin(), metadata.end(), [](uint8_t v) { return v == 0xff; }),
+                "the metadata says that the stored result is not compressed");
             // No renderer image takes this result, so its pixels have to be handed over.
             const auto* output = std::find_if(
                 resources.resources.data(), resources.resources.data() + resources.resources.size(),
@@ -743,6 +763,7 @@ int run_case(int argc, char** argv) {
         file.close();   // Windows refuses to remove an open file
         std::filesystem::remove(outcome.path);
     }
+    check((compressed_results != 0) == compressed, "compressed destinations were exercised");
     // Expected placement read off the device itself, not off the production rule.
     VkPhysicalDeviceProperties properties{};
     if (const auto physical =
