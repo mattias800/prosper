@@ -108,6 +108,8 @@ struct RenderVkCtx {
     // wave-uniform, and a driver waterfall over the distinct values present converges in one iteration.
     bool descriptor_indexing = false;
     bool storage_buffer_int64_atomics = false;
+    // Set when the device can index one array of all the textures of a game's heaps.
+    std::shared_ptr<prosper::gpu::TextureHeapStore> texture_heap;
     // What this device offers the recompiled storage-image path (#3531): acquired by the same
     // shared helper the compute backend's own device uses, and published to SharedVulkanContext so
     // an adopting consumer inherits the verdict instead of assuming it.

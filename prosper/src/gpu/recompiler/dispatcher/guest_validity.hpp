@@ -56,8 +56,10 @@ private:
     // The one constant M0 of every ADDTID access. Without one, no slot is named.
     std::optional<uint32_t> addtid_m0_;
     std::unordered_set<uint32_t> addtid_reloads_;   // PcValidity::addtid_reload
+    std::unordered_set<uint32_t> arbitrary_addtid_reloads_;   // PcValidity::addtid_reload_arbitrary
     std::unordered_set<uint32_t> first_lanes_defined_;   // PcValidity::first_lane_defined
     std::unordered_set<uint32_t> first_lanes_arbitrary_;   // PcValidity::first_lane_arbitrary
+    std::unordered_set<uint32_t> arbitrary_scalar_reads_;   // PcValidity::arbitrary_scalar_read
 };
 
 }   // namespace prosper::gpu::dispatcher

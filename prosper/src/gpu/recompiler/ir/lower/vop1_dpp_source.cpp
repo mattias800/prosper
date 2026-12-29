@@ -6,6 +6,15 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 namespace prosper::gpu::ir {
 namespace {
+// The operations that read SRC0 alone and write VDST alone: where the word comes from is no concern
+// of theirs. V_READFIRSTLANE, the relative moves and the 64-bit forms are not among them.
+bool takes_any_lanes_word(uint32_t opcode) {
+    return opcode == 0x01 || (opcode >= 0x05 && opcode <= 0x08) ||   // move, f32 <-> i32/u32
+           (opcode >= 0x20 && opcode <= 0x25) || opcode == 0x27 ||   // fract .. floor, exp, log
+           opcode == 0x2a || opcode == 0x2b || opcode == 0x2e ||   // rcp, rcp_iflag, rsq
+           opcode == 0x33 || opcode == 0x35 || opcode == 0x36 ||   // sqrt, sin, cos
+           opcode == 0x37 || opcode == 0x38;   // not, bfrev
+}
 struct SourceContext {
     SpirvCompute& b;
     RegState& rs;
@@ -45,7 +54,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
             // its row; BOUND_CTRL=1 supplies the architectural zero.  An unbounded access
             // retains the prior destination value and cannot be represented here, so reject.
             if (b.is_fragment || (!b.is_compute && !in.dpp_bound_ctrl) ||
-                (b.is_compute && in.opcode != 0x01)) {
+                (b.is_compute && !takes_any_lanes_word(in.opcode))) {
                 ok = false;
                 return true;
             }
@@ -60,7 +69,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
             }
         } else {
             if (b.is_fragment) {
-                if (in.opcode != 0x01) {
+                if (!takes_any_lanes_word(in.opcode)) {
                     ok = false;
                     return true;
                 }
@@ -69,9 +78,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                 dpp_active = source.has_source;
                 a = source.word;
             } else if (b.is_compute) {
-                // DPP transforms SRC0 before the VOP1 operation. v_mov and the numeric
-                // v_cvt_u32_f32 used by UE light-grid kernels are lane-pure afterward.
-                if (in.opcode != 0x01 && in.opcode != 0x07) {
+                if (!takes_any_lanes_word(in.opcode)) {
                     ok = false;
                     return true;
                 }

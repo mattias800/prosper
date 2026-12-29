@@ -62,3 +62,6 @@ Each library file owns a `register_<lib>_hle()` that `register_builtin_hle()` ca
 had to be corrected when the split landed — `test_psml_unimplemented` and
 `test_savedata_event_drain`. Prefer `register_builtin_hle()` in a new test unless you specifically
 mean one library.
+
+`save_search` decides which saves `sceSaveDataDirNameSearch` reports and in what order. The name in the
+search condition is a pattern (`%` any run, `_` one character), not a literal name.

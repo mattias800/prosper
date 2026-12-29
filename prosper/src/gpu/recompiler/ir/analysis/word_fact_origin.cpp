@@ -180,6 +180,8 @@ std::string word_name(WordId word) {
         return word_name(slot_vgpr(word)) + "[" + std::to_string((word - kLaneSlots) % 64) + "]";
     if (is_vgpr_half(word))
         return word_name(half_vgpr(word)) + ((word - kVgprHalves) % 2 ? ".hi" : ".lo");
+    if (is_addtid_half(word))
+        return word_name(half_addtid(word)) + ((word - kAddtidHalves) % 2 ? ".hi" : ".lo");
     if (is_addtid_slot(word)) return "lds[" + std::to_string((word - kAddtidSlots) * 4) + "]";
     if (word >= kVgprWords) return "v" + std::to_string(word - kVgprWords);
     if (word == kSccWord) return "scc";
@@ -200,6 +202,11 @@ std::vector<WordQuestion>& word_questions() {
     return questions;
 }
 
+// Of a Hard word the Hard inputs are wanted: an Arbitrary one beside them is not what made it Hard.
+static Validity best_wanted(Validity found) {
+    return found == Validity::Hard ? Validity::Arbitrary : Validity::Defined;
+}
+
 void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
                            std::span<const Rdna2Inst> ins) {
     constexpr size_t kMostLosses = 200;
@@ -217,13 +224,36 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
         const auto inst = static_cast<uint32_t>(at - ins.begin());
         const uint32_t block = block_of(cfg, inst);
         const Validity validity = facts.validity(block, inst, question.word);
-        std::fprintf(stderr, "why-word pc=%u word=%s validity=%s%s%s\n", question.pc,
+        const LaneSet exec = facts.exec_before(inst);
+        const WordFact fact = facts.fact(facts.facts_at(block, inst), question.word);
+        std::fprintf(
+            stderr, "why-word pc=%u word=%s exec=%s defined-in=%s in-exec=%s validity=%s%s%s\n",
+            question.pc, word_name(question.word).c_str(), lane_set(exec).c_str(),
+            lane_set(fact.defined_in).c_str(), validity_name(facts.lanes().validity(fact, exec)),
+            validity_name(validity), validity == Validity::Defined ? "" : " reason=",
+            validity == Validity::Defined
+                ? ""
+                : fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity))
+                      .c_str());
+    }
+}
+
+void answer_first_loss(const WordFacts& facts, const cfg::GuestCfg& cfg,
+                       std::span<const Rdna2Inst> ins, uint32_t block, std::set<size_t>& told) {
+    for (size_t i = 0; i < word_questions().size(); ++i) {
+        const WordQuestion& question = word_questions()[i];
+        const auto at = std::ranges::find(ins, question.pc, &Rdna2Inst::pc);
+        const auto inst = static_cast<uint32_t>(at - ins.begin());
+        if (at == ins.end() || block_of(cfg, inst) != block) continue;
+        const Validity validity = facts.validity(block, inst, question.word);
+        if (validity == Validity::Defined) continue;
+        // Arbitrary and Hard are two losses with a cause each.
+        const bool hard = validity == Validity::Hard;
+        if (!told.insert(2 * i + (hard ? 1 : 0)).second) continue;
+        std::fprintf(stderr, "why-first pc=%u word=%s validity=%s reason=%s\n", question.pc,
                      word_name(question.word).c_str(), validity_name(validity),
-                     validity == Validity::Defined ? "" : " reason=",
-                     validity == Validity::Defined ? ""
-                                                   : fact_origin(facts, cfg, ins, inst, false,
-                                                                 question.word, Validity::Defined)
-                                                         .c_str());
+                     fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity))
+                         .c_str());
     }
 }
 

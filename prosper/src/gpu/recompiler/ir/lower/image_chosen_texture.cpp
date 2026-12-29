@@ -22,6 +22,29 @@ void SpirvCompute::keep_texture_table_offset(const RegState& rs, const Rdna2Inst
 }
 
 namespace ir {
+bool ImageCaseRoutes::choose_from_heap() {
+    // The other pipelines do not have the set of the heaps' images.
+    const bool dispatch = b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane;
+    if (!(b.is_fragment || dispatch) || b.is_fragment_packet()) {
+        name_unresolved_operand(b, in.pc, "texture-heap-in-another-stage");
+        return false;
+    }
+    const auto use = b.texture_tables.find(in.pc);
+    const auto held = use == b.texture_tables.end()
+                          ? b.texture_table_offsets.end()
+                          : b.texture_table_offsets.find(use->second.load_pc);
+    if (held == b.texture_table_offsets.end()) {
+        name_unresolved_operand(b, in.pc, "texture-heap-offset-not-kept");
+        return false;
+    }
+    if (use->second.shape.stride != res->heap_stride) {
+        name_unresolved_operand(b, in.pc, "texture-heap-of-another-stride");
+        return false;
+    }
+    b.choose_heap_texture(*res, use->second.shape, b.load_function(b.t_u32, held->second));
+    return true;
+}
+
 // Every lane of a wave takes the same case, as the T# is in scalar registers, so a sample may still
 // take its level from the pixels next to it.
 std::optional<bool> ImageCaseRoutes::chosen_texture(ImageResourceRequirement requirement) {

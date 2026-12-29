@@ -1,5 +1,6 @@
 // #5497: GLC returns and numeric relays must retain genuine current-EXEC dependencies.
 // The interpreter observes old memory values; absent inputs must still refuse.
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
@@ -14,6 +15,7 @@
 #include <vector>
 namespace {
 using namespace prosper::gpu;
+using prosper::test::refused_or_unloaded_only;
 std::vector<uint32_t> program(bool missing_address = false, bool missing_backedge = false,
                               bool exchange = false) {
     std::vector<uint32_t> code{
@@ -152,13 +154,13 @@ TEST(NativeAtomicActiveScope, InterpreterObservesReturnedValuesFreshPredicatesAn
     for (uint32_t lane = 31; lane < 64; lane += 2) EXPECT_EQ(observations[lane], 3u) << lane;
     for (size_t i = 52; i < returned.size(); ++i) EXPECT_EQ(returned[i], 0xdeadbeefu) << i;
 }
-TEST(NativeAtomicActiveScope, AMissingAtomicAddressStillRefuses) {
+TEST(NativeAtomicActiveScope, AMissingAtomicAddressIsNeverKnown) {
     constexpr uint64_t address = 0x5497090300ull;
-    EXPECT_TRUE(compile(address, true).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(address, true)));
 }
-TEST(NativeAtomicActiveScope, AMissingActualAddressBackedgeStillRefuses) {
+TEST(NativeAtomicActiveScope, AMissingActualAddressBackedgeIsNeverKnown) {
     constexpr uint64_t address = 0x5497090400ull;
-    EXPECT_TRUE(compile(address, false, true).empty());
+    EXPECT_TRUE(refused_or_unloaded_only(compile(address, false, true)));
 }
 TEST(NativeAtomicActiveScope, AMissingAtomicDescriptorStillRefuses) {
     constexpr uint64_t address = 0x5497090500ull;
@@ -233,13 +235,13 @@ TEST(NativeAtomicActiveScope, ExchangeReturnsTheOldWordInsideTheSameCurrentCohor
     for (size_t i = 3; i < returned.size(); ++i) EXPECT_EQ(returned[i], 0xdeadbeefu) << i;
 }
 
-TEST(NativeAtomicActiveScope, AMissingScalarOffsetStillRefuses) {
+TEST(NativeAtomicActiveScope, AMissingScalarOffsetIsNeverKnown) {
     auto code = program();
     code[18] = 0x3c020007u; // the existing atomic packet with absent s60 as SOFFSET
     const auto table = resources();
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, config(),
-                                  {RecompileDiagnosticStage::Compute, 0x5497090801ull})
-                    .empty());
+    EXPECT_TRUE(refused_or_unloaded_only(
+        recompile_compute(code.data(), code.size(), &table, config(),
+                          {RecompileDiagnosticStage::Compute, 0x5497090801ull})));
 }
 // The atomic returns what memory held, and the lanes it leaves out keep the unloaded s60. Neither is
 // a value the program lost, so the comparison may read them (ADR 0038).

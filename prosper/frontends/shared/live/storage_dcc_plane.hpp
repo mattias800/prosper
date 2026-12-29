@@ -29,7 +29,10 @@ bool storage_dcc_plane_is_zero_clear(const StorageDccPlane& plane);
 // compressed block repeated. The image's own bytes are not its texels anywhere.
 bool storage_dcc_plane_is_colour_clear(const StorageDccPlane& plane);
 
-// Marks the plane uncompressed after `item` wrote the image as plain texels.
+// Marks the plane uncompressed after the image was written as plain texels. `origin` names the writer.
+void mark_storage_dcc_uncompressed(const prosper::gpu::ShaderResource& resource,
+                                   const StorageDccPlane& plane, const char* origin);
+// The same after `item` wrote it.
 void publish_uncompressed_storage_dcc(const prosper::gpu::ShaderResource& resource,
                                       const StorageDccPlane& plane,
                                       const prosper::gpu::ComputeItem& item, uint32_t binding,

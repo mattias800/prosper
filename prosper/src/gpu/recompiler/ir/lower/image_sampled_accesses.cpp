@@ -15,7 +15,8 @@ namespace prosper::gpu::ir {
 bool ImageCaseRoutes::reads_cube_image() const {
     const bool compute_program =
         b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane && !b.is_fragment_packet();
-    return !uint_texture && !compute_program && draw_samples_cube_image(*res);
+    return !uint_texture && (!compute_program || res->heap_records) &&
+           draw_samples_cube_image(*res);
 }
 
 std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
@@ -28,7 +29,7 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // AMD cube-processed form (Mesa ac_prepare_cube_coords): vaddr = { sc*rcp(|ma|)+1.5,
     // tc*rcp(|ma|)+1.5, face_id [, lod] } — face coords centered at 1.5 (span [1,2]),
     // face id an integral float from v_cubeid. A draw's colour cube is a real cube image
-    // (cube_sampling.hpp). The others and those of compute are uploaded as
+    // (cube_sampling.hpp), and so are a heap's. The others and those of compute are uploaded as
     // SIX FACES STACKED VERTICALLY in one 2D image (w x 6h — see the live_renderer cube
     // path), so the sample lowers to a plain 2D sample at u = x-1, v = (face + clamp
     // (y-1)) / 6 at base LOD (mips aren't uploaded; a >0 LOD clamps to the one level).
@@ -280,7 +281,20 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
     // The layer of a DIM=2D_ARRAY address; any other instruction reads layer 0.
     const auto slice_at = [&](int address) { return in.mimg_dim == 5u ? vread(cvg(address)) : 0u; };
     if (msaa_array_fetch || load_2d_array || mip_load_2d_array) {
-        b.image_fetch_2d_array(res->binding, vread(cvg(0)), vread(cvg(1)), vread(cvg(2)), out);
+        // The level that IMAGE_LOAD_MIP names behind the layer, as in the plain 2D fetch below.
+        const uint32_t level =
+            mip_load_2d_array && dynamic_mip_load && materialized_mip_levels > 1u
+                ? ir::lower_image_mip_clamp(b, vread(static_cast<int>(dynamic_mip_vgpr)),
+                                            materialized_mip_levels)
+                : 0u;
+        const auto at = ir::lower_image_coordinates(
+            b, ok,
+            {3,
+             in.mimg_a16 ? ir::ImageCoordinateForm::Packed16 : ir::ImageCoordinateForm::Separate,
+             false,
+             {}},
+            [&](uint32_t k) { return vread(cvg(k)); });
+        b.image_fetch_2d_array(res->binding, at[0], at[1], at[2], out, level);
     } else if (array_sample) {
         // All three retain the 2D-array slice in the SPIR-V coordinate. SAMPLE_LZ
         // resolves level zero and SAMPLE_L carries its own LOD, so both take the

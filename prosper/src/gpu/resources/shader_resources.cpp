@@ -2,6 +2,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/word_hash.hpp"
+#include "gpu/resources/texture_heap.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/texture/bc_decode.hpp"   // guest_texture_is_uploaded_array (#3588)
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
@@ -178,6 +179,15 @@ uint16_t float_to_unsigned_small(float f, uint32_t mantissa_bits) {
 uint16_t float_to_f11(float f) { return float_to_unsigned_small(f, 6); }
 uint16_t float_to_f10(float f) { return float_to_unsigned_small(f, 5); }
 
+void unorm5_6_5_to_rgba8(uint16_t packed, uint8_t rgba[4]) {
+    const auto widen = [](uint32_t field, uint32_t max) {
+        return static_cast<uint8_t>((field * 255u + max / 2u) / max);
+    };
+    rgba[0] = widen(packed & 0x1fu, 31u);
+    rgba[1] = widen((packed >> 5) & 0x3fu, 63u);
+    rgba[2] = widen(packed >> 11, 31u);
+    rgba[3] = 255u;
+}
 void unorm2_10_10_10_to_rgba8(uint32_t packed, uint8_t rgba[4]) {
     // Mesa's GFX10 format table maps a logical R10G10B10A2 description to hardware IMG_FMT 50,
     // whose name lists the packed fields high-to-low. Scale with integer rounding so both endpoints
@@ -342,6 +352,7 @@ enum : uint32_t {
     OpTypeFloat = 22,
     OpTypeVector = 23,
     OpTypeImage = 25,
+    OpTypeSampler = 26,
     OpTypeSampledImage = 27,
     OpTypeArray = 28,
     OpTypeRuntimeArray = 29,
@@ -448,6 +459,7 @@ enum class TypeKind {
     Scalar,
     Vector,
     Image,
+    Sampler,
     SampledImage,
     Array,
     RuntimeArray,
@@ -537,7 +549,10 @@ SpirvDescriptorKind descriptor_kind(const VariableInfo& var,
         if (ti->second.kind == TypeKind::Array) { type = ti->second.element; continue; }
         if (var.storage == StorageBuffer) return SpirvDescriptorKind::StorageBuffer;
         if (var.storage != StorageUniformConstant) return SpirvDescriptorKind::Unknown;
-        if (ti->second.kind == TypeKind::SampledImage) return SpirvDescriptorKind::CombinedImageSampler;
+        // A sampler alone belongs to a texture heap, whose images are in a set of their own; a
+        // combined descriptor holds one just as well.
+        if (ti->second.kind == TypeKind::SampledImage || ti->second.kind == TypeKind::Sampler)
+            return SpirvDescriptorKind::CombinedImageSampler;
         if (ti->second.kind == TypeKind::Image)
             return ti->second.image_sampled == 2 ? SpirvDescriptorKind::StorageImage
                                                  : SpirvDescriptorKind::CombinedImageSampler;
@@ -609,6 +624,10 @@ const TypeInfo* descriptor_image_type(const VariableInfo& var,
 SpirvImageNumericClass descriptor_image_numeric_class(
     const VariableInfo& var, const std::unordered_map<uint32_t, TypeInfo>& types) {
     const TypeInfo* image = descriptor_image_type(var, types);
+    if (const auto pointer = types.find(var.pointer_type); !image && pointer != types.end())
+        if (const auto held = types.find(pointer->second.element);
+            held != types.end() && held->second.kind == TypeKind::Sampler)
+            return SpirvImageNumericClass::Float;   // heap images are all read as floats
     if (!image) return SpirvImageNumericClass::Unknown;
     const auto sampled_type = types.find(image->element);
     if (sampled_type == types.end() || sampled_type->second.kind != TypeKind::Scalar)
@@ -919,6 +938,9 @@ SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv) {
                     types[word(in, 0)] = t;
                 }
                 break;
+            case OpTypeSampler:
+                if (n >= 1) types[word(in, 0)].kind = TypeKind::Sampler;
+                break;
             case OpTypeSampledImage:
                 if (n >= 2) { TypeInfo t; t.kind = TypeKind::SampledImage; t.element = word(in, 1); types[word(in, 0)] = t; }
                 break;
@@ -990,6 +1012,12 @@ SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv) {
     std::set<uint32_t> storage_float_vars;
     std::unordered_map<uint32_t, SpirvImageNumericClass> image_numeric_classes;
     for (const auto& [id, var] : variables) {
+        // The renderer binds the images and slot numbers of all heaps by itself.
+        if (const auto set = sets.find(id);
+            set != sets.end() && set->second == kTextureHeapDescriptorSet) {
+            report.texture_heap = true;
+            continue;
+        }
         SpirvDescriptorKind kind = descriptor_kind(var, types);
         if (kind != SpirvDescriptorKind::Unknown) {
             descriptor_vars[id] = kind;
@@ -1174,6 +1202,8 @@ SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv) {
             mark_pointer(word(in, 0), false, true);
         } else if (in.opcode == 86u /* OpSampledImage */ && n >= 3) {
             auto origin = image_objects.find(word(in, 2));
+            // An image of a texture heap goes by the sampler it is read with.
+            if (origin == image_objects.end() && n >= 4) origin = image_objects.find(word(in, 3));
             if (origin != image_objects.end()) image_objects[word(in, 1)] = origin->second;
         } else if (in.opcode >= 87u && in.opcode <= 98u && n >= 3) {
             // All sampled/fetch/gather forms plus OpImageRead place their image object after result

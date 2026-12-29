@@ -308,7 +308,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                       in.opcode == kSop1OpcodeQuadmaskB64 || saveexec(in)));
         const bool mask_reduction =
             in.fmt == Rdna2Format::SOP1 && source_mask &&
-            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64);
+            (in.opcode == kSop1OpcodeBcnt1I32B64 ||
+             (in.opcode == kSop1OpcodeFf1I32B64 && !fragment_copy_domain(b)));
         // CONFIDENCE: HIGH -- S_CMP_{EQ,LG}_U64 of two masks is a vote on the lanes where they differ
         // (SopcLowering::route_b64_mask_compare), which reads no word of either. Without the vote
         // the emitter asks for the words and refuses a mask that has none.
@@ -618,10 +619,12 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.fragment_bool_only_vcc_copy_pcs = result.fragment_copies;
     b.fragment_bool_only_saved_mask_pcs = result.fragment_saved_masks;
     b.ngg_bool_only_vcc_copy_pcs = result.ngg_copies;
+    b.fragment_mask_compare_pcs = result.mask_compares;
+    // Where masks give their words by ballot a spill stores the words, and no slot holds the mask.
+    if (b.is_fragment && b.mask_words_by_ballot) return;
     b.fragment_parked_mask_pcs = result.parked_masks;
     b.fragment_kept_mask_roots = result.kept_masks;
     b.fragment_late_parked_mask_pcs = result.late_parked_masks;
-    b.fragment_mask_compare_pcs = result.mask_compares;
     b.fragment_parked_reload_roots = result.parked_reloads;
 }
 

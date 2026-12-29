@@ -50,6 +50,7 @@ struct Geometry {
     uint32_t max_mip = kMaxMip;   // the allocation's final level
     // Float32 only: a texel holds `x + 64 y + 4096 level` instead of the level's integer.
     bool coordinates = false;
+    float place_base = 0.0f;   // added to every such texel
     std::vector<uint32_t> op = {};   // replaces the IMAGE_LOAD_MIP under test
     uint32_t address_mode = 2;   // S# CLAMP on both axes: clamp to the last texel
     float lod_bias = 0.0f, min_lod = 0.0f, max_lod = 15.0f;
@@ -79,7 +80,7 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
         const uint32_t value = 0x7100u + level;
         for (size_t t = 0; t < texels; ++t) {
             const size_t x = t % level_width, y = t / level_width;
-            const auto place = static_cast<float>(x + y * 64 + size_t{level} * 4096);
+            const auto place = g.place_base + static_cast<float>(x + y * 64 + size_t{level} * 4096);
             std::memcpy(pixels.data() + t * bpe,
                         g.level_texels.size()
                             ? static_cast<const void*>(g.level_texels[level].data())

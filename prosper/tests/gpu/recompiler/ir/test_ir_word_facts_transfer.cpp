@@ -391,12 +391,15 @@ TEST(IrWordFactsTransfer, AComparesMaskIsNotAWordFromMemory) {
 TEST(IrWordFactsTransfer, AScalarAddressMustBeDefined) {
     for (Validity bad : {A, H}) {
         EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);   // SOFFSET
-        EXPECT_EQ(run({0xF4240504u, 0x18000000u}, inputs({{12, bad}}))[21], H);
+        EXPECT_EQ(run({0xF4040504u, 0x18000000u}, inputs({{12, bad}}))[21], H);   // s_load_dwordx2
+        // A buffer's range holds whatever offset it is read at.
+        EXPECT_EQ(run({0xF4240504u, 0x18000000u}, inputs({{12, bad}}))[21], bad);
     }
 }
 
-// The emitter binds what the resource table resolved and never reads the descriptor's words. Only
-// an arbitrary address needs them proven, because #5193 rests on the resource's own bounds.
+// The emitter binds what the resource table resolved and never reads the descriptor's words. Only an
+// arbitrary address asks about them, because #5193 rests on the resource's own bounds: words nothing
+// fixed still name some resource, a hard one names none.
 TEST(IrWordFactsTransfer, ADescriptorOnlyMattersAtAnArbitraryAddress) {
     const WordId address = vgpr_word(1);
     const Words image = {0xF0000108u, 0x00020301u}, sample = {0xF0800108u, 0x00820301u};
@@ -405,9 +408,9 @@ TEST(IrWordFactsTransfer, ADescriptorOnlyMattersAtAnArbitraryAddress) {
         EXPECT_EQ(run(image, inputs({{15, bad}}))[v3], D);
         EXPECT_EQ(run(sample, inputs({{19, bad}}))[v3], D);
         EXPECT_EQ(run({0xF4000504u, 0xFA000000u}, inputs({{9, bad}}))[s20], D);   // s_load_dword
-        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}, {address, A}}))[v3], H);
-        EXPECT_EQ(run(image, inputs({{15, bad}, {address, A}}))[v3], H);
-        EXPECT_EQ(run(sample, inputs({{19, bad}, {address, A}}))[v3], H);
+        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}, {address, A}}))[v3], bad);
+        EXPECT_EQ(run(image, inputs({{15, bad}, {address, A}}))[v3], bad);
+        EXPECT_EQ(run(sample, inputs({{19, bad}, {address, A}}))[v3], bad);
         EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}, {address, H}}))[v3], H);
     }
     EXPECT_EQ(run({0xF4000504u, 0xFA000000u})[s20], D);
@@ -432,11 +435,15 @@ TEST(IrWordFactsTransfer, AHalfWidthImageLoadKeepsTheHalfItDoesNotWrite) {
     EXPECT_EQ(run({0xF11C0108u, 0x80820301u}, old)[v4], D);
 }
 
-TEST(IrWordFactsTransfer, AccessesWithSideEffectsNeedADefinedAddress) {
+// A buffer atomic is held to its buffer's bounds, so at an address nothing fixed it returns a word
+// nothing fixed; LDS and GDS have no such bound.
+TEST(IrWordFactsTransfer, OnlyABoundsCheckedAtomicMayMeetAnArbitraryAddress) {
     const Words atomic = {0xE0C85000u, 0x80020301u};   // buffer_atomic_add v3, v1 glc
     EXPECT_EQ(run(atomic, inputs({{v3, D}}))[v3], D);
-    EXPECT_EQ(run(atomic, inputs({{v3, A}}))[v3], H);
-    EXPECT_EQ(run(atomic, inputs({{v3, D}, {vgpr_word(1), A}}))[v3], H);
+    EXPECT_EQ(run(atomic, inputs({{v3, A}}))[v3], A);
+    EXPECT_EQ(run(atomic, inputs({{v3, D}, {vgpr_word(1), A}}))[v3], A);
+    EXPECT_EQ(run(atomic, inputs({{v3, H}}))[v3], H);
+    EXPECT_EQ(run(atomic, inputs({{v3, D}, {vgpr_word(1), H}}))[v3], H);
     const Words lds = {0xD8800000u, 0x03000201u};   // ds_add_rtn_u32 v3, v1, v2
     EXPECT_EQ(run(lds)[v3], D);
     EXPECT_EQ(run(lds, inputs({{vgpr_word(1), A}}))[v3], H);
@@ -448,14 +455,16 @@ TEST(IrWordFactsTransfer, AccessesWithSideEffectsNeedADefinedAddress) {
 }
 
 // Silent Hill 2's compute program 0x49c10b6800 (pc 1142) counts with what an image atomic returns.
-TEST(IrWordFactsTransfer, AnImageAtomicReturnsAWordAtADefinedAddress) {
+TEST(IrWordFactsTransfer, AnImageAtomicReturnsAWordAsKnownAsItsAddress) {
     const Words atomic = {0xF0442108u, 0x00020301u};   // image_atomic_add v3, v[1:2] 2d glc
     const Entry all = inputs({{vgpr_word(2), D}, {v3, D}});
     EXPECT_EQ(run(atomic, all)[v3], D);
     for (const WordId word : {vgpr_word(1), vgpr_word(2), v3}) {
-        Entry one_bad = all;
-        one_bad[word] = A;
-        EXPECT_EQ(run(atomic, one_bad)[v3], H) << word;
+        for (const Validity bad : {A, H}) {
+            Entry one_bad = all;
+            one_bad[word] = bad;
+            EXPECT_EQ(run(atomic, one_bad)[v3], bad) << word;
+        }
     }
     // Without GLC the sum stays in memory and VDATA keeps its fact.
     EXPECT_EQ(run({0xF0440108u, 0x00020301u}, inputs({{v3, A}}))[v3], A);

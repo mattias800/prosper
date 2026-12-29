@@ -24,3 +24,7 @@ Layouts are generic where possible, and a title-specific tiling special case is 
 general rule is wrong. Worked example: #1578 (`13908a66`) fixed a wrong block-to-element multiplier
 in the **shared generic** path and resolved a whole title at once — the defect was in the rule
 everyone used, not in a per-title hack.
+
+`texture_heap_vk.hpp` owns the images of all texture heaps: one descriptor set for the whole run. A
+changed element gets a new slot, and its number changes on the queue, so the set is never rewritten
+while a draw may read it.

@@ -73,7 +73,7 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
                 return inline_int_mask_bit(b, o.value);
             if (o.kind == OperandKind::Literal && in.has_literal)
                 return constant_mask_bit(b, in.literal, 0u);
-            if (const uint32_t bit = scalar_pair_lane_bit(b, rs, o)) return bit;
+            if (const uint32_t bit = scalar_pair_lane_bit(b, rs, in, o)) return bit;
             // Name the missing representation. A wave-mask op that cannot resolve
             // an operand rejects the whole shader, and the reject line downstream says
             // only `mode=unresolved-operand` -- which cannot distinguish these states,

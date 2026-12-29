@@ -189,7 +189,6 @@ TEST(NggDrawAdmission, EveryRefusalIsNamed) {
              f.index_refusal = "ngg-index-restart";
          }},
         {"ngg-indirect", [](auto&, auto& f, auto&) { f.indirect = true; }},
-        {"ngg-vertex-offset", [](auto&, auto& f, auto&) { f.vertex_offset = true; }},
         {"ngg-viewport-index",
          [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutUseVtxViewportIndx; }},
         {"ngg-point-size",

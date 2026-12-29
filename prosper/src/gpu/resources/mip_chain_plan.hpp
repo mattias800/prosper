@@ -51,7 +51,20 @@ struct MipChainPlan {
     // `gpu_addr - levels[0].byte_offset` and `allocation_bytes` bounds the readable span.
     uint64_t allocation_bytes = 0;
     std::vector<MipChainLevel> levels;
+    // A 2D array holds a whole chain per layer, `layer_stride_bytes` apart. The placements above are
+    // those of shader_resource_layer(resource, 0); the array's own `gpu_addr` is where that
+    // layer's allocation begins, and `allocation_bytes` covers every layer.
+    uint32_t layers = 1;
+    uint64_t layer_bytes = 0;   // of one layer's chain; 0 when `layers` is 1
 };
+
+// One layer of an array as the plain 2D texture that it is.
+ShaderResource shader_resource_layer(const ShaderResource& resource, uint32_t layer);
+
+// How far the resource's address lies above the start of the chain's allocation.
+inline uint64_t mip_chain_prefix_bytes(const MipChainPlan& plan) {
+    return plan.layers > 1u || plan.levels.empty() ? 0u : plan.levels[0].byte_offset;
+}
 
 // Geometry only: where each declared level lives. Valid only when EVERY level of the chain resolves
 // through the modelled GFX10 thin-2D placement.
@@ -76,6 +89,10 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
 // MIMG lowering; a divergence between the two would emit an explicit LOD against a level that does
 // not exist, so both must read this one function (the #2265 lesson).
 uint32_t shader_resource_compute_mip_chain_levels(const ShaderResource& resource);
+
+// The chain those levels come from, valid when the function above can answer more than one. Unlike
+// shader_resource_mip_chain_plan it also places the chains of a 2D array's layers.
+MipChainPlan shader_resource_compute_mip_chain_plan(const ShaderResource& resource);
 
 // The guest ALLOCATION a materializable chain is read from, independent of where its bytes come
 // from: `total_bytes` is the whole allocation and `prefix_bytes` is how much of it lies BELOW

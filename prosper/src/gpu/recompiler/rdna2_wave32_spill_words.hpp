@@ -57,8 +57,17 @@ struct SpillWords {
         for (int vgpr : vector_writes) forget(vgpr);
         bool untyped = lane_op && !reloads_mask(in) &&
                        !(constant_lane && data_slots.contains({in.src[0].value, in.src[1].value}));
-        // A copy of such a word, or a pair with one half of it, is no better known.
-        for (uint32_t k = 0; k < in.n_src && !lane_op; ++k)
+        // A copy of such a word, or a pair with one half of it, is no better known. Arithmetic, a load
+        // and a compare say themselves what their result is.
+        const bool may_copy =
+            in.fmt == Rdna2Format::SOP1 ||
+            (in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x0a && in.opcode <= 0x1d);
+        // s_cmov_b32, s_cmov_b64 and s_cmovk_i32 may keep the old word.
+        if ((in.fmt == Rdna2Format::SOP1 && (in.opcode == 0x05 || in.opcode == 0x06)) ||
+            (in.fmt == Rdna2Format::SOPK && in.opcode == 0x02))
+            for (int word = 0; word < 2; ++word)
+                untyped |= untyped_reloads.contains(in.dst.value + word);
+        for (uint32_t k = 0; k < in.n_src && may_copy; ++k)
             for (int word = 0; word < 2; ++word)
                 untyped |= in.src[k].kind == OperandKind::SGPR &&
                            untyped_reloads.contains(in.src[k].value + word);

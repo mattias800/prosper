@@ -398,6 +398,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 rs.sreg_bool_b32.contains(o.value)) {
                 auto mask = rs.sreg_bool.find(o.value);
                 if (mask != rs.sreg_bool.end()) {
+                    if (!ballot_sees_every_lane(b, rs, mask->second))
+                        return refuse_unavailable_saved_mask_word(b, in, ok);
                     const uint32_t word = b.native_wave_ballot_half(mask->second, 0);
                     if (word) return word;
                 }
@@ -429,6 +431,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (b.wave_size == 64 &&
                     (b.is_fragment ||
                      (b.is_compute && b.native_subgroup_size == 64))) {
+                    if (!ballot_sees_every_lane(b, rs, rs.sreg_bool.at(mask_base)))
+                        return refuse_unavailable_saved_mask_word(b, in, ok);
                     const uint32_t half = b.is_fragment
                         ? b.fragment_wave_ballot_half(
                               rs.sreg_bool.at(mask_base),
@@ -512,11 +516,16 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 return refuse_unavailable_saved_mask_word(b, in, ok);
             if (own_mask && !mask && b.native_subgroup_size == b.wave_size)
                 return refuse_unavailable_saved_mask_word(b, in, ok);
-            if (mask && b.native_subgroup_size && b.native_subgroup_size == b.wave_size) {
-                if (reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in))
+            // A draw whose module takes a ballot runs in subgroups of the guest's wave size.
+            const bool pixel_wave = b.is_fragment && !b.is_fragment_packet() && b.wave_size == 64;
+            if (mask &&
+                (pixel_wave || (b.native_subgroup_size && b.native_subgroup_size == b.wave_size))) {
+                if ((reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in)) ||
+                    !ballot_sees_every_lane(b, rs, mask))
                     return refuse_unavailable_saved_mask_word(b, in, ok);
-                const uint32_t half = b.native_wave_ballot_half(
-                    mask, (o.value == 106 || o.value == 126 || own_mask) ? 0u : 1u);
+                const uint32_t which = o.value == 106 || o.value == 126 || own_mask ? 0u : 1u;
+                const uint32_t half = pixel_wave ? b.fragment_wave_ballot_half(mask, which)
+                                                 : b.native_wave_ballot_half(mask, which);
                 if (half) return half;
             }
             // A half of VCC that nothing wrote on this path is an unwritten register like an SGPR.
@@ -707,6 +716,9 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
         }
     }
     if (projectable) return false;
+    if (b.wave_size == 64 && scalar_write_width(in) == 2 &&
+        admit_arbitrary_scalar_pair_mask(b, rs, in))
+        return false;
     if (scalar_mask_write_is_vcc_only(in)) {
         drop.on = true;   // VCC as scalar scratch: data kept, no lane view
         if (b.wave_size == 32 && scalar_write_width(in) == 1)
@@ -824,12 +836,15 @@ inline uint32_t lane_bit_of_words(SpirvCompute& b, uint32_t lo, uint32_t hi) {
                   b.uconst(0));
 }
 
-inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Operand& o) {
+inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
+                                     const Operand& o) {
     if (!(b.is_compute || b.is_fragment) || b.wave_size != 64) return 0;
     if (o.kind != OperandKind::SGPR &&
         !(o.kind == OperandKind::Special && (o.value == 106 || o.value == 107)))
         return 0;
-    if (!scalar_words_projectable(b, rs, o.value, 2)) return 0;
+    if (!scalar_words_projectable(b, rs, o.value, 2) &&
+        !admit_arbitrary_scalar_pair_mask(b, rs, in))
+        return 0;
     auto scalar_word = [&](int reg, uint32_t& value) {
         if (auto current = rs.sreg.find(reg); current != rs.sreg.end()) {
             value = current->second;

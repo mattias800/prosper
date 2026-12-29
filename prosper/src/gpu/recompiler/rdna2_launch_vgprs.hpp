@@ -54,15 +54,24 @@ inline constexpr uint8_t kPixelLaunchFieldWidths[kPixelLaunchFields] = {2, 2, 2,
 // geometry stage publishes barycentric planes (fields 0..6). Without it, native VINTRP lowering
 // reads the attribute directly, so the I/J words are Supplied only where `program` reads them
 // otherwise and `inputs.barycentrics` offers them (fragment_barycentrics.hpp).
-// `program`, when given, also settles whether the partly bound ANCILLARY word is complete for it.
+// `program`, when given, also settles whether the partly bound ANCILLARY word is complete for it;
+// `wave_size` says which writes of EXEC make a later write replace that word in every lane.
 std::vector<LaunchVgpr>
 pixel_launch_vgprs(const PixelSystemInputMapping& inputs, bool interpolation_geometry,
                    const std::vector<Rdna2Inst>* program = nullptr,
-                   InterpolationWordUse::Lanes barycentric_lanes = InterpolationWordUse::Observed);
+                   InterpolationWordUse::Lanes barycentric_lanes = InterpolationWordUse::Observed,
+                   uint32_t wave_size = 64);
 // The ANCILLARY bits the fragment shell binds to the value hardware loads. Layer is a real input.
-// The sample number is the zero the shell leaves there, which is the hardware value exactly when
-// the raster state is proved to have one sample.
-uint32_t ancillary_bound_bits(const PixelSystemInputMapping& inputs);
+// CONFIDENCE: HIGH -- the sample number is the zero the shell leaves there. Every draw is rasterized
+// with one sample (render_runner.h), so an invocation stands for the guest's sample 0. What the other
+// samples of a multisampled target would hold is lost with the samples, not with this word.
+// CONFIDENCE: MED -- no published RDNA2 table gives the ANCILLARY layout. Layer at 26:16 is read by
+// Kena's V_BFE_U32(v2, 16, 11) and the sample number at 11:8 by GTA V's V_BFE_U32(v2, 8, 1) (#5518).
+inline constexpr uint32_t kAncillaryLayerBits = 0x07ff0000u, kAncillarySampleBits = 0x00000f00u;
+inline constexpr uint32_t kAncillaryBoundBits = kAncillaryLayerBits | kAncillarySampleBits;
+// Of the ANCILLARY bits a program reads, those to announce: the unbound ones, and the sample number
+// of a draw that is not proved single-sample.
+uint32_t ancillary_bits_to_announce(const PixelSystemInputMapping& inputs, uint32_t read);
 // Says on stderr, once per program and at most 64 times, that a program reads ANCILLARY bits the
 // shell leaves zero. False when nothing was printed.
 bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits);
@@ -70,10 +79,9 @@ std::vector<LaunchVgpr> compute_launch_vgprs(uint32_t tidig_comp_cnt);
 
 // Whether every VGPR outside a launch inventory's loaded words is known not to be loaded (#5174).
 // Unknown: an empty pixel ENA (not a PS launch hardware performs; it is how an unrecorded mapping
-// reads), an ENA bit outside ADDR (no slot), and a partial profile -- one whose inventory binds a
-// loaded word only in part (ANCILLARY, #5160). The #5174 decision keeps all of them hard.
+// reads) and an ENA bit outside ADDR (no slot). A word that is bound only in part (ANCILLARY, #5160)
+// says nothing about the VGPRs after it.
 bool pixel_launch_profile_known(const PixelSystemInputMapping& inputs);
-bool launch_profile_complete(const std::vector<LaunchVgpr>& inventory);
 
 const char* pixel_launch_field_name(uint32_t field);
 const char* launch_vgpr_state_name(LaunchVgprState state);

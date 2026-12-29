@@ -120,6 +120,11 @@ TEST(GraphicsUserDataShell, AUserWordIsNoLaneMaskInAPixelShader) {
         {0x87FE027Eu},   // s_and_b64 exec, exec, s[2:3]
         {0xBEEA0402u, 0x02000280u},   // s_mov_b64 vcc, s[2:3]; v_cndmask_b32 v0, 0, v1, vcc
         {0xD5010000u, 0x00090280u},   // v_cndmask_b32_e64 v0, 0, v1, s[2:3]
+        // The same pair behind a branch: s_mov_b64 vcc, s[2:3]; s_branch +0; v_cndmask ... vcc
+        {0xBEEA0402u, 0xBF820000u, 0x02000280u},
+        {0xBE840402u, 0xBF820000u, 0xD5010000u, 0x00110280u},   // through s[4:5]
+        // An execz skip between them, so that the block edge cannot be merged away.
+        {0xBEEA0402u, 0xBF880001u, 0x7E020280u, 0x02000280u},
     };
     for (const Words& mask : masks) {
         const Words code = program(program({0x7E0202F2u, 0x7E000280u}, mask), export_pixel());

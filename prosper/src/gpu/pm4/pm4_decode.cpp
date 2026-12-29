@@ -119,6 +119,8 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             // follows from the opcode, exactly as for R_DRAW_INDIRECT / R_DRAW_INDEX_INDIRECT.
             c.kind = c.op == IT_DRAW_INDIRECT ? K::DrawIndirect : K::DrawIndexIndirect;
             c.indirect_offset = pl[0];
+            c.indirect_registers = IndirectDrawRegisters::from_packet(pl[1], pl[2]);
+            if (c.op == IT_DRAW_INDIRECT) c.indirect_registers.start_index = 0;
         } else if (c.op == IT_INDEX_BASE && npl == 2) {
             // Hardware PM4 INDEX_BASE (GFX10, 3 dwords): [0..1] = index buffer address lo/hi.
             c.kind = K::SetIndexBase;
@@ -346,6 +348,7 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
                     c.kind = K::DrawIndexIndirect;
                     if (npl >= 1) c.indirect_offset = pl[0];
                     if (npl >= 3) c.di_modifier = lo_hi(pl + 1);
+                    c.indirect_registers = IndirectDrawRegisters::from_modifier(c.di_modifier);
                     break;
                 case R_DRAW_INDIRECT:
                     // sceAgcDcbDrawIndirect (#2929). Same payload shape as the indexed sibling —
@@ -355,6 +358,8 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
                     c.kind = K::DrawIndirect;
                     if (npl >= 1) c.indirect_offset = pl[0];
                     if (npl >= 3) c.di_modifier = lo_hi(pl + 1);
+                    c.indirect_registers = IndirectDrawRegisters::from_modifier(c.di_modifier);
+                    c.indirect_registers.start_index = 0;   // no index buffer, no start index
                     break;
                 case R_DISPATCH_INDIRECT:
                     c.kind = K::DispatchIndirect;

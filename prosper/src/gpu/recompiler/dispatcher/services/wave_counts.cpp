@@ -33,7 +33,9 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
     const auto& services = e.plan.services;
     const auto& shape = e.plan.shape;
     const auto& proofs = e.plan.validity.at_pc;
-    if (shape.graphics) {
+    // A wave that stays together counts in its own subgroup, like the structured body.
+    const bool pixel_wave = b.is_fragment && mask_gives_words(b);
+    if (shape.graphics && !pixel_wave) {
         log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
                                  "pc=%u reason=mbcnt-cross-lane", in.pc);
         return false;
@@ -53,20 +55,21 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
     }
     const uint32_t acc = operand_bits(b, state, in, in.src[1], &operand_ok);
     const auto event = services.mbcnt_event_for_pc.find(in.pc);
-    if (!mask || !operand_ok || event == services.mbcnt_event_for_pc.end()) {
+    if (!mask || !operand_ok || (!pixel_wave && event == services.mbcnt_event_for_pc.end())) {
         const bool packet = b.is_fragment_packet();
         const char* reason = !mask         ? "packet-mbcnt-mask-state-unavailable"
                              : !operand_ok ? "packet-mbcnt-accumulator-state-unavailable"
                                            : "packet-mbcnt-event-unavailable";
         return reject_cfg(b, in.pc, packet ? reason : reason + sizeof("packet-") - 1);
     }
-    if (b.native_subgroup_size) {
+    if (b.native_subgroup_size || pixel_wave) {
         // The switch selector is scalar within this exact-size subgroup, so every guest
         // lane reaches the same case.  Execute the wave prefix count here and retain masked-
         // off lanes exactly as an RDNA VGPR write does, instead of dynamically selecting a
         // destination across the entire persistent register file in the common phase.
-        const uint32_t result =
-            b.native_compute_mbcnt(mask, acc, in.opcode == 0x365 ? e.yes : e.no);
+        const bool low = in.opcode == 0x365;
+        const uint32_t result = pixel_wave ? b.fragment_mbcnt(mask, acc, low)
+                                           : b.native_compute_mbcnt(mask, acc, low ? e.yes : e.no);
         const int dst = in.dst.value;
         const auto old = state.vreg.find(dst);
         state.vreg[dst] = b.sel(state.exec, result, old == state.vreg.end() ? e.zero : old->second);

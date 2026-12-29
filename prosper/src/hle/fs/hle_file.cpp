@@ -1060,8 +1060,7 @@ bool savedata0_umount() {
 // path says it is a directory (on Linux that follows a link, so a link to a save directory counts
 // and a dangling one does not; Windows links are not exercised by the test). A regular file under
 // the title's save root is not a save.
-// Order is the host enumeration order on both; the guest's SearchCond sort key is not honoured by
-// either (sceSaveDataDirNameSearch passes the list through as-is).
+// Order is the host enumeration order on both; sceSaveDataDirNameSearch sorts what it reports.
 //
 // Windows used to be `#ifndef _WIN32`-ed out and returned an empty list for every title, so every
 // title was told it had no saves however many it had written (#2760). It enumerates with the
@@ -1095,6 +1094,10 @@ std::vector<std::string> savedata0_list_dirs() {
     }
 #endif
     return out;
+}
+
+std::string savedata0_dir_path(const std::string& dirname) {
+    return save0_base() + "/" + dirname;
 }
 
 bool savedata0_dir_mtime(const std::string& dirname, int64_t& modified) {

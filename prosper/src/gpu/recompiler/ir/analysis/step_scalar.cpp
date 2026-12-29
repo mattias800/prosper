@@ -111,7 +111,11 @@ void StepBuilder::read_scalar_operand(const Operand& operand, uint32_t words) {
 }
 
 void StepBuilder::write(WordWrite write) {
-    if (options_.guest_words) write.half = Domain::Data;
+    if (options_.guest_words) {
+        write.half = Domain::Data;
+        // What prosper keeps of VCC is not asked: the guest has the dword.
+        if (write.held == Held::DwordsIfDefined) write.held = Held::BySource;
+    }
     program_.words.mention(write.word);
     program_.writes.push_back(write);
 }
@@ -254,8 +258,9 @@ void StepBuilder::scalar(const Rdna2Inst& in, const Rdna2InstructionEffects& row
 }
 
 // CONFIDENCE: HIGH -- a load's words are the memory at its address, so an address prosper does not
-// hold loads a word it does not hold. Scalar addresses and descriptors never qualify for the
-// arbitrary-address rule (#5193 covers bounds-checked per-lane reads).
+// hold loads a word it does not hold. S_BUFFER_LOAD checks its offset against the descriptor and
+// loads zero outside, so an arbitrary one gives a value hardware could have loaded (ADR 0038, #5193).
+// A descriptor and an address never qualify.
 void StepBuilder::scalar_memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
     const uint32_t results = rdna2_smem_destination_dwords(in);
     if (!results) return;
@@ -268,7 +273,9 @@ void StepBuilder::scalar_memory(const Rdna2Inst& in, const Rdna2InstructionEffec
         const bool register_offset =
             in.n_src > 1 && (offset.kind == OperandKind::SGPR ||
                              (offset.kind == OperandKind::Special && offset.value != kNullWord));
-        if (register_offset) read_defined(scalar_word(offset.value), 1);
+        const bool bounded = in.opcode >= 0x08 && in.opcode <= 0x0c;
+        if (register_offset && bounded) read_word(scalar_word(offset.value));
+        if (register_offset && !bounded) read_defined(scalar_word(offset.value), 1);
         if (row.smem == Rdna2ScalarMemory::Atomic)   // the compare-swap forms read twice as much
             read_defined(scalar_word(in.dst.value), 2 * results);
     }

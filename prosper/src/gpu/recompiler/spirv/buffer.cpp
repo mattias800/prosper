@@ -46,30 +46,54 @@ uint32_t SpirvCompute::cbuf_load_impl(uint32_t idx, uint32_t binding, bool coher
         return array_valid ? sel(array_valid, r, uconst(0)) : r;
     }
 
+// `emit` for the lanes where `pred` holds, and `fallback` for the others.
+    template <typename Emit>
+    uint32_t SpirvCompute::where_active(bool predicated, uint32_t pred, uint32_t fallback,
+                                        Emit emit) {
+        if (!predicated) return emit();
+        const uint32_t entry = cur_block;
+        const uint32_t then = id(), merge = id();
+        put(code, Op_SelectionMerge, {merge, 0});
+        put(code, Op_BranchConditional, {pred, then, merge});
+        put(code, Op_Label, {then});
+        cur_block = then;
+        const uint32_t result = emit();
+        const uint32_t then_end = cur_block;
+        put(code, Op_Branch, {merge});
+        put(code, Op_Label, {merge});
+        cur_block = merge;
+        return emit_phi_2way(t_u32, result, then_end, fallback, entry);
+    }
+
 uint32_t SpirvCompute::cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback) {
         cbuf_ordinary_accesses.insert(binding);
         if (cbuf_table_arity.count(binding)) invalid_cbuf_array_access = true;
         const uint32_t buf = buf_for_binding(binding);
-        auto emit = [&]() {
+        return where_active(predicated, pred, fallback, [&] {
             uint32_t p = cbuf_element_ptr(buf, binding, idx);
             uint32_t result = id();
             put(code, op, {t_u32, result, p, uconst(Scope_Device),
                            uconst(MemSem_UniformAcqRel), value});
             return result;
-        };
-        if (!predicated) return emit();
-        const uint32_t entry = cur_block;
-        uint32_t then = id(), merge = id();
-        put(code, Op_SelectionMerge, {merge, 0});
-        put(code, Op_BranchConditional, {pred, then, merge});
-        put(code, Op_Label, {then}); cur_block = then;
-        const uint32_t result = emit();
-        const uint32_t then_end = cur_block;
-        put(code, Op_Branch, {merge});
-        put(code, Op_Label, {merge}); cur_block = merge;
-        return emit_phi_2way(t_u32, result, then_end, fallback, entry);
-    }
+        });
+}
+
+uint32_t SpirvCompute::cbuf_atomic_compare_swap_rtn(uint32_t idx, uint32_t value, uint32_t compare,
+                                                    uint32_t binding, bool predicated,
+                                                    uint32_t pred, uint32_t fallback) {
+    cbuf_ordinary_accesses.insert(binding);
+    if (cbuf_table_arity.contains(binding)) invalid_cbuf_array_access = true;
+    const uint32_t buf = buf_for_binding(binding);
+    return where_active(predicated, pred, fallback, [&] {
+        const uint32_t pointer = cbuf_element_ptr(buf, binding, idx);
+        const uint32_t result = id();
+        put(code, Op_AtomicCompareExchange,
+            {t_u32, result, pointer, uconst(Scope_Device), uconst(MemSem_UniformAcqRel),
+             uconst(MemSem_UniformAcquire), value, compare});
+        return result;
+    });
+}
 
 uint32_t SpirvCompute::cbuf_atomic_fminmax_rtn(uint32_t idx, uint32_t value, uint32_t binding,
                                      bool is_min, bool predicated, uint32_t pred,
@@ -105,17 +129,7 @@ uint32_t SpirvCompute::cbuf_atomic_fminmax_rtn(uint32_t idx, uint32_t value, uin
             put(code, Op_Label, {merge}); cur_block = merge;
             return expected;
         };
-        if (!predicated) return emit();
-        const uint32_t entry = cur_block;
-        const uint32_t then = id(), merge = id();
-        put(code, Op_SelectionMerge, {merge, 0});
-        put(code, Op_BranchConditional, {pred, then, merge});
-        put(code, Op_Label, {then}); cur_block = then;
-        const uint32_t result = emit();
-        const uint32_t then_end = cur_block;
-        put(code, Op_Branch, {merge});
-        put(code, Op_Label, {merge}); cur_block = merge;
-        return emit_phi_2way(t_u32, result, then_end, fallback, entry);
+        return where_active(predicated, pred, fallback, emit);
     }
 
 uint32_t SpirvCompute::cbuf_atomic_x2_rtn(uint32_t op, uint32_t index, uint32_t value, uint32_t binding,

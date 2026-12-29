@@ -26,18 +26,27 @@ enum class Arm : uint32_t {
     // on a FORCE_UNNORMALIZED S#                               (normalize, 3 axes)
     Load3dA16,   // image_load v1, v[2:3], s[16:23] dmask:0x1 dim:3D a16     (Packed16, 3 axes)
     Load3dA16Nsa,   // image_load v1, [v2, v5], s[16:23] dmask:0x1 dim:3D a16  (z in a word of its own)
+    LoadArray,   // image_load v1, [v2, v3, v5], s[16:23] dmask:0x1 dim:2D_ARRAY
+    LoadArrayA16,   // image_load v1, v[2:3], s[16:23] dmask:0x1 dim:2D_ARRAY a16
+    LoadArrayA16Nsa,   // image_load v1, [v2, v5], s[16:23] dmask:0x1 dim:2D_ARRAY a16
 };
-inline constexpr Arm kArms[] = {Arm::Load2d,    Arm::Load2dNsa,       Arm::Load2dA16,
-                                Arm::Load3dNsa, Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
-                                Arm::Load3dA16, Arm::Load3dA16Nsa};
+inline constexpr Arm kArms[] = {Arm::Load2d,       Arm::Load2dNsa,       Arm::Load2dA16,
+                                Arm::Load3dNsa,    Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
+                                Arm::Load3dA16,    Arm::Load3dA16Nsa,    Arm::LoadArray,
+                                Arm::LoadArrayA16, Arm::LoadArrayA16Nsa};
 inline const char* name(Arm a) {
-    constexpr const char* names[] = {"Load2d",    "Load2dNsa",       "Load2dA16",
-                                     "Load3dNsa", "SampleLz2dTexel", "SampleLz3dTexel",
-                                     "Load3dA16", "Load3dA16Nsa"};
+    constexpr const char* names[] = {"Load2d",       "Load2dNsa",       "Load2dA16",
+                                     "Load3dNsa",    "SampleLz2dTexel", "SampleLz3dTexel",
+                                     "Load3dA16",    "Load3dA16Nsa",    "LoadArray",
+                                     "LoadArrayA16", "LoadArrayA16Nsa"};
     return names[static_cast<uint32_t>(a)];
 }
+inline bool array(Arm a) {
+    return a == Arm::LoadArray || a == Arm::LoadArrayA16 || a == Arm::LoadArrayA16Nsa;
+}
+// Whether the address has a third coordinate: a depth or a slice.
 inline bool three_d(Arm a) {
-    return a == Arm::Load3dNsa || a == Arm::SampleLz3dTexel || a == Arm::Load3dA16 ||
+    return array(a) || a == Arm::Load3dNsa || a == Arm::SampleLz3dTexel || a == Arm::Load3dA16 ||
            a == Arm::Load3dA16Nsa;
 }
 inline bool sampled(Arm a) {
@@ -57,6 +66,9 @@ inline std::vector<uint32_t> words(Arm a) {
         case Arm::SampleLz3dTexel: return {0xf09c0112u, 0x00c40102u, 0x00000503u};
         case Arm::Load3dA16: return {0xf0000110u, 0x40040102u};
         case Arm::Load3dA16Nsa: return {0xf0000112u, 0x40040102u, 0x00000005u};
+        case Arm::LoadArray: return {0xf000012au, 0x00040102u, 0x00000503u};
+        case Arm::LoadArrayA16: return {0xf0000128u, 0x40040102u};
+        case Arm::LoadArrayA16Nsa: return {0xf000012au, 0x40040102u, 0x00000005u};
     }
     return {};
 }
@@ -97,10 +109,10 @@ inline LaneInputs inputs(Arm a) {
         } else if (a == Arm::Load2dA16) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = 0xdead0000u | lane;   // unread: A16 packs both axes into v2
-        } else if (a == Arm::Load3dA16) {
+        } else if (a == Arm::Load3dA16 || a == Arm::LoadArrayA16) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = c.z | 0x5a5a0000u;   // the high half is no coordinate
-        } else if (a == Arm::Load3dA16Nsa) {
+        } else if (a == Arm::Load3dA16Nsa || a == Arm::LoadArrayA16Nsa) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = 0xdead0000u | lane;   // unread: NSA names v5 for z
             in.s2[lane] = c.z | 0x5a5a0000u;
@@ -153,7 +165,7 @@ inline LaneProgram program(Arm a, uint32_t wave, uint64_t buffer = 0, uint64_t i
     t.cls = ResourceClass::Texture;
     t.binding = 5;
     t.sgpr_base = 16;
-    t.img_dim = three_d(a) ? 2u : 1u;
+    t.img_dim = array(a) ? 5u : three_d(a) ? 2u : 1u;
     t.format = sampled(a) ? DataFormat::Float32 : DataFormat::Uint32;
     t.num_components = 1;
     t.width = kW;

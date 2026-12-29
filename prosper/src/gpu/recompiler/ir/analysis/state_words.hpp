@@ -34,6 +34,11 @@ inline constexpr WordId kLaneSlotEnd = kLaneSlots + 256 * 64;
 inline constexpr WordId kVgprHalves = kLaneSlotEnd;
 inline constexpr WordId kVgprHalfEnd = kVgprHalves + 256 * 2;
 inline constexpr WordId kAddtidSlots = 0x8000;
+inline constexpr WordId kAddtidSlotEnd = kAddtidSlots + 0x4000;   // 64 KiB of dwords
+// The halves of a slot that a VGPR with such halves is spilled to. Only slots of the first 32 KiB
+// have them: every id fits a WordId.
+inline constexpr WordId kAddtidHalves = kAddtidSlotEnd;
+inline constexpr WordId kAddtidHalfEnd = kAddtidHalves + 0x1fff * 2;
 constexpr bool is_lane_slot(WordId word) {
     return word >= kLaneSlots && word < kLaneSlotEnd;
 }
@@ -41,7 +46,18 @@ constexpr bool is_vgpr_half(WordId word) {
     return word >= kVgprHalves && word < kVgprHalfEnd;
 }
 constexpr bool is_addtid_slot(WordId word) {
-    return word >= kAddtidSlots && word != kNoWord;
+    return word >= kAddtidSlots && word < kAddtidSlotEnd;
+}
+constexpr bool is_addtid_half(WordId word) {
+    return word >= kAddtidHalves && word < kAddtidHalfEnd;
+}
+// `slot` by its own word; kNoWord for a slot that has no halves.
+constexpr WordId addtid_half(WordId slot, int half) {
+    const int word = kAddtidHalves + (slot - kAddtidSlots) * 2 + half;
+    return word < kAddtidHalfEnd ? static_cast<WordId>(word) : kNoWord;
+}
+constexpr WordId half_addtid(WordId half) {
+    return static_cast<WordId>(kAddtidSlots + (half - kAddtidHalves) / 2);
 }
 constexpr WordId lane_slot(int vgpr, int lane) {
     return static_cast<WordId>(kLaneSlots + vgpr * 64 + lane);
@@ -81,6 +97,8 @@ public:
         else if (std::ranges::find(slots_, word) == slots_.end())
             slots_.push_back(word);
     }
+    // Whether a slot or a half has been mentioned.
+    bool has_slot(WordId word) const { return std::ranges::find(slots_, word) != slots_.end(); }
     void seal();   // after the last mention: assigns the indices
 
     size_t size() const { return words_.size(); }

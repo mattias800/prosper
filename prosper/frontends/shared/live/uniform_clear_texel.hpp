@@ -61,6 +61,11 @@ inline ClearTexel uniform_clear_texel(VkFormat format, const std::array<float, 4
                          (static_cast<uint32_t>(unorm(2, 1023.0f)) << 20) |
                          (static_cast<uint32_t>(unorm(3, 3.0f)) << 30));
             break;
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+            texel.append(static_cast<uint16_t>(static_cast<uint32_t>(unorm(0, 31.0f)) |
+                                               (static_cast<uint32_t>(unorm(1, 63.0f)) << 5) |
+                                               (static_cast<uint32_t>(unorm(2, 31.0f)) << 11)));
+            break;
         case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
             texel.append(static_cast<uint32_t>(prosper::gpu::float_to_f11(color[0])) |
                          (static_cast<uint32_t>(prosper::gpu::float_to_f11(color[1])) << 11) |

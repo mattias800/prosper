@@ -311,4 +311,46 @@ INSTANTIATE_TEST_SUITE_P(ThreeOrMoreChannels, ClearedUintTextures,
                          [](const auto& test) { return std::string(test.param.name); });
 INSTANTIATE_TEST_SUITE_P(Formats, GraphicsUintTextures, testing::ValuesIn(kFormats),
                          [](const auto& test) { return std::string(test.param.name); });
+// The renderer hands a draw a 5_6_5 texture (image format 133) as RGBA8, which holds every step of it.
+TEST(GraphicsPackedTextures, AFiveSixFiveTextureIsSampledAsItsColours) {
+    constexpr uint32_t vs[] = {0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u,
+                               0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u, 0x08040D02u,
+                               0x7E060280u, 0x7E0802F2u, 0xF80008CFu, 0x04030201u, 0xBF810000u};
+    // v[0:1] = the pixel; image_load v[0:3], s[8:15]; export.
+    constexpr uint32_t ps[] = {vop1(7, 0, 256), vop1(7, 1, 257), 0xf0000f08u, 0x00020000u,
+                               0xf800000fu,     0x03020100u,     0xbf810000u};
+    const GuestMapping memory;
+    ASSERT_NE(memory.base, 0u);
+    const UintFormat words{"R16", DataFormat::Uint16, 1, {16, 0, 0, 0}};
+    for (const TileMode mode : {TileMode::Linear, TileMode::Sw64KbRX}) {
+        SCOPED_TRACE(static_cast<uint32_t>(mode));
+        auto table = std::make_shared<ShaderResourceTable>();
+        table->resources.push_back(texture(words, mode, memory));
+        ShaderResource& r = table->resources[0];
+        r.format = DataFormat::Unorm5_6_5;
+        r.num_components = 3;
+        for (uint32_t c = 0; c < 3; ++c) r.swizzle[c] = 4 + c;
+        const PixelSystemInputMapping positions{0x300u, 0x300u};
+        prosper::frontend::register_live_renderer(".", false);
+        DrawItem draw;
+        draw.vs = recompile_vertex(vs, std::size(vs));
+        draw.fs = recompile_fragment(ps, std::size(ps), table.get(), &positions);
+        ASSERT_FALSE(draw.fs.empty());
+        draw.prt = table;
+        draw.vertex_count = 3;
+        draw.ps.topology = 3;
+        draw.ps.color_write_mask = 15;
+        draw.color0_base = 0x72000000;
+        draw.color0_width = draw.color0_height = kSize;
+        const std::vector<uint8_t> image = render_submit_items({draw}, kSize, kSize);
+        ASSERT_EQ(image.size(), kTexels * 4);
+        for (uint32_t i = 0; i < kTexels; ++i) {
+            std::array<uint8_t, 4> want{}, got{};
+            unorm5_6_5_to_rgba8(static_cast<uint16_t>(stored(words, i)[0]), want.data());
+            std::memcpy(got.data(), image.data() + size_t{i} * 4, 4);
+            ASSERT_EQ(got, want) << "texel " << i;
+        }
+    }
+}
+
 }   // namespace

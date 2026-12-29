@@ -69,7 +69,7 @@ asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_e
 | `PcValidity::first_lane_arbitrary` | the same result where nothing fixed EXEC: the origin trace then names the result unloaded, so a reader does not take it as lost |
 | `mask_slots` (`rdna2_wave32_spill_words.hpp`), from the slot's `Domain::MaskLo` | the Wave32 slot holds a lane mask on every path, so its reload is a mask |
 | `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot, which the analysis has as a word per lane some instruction names (`kLaneSlots`, `kAddtidSlots` in `ir/analysis/state_words.hpp`) |
-| `PcValidity::addtid_reload`, `full_addtid_slots`, the slots in `exec_vectors` | validity of the ADDTID slot at the reload, or at the block entry. The analysis names a slot by its address and the emitter by its offset, so `GuestValidity` answers only where every access has one constant M0 |
+| `PcValidity::addtid_reload`, `addtid_reload_arbitrary`, `full_addtid_slots`, the slots in `exec_vectors` | validity of the ADDTID slot at the reload, or at the block entry. The analysis names a slot by its address and the emitter by its offset, so `GuestValidity` answers only where every access has one constant M0 |
 | `loaded_vectors`, `loaded_scalars` | `WordFact::loaded` |
 | `EntryM0Tokens::in`, `Wave64BlockFacts::m0_tokens` | validity: Hard. That the save and the restore of the token read no value is a rule about those two instructions |
 | `PcValidity`: `vcc_*`, `scalar_data_writelane`, `scc_branch` | are the sources (and the other VCC word) Defined and Data at the pc |

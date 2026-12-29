@@ -151,8 +151,13 @@ bool BufferAccessRoutes::lower() {
         const int d = in.dst.value;
         const uint32_t old = vreg_old(b, rs, d);
         const uint32_t value = read_vector_for_arbitrary_retry(b, rs, in, d, ok);
+        const bool compare_swap = atomic_op == Op_AtomicCompareExchange;
+        const uint32_t compare =
+            compare_swap ? read_vector_for_arbitrary_retry(b, rs, in, d + 1, ok) : 0;
         const uint32_t pre =
-            is_atomic_fminmax
+            compare_swap ? b.cbuf_atomic_compare_swap_rtn(idx, value, compare, binding,
+                                                          rs.exec_narrowed, rs.exec, old)
+            : is_atomic_fminmax
                 ? b.cbuf_atomic_fminmax_rtn(idx, value, binding, atomic_fmin, rs.exec_narrowed,
                                             rs.exec, old)
                 : b.cbuf_atomic_rtn(atomic_op, idx, value, binding, rs.exec_narrowed, rs.exec, old);

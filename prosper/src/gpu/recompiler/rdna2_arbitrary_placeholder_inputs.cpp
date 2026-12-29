@@ -191,6 +191,12 @@ bool unused_prim_mask(const SpirvCompute& b, const PlaceholderOriginProgram& pro
     return !uses.reads_value(static_cast<uint32_t>(at - program.instructions.begin()),
                              static_cast<ir::analysis::WordId>(word.reg));
 }
+
+// PlaceholderOriginTrace::before names a word whose trace ends in no root at the read itself.
+bool trace_found_no_root(const PlaceholderRoots& roots, const PlaceholderWord& word, uint32_t pc) {
+    return roots.size() == 1 &&
+           *roots.begin() == PlaceholderRoot{PlaceholderOrigin::LostDefinition, word, pc};
+}
 }   // namespace
 
 bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
@@ -216,6 +222,11 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         roots = trace.before(in.pc, {word});
+        if (!missing) name_arbitrary_scalars(roots, *program, in.pc);
+        // The same of a VGPR (name_arbitrary_scalars): its marks know that this is all they doubt.
+        if (!missing && word.file == PlaceholderFile::Vector &&
+            trace_found_no_root(roots, word, in.pc) && rs.vreg_source_marks.at(word.reg).arbitrary)
+            return false;
         if (missing && placeholder_roots_are_unloaded(roots))
             retain_dropped_definition(roots, trace, in.pc, word);
         if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector &&
@@ -261,6 +272,20 @@ bool arbitrary_scalar_numbers(const SpirvCompute& b, const RegState& rs, const R
     });
 }
 
+bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    if (!b.is_compute) return false;
+    for (uint32_t k = 0; k < in.n_src; ++k) {
+        const Operand& source = in.src[k];
+        const bool pair = source.kind == OperandKind::SGPR ||
+                          (source.kind == OperandKind::Special && source.value == 106);
+        if (pair && (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
+            return false;
+    }
+    return admit_arbitrary_placeholder_read(
+        b, in.pc, ArbitraryPlaceholderRead::FreshMask,
+        fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get()));
+}
+
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
                                             const Rdna2Inst& in, bool& ok) {
     if (!arbitrary_placeholder_retry_active() || b.is_fragment_packet() ||
@@ -279,6 +304,8 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
         const int lane = in.src[1].kind == OperandKind::InlineInt ? in.src[1].value : -1;
         if (spill) word = {PlaceholderFile::Spill, reg, lane};
         roots = trace.before(in.pc, {word});
+        if (spill && lane >= 0 && !rs.lost_slots.contains({reg, lane}))
+            name_arbitrary_scalars(roots, *program, in.pc);
     } else {
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }

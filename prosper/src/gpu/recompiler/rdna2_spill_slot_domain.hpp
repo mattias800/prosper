@@ -73,4 +73,11 @@ void advance_spill_slot_domains(SpillSlotDomains& state, const Rdna2Inst& in,
                                 std::unordered_set<uint32_t>* mask_writelane_pcs,
                                 bool proven_half_reload = false);
 
+// The transfer for a 64-lane pixel program, which types what emit_alu is sure to store one way: a
+// scalar word outside a mask pair as Data, and a half of EXEC as the mask. The rest is Other. It is
+// enough for a slot that holds a number first and a loop's EXEC later in the program.
+void advance_pixel_spill_slot_domains(SpillSlotDomains& state, const Rdna2Inst& in,
+                                      const std::set<int>& masks, const std::set<int>& scalar_words,
+                                      const std::vector<int>& vector_writes);
+
 }   // namespace prosper::gpu

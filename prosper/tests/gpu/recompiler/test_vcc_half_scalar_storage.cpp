@@ -467,5 +467,9 @@ TEST(VccHalfScalarStorage, AHalfThatWasAMaskIsNotAnUnloadedRegister) {
                   0xbe840385u, 0xbf0aff16u, 0x00000042u, 0xbf850002u, 0x7d8600f9u, 0x06868414u,
                   0x7e0a021eu, 0xd5010003u, 0x00120680u, 0xe0702000u, 0x80020300u});
     code.push_back(kEnd);
-    EXPECT_TRUE(compile(code, 0x2420000031ull, kLanes, kLanes, true).empty());
+    // v3 is 156 in the lanes of s[4:5], whose low word is 5 and whose high word is all ones, else 0.
+    Words expected(kLanes, 0);
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        if (lane == 0 || lane == 2 || lane >= 32) expected[lane] = 4 * 39;
+    every_lane_is(code, expected, 0x2420000031ull, kLanes, kLanes, true);
 }

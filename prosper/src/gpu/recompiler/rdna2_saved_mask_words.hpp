@@ -11,7 +11,11 @@ struct SavedMaskDispatcherScope {
     SavedMaskDispatcherScope(SpirvCompute& b, uint32_t initial_active)
         : builder(b), previous(std::exchange(b.saved_mask_in_dispatcher, true)),
           previous_whole(
-              std::exchange(b.dispatcher_holds_whole_wave, b.is_compute && initial_active == 0)) {}
+              std::exchange(b.dispatcher_holds_whole_wave,
+                            initial_active == 0 &&
+                                // The cases of a pixel program branch on votes, so its wave stays
+                                // together as well. Only the attempt that asks relies on it.
+                                (b.is_compute || (b.is_fragment && b.mask_words_by_ballot)))) {}
     ~SavedMaskDispatcherScope() {
         builder.saved_mask_in_dispatcher = previous;
         builder.dispatcher_holds_whole_wave = previous_whole;
@@ -57,5 +61,13 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
 // A refusal that an attempt with those ballots may answer: a mask's dword was wanted as a number.
 bool refused_for_mask_words(const std::string& reason);
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok);
+inline bool refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool& ok) {
+    refuse_unavailable_saved_mask_word(b, in, &ok);
+    return true;   // handled
+}
+
+// Whether a ballot on `mask` here names every guest lane whose bit is set. A structured compute loop
+// runs its body without the lanes that have left, and a mask from before may still hold their bits.
+bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask);
 
 } // namespace prosper::gpu

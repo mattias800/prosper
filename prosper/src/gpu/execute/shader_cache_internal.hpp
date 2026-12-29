@@ -143,6 +143,7 @@ struct ShaderResourceCompileKey {
     bool table_contract_valid = true;
     uint32_t flat_base_sgpr = 0;
     uint32_t guest_table = 0;
+    uint32_t heap_region = 0, heap_records = 0, heap_stride = 0;
     uint32_t bvh_box_grow = 0;
     bool bvh_sort_enabled = false;
     bool null_bvh = false;
@@ -703,6 +704,7 @@ struct DecodedShader {
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order
     std::vector<uint32_t> address_loads;   // address_load_pcs of the full stream
+    std::vector<uint32_t> looped_descriptor_loads;   // likewise, ascending
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L

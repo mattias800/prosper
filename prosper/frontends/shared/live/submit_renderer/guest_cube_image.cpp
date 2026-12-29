@@ -7,7 +7,7 @@
 #include "gpu/texture/tile.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/live_renderer.hpp"
-#include "shared/live/submit_renderer/guest_mip_levels.hpp"
+#include "shared/live/submit_renderer/guest_layers.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/native_texel_format.hpp"
 
@@ -34,155 +34,6 @@ using prosper::gpu::ShaderResource;
 constexpr uint32_t kFaces = 6;   // of one cube
 constexpr uint32_t kMostFaces = 341 * kFaces;   // an image has at most 2048 layers
 
-struct CubeFormat {
-    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-    uint32_t block = 1;   // 4 where the image keeps the game's blocks
-    uint32_t guest_element_bytes = 0;   // of a texel, or of a block of a block-compressed format
-    uint32_t image_element_bytes = 4;   // the same of the image
-    bool decode_blocks = false;   // this device cannot sample them
-};
-
-// One face as the 2D texture that it is.
-ShaderResource face_of(const ShaderResource& cube) {
-    ShaderResource face = cube;
-    face.img_dim = 1u;
-    face.depth = 1u;
-    if (!cube.in_mip_tail) face.gpu_addr += cube.layer_mip_offset_bytes;
-    face.layer_stride_bytes = 0;
-    face.layer_mip_offset_bytes = 0;
-    face.compression_enabled = false;
-    face.metadata_addr = 0;
-    return face;
-}
-
-CubeFormat cube_format(const ShaderResource& face, bool (*can_sample_blocks)(VkFormat)) {
-    CubeFormat out;
-    if (const uint32_t block_bytes = prosper::gpu::bc_block_bytes(face.format)) {
-        out.guest_element_bytes = block_bytes;
-        const auto native = static_cast<VkFormat>(native_bc_sampled_format(face, true));
-        out.decode_blocks = native == VK_FORMAT_UNDEFINED || !can_sample_blocks(native);
-        if (!out.decode_blocks) {
-            out.format = native;
-            out.block = 4;
-            out.image_element_bytes = block_bytes;
-        }
-        return out;
-    }
-    out.guest_element_bytes = guest_texel_bytes(face);
-    // The sRGB view of the image is made from the resource's own flag.
-    ShaderResource plain = face;
-    plain.srgb = false;
-    const VkFormat native = native_texel_format(plain);
-    if (native != VK_FORMAT_UNDEFINED) out.format = native;
-    out.image_element_bytes = color_texel_bytes(out.format);
-    return out;
-}
-
-// Where the levels of a face are, or only the selected one where the others cannot be placed.
-MipChainPlan face_levels(const ShaderResource& face) {
-    const uint32_t block_bytes = prosper::gpu::bc_block_bytes(face.format);
-    MipChainPlan plan = block_bytes
-                            ? prosper::gpu::shader_resource_block_mip_chain_plan(face, block_bytes)
-                            : prosper::gpu::shader_resource_mip_chain_plan(face);
-    if (plan.valid) return plan;
-    if (face.declared_mip_levels > 1u) {
-        static std::mutex mutex;
-        static std::set<uint64_t> reported;
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (reported.size() < 32u && reported.insert(face.gpu_addr).second)
-            std::fprintf(
-                stderr,
-                "[cube] 0x%llx %ux%u format=%u tile=%u: only the first of %u levels can be "
-                "placed, so every read gets that one\n",
-                static_cast<unsigned long long>(face.gpu_addr), face.width, face.height,
-                static_cast<unsigned>(face.format), face.tile_mode, face.declared_mip_levels);
-    }
-    const uint32_t block = block_bytes ? 4u : 1u;
-    const uint32_t width = (face.width + block - 1u) / block;
-    const uint32_t height = (face.height + block - 1u) / block;
-    const uint32_t bytes = block_bytes ? block_bytes : guest_texel_bytes(face);
-    MipChainLevel level;
-    level.width = face.width;
-    level.height = face.height;
-    level.in_tail = face.in_mip_tail;
-    level.tail_x = face.mip_tail_x;
-    level.tail_y = face.mip_tail_y;
-    level.tail_block_bytes = face.mip_tail_bytes;
-    level.byte_size =
-        prosper::gpu::tile_mode_is_tiled(face.tile_mode)
-            ? prosper::gpu::tiled_elements_bytes(width, height, bytes, face.tile_mode)
-            : size_t{prosper::gpu::resolved_linear_row_pitch(face, width, bytes)} * height;
-    plan = {};
-    plan.levels.push_back(level);
-    plan.level_count = 1u;
-    plan.allocation_bytes = level.in_tail ? level.tail_block_bytes : level.byte_size;
-    return plan;
-}
-
-struct CubeSource {
-    ShaderResource face;
-    CubeFormat format;
-    MipChainPlan plan;
-    uint64_t face_base = 0;   // where the first face's levels start
-    uint64_t face_stride = 0;
-    uint32_t faces = kFaces;   // of all cubes
-    uint64_t bytes() const { return face_stride * (faces - 1u) + plan.allocation_bytes; }
-};
-
-CubeSource cube_source(const ShaderResource& cube, uint32_t faces,
-                       bool (*can_sample_blocks)(VkFormat)) {
-    CubeSource out;
-    out.faces = faces;
-    out.face = face_of(cube);
-    out.format = cube_format(out.face, can_sample_blocks);
-    out.plan = face_levels(out.face);
-    out.face_base = out.face.gpu_addr - out.plan.levels[0].byte_offset;
-    out.face_stride = cube.layer_stride_bytes ? cube.layer_stride_bytes : out.plan.allocation_bytes;
-    return out;
-}
-
-size_t level_bytes(const MipChainLevel& level, uint32_t block, uint32_t element_bytes) {
-    const size_t width = (level.width + block - 1u) / block;
-    const size_t height = (level.height + block - 1u) / block;
-    return width * height * element_bytes;
-}
-
-// The levels of one face in the guest's elements, one after the other.
-std::vector<uint8_t> read_face(const ShaderResource& cube, const CubeSource& source,
-                               uint32_t face_index) {
-    const uint32_t block = prosper::gpu::bc_block_bytes(source.face.format) ? 4u : 1u;
-    const uint32_t element = source.format.guest_element_bytes;
-    size_t bytes = 0;
-    for (const MipChainLevel& level : source.plan.levels)
-        bytes += level_bytes(level, block, element);
-    std::vector<uint8_t> texels(bytes);
-    const uint64_t base = source.face_base + source.face_stride * face_index;
-    if (prosper::gpu::tile_mode_is_tiled(cube.tile_mode)) {
-        read_guest_mip_levels(cube, source.plan, base, block, element, texels);
-        return texels;
-    }
-    const uint32_t width = (source.face.width + block - 1u) / block;
-    const uint32_t height = (source.face.height + block - 1u) / block;
-    const size_t row = size_t{width} * element;
-    const size_t pitch = prosper::gpu::resolved_linear_row_pitch(source.face, width, element);
-    for (uint32_t y = 0; y < height; ++y)
-        (void)copy_shader_resource(cube, texels.data() + y * row, base + y * pitch, row);
-    return texels;
-}
-
-// The guest's texels in the form the image keeps them.
-void convert_level(const CubeSource& source, const MipChainLevel& level, const uint8_t* in,
-                   size_t in_bytes, uint8_t* out, size_t out_bytes) {
-    if (source.format.decode_blocks) {
-        prosper::gpu::bc_decode_surface(out, in, in_bytes, level.width, level.height,
-                                        source.face.format);
-        return;
-    }
-    std::memcpy(out, in, std::min(in_bytes, out_bytes));
-}
-
-using ClearColour = std::array<uint8_t, 4>;
-
 // The colour of every face that the metadata calls cleared as a whole; the others are read as plain
 // texels, as other textures are. `metadata` may end before the last face, as that of a capture does.
 std::vector<std::optional<ClearColour>> cleared_faces(const ShaderResource& cube, uint32_t faces,
@@ -205,42 +56,6 @@ std::vector<std::optional<ClearColour>> cleared_faces(const ShaderResource& cube
     for (uint32_t face = 0; face < faces; ++face)
         out[face] = clear_of(face * face_bytes, face_bytes);
     return out;
-}
-
-std::shared_ptr<const std::vector<uint8_t>>
-read_cube(const ShaderResource& cube, const CubeSource& source,
-          const std::vector<std::optional<ClearColour>>& cleared) {
-    const CubeFormat& format = source.format;
-    size_t face_bytes = 0;
-    for (const MipChainLevel& level : source.plan.levels)
-        face_bytes += level_bytes(level, format.block, format.image_element_bytes);
-    std::vector<uint8_t> pixels(face_bytes * source.faces);
-    const uint32_t block = prosper::gpu::bc_block_bytes(source.face.format) ? 4u : 1u;
-    for (uint32_t face = 0; face < source.faces; ++face) {
-        if (cleared[face]) {
-            size_t out = 0;
-            for (const MipChainLevel& level : source.plan.levels) {
-                std::vector<uint8_t> texels(
-                    level_bytes(level, format.block, format.image_element_bytes));
-                fill_cleared_native_texels(format.format, *cleared[face], texels);
-                std::ranges::copy(texels, pixels.begin() +
-                                              static_cast<ptrdiff_t>(out + face * texels.size()));
-                out += texels.size() * source.faces;
-            }
-            continue;
-        }
-        const std::vector<uint8_t> guest = read_face(cube, source, face);
-        size_t in = 0, out = 0;
-        for (const MipChainLevel& level : source.plan.levels) {
-            const size_t in_bytes = level_bytes(level, block, format.guest_element_bytes);
-            const size_t out_bytes = level_bytes(level, format.block, format.image_element_bytes);
-            convert_level(source, level, guest.data() + in, in_bytes,
-                          pixels.data() + out + face * out_bytes, out_bytes);
-            in += in_bytes;
-            out += out_bytes * source.faces;
-        }
-    }
-    return std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
 }
 
 // Everything of the descriptor that places the faces and levels or says what their texels are.
@@ -275,7 +90,7 @@ CubeKey cube_key(const ShaderResource& cube, uint32_t faces) {
 }
 
 struct CachedCube {
-    std::optional<CubeSource> source;
+    std::optional<LayeredSource> source;
     std::shared_ptr<const std::vector<uint8_t>> pixels;
     std::vector<uint8_t> metadata;
     prosper::host::GuestWriteWatch watch;
@@ -336,8 +151,8 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
     const uint32_t faces = array ? std::min(prosper::gpu::cube_faces(cube), kMostFaces) : kFaces;
     CachedCube& cached = cache.cubes[cube_key(cube, faces)];
     cached.last_use = ++cache.uses;
-    if (!cached.source) cached.source = cube_source(cube, faces, can_sample_blocks);
-    const CubeSource& source = *cached.source;
+    if (!cached.source) cached.source = layered_source(cube, faces, can_sample_blocks);
+    const LayeredSource& source = *cached.source;
 
     std::vector<uint8_t> metadata;
     size_t face_metadata_bytes = 0;
@@ -356,12 +171,11 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
         if (!cube.host_data) {
             // Armed before the read, so that a write during it is seen.
             if (!cached.watch)
-                cached.watch =
-                    prosper::host::GuestWriteWatch::create(source.face_base, source.bytes());
+                cached.watch = prosper::host::GuestWriteWatch::create(source.base, source.bytes());
             if (cached.watch && !cached.watch.rearm()) cached.watch = {};
         }
         auto pixels =
-            read_cube(cube, source, cleared_faces(cube, faces, metadata, face_metadata_bytes));
+            read_layers(cube, source, cleared_faces(cube, faces, metadata, face_metadata_bytes));
         ++cache.stats.loads;
         // The same bytes written again need no upload.
         if (!cached.pixels || *cached.pixels != *pixels) {

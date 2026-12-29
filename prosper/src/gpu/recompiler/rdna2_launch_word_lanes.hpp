@@ -3,7 +3,7 @@
 // A vector write replaces the word only in the lanes of EXEC, so whether a later instruction reads
 // the word depends on how the later EXEC relates to that one. A pixel program narrows EXEC for
 // branches, restores saved copies, enters whole-quad mode and removes discarded lanes, all through
-// 64-bit masks in SGPR pairs. This follows those masks.
+// masks in SGPRs: a pair in Wave64, one dword in Wave32. This follows those masks.
 #pragma once
 
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
@@ -24,9 +24,10 @@ struct LaunchWordAccess {
 };
 
 // Whether some lane can read the launch word. A MAY answer: a relation between two masks that is
-// not proved counts as different lanes. Only the 64-bit mask forms are followed, so a Wave32
-// program's narrowed writes prove nothing.
+// not proved counts as different lanes. Only operations of the program's own mask width are
+// followed: half a Wave64 mask and two Wave32 masks at once prove nothing.
 bool launch_word_is_read(const std::vector<Rdna2Inst>& instructions, const ir::cfg::GuestCfg& cfg,
+                         uint32_t wave_size,
                          const std::function<LaunchWordAccess(uint32_t)>& access);
 
 }   // namespace prosper::gpu

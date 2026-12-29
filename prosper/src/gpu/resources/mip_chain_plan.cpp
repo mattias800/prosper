@@ -51,6 +51,7 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
         case DataFormat::Uint8:
             return components == 1 || components == 2 || components == 4;
         case DataFormat::Unorm8: return components == 1 || components == 2 || components == 4;
+        case DataFormat::Unorm5_6_5:
         case DataFormat::Float10_11_11: return !volume_chain && components == 3;
         case DataFormat::Unorm2_10_10_10:
         case DataFormat::Uint2_10_10_10: return !volume_chain && components == 4;
@@ -60,6 +61,24 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
 }
 
 namespace {
+
+// A 2D array of several layers, each with its own chain.
+bool array_of_chains(const ShaderResource& resource) {
+    return resource.img_dim == 5u && resource.depth > 1u && resource.layer_stride_bytes;
+}
+
+MipChainPlan array_chain_plan(const ShaderResource& resource) {
+    if (resource.compression_enabled || resource.metadata_addr) return {};
+    MipChainPlan plan = shader_resource_mip_chain_plan(shader_resource_layer(resource, 0));
+    if (!plan.valid || plan.allocation_bytes > resource.layer_stride_bytes) return {};
+    // The two descriptions of where the selected level lies in a layer must be one.
+    if (!resource.in_mip_tail && plan.levels[0].byte_offset != resource.layer_mip_offset_bytes)
+        return {};
+    plan.layers = resource.depth;
+    plan.layer_bytes = plan.allocation_bytes;
+    plan.allocation_bytes += uint64_t{resource.layer_stride_bytes} * (resource.depth - 1u);
+    return plan;
+}
 
 // Everything that decides whether the compute backend materializes a chain EXCEPT where the bytes
 // come from. Kept in one place so the level count, the allocation span the capture writer owns, and
@@ -84,10 +103,33 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
     const uint32_t texel_bytes =
         packed_bytes ? packed_bytes : data_format_bytes(resource.format) * components;
     if (!texel_bytes || texel_bytes != resource.mip_chain_bytes_per_block) return {};
-    return shader_resource_mip_chain_plan(resource);
+    return array_of_chains(resource) ? array_chain_plan(resource)
+                                     : shader_resource_mip_chain_plan(resource);
 }
 
 }   // namespace
+
+ShaderResource shader_resource_layer(const ShaderResource& resource, uint32_t layer) {
+    ShaderResource out = resource;
+    out.img_dim = 1u;
+    out.depth = 1u;
+    const uint64_t offset = uint64_t{resource.layer_stride_bytes} * layer +
+                            (resource.in_mip_tail ? 0u : resource.layer_mip_offset_bytes);
+    out.gpu_addr += offset;
+    if (out.host_data) {
+        const uint64_t held = std::min<uint64_t>(offset, out.host_data_size);
+        out.host_data += held;
+        out.host_data_size -= held;
+        out.host_data_prefix_bytes += held;
+    }
+    out.layer_stride_bytes = 0;
+    out.layer_mip_offset_bytes = 0;
+    return out;
+}
+
+MipChainPlan shader_resource_compute_mip_chain_plan(const ShaderResource& resource) {
+    return compute_chain_plan(resource);
+}
 
 namespace {
 MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_bytes);
@@ -261,7 +303,7 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
 bool shader_resource_host_data_covers_mip_chain(const ShaderResource& resource,
                                                 const MipChainPlan& plan) {
     if (!compiler_resource_has_host_data(resource) || !plan.valid || plan.levels.empty()) return false;
-    const uint64_t prefix = plan.levels[0].byte_offset;
+    const uint64_t prefix = mip_chain_prefix_bytes(plan);
     // The selected level is the allocation's LAST stored level, so this cannot underflow for any
     // plan this function accepts -- but the plan is an input, so prove it rather than assume it.
     if (plan.allocation_bytes < prefix) return false;
@@ -275,7 +317,7 @@ bool shader_resource_compute_mip_chain_allocation(const ShaderResource& resource
     total_bytes = 0;
     const MipChainPlan plan = compute_chain_plan(resource);
     if (!plan.valid || plan.levels.empty()) return false;
-    prefix_bytes = plan.levels[0].byte_offset;
+    prefix_bytes = mip_chain_prefix_bytes(plan);
     total_bytes = plan.allocation_bytes;
     return true;
 }

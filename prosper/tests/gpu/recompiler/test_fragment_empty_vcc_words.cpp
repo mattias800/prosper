@@ -14,7 +14,6 @@ using namespace prosper::shader_fuzz;
 struct Case {
     const char* name;
     std::string text;
-    Verdict verdict = Verdict::Pass;
 };
 
 // s[4:5] = the lanes where v0 >= `first`; none of them when `first` is out of reach.
@@ -28,6 +27,11 @@ constexpr const char* kSkippedLoad = "s_mov_b64 vcc, s[4:5]\n"
                                      "L1:\n";
 constexpr const char* kReadBoth = "v_add_nc_u32_e32 v3, vcc_lo, v0\n"
                                   "v_add_nc_u32_e32 v3, vcc_hi, v3\n";
+// Again while a lane has v0 + s12 below 3, with the counter kept in VCC meanwhile.
+constexpr const char* kCountingLoop = "v_add_nc_u32_e32 v4, s12, v0\nv_cmp_gt_u32_e32 vcc, 3, v4\n"
+                                      "s_cbranch_vccz L2\ns_add_i32 vcc_lo, s12, 1\n"
+                                      "s_and_b32 vcc_hi, s12, 3\ns_mov_b32 s12, vcc_lo\n"
+                                      "s_branch L1\nL2:\n";
 
 class FragmentEmptyVcc : public testing::TestWithParam<Case> {};
 }   // namespace
@@ -37,7 +41,7 @@ TEST_P(FragmentEmptyVcc, WordsAreZeroOnTheSkippedPath) {
     const auto body = parse(GetParam().text, error);
     if (!body) FAIL() << error;
     const Outcome out = Harness{}.run(*body, Target::Pixel64);
-    EXPECT_EQ(name(out.verdict), name(GetParam().verdict)) << out.detail;
+    EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -57,27 +61,31 @@ INSTANTIATE_TEST_SUITE_P(
                  "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\ns_mul_i32 vcc_lo, 9, 1\nL1:\n"
                  "v_add_nc_u32_e32 v3, vcc_lo, v0\n"},
         // A number computed into one half ends the mask. A later reader of the mask must not get the
-        // old one; making it from the number and the half that is left is not implemented.
-        Case{"half_a_mask_replaced",
-             saved_mask("5") + "s_mov_b64 vcc, s[4:5]\ns_mul_i32 vcc_hi, 9, 1\n"
-                               "v_cndmask_b32_e64 v3, 3, 7, vcc\n",
-             Verdict::Refused},
+        // old one, but one of the number and the half that is left.
+        Case{"half_a_mask_replaced", saved_mask("5") +
+                                         "s_mov_b64 vcc, s[4:5]\ns_mul_i32 vcc_hi, 9, 1\n"
+                                         "v_cndmask_b32_e64 v3, 3, 7, vcc\n"},
         // A half reloaded from a lane ends the comparison that was in VCC in the same way.
         Case{"half_a_mask_reloaded",
              saved_mask("5") + "v_writelane_b32 v5, exec_hi, 0\ns_mov_b64 vcc, s[4:5]\n"
-                               "v_readlane_b32 vcc_hi, v5, 0\nv_cndmask_b32_e64 v3, 3, 7, vcc\n",
-             Verdict::Refused},
+                               "v_readlane_b32 vcc_hi, v5, 0\nv_cndmask_b32_e64 v3, 3, 7, vcc\n"},
         // The branch that is taken when VCC is NOT empty proves nothing about its words.
         Case{"skips_when_set",
              saved_mask("5") +
                  "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccnz L1\ns_mov_b32 vcc_lo, 9\n"
                  "s_mov_b32 vcc_hi, 7\nL1:\n" +
                  kReadBoth},
+        // A loop whose body keeps numbers in VCC: behind it, and in front of its test, are a mask's.
+        Case{"read_behind_a_loop",
+             std::string("s_mov_b32 s12, 0\nL1:\n") + kCountingLoop + kReadBoth},
+        Case{"read_in_a_loop_header", std::string("s_mov_b32 s12, 0\nv_mov_b32_e32 v3, 0\n"
+                                                  "v_cmp_gt_u32_e32 vcc, 5, v0\nL1:\n"
+                                                  "v_add_nc_u32_e32 v3, vcc_lo, v3\n") +
+                                          kCountingLoop},
         // The skipped path runs a block of its own, which reads the words.
         Case{"read_in_an_else_block",
              saved_mask("5") +
                  "v_mov_b32_e32 v3, 0\ns_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\n"
                  "v_mov_b32_e32 v3, 4\ns_branch L2\nL1:\n" +
-                 kReadBoth + "L2:\n",
-             Verdict::Refused}),
+                 kReadBoth + "L2:\n"}),
     [](const auto& test) { return std::string(test.param.name); });

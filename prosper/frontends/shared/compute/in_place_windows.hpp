@@ -23,6 +23,7 @@ struct InPlaceBinding {
     prosper::gpu::GuestMemoryWindow window;
     const char* why_copied = "";   // where there is no window
     bool possible = false;   // nothing but guest bytes, so a window of them would do
+    bool compressed = false;   // its bytes mean nothing without their metadata
 };
 
 inline void take_window(prosper::gpu::GuestMemoryImport& memory, InPlaceBinding& binding) {
@@ -51,6 +52,7 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
             binding.why_copied = "an atomic image in another order";
         } else if (r.compression_enabled) {
             binding.why_copied = "a compressed atomic image";
+            binding.compressed = true;
         } else if (!loads_by_address &&
                    prosper::gpu::overlaps_retained_depth_metadata(r.gpu_addr, image.guest_bytes)) {
             binding.why_copied = "it overlaps kept depth metadata";
@@ -74,6 +76,22 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
     }
     if (take) take_window(memory, binding);
     return binding;
+}
+
+// The first output that works on a copy, which a load by address in the same program would not see.
+// A compressed image does not count: such a load gets its compressed bytes on the console, which tell
+// a program nothing. Requiem's culling both draws small triangles into one and loads by address.
+// CONFIDENCE: HIGH -- MED that no program loads them just to copy them.
+inline const InPlaceBinding*
+output_loads_would_miss(const std::vector<InPlaceBinding>& bindings,
+                        const std::vector<prosper::gpu::ShaderResource>& resources) {
+    for (size_t k = 0; k < bindings.size(); ++k) {
+        const InPlaceBinding& output = bindings[k];
+        if (output.writable && !output.window && !output.compressed && output.addr &&
+            !resources[k].host_data)
+            return &output;
+    }
+    return nullptr;
 }
 
 inline bool windows_overlap(const InPlaceBinding& a, const InPlaceBinding& b) {

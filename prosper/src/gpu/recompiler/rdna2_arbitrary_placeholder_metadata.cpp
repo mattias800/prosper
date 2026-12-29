@@ -36,6 +36,8 @@ ArbitraryPlaceholderReads arbitrary_placeholder_reads(std::span<const uint32_t> 
         const std::string_view text = site;
         if (text.starts_with("Prosper.ArbitraryPlaceholderRead=fresh-mask:")) ++result.fresh_mask;
         if (text.starts_with("Prosper.ArbitraryPlaceholderRead=loop-carry:")) ++result.loop_carry;
+        if (text.starts_with("Prosper.ArbitraryPlaceholderRead=spill-reload:"))
+            ++result.spill_reload;
     }
     return result;
 }

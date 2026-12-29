@@ -114,10 +114,16 @@ struct PcValidity {
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
     // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
     std::unordered_set<uint32_t> addtid_reload;
+    // The same, but some lane may get an arbitrary word: one that it spilled, or what an earlier wave
+    // left in a slot that it never spilled to and that no other access of the program reaches.
+    std::unordered_set<uint32_t> addtid_reload_arbitrary;
     // v_readfirstlane whose result is Defined for every reader: EXEC is not empty there.
     std::unordered_set<uint32_t> first_lane_defined;
     // v_readfirstlane that takes a lane nothing fixed (PlaceholderOriginObservations).
     std::unordered_set<uint32_t> first_lane_arbitrary;
+    // Some scalar word or spill slot that the instruction reads may hold what nothing fixed, and none
+    // of them can be a word that is missing (PlaceholderOriginObservations).
+    std::unordered_set<uint32_t> arbitrary_scalar_read;
     ir::analysis::IndexRanges relative_indices;   // WordFactOptions
 };
 

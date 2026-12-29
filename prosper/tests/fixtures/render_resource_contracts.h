@@ -124,6 +124,8 @@ struct FrameResource : FrameBufferResource {
     VkFormat texture_format = VK_FORMAT_R8G8B8A8_UNORM;
     // The T# has an sRGB format: a sampled view decodes to linear light (srgb_views_vk.hpp).
     bool srgb = false;
+    // Supplies only the sampler: the shader reads the images of gpu/texture/texture_heap_vk.hpp.
+    bool texture_heap = false;
     // StorageImage is a distinct Vulkan descriptor contract: no sampler, STORAGE usage, and GENERAL
     // layout. Keep the flag independent of tex_rgba because both sampled and storage images upload
     // decoded pixels through that pointer.

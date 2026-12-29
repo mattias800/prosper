@@ -192,3 +192,16 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
 The const-fold is the part most often mistaken for absent. It resolves descriptors loaded with
 `s_load_dwordx4/x8 sN, s[ptr:ptr+1], <imm>` from a user-data table and publishes them with
 `srt_offset` = that immediate.
+
+- `indirect_draw` — reads an indirect draw's arguments. Hardware puts the start vertex, start index
+  and start instance ONLY into the user registers the packet names; the launch VGPRs count from zero
+  and the program adds the registers itself. So nothing of them may reach the backend as a vertex
+  offset. Direct draws are different: `GE_INDX_OFFSET` is part of the launch vertex id.
+- `texture_heap_use` — which image instructions read a texture heap (`resources/texture_heap`).
+- `looped_descriptor_loads` — descriptor loads whose index another pass of their loop changes. The
+  fold sees one pass, so the index it knows is not the table's only one.
+
+**The fold walks a filtered program** (`shader_decode_cache`). A vector instruction it does not keep
+does not exist for the fold: a fact about a VGPR is only right if every writer of that VGPR is kept.
+The filter dropped `v5 += start vertex` before a `v_cndmask` into the address register, and the
+fetch then used the draw's index instead of the program's (Resident Evil Requiem's text).

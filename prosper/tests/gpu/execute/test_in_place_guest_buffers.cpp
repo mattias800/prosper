@@ -134,6 +134,34 @@ TEST(InPlaceWindows, AnOutputUnderACopiedOneIsCopiedToo) {
         "---");
 }
 
+// Loads by address need every output where the guest has it, except one whose bytes they cannot use.
+TEST(InPlaceWindows, OnlyACompressedImageMayBeACopyBesideLoadsByAddress) {
+    prosper::gpu::GuestMemoryImport none;
+    prosper::gpu::SpirvDescriptorBinding stored;
+    stored.kind = prosper::gpu::SpirvDescriptorKind::StorageBuffer;
+    stored.readable = stored.writable = stored.atomic_access = true;
+    prosper::gpu::ShaderResource image;
+    image.cls = prosper::gpu::ResourceClass::StorageImage;
+    image.format = prosper::gpu::DataFormat::Uint32;
+    image.num_components = 1;
+    image.img_dim = 1;
+    image.width = image.height = 256;
+    image.depth = 1;
+    image.gpu_addr = 0x10000000;
+    image.size = 256 * 256 * 4;
+    image.tile_mode = 27;
+    image.compression_enabled = true;
+    image.metadata_addr = 0x20000000;
+    ASSERT_TRUE(prosper::gpu::shader_resource_supports_atomic_image_buffer(image));
+    const auto missed = [&](const prosper::gpu::ShaderResource& output) {
+        const std::vector bindings{live::in_place_binding(none, stored, output, true)};
+        return live::output_loads_would_miss(bindings, {output}) != nullptr;
+    };
+    EXPECT_FALSE(missed(image));
+    image.compression_enabled = false;
+    EXPECT_TRUE(missed(image)) << "no window can be had here";
+}
+
 // Across a bus a window saves something for an output and for an input that is still being written.
 // The driver is asked for no other.
 TEST(InPlaceWindows, OnlyRangesWorthACopyGetAWindow) {

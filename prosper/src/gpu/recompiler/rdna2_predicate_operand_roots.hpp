@@ -17,4 +17,9 @@ using PredicateRootReader = const std::set<uint64_t>& (*)(const RegState&, const
 // combining operands can lose their distinct owners. Unsupported forms return nullopt.
 std::optional<std::set<uint64_t>> predicate_operand_roots(const RegState& rs, const Rdna2Inst& in,
                                                           PredicateRootReader read_roots);
+// For a plain compare: the loop assumptions that its source words owe for the lanes of the current
+// EXEC, if every one of those words is defined in all of these lanes. Each word is asked by itself,
+// so they need not have been written under the same EXEC.
+std::optional<std::set<uint64_t>> roots_of_words_defined_in_exec(const RegState& rs,
+                                                                 const Rdna2Inst& in);
 } // namespace prosper::gpu

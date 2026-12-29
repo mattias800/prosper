@@ -57,6 +57,10 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
          format == DataFormat::Uint32) &&
         prosper::gpu::data_format_bytes(format) * components == held->bytes)
         return true;
+    if (format == DataFormat::Unorm5_6_5 && components == 3)
+        return held && held->bytes == 2 &&
+               (keeps_float_bits || held->view == DataFormat::Unorm8 ||
+                prosper::gpu::color_target_keeps_bytes(*held));
     // A packed 10-bit texel is one word, which such a four-byte target holds as it is.
     if (format == DataFormat::Unorm2_10_10_10 && components == 4)
         return held && held->bytes == 4 &&

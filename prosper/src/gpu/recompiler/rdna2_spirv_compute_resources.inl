@@ -18,6 +18,17 @@
     std::unordered_map<uint32_t, uint32_t> tex_binding_img;
     std::unordered_map<uint32_t, bool> tex_binding_uint;
     std::unordered_map<uint32_t, uint32_t> tex_binding_key;
+    // The texture of a binding that reads a heap (spirv/texture_heap.cpp): by binding, the slot this
+    // instruction chose, and by image type the array of the heaps' images.
+    struct HeapImages { uint32_t array = 0, image_pointer = 0; };
+    std::map<uint32_t, uint32_t> texture_heap_choice;
+    std::map<uint32_t, HeapImages> texture_heap_images;
+    uint32_t texture_heap_slots = 0, texture_heap_word_pointer = 0, sampler_type = 0;
+    void declare_texture_heap_slots();
+    void choose_heap_texture(const ShaderResource& heap, const TextureTableShape& shape, uint32_t offset);
+    bool declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed, bool depth);
+    // The sampled image of a declared texture binding, for one instruction.
+    uint32_t load_sampled_image(uint32_t binding);
     uint32_t t_v3f_cache = 0;
     uint32_t t_v3f() { if (!t_v3f_cache) { t_v3f_cache = id(); put(types, Op_TypeVector, {t_v3f_cache, t_f32, 3}); } return t_v3f_cache; }
     uint32_t t_v3i_cache = 0;
@@ -217,7 +228,7 @@
                                  uint32_t lod_bits, uint32_t out[4]);
 
     void image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
-                              uint32_t layer_bits, uint32_t out[4]);
+                              uint32_t layer_bits, uint32_t out[4], uint32_t lod_bits = 0);
 
     // image_load from a 3D texture (integer texel fetch through the combined sampler — DOLL's
     // color-grade LUT, #273): OpImage strips the sampler; OpImageFetch with (x,y,z) integer coords.
@@ -398,6 +409,12 @@
     // clobber VDATA, hence the predicated path joins the old destination through OpPhi.
     uint32_t cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback);
+    template <typename Emit>
+    uint32_t where_active(bool predicated, uint32_t pred, uint32_t fallback, Emit emit);
+    // BUFFER_ATOMIC_CMPSWAP: stores `value` where memory held `compare`; returns what it held.
+    uint32_t cbuf_atomic_compare_swap_rtn(uint32_t idx, uint32_t value, uint32_t compare,
+                                          uint32_t binding, bool predicated, uint32_t pred,
+                                          uint32_t fallback);
     // RDNA2 BUFFER_ATOMIC_FMIN/FMAX and DS_MIN/MAX_F32 use floating min/max bit semantics, but
     // operate on memory for which SPIR-V 1.3 has no core floating-point min/max atomic. Keep the CAS
     // loop and all selection arithmetic in integer space so host-driver float controls cannot alter

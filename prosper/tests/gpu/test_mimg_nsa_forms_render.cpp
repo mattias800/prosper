@@ -164,6 +164,19 @@ TEST(MimgNsaFormsRender, SampleOShiftsTheSplitByItsTexelOffset) {
         << "a mip chain: an offset folded at level 0's size is wrong at level 1";
 }
 
+// Requiem's 0xa5 is image_sample_b with opcode bit 7: the bias, then the coordinates.
+TEST(MimgNsaFormsRender, TheHighBitOfSampleBChangesNothing) {
+    const ShaderResourceTable rt = texture_table(false, 2);
+    const auto compile = [&](uint32_t word0) {
+        const auto ps = pixel_shader(kMovV1Two, word0, kSampleO[1], kSampleO[2]);
+        return recompile_fragment(ps.data(), ps.size(), &rt);
+    };
+    const auto biased = compile(0xf094010au);
+    ASSERT_FALSE(biased.empty());
+    EXPECT_EQ(compile(0xf094010bu), biased);
+    EXPECT_NE(compile(0xf080010bu), biased) << "0xa0 has no bias";
+}
+
 // The NSA form [v2, v3] reads exactly what the contiguous v[2:3] form reads, so the two modules are
 // identical; [v2, v5] reads another register and is not; a set byte past the second address is an
 // operand this form does not have and is refused.

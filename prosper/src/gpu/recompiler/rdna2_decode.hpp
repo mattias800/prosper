@@ -35,11 +35,14 @@ inline constexpr uint32_t kMimgOpcodeSampleA0 = 0xa0;
 // The same bit on IMAGE_SAMPLE_O (0x30). Metaphor's 2x2 box filters load (-1,-1), (-1,0) and (0,-1)
 // as packed offsets into the first address register of three of these beside one plain sample.
 inline constexpr uint32_t kMimgOpcodeSampleOB0 = 0xb0;
+// And on IMAGE_SAMPLE_B (0x25): Requiem's materials, beside plain samples of the same coordinates.
+inline constexpr uint32_t kMimgOpcodeSampleBA5 = 0xa5;
 
 // The sample a MIMG opcode performs once the bit above is dropped where it changes nothing.
 constexpr uint32_t rdna2_mimg_sample_opcode(uint32_t opcode) {
-    return opcode == kMimgOpcodeSampleA0 || opcode == kMimgOpcodeSampleOB0 ? opcode & 0x7fu
-                                                                           : opcode;
+    const bool changes_nothing = opcode == kMimgOpcodeSampleA0 || opcode == kMimgOpcodeSampleOB0 ||
+                                 opcode == kMimgOpcodeSampleBA5;
+    return changes_nothing ? opcode & 0x7fu : opcode;
 }
 
 // GFX10.3 scalar ALU opcodes shared by emission and source-lifetime analysis.

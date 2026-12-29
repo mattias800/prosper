@@ -60,6 +60,7 @@
 #include "diagnostics/env_numeric.hpp"     // #3267: a typo must not silently re-size a cache
 #include "gpu/state/render_state.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/texture/texture_heap_vk.hpp"
 #include "host/platform/gpu_submit_gate.hpp"   // refuse submits once the frontend shuts down (#3225)
 #include "shared/rtt/rtt_scale.hpp"
 #include "shared/device/device_identity.hpp"     // which device a capture manifest reports
@@ -626,6 +627,14 @@ inline void backend_report_persistent_resource_contention(int in_flight) {
 class BackendPersistentResourceGuard {
 public:
     BackendPersistentResourceGuard() {
+        // The mutex is not recursive: a second guard on one thread would wait for itself, and the
+        // title would stand still without a word.
+        if (held_by_this_thread()) {
+            std::fputs("[render] FATAL: a thread that holds the backend's persistent-resource lock "
+                       "takes it again\n",
+                       stderr);
+            std::abort();
+        }
         const int in_flight =
             backend_persistent_resource_in_flight().fetch_add(1, std::memory_order_acq_rel) + 1;
         int peak = backend_persistent_resource_peak_in_flight().load(std::memory_order_relaxed);
@@ -635,18 +644,26 @@ public:
         }
         if (in_flight > 1) backend_report_persistent_resource_contention(in_flight);
         backend_persistent_resource_mutex().lock();
+        held_by_this_thread() = true;
         if (backend_persistent_resource_depth().fetch_add(1, std::memory_order_acq_rel) != 0)
             backend_persistent_resource_overlaps().fetch_add(1, std::memory_order_relaxed);
     }
 
     ~BackendPersistentResourceGuard() {
         backend_persistent_resource_depth().fetch_sub(1, std::memory_order_acq_rel);
+        held_by_this_thread() = false;
         backend_persistent_resource_mutex().unlock();
         backend_persistent_resource_in_flight().fetch_sub(1, std::memory_order_acq_rel);
     }
 
     BackendPersistentResourceGuard(const BackendPersistentResourceGuard&) = delete;
     BackendPersistentResourceGuard& operator=(const BackendPersistentResourceGuard&) = delete;
+
+private:
+    static bool& held_by_this_thread() {
+        static thread_local bool held = false;
+        return held;
+    }
 };
 
 inline std::unordered_map<PersistentPipelineKey, PersistentPipeline, PersistentPipelineKeyHash>&
@@ -881,6 +898,11 @@ inline BackendRenderTimingStats backend_render_timing_stats() {
     return backend_render_timing_stats_storage();
 }
 #include "render_vk_context.h"
+
+enum class BackendQueueCallOrigin : uint8_t;
+inline VkResult render_locked_queue_submit(VkQueue queue, uint32_t count,
+                                           const VkSubmitInfo* submits, VkFence fence,
+                                           BackendQueueCallOrigin* origin = nullptr);
 inline void publish_ngg_backend_capabilities(const RenderVkCtx& ctx);   // ngg_subgroup_gpu.h
 inline std::atomic<const RenderVkCtx*>& published_render_cache_context() {
     static std::atomic<const RenderVkCtx*> context{nullptr};
@@ -1235,7 +1257,9 @@ inline const RenderVkCtx& render_vk_ctx() {
             float_features.request("render", r.phys, prosper::frontend::kVulkanRuntimeVersion, dci);
 
         // Runtime-selected storage buffers use bounded fixed arrays. Request only the one
-        // descriptor-indexing feature their non-uniform access chains require.
+        // descriptor-indexing feature their non-uniform access chains require, and those of the
+        // texture heaps, whose images are in one array for the whole run.
+        bool texture_heaps = false;
         {
             VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
             f2.pNext = &di_features;
@@ -1249,6 +1273,8 @@ inline const RenderVkCtx& render_vk_ctx() {
                 VkPhysicalDeviceDescriptorIndexingFeatures want{
                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
                 want.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+                texture_heaps = prosper::gpu::TextureHeapStore::supported(di_features);
+                if (texture_heaps) prosper::gpu::TextureHeapStore::request(want);
                 di_features = want;
                 di_features.pNext = const_cast<void*>(dci.pNext);
                 dci.pNext = &di_features;
@@ -1593,6 +1619,14 @@ inline const RenderVkCtx& render_vk_ctx() {
         publish_ngg_backend_capabilities(r);   // #3135 P5: merged-NGG admission reads it
         prosper::gpu::publish_stencil_export_support(r.shader_stencil_export_enabled);
         if (!std::getenv("PROSPER_NO_SHARED_VULKAN_DEVICE")) {
+            if (texture_heaps) {
+                auto store = std::make_shared<prosper::gpu::TextureHeapStore>();
+                const auto submit = [](VkQueue queue, const VkSubmitInfo& info, VkFence fence) {
+                    return render_locked_queue_submit(queue, 1, &info, fence, nullptr);
+                };
+                if (store->init(r.phys, r.dev, r.queue, r.qfi, submit)) r.texture_heap = store;
+            }
+            prosper::gpu::serve_texture_heaps(r.texture_heap != nullptr);
             prosper::gpu::SharedVulkanContext shared;
             shared.instance = r.inst;
             shared.physical = r.phys;
@@ -1826,7 +1860,7 @@ inline const char* backend_queue_call_origin_name(BackendQueueCallOrigin origin)
 // Origin describes this call, not the gate's later state or the cause of a driver failure.
 // Existing callers may omit it; admission, returned VkResult and locking remain identical.
 inline VkResult render_locked_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f,
-                                          BackendQueueCallOrigin* origin = nullptr) {
+                                           BackendQueueCallOrigin* origin) {
     if (origin) *origin = BackendQueueCallOrigin::NotAttempted;
     // #3533: the memory standing, on a cadence, from the path where the failure actually happens --
     // "Not enough memory for command submission" is a SUBMIT-time validation over the resident BO
@@ -5804,14 +5838,18 @@ inline uint64_t ds_htile_bytes(const PersistentDsKey& key) {
         ((static_cast<uint64_t>(key.w) + 7) / 8) * ((static_cast<uint64_t>(key.h) + 7) / 8);
     return (blocks * 4 + 0x7fff) & ~0x7fffull;
 }
-inline bool retained_depth_metadata_in(uint64_t addr, uint64_t size) {
-    const BackendPersistentResourceGuard guard;
+// The caller holds BackendPersistentResourceGuard.
+inline bool retained_depth_metadata_held_in(uint64_t addr, uint64_t size) {
     return std::ranges::any_of(persistent_ds_cache(), [&](const auto& entry) {
         const auto& [key, image] = entry;
         return key.htile && (image.depth_valid || image.stencil_valid) &&
                prosper::gpu::guest_write_may_alias_plane(addr, size, key.htile,
                                                          ds_htile_bytes(key));
     });
+}
+inline bool retained_depth_metadata_in(uint64_t addr, uint64_t size) {
+    const BackendPersistentResourceGuard guard;
+    return retained_depth_metadata_held_in(addr, size);
 }
 
 // The host image is deliberately detached from guest tiled depth/stencil memory. A guest-side GPU
@@ -7036,6 +7074,18 @@ struct DepthArrayGuestSource {
     // Optional: true when [addr, addr+bytes) overlaps renderer-owned pixels its guest bytes do not
     // show (a live colour target). Such a layer is refused rather than read from guest memory.
     const std::function<bool(uint64_t, size_t)>* renderer_owned = nullptr;
+    // What a compressed array's HTILE says about each layer from the first requested one. A layer that
+    // a retained image no longer holds validly is then what HTILE says: that image became invalid
+    // because the guest wrote the layer or its HTILE.
+    std::vector<prosper::gpu::HtileLayer> htile{};
+
+    bool htile_names(uint32_t layer) const {
+        return layer < htile.size() && htile[layer] != prosper::gpu::HtileLayer::Unknown;
+    }
+    bool htile_names_every_layer() const {
+        return !htile.empty() && std::find(htile.begin(), htile.end(),
+                                           prosper::gpu::HtileLayer::Unknown) == htile.end();
+    }
 };
 
 struct DepthArrayGuestLayer {
@@ -7107,6 +7157,7 @@ inline bool collect_depth_array_guest_layers(uint64_t base, uint32_t width, uint
     const uint64_t first_addr = base + static_cast<uint64_t>(first_layer) * source.layer_stride;
     const uint64_t end_addr = first_addr + static_cast<uint64_t>(layer_count) * source.layer_stride;
     for (const auto& [key, image] : persistent_ds_cache()) {
+        if (!source.htile.empty() && !image.depth_valid) continue;
         const uint32_t last_slice = std::max(key.slice, image.programmed_slice_max);
         // #3906: an identity of this array's own extent occupies exactly this array's layer
         // footprint (tiled padding included). Any other identity's true layout is unknown, so pad
@@ -7132,7 +7183,7 @@ inline bool collect_depth_array_guest_layers(uint64_t base, uint32_t width, uint
         }
     }
     for (uint32_t layer = 0; layer < layer_count; ++layer) {
-        if (named[layer]) continue;
+        if (named[layer] || (!source.htile.empty() && !source.htile_names(layer))) continue;
         DepthArrayGuestLayer guest;
         guest.layer = layer;
         guest.addr = first_addr + static_cast<uint64_t>(layer) * source.layer_stride;
@@ -7145,6 +7196,11 @@ inline bool collect_depth_array_guest_layers(uint64_t base, uint32_t width, uint
             footprint > UINT32_MAX) {
             error = "retained depth array guest layer footprint exceeds its layer stride";
             return false;
+        }
+        if (!source.htile.empty() && source.htile[layer] == prosper::gpu::HtileLayer::Cleared) {
+            guest.uniform = true;
+            out.push_back(guest);
+            continue;
         }
         if (source.host_data) {
             const uint64_t offset = guest.addr - base;
@@ -7249,7 +7305,7 @@ inline PersistentDsDepthArrayStatus select_persistent_ds_depth_array(
     };
     if (!base || !width || !height || !layer_count)
         return unavailable("invalid retained depth array extent");
-    bool known = false;
+    bool known = guest_source && guest_source->htile_names_every_layer();
     for (const auto& [key, image] : persistent_ds_cache()) {
         (void)image;
         if (key.dr == base || key.dw == base) { known = true; break; }
@@ -7284,6 +7340,9 @@ inline PersistentDsDepthArrayStatus select_persistent_ds_depth_array(
         if (format != VK_FORMAT_UNDEFINED && format != key.fmt)
             return unavailable("retained depth array has ambiguous formats");
         format = key.fmt;
+        if (!image.depth_valid && guest_source &&
+            guest_source->htile_names(key.slice - first_layer))
+            continue;
         if (!image.last_depth_write &&
             (!image.image || !image.layout_initialized || !image.depth_valid))
             return unavailable("retained depth array has an unversioned invalid identity");
@@ -9337,6 +9396,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         std::array<uint32_t, 3> mesh_groups{1, 1, 1};
         int32_t vertex_offset = 0;
         bool use_desc = false, ok = false, pipeline_cached = false;
+        bool texture_heap = false;   // reads the set of gpu/texture/texture_heap_vk.hpp
     };
     static_assert(std::is_trivially_destructible_v<DV>,
                   "DV must remain trivially destructible to avoid per-draw cleanup overhead");
@@ -9801,6 +9861,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         bool valid = false;
         bool use_desc = false;
         uint32_t n_sets = 0;
+        bool texture_heap = false;
         std::array<VkDescriptorSetLayout, kMaxDescriptorSets> dsls{};
         VkPipelineLayout layout = VK_NULL_HANDLE;
     };
@@ -9873,6 +9934,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     [](const BackendDraw& draw) { return bool(draw.fragment_draw_inputs); }))
         fragment_draw_batch =
             std::make_shared<FragmentDrawBackendBatch>(ctx, draws, W, H, color_count);
+    // Every draw was refused there: they are ordinary draws, whose stores reach the guest.
+    if (fragment_draw_batch && !fragment_draw_batch->additional_sets()) fragment_draw_batch.reset();
     // Preserve the frontend's exact descriptor order while borrowing either the complete resource or
     // its compact buffer-only carrier. The references are synchronous: every pointed-to vector belongs
     // to `draws`, which outlives this call. Synthetic GDS entries are owned alongside these views.
@@ -9983,6 +10046,25 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             proof = std::ranges::all_of(draws, draw_only_reads_guest_buffers) &&
                     (!ngg_batch || ngg_batch->only_reads_guest_buffers());
         return *proof;
+    };
+    auto guest_stores = [&, plan = std::optional<GuestStores>{}]() mutable -> const GuestStores& {
+        if (plan) return *plan;
+        plan.emplace();
+        if (pass_only_reads_buffers()) {
+            plan->in_place = true;
+            return *plan;
+        }
+        plan->why_copied =
+            fragment_draw_batch                                   ? "an owned fragment batch"
+            : ngg_batch && !ngg_batch->only_reads_guest_buffers() ? "an NGG program that stores"
+            : !share_backend_resources || buffer_verify_enabled   ? "buffers are not shared"
+            : !draw_guest_memory(ctx).ready()                     ? "no guest memory import"
+                                                                  : "";
+        plan->in_place = !*plan->why_copied;
+        for (size_t i = 0; i < draws.size() && plan->in_place; ++i)
+            plan->in_place = plan_guest_stores(ctx, draws[i], effective_resources[i], *plan);
+        if (!plan->in_place) plan->ranges.clear();
+        return *plan;
     };
     const bool readonly_buffer_watch =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
@@ -11075,6 +11157,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         if (timing_enabled) setup_fixed_ms += setup_elapsed_ms(setup_shaders_ready, setup_fixed_ready);
         const auto& R = effective_resources[di];
         v.use_desc = !R.empty();
+        v.texture_heap = ctx.texture_heap && std::ranges::any_of(R, [](const auto& resource) {
+                             return resource.is_texture() && resource.full->texture_heap;
+                         });
         for (const auto& ref : R)
             v.n_sets = std::max(v.n_sets, ref.common().set + 1);
         if (v.n_sets > v.dsets.size()) {
@@ -11125,7 +11210,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (word_count * 4 > kLargestCopiedDrawBuffer && direct_guest_addr &&
                     !(share_backend_resources && identity && !buffer_verify_enabled &&
                       draw_guest_window(ctx, direct_guest_addr, word_count * 4,
-                                        pass_only_reads_buffers()))) {
+                                        guest_stores().in_place))) {
                     note_truncated_draw_buffer(set, binding, direct_guest_addr, word_count * 4);
                     word_count = kLargestCopiedDrawBuffer / 4;
                 }
@@ -11202,7 +11287,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (shareable && direct_guest_addr && !buffer_verify_enabled)
                     in_place = draw_guest_window(ctx, direct_guest_addr,
                                                  static_cast<VkDeviceSize>(word_count) * 4,
-                                                 pass_only_reads_buffers());
+                                                 guest_stores().in_place);
                 const bool hash_dedup =
                     shareable && !in_place && word_count <= kSharedBufferHashDedupMaxDwords;
                 uint64_t content_hash = 0;
@@ -12514,7 +12599,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         continue;
                     }
                     if (!r.guest_blocks.empty()) {
-                        if (!bind_guest_blocks(ctx, r, pass_only_reads_buffers(),
+                        if (!bind_guest_blocks(ctx, r, guest_stores(),
                                                &draw_dbi[draw_dbi_offset[i]])) {
                             buffer_resources_ready = false;
                             break;
@@ -12702,7 +12787,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         bool pipeline_layout_matched = false;
         if (can_memo_pipeline && last_pipeline_layout_memo.valid &&
             last_pipeline_layout_memo.use_desc == v.use_desc &&
-            last_pipeline_layout_memo.n_sets == v.n_sets) {
+            last_pipeline_layout_memo.n_sets == v.n_sets &&
+            last_pipeline_layout_memo.texture_heap == v.texture_heap) {
             pipeline_layout_matched = true;
             for (uint32_t s = 0; s < v.n_sets; s++) {
                 if (draw_dsls[s] != last_pipeline_layout_memo.dsls[s]) {
@@ -12725,6 +12811,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             }
             draw_pipeline_layout_key.reserve(pipeline_layout_key_words);
             draw_pipeline_layout_key.push_back(share_backend_resources ? 0 : ++resource_unique_tag);
+            draw_pipeline_layout_key.push_back(v.texture_heap);
             if (v.use_desc) {
                 for (uint32_t s = 0; s < v.n_sets; s++) {
                     if (draw_layout_key_ptrs[s]) {
@@ -12758,6 +12845,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         layout_info.setLayoutCount = v.n_sets;
                         layout_info.pSetLayouts = draw_dsls.data();
                     }
+                    std::array<VkDescriptorSetLayout, prosper::gpu::kTextureHeapDescriptorSet + 1>
+                        heap_dsls{};
+                    if (v.texture_heap) {
+                        heap_dsls.fill(ctx.texture_heap->empty_layout());
+                        std::copy_n(draw_dsls.begin(),
+                                    std::min<size_t>(v.n_sets, heap_dsls.size() - 1),
+                                    heap_dsls.begin());
+                        heap_dsls.back() = ctx.texture_heap->layout();
+                        layout_info.setLayoutCount = static_cast<uint32_t>(heap_dsls.size());
+                        layout_info.pSetLayouts = heap_dsls.data();
+                    }
                     layout_info.pushConstantRangeCount = 1;
                     layout_info.pPushConstantRanges = &kInvocationStridePush;
                     vkCreatePipelineLayout(dev, &layout_info, nullptr, &shared_layout.handle);
@@ -12784,6 +12882,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 last_pipeline_layout_memo.valid = true;
                 last_pipeline_layout_memo.use_desc = v.use_desc;
                 last_pipeline_layout_memo.n_sets = v.n_sets;
+                last_pipeline_layout_memo.texture_heap = v.texture_heap;
                 for (uint32_t s = 0; s < v.n_sets; s++) {
                     last_pipeline_layout_memo.dsls[s] = draw_dsls[s];
                 }
@@ -13154,11 +13253,12 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     const bool readback_color1 = want_color_readback && readback_color1_wanted;
     const bool readback_requested = readback_color0 || readback_color1 ||
                                     (want_color_readback && readback_extra_wanted);
-    const bool storage_writeback_requested = std::any_of(
-        texture_uploads.begin(), texture_uploads.end(),
-        [](const SharedTextureUpload& upload) {
-            return !upload.storage_writebacks.empty();
-        });
+    const bool stores_into_guest = !guest_stores().ranges.empty();
+    const bool storage_writeback_requested =
+        stores_into_guest || std::any_of(texture_uploads.begin(), texture_uploads.end(),
+                                         [](const SharedTextureUpload& upload) {
+                                             return !upload.storage_writebacks.empty();
+                                         });
     const bool synchronous_results_requested =
         readback_requested || storage_writeback_requested;
     // The fragment funnel below reads its queries back in this call, so it needs every pass flushed;
@@ -13891,6 +13991,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     };
     if (fragment_draw_batch) fragment_draw_batch->record(cmd, std::span<const DV>(dv));
     if (ngg_batch) ngg_batch->record(cmd, active_submission, std::span<DV>(dv));
+    if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ true);
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     for (size_t di = 0; di < dv.size(); di++) {
         auto& v = dv[di];
@@ -13910,6 +14011,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         record_draw_dynamic_state(cmd, v);
         push_invocation_stride(cmd, v.layout, v.invocation_stride);
         if (v.use_desc) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
+        if (v.texture_heap) bind_texture_heap(cmd, *ctx.texture_heap, v.layout);
         const bool geom_here = geom_active && di == geom_item;
         if (geom_here) {
             VkDeviceSize off = 0, sz = static_cast<VkDeviceSize>(geom_cap) * 16;
@@ -13997,6 +14099,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     }
     vkCmdEndRenderPass(cmd);
+    if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ false);
     if (ngg_batch) ngg_batch->record_after_pass(cmd);
     if (fragment_draw_batch && flush_now)
         fragment_draw_batch->record_observations_after_replay(cmd, std::span<const DV>(dv));
@@ -14952,6 +15055,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     }
 
+    if (batch_completed) publish_guest_stores(guest_stores());
     if (storage_writeback_requested && batch_completed) {
         for (SharedTextureUpload& upload : texture_uploads) {
             if (upload.storage_writebacks.empty() || !upload.staging ||
@@ -15071,6 +15175,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                               v);   // #3248: same state as the pass being isolated
                     push_invocation_stride(c2, v.layout, v.invocation_stride);
                     if (v.use_desc) vkCmdBindDescriptorSets(c2, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
+                    if (v.texture_heap) bind_texture_heap(c2, *ctx.texture_heap, v.layout);
                     if (v.mesh_draw) ctx.cmd_draw_mesh_tasks(
                         c2, v.mesh_groups[0], v.mesh_groups[1], v.mesh_groups[2]);
                     else if (v.icount) {

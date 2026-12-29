@@ -2,7 +2,8 @@
 //
 // Copying them cost Kena's cave 100 MB per frame: every draw reads four or five buffers, and the same
 // arenas come back in most passes. Where the device can import guest memory (a unified-memory GPU), a
-// pass that writes no guest buffer binds the guest's own pages instead.
+// pass binds the guest's own pages instead. That is also the only way a draw's stores reach the guest:
+// nothing copies a buffer back (plan_guest_stores).
 //
 // The GPU then reads the bytes when the draw runs, not when it is recorded, as on the console. Nothing
 // prosper does may change them in between: the executor finishes a pass before it applies the next
@@ -93,16 +94,96 @@ inline void note_truncated_draw_buffer(uint32_t set, uint32_t binding, uint64_t 
                  static_cast<unsigned long long>(kLargestCopiedDrawBuffer));
 }
 
+// What the draws of one pass store into guest buffers.
+struct GuestStores {
+    // Everything that they write is bound where it is, so all that they read may be as well.
+    bool in_place = false;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;   // address, bytes
+    const char* why_copied = "";   // where they are not bound in place
+};
+
+// Adds what one draw writes. False: it writes a buffer that has to be copied. A read of the same
+// memory must then see that copy, so the whole pass works on copies, and the guest gets no store.
+template <typename Resources>
+bool plan_guest_stores(const RenderVkCtx& ctx, const BackendDraw& draw, const Resources& resources,
+                       GuestStores& stores) {
+    std::vector<std::pair<uint32_t, uint32_t>> written;
+    const auto add = [&](const std::vector<uint32_t>& words,
+                         const prosper::gpu::SharedShaderWords& owner = {}) {
+        if (words.empty()) return true;
+        const GuestBufferWrites writes = guest_buffer_writes(words, owner);
+        written.insert(written.end(), writes.bindings.begin(), writes.bindings.end());
+        return writes.known;
+    };
+    if (!add(draw.vs_words(), draw.vs_shared) || !add(draw.fs_words(), draw.fs_shared) ||
+        !add(draw.gs_words())) {
+        stores.why_copied = "what a shader writes is not known";
+        return false;
+    }
+    for (const auto& ref : resources) {
+        const FrameBufferResource& r = ref.common();
+        if (ref.is_texture() || r.is_internal_gds ||
+            std::ranges::find(written, std::pair{r.set, r.binding}) == written.end())
+            continue;
+        const uint64_t bytes = r.buffer_word_count() * 4;
+        // The null buffer: what is stored there goes nowhere.
+        if (!r.direct_guest_buffer_addr && !r.buffer_identity) continue;
+        if (!r.direct_guest_buffer_addr || r.descriptor_arity() != 1 || !bytes ||
+            retained_depth_metadata_held_in(r.direct_guest_buffer_addr, bytes) ||
+            !draw_guest_window(ctx, r.direct_guest_buffer_addr, bytes, true)) {
+            static std::atomic<int> reports{0};
+            if (reports.fetch_add(1) < 8)
+                std::fprintf(stderr,
+                             "[guest-stores] a draw stores into a copy of the buffer at 0x%llx "
+                             "(%llu bytes): the guest does not get it\n",
+                             static_cast<unsigned long long>(r.buffer_identity),
+                             static_cast<unsigned long long>(bytes));
+            stores.why_copied = "a buffer that is written has to be a copy";
+            return false;
+        }
+        const std::pair range{r.direct_guest_buffer_addr, bytes};
+        if (std::ranges::find(stores.ranges, range) == stores.ranges.end())
+            stores.ranges.push_back(range);
+    }
+    return true;
+}
+
+// Tells everyone who holds a copy of the bytes. The pass is complete.
+inline void publish_guest_stores(const GuestStores& stores) {
+    if (stores.ranges.empty()) return;
+    const char* const previous = prosper::gpu::guest_gpu_write_origin();
+    prosper::gpu::set_guest_gpu_write_origin("draw-store");
+    for (const auto& [address, bytes] : stores.ranges)
+        prosper::gpu::notify_guest_gpu_write(address, bytes);
+    prosper::gpu::set_guest_gpu_write_origin(previous);
+}
+
+// Around a pass that stores into guest memory. The passes before it in the same submission may read
+// what it writes, and prosper reads it once the pass is done.
+inline void record_guest_store_barrier(VkCommandBuffer cmd, bool before) {
+    constexpr VkPipelineStageFlags kShaders =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = before ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask =
+        before ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, kShaders, before ? kShaders : VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                         &barrier, 0, nullptr, 0, nullptr);
+}
+
 // The blocks of guest memory that a draw loads from by address. Any compute result that is kept
-// elsewhere may be what it looks for. A pass that stores works on copies of its buffers, which a load by
-// address would not see.
+// elsewhere may be what it looks for. In a pass whose stores go to copies, a load by address would not
+// see them.
 inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource& resource,
-                              bool pass_only_reads, VkDescriptorBufferInfo* infos) {
-    if (!pass_only_reads) {
+                              const GuestStores& stores, VkDescriptorBufferInfo* infos) {
+    if (!stores.in_place) {
         static std::atomic<int> reports{0};
         if (reports.fetch_add(1) < 8)
-            std::fprintf(stderr, "[guest-table] a draw loads by address in a pass that stores into "
-                                 "copies of guest buffers: not drawn\n");
+            std::fprintf(
+                stderr,
+                "[guest-table] a draw loads by address in a pass that stores into copies of "
+                "guest buffers (%s): not drawn\n",
+                stores.why_copied);
         return false;
     }
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);

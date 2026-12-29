@@ -225,8 +225,9 @@ TEST(LostScalarWords, ACopyOfAPairIsLostOnlyWhereItsSourceIs) {
 }
 
 // The loop reads vcc_lo and then puts a field of s[20:21] in VCC, but s20 has a value on one path
-// only: the lowering keeps no dword, and the program is refused instead of reading zero.
-TEST(LostScalarWords, ALoopThatNeedsADroppedWordIsRefusedByName) {
+// only. A lowering that keeps no dword refuses the program instead of reading zero; one that keeps
+// it says that it met an arbitrary word and gives s20's field on the other path.
+TEST(LostScalarWords, ALoopThatNeedsADroppedWordNeverReadsZero) {
     namespace fixture = prosper::test::arbitrary_placeholder;
     const fixture::Words loop{0xbf078a08u, 0xbf840001u,   // s_cmp_lg_u32 s8, 10; skip one if equal
                               0xbe94038au,   // s_mov_b32 s20, 10
@@ -246,9 +247,20 @@ TEST(LostScalarWords, ALoopThatNeedsADroppedWordIsRefusedByName) {
             auto config = fixture::config();
             config.wave_size = config.native_subgroup_size = wave;
             ++address;
-            EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, config,
-                                          {RecompileDiagnosticStage::Compute, address})
-                            .empty());
+            config.user_sgprs[8] = 0;   // not 10, so s20 = 10
+            const auto module = recompile_compute(code.data(), code.size(), &table, config,
+                                                  {RecompileDiagnosticStage::Compute, address});
+            if (!module.empty()) {
+                EXPECT_GT(arbitrary_placeholder_reads(module).total(), 0u);
+                bpermute_oracle::Interpreter vm(module);
+                vm.native_subgroup_width = wave;
+                vm.push_constants = config.user_sgprs;
+                const auto got = vm.run(64, std::vector<uint32_t>(64, 0xdeadbeefu));
+                ASSERT_TRUE(vm.error.empty()) << vm.error;
+                ASSERT_EQ(got.size(), 64u);
+                for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(got[lane], 10 + lane) << lane;
+                continue;
+            }
             const std::string reason = last_terminal_reject_reason(address);
             // The Wave64 dispatcher knows at the read that no case left it the word.
             const bool at_the_read = wave == 64 && code != loop;

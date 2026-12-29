@@ -30,14 +30,10 @@ bool pixel_field_supplied(const PixelSystemInputMapping& inputs, uint32_t field,
     return false;
 }
 
-// CONFIDENCE: MED -- no published RDNA2 table gives the ANCILLARY layout. Layer at 26:16 is read by
-// Kena's V_BFE_U32(v2, 16, 11) and the sample number at 11:8 by GTA V's V_BFE_U32(v2, 8, 1) (#5518).
-constexpr uint32_t kAncillaryLayerBits = 0x07ff0000u, kAncillarySampleBits = 0x00000f00u;
-
 }   // namespace
 
-uint32_t ancillary_bound_bits(const PixelSystemInputMapping& inputs) {
-    return kAncillaryLayerBits | (inputs.single_sample ? kAncillarySampleBits : 0u);
+uint32_t ancillary_bits_to_announce(const PixelSystemInputMapping& inputs, uint32_t read) {
+    return read & ~(inputs.single_sample ? kAncillaryBoundBits : kAncillaryLayerBits);
 }
 
 bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits) {
@@ -56,15 +52,15 @@ bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits) {
                  "[launch-input-unbound] stage=fragment program=0x%llx field=ANCILLARY bits=0x%08x "
                  "effect=read-as-zero%s; see #5160\n",
                  static_cast<unsigned long long>(program_address), bits,
-                 bits & kAncillarySampleBits ? " (sample number of a draw not proved single-sample)"
-                                             : "");
+                 bits & kAncillarySampleBits ? " (sample number: only sample 0 is drawn)" : "");
     return true;
 }
 
 std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs,
                                            bool interpolation_geometry,
                                            const std::vector<Rdna2Inst>* program,
-                                           InterpolationWordUse::Lanes barycentric_lanes) {
+                                           InterpolationWordUse::Lanes barycentric_lanes,
+                                           uint32_t wave_size) {
     std::vector<LaunchVgpr> out;
     out.reserve(32);   // the sixteen fields total 24 words
     uint32_t vgpr = 0;
@@ -81,8 +77,7 @@ std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs
                                     ? LaunchVgprState::Supplied
                                     : LaunchVgprState::Unsupplied;
         if (state == LaunchVgprState::Supplied && field == 13 &&
-            (!program ||
-             (launch_word_bits_read(*program, vgpr, 64) & ~ancillary_bound_bits(inputs))))
+            (!program || (launch_word_bits_read(*program, vgpr, wave_size) & ~kAncillaryBoundBits)))
             state = LaunchVgprState::Partial;
         for (uint32_t component = 0; component < kPixelLaunchFieldWidths[field]; ++component) {
             LaunchVgpr word{vgpr + component, field, component, state};
@@ -99,12 +94,6 @@ std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs
 
 bool pixel_launch_profile_known(const PixelSystemInputMapping& inputs) {
     return (inputs.ena & 0xffffu) != 0 && (inputs.ena & ~inputs.addr) == 0 && inputs.canonical();
-}
-
-bool launch_profile_complete(const std::vector<LaunchVgpr>& inventory) {
-    return std::none_of(inventory.begin(), inventory.end(), [](const LaunchVgpr& word) {
-        return word.state == LaunchVgprState::Partial;
-    });
 }
 
 std::vector<LaunchVgpr> compute_launch_vgprs(uint32_t tidig_comp_cnt) {

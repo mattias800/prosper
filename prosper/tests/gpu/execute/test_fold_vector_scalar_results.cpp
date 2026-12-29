@@ -2,6 +2,7 @@
 // Little Nightmares 2's 0x417e64800 loaded a V# at `s12 * 120` with s12 fresh from a lane read; the
 // walk used s12's older number and published an empty buffer.
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
 
 #include <gtest/gtest.h>
 
@@ -98,4 +99,71 @@ TEST(FoldVectorScalarResults, AWave32CompareMayNameVccHighAlone) {
     EXPECT_FALSE(offset_known(kCompareVccHi, kAtVccHi, true));
     EXPECT_TRUE(offset_known(kCompareVccHi, kAtVccLo, true));
 }
+// Onimusha's 0x2106b66900 reads record `s2 * 48` of a list in a loop. The number its loop starts
+// with comes from memory, and the window for the records must not depend on it.
+TEST(FoldVectorScalarResults, ALoopReadsThroughOneWindowWhateverItStartsWith) {
+    static std::array<uint32_t, 4096> records{};
+    const auto base = reinterpret_cast<uint64_t>(records.data());
+    const auto window = [&](uint32_t load, uint32_t first) {
+        const std::array<uint32_t, 4> user{static_cast<uint32_t>(base),
+                                           static_cast<uint32_t>(base >> 32), first, 100};
+        const std::array<uint32_t, 9> code{0x9304b002u,   // s_mul_i32 s4, s2, 48
+                                           load,        0x08000000u,   // s_load_* s6, s[0:1], s4
+                                           0x7e000206u,   // v_mov_b32 v0, s6
+                                           0x81028102u,   // s_add_i32 s2, s2, 1
+                                           0xbf0a0302u,   // s_cmp_lt_u32 s2, s3
+                                           0xbf85fff9u,   // s_cbranch_scc1 0
+                                           0xbf810000u, 0u};
+        std::vector<SrtUse> uses;
+        resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
+        for (const auto& use : uses)
+            if (use.use_pc == 1u) return use.required_size;
+        return 0u;
+    };
+    for (const uint32_t load : {0xf4000180u, 0xf4040180u}) {   // one word, two words
+        const uint32_t bytes = window(load, 0);
+        EXPECT_GE(bytes, sizeof(records) / 2);
+        EXPECT_LE(bytes, 1u << 20);
+        EXPECT_EQ(window(load, 1'000'000), bytes);
+    }
+}
+
+// Requiem's lights name their shadow maps by a place in the list of all textures, or by -1. The first
+// light says nothing about the others, whichever it names.
+TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWith) {
+    alignas(16) static std::array<uint32_t, 1200> records{};   // of 48 bytes
+    const auto base = reinterpret_cast<uint64_t>(records.data());
+    const auto expect_the_list = [&](uint32_t first, bool loop) {
+        const std::array<uint32_t, 8> user{0,
+                                           0,
+                                           first,
+                                           100,
+                                           static_cast<uint32_t>(base),
+                                           static_cast<uint32_t>(base >> 32) | 48u << 16u,
+                                           100,
+                                           0x31004facu};
+        const std::array<uint32_t, 10> code{
+            0x936ab002u,   // s_mul_i32 vcc_lo, s2, 48
+            0xf42c0202u,
+            0xd4000000u,   // s_buffer_load_dwordx8 s[8:15], s[4:7], vcc_lo
+            0xf0000108u,
+            0x00020000u,   // image_load v0, v[0:1], s[8:15] dmask:0x1 dim:2D
+            0x81028102u,   // s_add_i32 s2, s2, 1
+            0xbf0a0302u,   // s_cmp_lt_u32 s2, s3
+            loop ? 0xbf85fff8u : 0xbf800000u,   // s_cbranch_scc1 0, or nothing
+            0xbf810000u,
+            0u};
+        std::vector<SrtUse> uses;
+        resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
+        const auto heap = std::ranges::find(uses, kTextureHeapUse, &SrtUse::kind);
+        ASSERT_NE(heap, uses.end()) << first;
+        EXPECT_EQ(heap->use_pc, 3u);
+        EXPECT_EQ(heap->table_base, base);
+        EXPECT_EQ(heap->table_record_count, 100u);
+    };
+    for (const uint32_t first : {0xffffffffu, 0u, 3u}) expect_the_list(first, true);
+    // One light, without a shadow: the program skips the sample and still has to translate.
+    expect_the_list(0xffffffffu, false);
+}
+
 }   // namespace

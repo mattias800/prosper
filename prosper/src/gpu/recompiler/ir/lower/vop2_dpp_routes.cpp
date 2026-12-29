@@ -43,9 +43,10 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
         const bool row_shr = in.dpp_ctrl >= 0x111u && in.dpp_ctrl <= 0x11Fu;
         uint32_t row_xor = 0;
         const bool row_ror8 = dpp_row_xor_ctrl(in.dpp_ctrl, &row_xor);
-        const bool fop = in.opcode == 0x03 || in.opcode == 0x04 || in.opcode == 0x05 ||
-                         in.opcode == 0x08 || in.opcode == 0x0F || in.opcode == 0x10 ||
-                         in.opcode == 0x1F || in.opcode == 0x2B;
+        // V_CNDMASK_B32 chooses by this lane's own VCC bit, which DPP leaves alone.
+        const bool fop = in.opcode == 0x01 || in.opcode == 0x03 || in.opcode == 0x04 ||
+                         in.opcode == 0x05 || in.opcode == 0x08 || in.opcode == 0x0F ||
+                         in.opcode == 0x10 || in.opcode == 0x1F || in.opcode == 0x2B;
         // CONFIDENCE: HIGH -- QUAD_PERM and ROW_SHR change where SRC0 comes from and nothing else.
         // When a host subgroup is the guest wave, all its lanes stand at this instruction, so the
         // integer operations that write VDST alone need no more than the float ones.

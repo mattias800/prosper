@@ -137,6 +137,17 @@ uint64_t next_committed_byte(const std::vector<Mapping>& maps, std::mutex& mappi
     return end;
 }
 
+// Whether the guest has mapped nothing in [address, address + bytes), an address it could map
+// something at. What it only reserved is not mapped.
+template <typename Mapping>
+bool range_is_unmapped(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
+                       uint64_t address, uint64_t bytes) {
+    constexpr uint64_t kUserSpaceEnd = uint64_t{1} << 40;
+    if (address < 0x1000 || !bytes || bytes > kUserSpaceEnd || address > kUserSpaceEnd - bytes)
+        return false;
+    return next_committed_byte(maps, mapping_mutex, address, address + bytes) == address + bytes;
+}
+
 // A protection change or a partial remap splits one guest allocation into several mapping
 // records. Physical-alias queries must examine every covered segment: the first record's extent
 // and physical offset say nothing about its neighbors. The caller holds the mapping-table lock.

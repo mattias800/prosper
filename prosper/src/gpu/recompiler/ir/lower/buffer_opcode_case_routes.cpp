@@ -28,6 +28,7 @@ std::optional<bool> BufferOpcodeCaseRoutes::classify() {
         case 0x6:
         case 0x7: format_and_stores(); break;
         case kMubufOpcodeAtomicSwap:
+        case kMubufOpcodeAtomicCompareSwap:
         case kMubufOpcodeAtomicAdd:
         case kMubufOpcodeAtomicSub:
         case kMubufOpcodeAtomicSmin:
@@ -141,7 +142,8 @@ void BufferOpcodeCaseRoutes::integer_atomics() {
     // 32-bit atomic RMW family (RDNA2 MUBUF opcodes 0x30..0x3b). Each does
             // mem = mem OP VDATA and returns the PRE-op value in VDATA. They all share the generic
         // OpAtomic<Op>(ptr, Device, AcqRel, value) shape emitted by cbuf_atomic_rtn. VDATA is one
-        // dword. CMPSWAP (0x31, two-operand), CSUB (0x34, conditional-subtract), INC/DEC
+        // dword; CMPSWAP reads a second one, the value it compares memory with, and has its own
+        // emitter. CSUB (0x34, conditional-subtract), INC/DEC
         // (0x3c/0x3d, wrap semantics), and most x2 64-bit variants stay deferred
         // (fail-visible) via the default case below. Opcodes 0x50/0x5a have separately
         // guarded GTA V lowerings: one true qword RMW, never two ordinary 32-bit atomics.
@@ -149,6 +151,11 @@ void BufferOpcodeCaseRoutes::integer_atomics() {
             n = 1;
             is_atomic = true;
             atomic_op = Op_AtomicExchange;
+            break;
+        case kMubufOpcodeAtomicCompareSwap:
+            n = 1;
+            is_atomic = true;
+            atomic_op = Op_AtomicCompareExchange;
             break;
         case kMubufOpcodeAtomicAdd:
             n = 1;

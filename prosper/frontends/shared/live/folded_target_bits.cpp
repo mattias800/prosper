@@ -38,6 +38,8 @@ GuestLayout guest_layout(VkFormat format) {
         case VK_FORMAT_R16_UNORM: return {2, LiveTargetPixelFormat::R16Uint, true};
         case VK_FORMAT_R16G16_UNORM: return {4, LiveTargetPixelFormat::Rg16Uint, true};
         case VK_FORMAT_R16G16B16A16_UNORM: return {8, LiveTargetPixelFormat::Rgba16Uint, true};
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+        case VK_FORMAT_R5G6B5_UNORM_PACK16: return {2, LiveTargetPixelFormat::R16Uint, true};
         case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
         case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
             return {4, LiveTargetPixelFormat::Rgb10a2Uint, true};
@@ -57,6 +59,18 @@ void restore_unorm10(bool red_low, const uint8_t* rgba8, size_t texels, uint8_t*
     }
 }
 
+// The same of 5_6_5.
+void restore_unorm565(bool red_low, const uint8_t* rgba8, size_t texels, uint8_t* out) {
+    const size_t low = red_low ? 0 : 2;
+    for (size_t t = 0; t < texels; ++t) {
+        const uint8_t* texel = rgba8 + t * 4;
+        const auto word =
+            static_cast<uint16_t>(requantize(texel[low], 31) | (requantize(texel[1], 63) << 5) |
+                                  (requantize(texel[2 - low], 31) << 11));
+        std::memcpy(out + t * 2, &word, sizeof(word));
+    }
+}
+
 template <size_t Channels>
 void restore_unorm16(const uint8_t* rgba8, size_t texels, uint8_t* out) {
     for (size_t t = 0; t < texels; ++t)
@@ -71,6 +85,9 @@ void restore_texels(VkFormat format, const uint8_t* rgba8, size_t texels, uint8_
         case VK_FORMAT_R16_UNORM: return restore_unorm16<1>(rgba8, texels, out);
         case VK_FORMAT_R16G16_UNORM: return restore_unorm16<2>(rgba8, texels, out);
         case VK_FORMAT_R16G16B16A16_UNORM: return restore_unorm16<4>(rgba8, texels, out);
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+        case VK_FORMAT_R5G6B5_UNORM_PACK16:
+            return restore_unorm565(format == VK_FORMAT_B5G6R5_UNORM_PACK16, rgba8, texels, out);
         default:
             return restore_unorm10(format == VK_FORMAT_A2B10G10R10_UNORM_PACK32, rgba8, texels,
                                    out);
@@ -91,7 +108,8 @@ CpuRttSnapshotPoolStats& pool_stats() {
 bool reads_bits(DataFormat view) {
     return view == DataFormat::Uint8 || view == DataFormat::Uint16 || view == DataFormat::Uint32 ||
            view == DataFormat::Uint2_10_10_10 || view == DataFormat::Unorm2_10_10_10 ||
-           view == DataFormat::Uint10_11_11 || view == DataFormat::Float32;
+           view == DataFormat::Uint10_11_11 || view == DataFormat::Unorm5_6_5 ||
+           view == DataFormat::Float32;
 }
 
 }   // namespace

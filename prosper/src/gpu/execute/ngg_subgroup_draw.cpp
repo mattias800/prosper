@@ -37,11 +37,13 @@ bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<ui
     // SPIR-V opcodes, decorations and storage classes read below.
     constexpr uint32_t kOpTypeImage = 25, kOpTypeSampledImage = 27;
     constexpr uint32_t kOpTypeArray = 28, kOpTypeRuntimeArray = 29, kOpTypePointer = 32;
+    constexpr uint32_t kOpConstant = 43;
     constexpr uint32_t kOpVariable = 59, kOpDecorate = 71;
     constexpr uint32_t kDecBinding = 33, kDecSet = 34;
     constexpr uint32_t kUniformConstant = 0, kStorageBuffer = 12;
     std::map<uint32_t, uint32_t> set_of, binding_of, pointee_of, variable_type, variable_class;
-    std::set<uint32_t> arrays, textures;
+    std::map<uint32_t, uint32_t> constants, array_length;   // 0: not known
+    std::set<uint32_t> textures;
     if (spirv.size() < 5) return false;
     for (size_t word = 5; word < spirv.size();) {
         const uint32_t count = spirv[word] >> 16, opcode = spirv[word] & 0xffffu;
@@ -53,8 +55,12 @@ bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<ui
             if (spirv[word + 2] == kDecSet) set_of[spirv[word + 1]] = spirv[word + 3];
             if (spirv[word + 2] == kDecBinding) binding_of[spirv[word + 1]] = spirv[word + 3];
         }
-        if ((opcode == kOpTypeArray || opcode == kOpTypeRuntimeArray) && count >= 3)
-            arrays.insert(spirv[word + 1]);
+        if (opcode == kOpConstant && count == 4) constants[spirv[word + 2]] = spirv[word + 3];
+        if (opcode == kOpTypeRuntimeArray && count >= 3) array_length[spirv[word + 1]] = 0;
+        if (opcode == kOpTypeArray && count >= 4) {
+            const auto length = constants.find(spirv[word + 3]);
+            array_length[spirv[word + 1]] = length == constants.end() ? 0u : length->second;
+        }
         if (opcode == kOpTypePointer && count >= 4) pointee_of[spirv[word + 1]] = spirv[word + 3];
         if (opcode == kOpVariable && count >= 4) {
             variable_type[spirv[word + 2]] = spirv[word + 1];
@@ -67,20 +73,28 @@ bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<ui
         const auto binding = binding_of.find(id);
         const auto storage = variable_class.find(id);
         if (binding == binding_of.end() || storage == variable_class.end()) return false;
-        // A plain storage buffer: a StorageBuffer-class variable that is not a descriptor array.
+        // Storage buffers: a StorageBuffer-class variable, or a descriptor array of known length.
         // A texture: a UniformConstant variable holding an image and its sampler. Neither is a
         // uniform block, a separate image or a separate sampler.
         const auto pointee = pointee_of.find(variable_type[id]);
-        if (pointee == pointee_of.end() || arrays.contains(pointee->second)) return false;
+        if (pointee == pointee_of.end()) return false;
+        const auto array = array_length.find(pointee->second);
+        const uint32_t buffers = array == array_length.end() ? 1u : array->second;
+        if (!buffers || buffers > kNggGuestMostBuffers ||
+            binding->second >= 1u << kNggGuestCountShift)
+            return false;
         const bool texture =
             storage->second == kUniformConstant && textures.contains(pointee->second);
         if (!texture && storage->second != kStorageBuffer) return false;
         if (set == kNggShellDescriptorSet) continue;   // the shell's own I/O
         if (set != 0) return false;
-        out.push_back(binding->second | (texture ? kNggGuestTexture : 0u));
+        out.push_back(binding->second | (buffers - 1u) << kNggGuestCountShift |
+                      (texture ? kNggGuestTexture : 0u));
     }
     std::sort(out.begin(), out.end());
-    if (std::adjacent_find(out.begin(), out.end()) != out.end()) return false;
+    std::set<uint32_t> numbers;
+    for (const uint32_t guest : out)
+        if (!numbers.insert(ngg_guest_binding_number(guest)).second) return false;
     if (bindings) *bindings = std::move(out);
     return true;
 }
@@ -128,7 +142,7 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
         validate_spirv_descriptor_interface(module, nullptr, 0, SpirvShaderStage::Compute, false);
     for (uint32_t binding : declared)
         if (std::any_of(used.descriptors.begin(), used.descriptors.end(), [&](const auto& d) {
-                return d.set == 0 && d.binding == (binding & ~kNggGuestTexture);
+                return d.set == 0 && d.binding == ngg_guest_binding_number(binding);
             }))
             stages->guest_bindings.push_back(binding);
     stages->shell_hash = ngg_words_hash(module);

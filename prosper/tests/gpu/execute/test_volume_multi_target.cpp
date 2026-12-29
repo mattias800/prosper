@@ -235,16 +235,21 @@ TEST(VolumeMultiTarget, SplitCarriesVolumeSlotsWithoutReadback) {
     EXPECT_TRUE(later.target.load_existing1);
     EXPECT_EQ(later.target.seed_rgba1_slot, nullptr);
 
-    // A 2D slot 1 keeps the established carry: it may fall back to a transient image.
+    // So is a 2D slot 1. Should it get no retained image, the backend reads it back by itself.
     BackendColorTarget flat = target;
     flat.volume_slots[1] = {};
-    EXPECT_FALSE(backend_split_carries_on_gpu(&flat, 2));
-    EXPECT_TRUE(split_segment_contract(&flat, &mrt, true, false).target.readback1);
+    EXPECT_TRUE(backend_split_carries_on_gpu(&flat, 2));
+    EXPECT_FALSE(split_segment_contract(&flat, &mrt, true, false).target.readback1);
     // One persistent attachment carries on the GPU, as before #4643.
     EXPECT_TRUE(backend_split_carries_on_gpu(&flat, 1));
     flat.persistent_id = 0;
     EXPECT_FALSE(backend_split_carries_on_gpu(&flat, 1));
     EXPECT_FALSE(backend_split_carries_on_gpu(nullptr, 1));
+    // Nobody can LOAD what has no identity.
+    flat.persistent_id1 = 0;
+    const SplitSegmentContract unnamed = split_segment_contract(&flat, &mrt, true, false);
+    EXPECT_TRUE(unnamed.target.readback);
+    EXPECT_TRUE(unnamed.target.readback1);
 }
 
 // ---- The production backend ---------------------------------------------------------------------

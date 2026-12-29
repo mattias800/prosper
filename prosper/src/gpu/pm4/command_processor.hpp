@@ -293,6 +293,10 @@ struct GpuState {
         uint64_t indirect_args_addr = 0;
         int32_t  indirect_vertex_offset = 0;
         bool     has_vertex_offset_override = false;
+        // Where the shader finds an indirect draw's start values, and the start vertex once it has
+        // been put there. The vertex numbers do not include it, but the program's reads do.
+        IndirectDrawRegisters indirect_registers;
+        uint32_t delivered_base_vertex = 0;
     };
     std::vector<Draw> draws;                             // one per DrawIndexAuto / DrawIndex
     // Compute dispatch + register state AT the packet. Compute is not executed yet, but retaining

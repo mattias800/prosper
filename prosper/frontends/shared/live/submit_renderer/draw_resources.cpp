@@ -167,7 +167,6 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     const uint32_t copied_bytes = nb;
     if (uint64_t physical = 0;
         nb < (requested_bytes & ~3u) && use_direct_buffer_views && !r.host_data &&
-        !reflected_binding->writable && !reflected_binding->atomic_access &&
         prosper::gpu::shared_vulkan_context().guest_memory_import &&
         prosper::host::guest_range_in_direct_memory(r.gpu_addr, requested_bytes & ~3u, physical))
         nb = requested_bytes & ~3u;

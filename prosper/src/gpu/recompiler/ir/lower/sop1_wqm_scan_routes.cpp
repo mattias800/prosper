@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -153,7 +154,9 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
         } else {
             const bool proven_saved_mask =
                 b.structured_wave64_mask_reduction_pcs.contains(in.pc);
-            const bool competing_data = !proven_saved_mask &&
+            // Where a mask gives its words, words beside a mask are that mask's own.
+            const bool competing_data =
+                !proven_saved_mask && !mask_gives_words(b) &&
                 (data_word_present(source) || data_word_present(source + 1));
             if (!competing_data && source == 106) {
                 mask = rs.vcc;
@@ -167,6 +170,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
             ok = false;
             return true;
         }
+        if (!ballot_sees_every_lane(b, rs, mask))
+            return refuse_unavailable_saved_mask_word(b, in, ok);
 
         const uint32_t result = b.native_wave_first_active(mask);
         rs.sreg[in.dst.value] = result;
@@ -276,6 +281,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_wave32() {
             ok = false;
             return true;
         }
+        if (!ballot_sees_every_lane(b, rs, mask))
+            return refuse_unavailable_saved_mask_word(b, in, ok);
 
         // A pixel program gets its 32-lane subgroup from the ballot.
         const uint32_t result = compute ? b.native_wave_first_active(mask)

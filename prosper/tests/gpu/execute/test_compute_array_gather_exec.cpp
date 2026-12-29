@@ -125,3 +125,41 @@ TEST_F(ComputeArrayGatherExecution, SingleLayerArrayStillHasMatchingViewAndQuery
     execute({}, 0, false, false, 1);
     execute({}, 0, false, true, 1);
 }
+
+// A depth array that the game cleared: its HTILE says so, and the bytes at its base are old.
+TEST_F(ComputeArrayGatherExecution, AClearedDepthArrayIsZero) {
+    constexpr uint32_t kZx = 24;
+    const size_t slice = tiled_surface_bytes(fixture::width, fixture::height, kZx, 0, 4);
+    std::vector<uint32_t> base(slice * fixture::layers / 4, std::bit_cast<uint32_t>(1.0f));
+    std::vector<uint8_t> plane(
+        gfx10_htile_metadata_bytes(fixture::width, fixture::height, fixture::layers, kZx, true));
+    ASSERT_FALSE(plane.empty());
+    for (const bool cleared : {true, false}) {
+        plane.back() = cleared ? 0 : 0xff;
+        std::array<uint32_t, size_t{fixture::layers} * 4> result{};
+        result.fill(0xcccccccc);
+        auto resources = fixture::table(DataFormat::Float32, fixture::layers);
+        auto& image = resources.resources[0];
+        image.gpu_addr = reinterpret_cast<uint64_t>(base.data());
+        image.size = static_cast<uint32_t>(base.size() * 4);
+        image.tile_mode = kZx;
+        image.layer_stride_bytes = slice;
+        image.metadata_addr = reinterpret_cast<uint64_t>(plane.data());
+        image.compression_enabled = image.meta_pipe_aligned = true;
+        resources.resources[1].gpu_addr = reinterpret_cast<uint64_t>(result.data());
+        ComputeItem item;
+        item.code_addr = fixture::diagnostic_address();
+        item.spirv = fixture::compile(fixture::program({}), resources, item.code_addr);
+        ASSERT_FALSE(item.spirv.empty());
+        item.resources = std::make_shared<ShaderResourceTable>(resources);
+        item.user_sgprs = fixture::config().user_sgprs;
+        item.launch.local_x = item.launch.threads_x = fixture::layers;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        ASSERT_TRUE(live::execute_live_compute_items({item}))
+            << last_terminal_reject_reason(item.code_addr);
+        for (const uint32_t texel : result)
+            EXPECT_EQ(std::bit_cast<float>(texel), cleared ? 0.0f : 1.0f);
+    }
+}

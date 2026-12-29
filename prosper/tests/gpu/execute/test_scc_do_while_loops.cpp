@@ -25,6 +25,7 @@
 // A third positive puts a forward if inside an SCC do-while; it also has three branches, so it
 // went to the dispatcher before this change and takes the structured route now.
 #include "fixtures/dispatcher_route.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -39,6 +40,7 @@
 using namespace prosper::gpu;
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 
 // vcc_lo=0; v1=0; do { v1+=vcc_lo; vcc_lo++; s_cmp_lt vcc_lo,5; v5=v1; waitcnt; v6=v5+1 } while(SCC)
 // s2=0; v2=0; do { v2+=s2; s2++; s_cmp_lt s2,4 } while(SCC)

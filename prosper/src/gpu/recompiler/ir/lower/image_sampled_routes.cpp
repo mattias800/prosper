@@ -1,4 +1,5 @@
 // image_sampled_routes.cpp — which sampled-image forms are admitted (image_case_routes.hpp).
+#include "gpu/resources/texture_heap.hpp"
 #include "gpu/recompiler/ir/lower/image_case_routes.hpp"
 
 #include "gpu/recompiler/compiler_choices.hpp"
@@ -36,7 +37,7 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     is_load = in.opcode == 0x00 || is_zero_mip_load;
     is_sample_l = (in.opcode == 0x24);
     is_sample_lz = (in.opcode == 0x27);
-    is_sample_b = (in.opcode == 0x25);
+    is_sample_b = rdna2_mimg_sample_opcode(in.opcode) == 0x25;
     is_gather_lz = (in.opcode == 0x47);
     // image_gather4 = 0x40: gather with implicit LOD. Core SPIR-V OpImageGather only samples
     // base level (LOD 0, identical to _lz). This lowering is exact when the resource has only
@@ -146,8 +147,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     //
     // That agreement is about the COUNT ONLY, and reading it as more is a documented
     // mistake (#2818): live_compute applies a SECOND, independent SHAPE test that this
-    // lowering never consults -- `compute_binding_mip_chain_materializable`, which still
-    // refuses `img_dim != 1` -- so a resource admitted here can still have its dispatch
+    // lowering never consults -- `compute_binding_mip_chain_materializable` and the realized
+    // binding's own terms -- so a resource admitted here can still have its dispatch
     // dropped downstream at `[compute-mip-chain]`. A non-zero level count from this
     // function is NOT a promise that the backend will build the chain.
     // This is the only honest answer for the
@@ -161,6 +162,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
     if (is_zero_mip_load && (!b.is_compute || b.ngg_workgroup_shell))
         materialized_mip_levels = std::max(materialized_mip_levels, res->declared_mip_levels);
+    // The lowering asks the image that the element names for its levels.
+    if (is_zero_mip_load && res->heap_records) materialized_mip_levels = kMaxTextureHeapLevels;
     if (b.is_compute && (is_sample_l || is_gather_l || is_sample_l_o) &&
         res->declared_mip_levels > 1u && materialized_mip_levels == 1u) {
         // The module is right, but the image it samples has only its base level, so every other
@@ -180,10 +183,15 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     // A texture that declares one level has no other to choose: every requested level clamps to it
     // (Silent Hill 2's 1x1 placeholder textures).
     const bool only_level = res->declared_mip_levels == 1u && !res->in_mip_tail;
+    // Compute binds an array with every layer's chain, and its address names the layer.
+    const bool compute_array = b.is_compute && !b.ngg_workgroup_shell && in.mimg_dim == 5u &&
+                               res->img_dim == 5u && res->depth > 1u;
     dynamic_mip_load =
         is_zero_mip_load && (materialized_mip_levels > 1u || only_level) &&
-        rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) && in.mimg_dim == SQ_DIM_2D &&
-        prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false) &&
+        rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) &&
+        (compute_array ||
+         (in.mimg_dim == SQ_DIM_2D &&
+          prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false))) &&
         // `res->unnormalized` used to be refused here. It is NOT a property of this
         // operation (#2818). FORCE_UNNORMALIZED is S# WORD0[15] -- a SAMPLER bit that
         // decides how a sample's coordinates are interpreted -- and `IMAGE_LOAD_MIP`
@@ -339,12 +347,13 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // addresses, and array/MSAA have different operand shapes; retain only the exact
     // integer-load contract until those forms have independent evidence. The address has the shape
     // the instruction says: a 2D load of an arrayed image gives x and y, and reads its first slice.
-    // A 3D load has z in the low half of the next address word (ISA 70648 8.2.4: two components a
-    // word), which NSA names on its own.
+    // A 3D load has z, and one of an array its slice, in the low half of the next address word (ISA
+    // 70648 8.2.4: two components a word), which NSA names on its own.
     const bool planar =
         in.mimg_dim == SQ_DIM_2D && (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
     const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
-    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume) || one_row)) {
+    const bool array = in.mimg_dim == 5u && res->img_dim == 5u;
+    if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume && !array) || one_row)) {
         return refuse_here();
     }
     return std::nullopt;

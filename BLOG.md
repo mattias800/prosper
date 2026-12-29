@@ -21,6 +21,16 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-29
 
+### Onimusha's whole title screen, and the desk behind Requiem's menu
+
+*Onimusha: Way of the Sword* now renders its title screen and main menu in full, and the desk behind *Resident Evil Requiem*'s
+menu appears, for now only in some of its frames (trackers [1](https://github.com/mattias800/prosper/issues/4022),
+[2](https://github.com/mattias800/prosper/issues/5035)).
+
+![Onimusha: Way of the Sword, title screen](assets/screenshots/onimusha-title-full-20261229.webp)
+![Onimusha: Way of the Sword, main menu](assets/screenshots/onimusha-menu-20261229.webp)
+![Resident Evil Requiem, main menu with the desk behind it](assets/screenshots/requiem-menu-desk-20261229.webp)
+
 ### Three Capcom games that used to be black
 
 *Onimusha: Way of the Sword* renders its title screen, *Resident Evil Village* its opening up to the house,

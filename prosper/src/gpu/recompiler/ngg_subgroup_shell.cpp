@@ -89,6 +89,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     }
     std::vector<Rdna2Inst> ins;
     rdna2_walk(linked_code, dwords, ins);
+    hoist_skipped_barriers(ins);
     NggSubgroupAbiLaunch launch;
     launch.user_sgprs = config.user_sgprs;
     launch.wave32 = lanes == 32u;
@@ -101,8 +102,10 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
         return {};
     }
     // Private scratch is refused with the other partition-visible effects (design section 4).
-    const StaticScratchLayout scratch = analyze_static_scratch(ins);
-    if (scratch.used || !scratch.valid) {
+    // A load from a guest address is no scratch: it reads the table of guest memory (ADR 0042).
+    if (std::ranges::any_of(ins, [](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::FLAT && in.flat_segment != 2u;
+        })) {
         fail(refusal, diagnostic, "ngg-side-effect", "scratch");
         return {};
     }
@@ -170,7 +173,6 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
         b.pstr(marker, text);
         b.putv(b.debug, Op_ModuleProcessed, marker);
     }
-    b.declare_guest_scratch(scratch);
 
     RegState rs;
     rs.vcc = b.bfalse();

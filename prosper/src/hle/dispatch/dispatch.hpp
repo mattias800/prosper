@@ -267,6 +267,7 @@ bool savedata0_umount();
 // the caller would have to keep its own copy of.
 std::string savedata0_mounted_dir();
 std::vector<std::string> savedata0_list_dirs();   // existing save dirs under the host save root (#299)
+std::string savedata0_dir_path(const std::string& dirname);   // the host directory of one of them
 // Read a virtual save slot's param.sfo modification time (or directory time if absent). Rejects names
 // that are not a single guest directory component; used only for SaveDataDialog date-focus ordering.
 bool savedata0_dir_mtime(const std::string& dirname, int64_t& modified);

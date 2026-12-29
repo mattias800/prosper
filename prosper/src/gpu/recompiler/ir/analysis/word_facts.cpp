@@ -3,10 +3,12 @@
 
 #include "gpu/recompiler/ir/analysis/scanned_masks.hpp"
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace prosper::gpu::ir::analysis {
@@ -176,6 +178,9 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
               return fact;
           }
           if (is_vgpr_half(word)) word = half_vgpr(word);
+          if (is_addtid_half(word)) word = half_addtid(word);
+          if (is_addtid_slot(word) && options.addtid_slots_unspilled)
+              return uniform_fact(Validity::Arbitrary);
           // Nothing has been spilled yet, and what LDS held before is not known.
           WordFact fact = word >= kUnknownWord ? WordFact{} : entry(word);
           if (fact.defined_in == kEntryLanes) fact.defined_in = lanes;
@@ -200,7 +205,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     if (options_.ablations.loop_written_hard) find_loop_writes();
     find_rewritten();
     find_edges(ins);
-    solve();
+    solve(ins);
 }
 
 // IncomingEdge::exec_empty and JoinTarget::masks, which no round of the solver changes.
@@ -271,12 +276,13 @@ bool& record_word_losses() {
 // value. CONFIDENCE: HIGH -- facts only descend and a chain of nested lane sets is finite, so this
 // ends; and when it does, each entry lies below the join of all its predecessors' exits, which is
 // what makes the facts hold on every path.
-void WordFacts::solve() {
+void WordFacts::solve(std::span<const Rdna2Inst> ins) {
     const size_t blocks = cfg_.blocks.size();
     entry_.resize(blocks);
     exit_.resize(blocks);
     if (launch_.empty()) return;   // the program names no word
     std::vector<bool> pending(blocks, true);
+    std::set<size_t> told;   // the word questions answered with a first loss
     for (bool again = true; again;) {
         again = false;
         for (uint32_t block : cfg_.rpo) {
@@ -295,6 +301,7 @@ void WordFacts::solve() {
             if (record_word_losses()) note_losses(block, state);
             entry_[block] = state;
             if (record_word_losses()) note_hard_writes(block, state);
+            if (!word_questions().empty()) answer_first_loss(*this, cfg_, ins, block, told);
             run_block(block, cfg_.blocks[block].last + 1, state);
             ++transfers_;
             if (state == exit_[block]) continue;

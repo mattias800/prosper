@@ -196,6 +196,53 @@ TEST(IrWordFactsSpill, AnAddtidSlotKeepsItsLanes) {
     EXPECT_EQ(after(spill + narrow + store_addtid(0x100, 3) + widen + load, v5, true), H);
 }
 
+// v_mov_b32_sdwa vD, vS dst_sel:WORD_h dst_unused:UNUSED_PRESERVE src0_sel:DWORD
+Words write_half(uint32_t d, uint32_t s, uint32_t half) {
+    return {v_mov(d, 249), s | (4 + half) << 8 | 2u << 11 | 6u << 16};
+}
+// v_mov_b32_sdwa vD, vS dst_sel:DWORD src0_sel:WORD_h
+Words read_half_of(uint32_t d, uint32_t s, uint32_t half) {
+    return {v_mov(d, 249), s | 6u << 8 | (4 + half) << 16};
+}
+
+// A Resident Evil Requiem pixel program keeps a shadow layer in the low half of a spilled word whose
+// high half nothing wrote.
+TEST(IrWordFactsSpill, AnAddtidSlotHasTheHalvesOfTheVgprSpilledToIt) {
+    const Words spill = Words{s_movk_m0(0)} + write_half(6, 1, 0) + store_addtid(0x100, 6);
+    const Words load = load_addtid(5, 0x100);
+    const WordId v4 = vgpr_word(4);
+    EXPECT_EQ(after(spill + load, v5, true), A);
+    EXPECT_EQ(after(spill + load + read_half_of(4, 5, 0), v4, true), D);
+    EXPECT_EQ(after(spill + load + read_half_of(4, 5, 1), v4, true), A);
+    // Through a second slot, and with the other half written after the reload.
+    EXPECT_EQ(
+        after(spill + load + store_addtid(0x300, 5) + load_addtid(3, 0x300) + read_half_of(4, 3, 0),
+              v4, true),
+        D);
+    EXPECT_EQ(after(spill + load + write_half(5, 1, 1), v5, true), D);
+    // Every store to the slot counts, one of a VGPR that no half of is written included.
+    EXPECT_EQ(after(spill + store_addtid(0x100, 2) + load + read_half_of(4, 5, 1), v4, true), D);
+    EXPECT_EQ(after(spill + store_addtid(0x100, 3) + load + read_half_of(4, 5, 0), v4, true), H);
+    EXPECT_EQ(after(spill + store_addtid(0x1FC, 1) + load + read_half_of(4, 5, 0), v4, true), H)
+        << "overlaps in one lane";
+    EXPECT_EQ(after(spill + Words{s_mov32(kM0, 10)} + store_addtid(0, 1) + Words{s_movk_m0(0)} +
+                        load + read_half_of(4, 5, 0),
+                    v4, true),
+              H)
+        << "a store at any address";
+}
+
+TEST(IrWordFactsSpill, AHalfOfASlotKeepsItsLanes) {
+    const Words low = Words{s_movk_m0(0)} + write_half(6, 1, 0) + store_addtid(0x100, 6);
+    const Words load = load_addtid(5, 0x100) + read_half_of(4, 5, 0);
+    const Words narrow = {s_and_saveexec(0, kVcc)}, widen = {s_mov64(kExec, 0)};
+    const WordId v4 = vgpr_word(4);
+    EXPECT_EQ(after(narrow + low + load, v4, true), D) << "read under the EXEC that spilled";
+    EXPECT_EQ(after(narrow + low + widen + load, v4, true), H);
+    EXPECT_EQ(after(low + narrow + store_addtid(0x100, 3) + widen + load, v4, true), H);
+    EXPECT_EQ(after(low + narrow + store_addtid(0x100, 2) + widen + load, v4, true), D);
+}
+
 TEST(IrWordFactsSpill, InComputeAddtidIsAnLdsAccess) {
     EXPECT_EQ(after(Words{s_movk_m0(0)} + load_addtid(5, 0x100), v5), D);
     EXPECT_EQ(after(load_addtid(5, 0x100), v5), H) << "M0 is not known";

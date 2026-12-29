@@ -1,3 +1,4 @@
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/unused_scalars.hpp"
 #include "gpu/recompiler/fragment_mask_skips.hpp"
 #include "gpu/recompiler/fragment_barycentrics.hpp"
@@ -190,6 +191,17 @@ inline bool leaves_test_alone(const Rdna2Inst& in, const Rdna2Inst& test) {
 // in the same block, with that mask and EXEC unchanged since, and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
 // and takes the wave's vote. Returns the pc of each such branch.
 // This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
+// Whether the program does nothing after `pc` but export and end.
+bool only_exports_follow(const std::vector<Rdna2Inst>& ins, uint32_t pc) {
+    for (const auto& in : ins) {
+        if (in.pc <= pc) continue;
+        if (in.is_end) return true;
+        const bool waits = in.fmt == Rdna2Format::SOPP && (in.opcode == 0x00 || in.opcode == 0x0c);
+        if (in.fmt != Rdna2Format::EXP && !waits) return false;
+    }
+    return false;
+}
+
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
                                                          std::span<const uint32_t> code,
                                                          bool allow_b32_masks) {
@@ -635,8 +647,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // the launch profile is unknown and no absent word may be called unloaded (#5174).
     std::vector<LaunchVgpr> launch_inventory;
     if (system_inputs)
-        launch_inventory = pixel_launch_vgprs(
-            *system_inputs, derived_interpolation.requires_geometry, &ins, barycentric_lanes);
+        launch_inventory =
+            pixel_launch_vgprs(*system_inputs, derived_interpolation.requires_geometry, &ins,
+                               barycentric_lanes, b.wave_size);
     if (system_inputs && !derived_interpolation.requires_geometry)
         announce_altered_interpolation(diagnostic.program_address, ins);
     uint32_t unbound_barycentrics = 0;
@@ -673,9 +686,10 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                 value = b.fragment_front_face_word(system_inputs->front_face_encoding);
             } else if (launch.field == 13) {
                 value = b.fragment_ancillary_layer_bits();
-                announce_unbound_ancillary_bits(diagnostic.program_address,
-                                                launch_word_bits_read(ins, launch.vgpr, 64) &
-                                                    ~ancillary_bound_bits(*system_inputs));
+                announce_unbound_ancillary_bits(
+                    diagnostic.program_address,
+                    ancillary_bits_to_announce(
+                        *system_inputs, launch_word_bits_read(ins, launch.vgpr, b.wave_size)));
             }
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }
@@ -683,10 +697,15 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.loop_widens_quads =
         !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
-    b.structured_body_failed = branches == BranchRoute::Dispatcher;
+    b.mask_words_by_ballot = branches == BranchRoute::MaskWords;
+    b.structured_body_failed = branches == BranchRoute::Dispatcher || b.mask_words_by_ballot;
+    b.whole_body_dispatcher = b.mask_words_by_ballot;
     if (branches == BranchRoute::NestedIfs)
         safe_branches.merge(nested_execz_ifs(ins, safe_branches));
-    for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
+    // A readfirstlane waterfall (#273) runs once, each lane with its own value. A ballot in it would
+    // then name lanes of other passes, so where masks are read by ballot the loop stays a loop.
+    if (!b.mask_words_by_ballot)
+        for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity
     // cutout + text draws). Merged into the same set so emit_alu drops the branch and detect_forward_if
     // skips it; the block's EXEC narrow + the export's OpKill do the per-invocation discard (#102). This is
@@ -703,7 +722,10 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         // was never narrowed this is a no-op — the common sRGB/tonemap restore-then-export path.)
         if (state.exec_narrowed) {
             // The mask is true for every lane that is left, and keeps what is known of those lanes.
+            const bool lanes_discarded = b.lanes_discarded;
             b.discard_unless(state.exec);
+            // Nothing is left that could miss them.
+            if (only_exports_follow(ins, in.pc)) b.lanes_discarded = lanes_discarded;
             state.exec_narrowed = false;
         }
         // MRTZ (target 8): EN bit 0 exports depth from VSRC0 and bit 2 exports sample coverage from
@@ -797,6 +819,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
     b.left_loop_lane_write_pcs = lane_writes_in_left_loops(ins, b.whole_lane_vgprs);
     b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/false);
+    if (b.mask_words_by_ballot)   // its waterfalls loop, so the first lane is another one per pass
+        std::erase_if(b.own_lane_readfirst,
+                      [](const auto& read) { return read.second == ReadfirstRoute::Waterfall; });
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true, /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {
@@ -804,6 +829,12 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         if (getenv("PROSPER_DBG") && pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(diagnostic, "recompile-reject", "consequent",
                                      "pcrel target=%u body failed", pcrel_dispatch_target);
+        return {};
+    }
+    if (b.mask_words_taken_by_ballot && b.lanes_discarded) {
+        // A lane the program discards takes no part in a ballot, and the guest's masks keep its bit.
+        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                 "mask-words-by-ballot in a program that discards lanes");
         return {};
     }
     // ANY colour slot counts, not just the first two. This tested `exported[0] || exported[1]` while
@@ -831,6 +862,16 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     auto module = b.finish();
     retain_missing_register_reads(b, ins, module);
     return module;
+}
+
+namespace {
+std::atomic<int> mask_words_off{0};
+}
+FragmentMaskWordsOff::FragmentMaskWordsOff() noexcept {
+    ++mask_words_off;
+}
+FragmentMaskWordsOff::~FragmentMaskWordsOff() {
+    --mask_words_off;
 }
 
 std::vector<uint32_t>
@@ -876,6 +917,18 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         // no other refusal of the structured body is its to overrule.
         if (module.empty() && structure_cannot_hold_a_mask &&
             retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
+            return module;
+        // It is for the words of a mask and for the branches on them. A value that the program never
+        // wrote is not its business, and in the dispatcher the reader would no longer be found.
+        const auto misses_a_value = [&] {
+            const std::string why = pending_reject_reason(diagnostic.program_address);
+            return why.find("fabricated-fresh-mask-source") != std::string::npos ||
+                   why.find("fabricated on the back edge") != std::string::npos ||
+                   why.find("hard-placeholder") != std::string::npos ||
+                   why.find("launch-system-word") != std::string::npos;
+        };
+        if (module.empty() && !wave32 && !mask_words_off && !misses_a_value() &&
+            retry("mask-words-by-ballot", InterpolationWordUse::Observed, BranchRoute::MaskWords))
             return module;
         if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
             const auto useful = reduced_program(code, dwords, wave32 ? 32u : 64u);

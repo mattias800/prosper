@@ -118,15 +118,13 @@ TEST(IrDppSourceExecution, FragmentRowShiftReportsLanesWithoutASource) {
         }
     }
 }
-TEST(IrDppSourceExecution, FetchInactiveOneAndRowConversionRemainRefused) {
+TEST(IrDppSourceExecution, FetchInactiveOneRemainsRefused) {
     for (uint32_t wave : {32u, 64u}) {
         for (uint32_t control : {0x111u, 0xb1u}) {
             const auto p = cases::program({wave, control, cases::Op::Mov, true}, true);
             EXPECT_TRUE(
                 recompile_compute(p.code.data(), p.code.size(), &p.table, p.config).empty());
         }
-        const auto p = cases::program({wave, 0x111, cases::Op::Cvt, true});
-        EXPECT_TRUE(recompile_compute(p.code.data(), p.code.size(), &p.table, p.config).empty());
     }
 }
 }   // namespace

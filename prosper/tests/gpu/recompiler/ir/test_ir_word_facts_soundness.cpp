@@ -523,7 +523,10 @@ Op random_lds_spill(Rng& rng) {
                 if (w.m0_validity != D) return w.lds.clear();   // any dword may have been hit
                 Lanes cells;
                 for (uint32_t l = 0; l < kLanes; ++l) cells[l] = w.lds[w.m0 + offset + 4 * l];
-                store_lanes(w, cells, -1, [&](int lane) { return w.vgpr[vgpr][lane].data(); });
+                for (int half = 0; half < 2; ++half)
+                    store_lanes(w, cells, half, [&](int lane) {
+                        return w.vgpr[vgpr][lane].data(static_cast<size_t>(half));
+                    });
                 for (uint32_t l = 0; l < kLanes; ++l) w.lds[w.m0 + offset + 4 * l] = cells[l];
             };
             break;
@@ -533,10 +536,13 @@ Op random_lds_spill(Rng& rng) {
             op.word = 0xDAC40000u | offset;
             op.more = {vgpr << 24};
             op.run = [=](Wave& w, Rng&) {
-                write_lanes(w, static_cast<int>(vgpr), [&](int l) {
-                    const auto cell = w.lds.find(w.m0 + offset + 4 * static_cast<uint32_t>(l));
-                    return w.m0_validity != D || cell == w.lds.end() ? H : cell->second.validity;
-                });
+                for (int half = 0; half < 2; ++half)
+                    store_lanes(w, w.vgpr[vgpr], half, [&](int l) {
+                        const auto cell = w.lds.find(w.m0 + offset + 4 * static_cast<uint32_t>(l));
+                        return w.m0_validity != D || cell == w.lds.end()
+                                   ? H
+                                   : cell->second.data(static_cast<size_t>(half));
+                    });
             };
             break;
         case 6:   // s_movk_i32 m0
@@ -834,6 +840,7 @@ struct Tally {
     size_t in_mask = 0;   // known in a mask that differs between the ways into a block
     size_t united = 0;   // known in several sets, no one of which has all those lanes
     size_t halves = 0, chosen = 0;   // one half known alone; known only under an Arbitrary EXEC
+    size_t lds_halves = 0;   // the same of a spill slot
 };
 
 struct Case {
@@ -1038,6 +1045,17 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
         const WordFact fact = facts.fact(state, slot);
         ASSERT_TRUE(holds(c, w, fact, truth)) << "slot " << slot << " at " << inst << listing(c);
         tally.lds += fact.defined_in != kNoLanes;
+        for (int half = 0; half < 2; ++half) {
+            const WordId word = addtid_half(slot, half);
+            if (word == kNoWord || program.words.index(word) == kNoWord) continue;
+            Lanes kept;
+            for (size_t lane = 0; lane < kLanes; ++lane)
+                kept[lane] = {truth[lane].data(static_cast<size_t>(half))};
+            const WordFact known = facts.fact(state, word);
+            ASSERT_TRUE(holds(c, w, known, kept))
+                << word_name(word) << " at " << inst << ": " << listing(c);
+            tally.lds_halves += known.defined_in != kNoLanes && fact.defined_in == kNoLanes;
+        }
     }
 }
 
@@ -1165,6 +1183,7 @@ TEST(IrWordFactsSoundness, ALaneSlotHoldsWhatWasSpilled) {
 TEST(IrWordFactsSoundness, AnAddtidSlotHoldsWhatWasSpilled) {
     const Tally tally = run_programs(20260103, 20000, Spills::Lds);
     EXPECT_GT(tally.lds, 10000u);
+    EXPECT_GT(tally.lds_halves, 500u) << "16 bits known where the dword is not";
 }
 
 }   // namespace

@@ -144,3 +144,8 @@ seed import. It retains origin history without claiming a readable live guest al
 `dcc_write_content` snapshots uniform-byte facts for complete known metadata planes at the
 existing write-queue boundary. A missing, partial or nonuniform later write revokes the fact.
 The queue retains no borrowed pointer and does not copy or scan unrelated output payloads.
+
+`guest_layers` reads a stack of equal 2D layers (a texture, an array or cube faces) with all the
+game's own levels. `texture_heap_contents` keeps the images of a texture heap in step with guest
+memory through it; `texture_heap_binding` is how a draw or a dispatch gets at them and builds the
+sampler. A heap is read once per span of unchanged guest memory, not once per draw.

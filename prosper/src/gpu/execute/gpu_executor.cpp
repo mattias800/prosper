@@ -13,6 +13,7 @@
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/producer_taint.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/indirect_draw.hpp"
 #include "gpu/execute/draw_realization_pool.hpp"
 #include "gpu/execute/dma_span_authority.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
@@ -57,6 +58,7 @@
 #include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
 #include "gpu/execute/guest_table_offer.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
 #include "gpu/execute/qword_atomic_shape.hpp"
 #include "gpu/execute/oversize_buffer_window.hpp"   // resolve_oversized_buffer_windows
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
@@ -1633,6 +1635,9 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.table_contract_valid = valid_shader_buffer_table_contract(resource);
         compiled.flat_base_sgpr = resource.flat_base_sgpr;
         compiled.guest_table = resource.guest_table;
+        compiled.heap_region = resource.heap_region;
+        compiled.heap_records = resource.heap_records;
+        compiled.heap_stride = resource.heap_stride;
         compiled.bvh_box_grow = resource.bvh_box_grow;
         compiled.bvh_sort_enabled = resource.bvh_sort_enabled;
         compiled.null_bvh = is_proven_null_bvh(resource);
@@ -4327,6 +4332,18 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         }
                     }
                 }
+                // An index that names no element of its table: Requiem's lights hold -1 where they cast no
+                // shadow. The program then skips the sample, but it has to translate all the same.
+                const auto names_no_element = [&] {
+                    if (!live_sbase_vsharp_known) return false;
+                    const uint64_t words = scalar_buffer_dword_count(live_sbase_descriptor);
+                    return words != 0u && (soff_val + in.literal) >> 2u >= words;
+                };
+                // Or one known for the first pass of a loop only. The table serves every index.
+                if (soff_ok && n == 8u && texture_table_shape(ins, instruction_index, wave32) &&
+                    (names_no_element() ||
+                     std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc)))
+                    soff_ok = false;
                 // RAW-POINTER scalar load (#2412). `s_load_dword`/`x2` (op < 8) take SBASE as a plain
                 // 64-bit pointer rather than a V#, and no use was recorded for them at all — the
                 // branch above is gated on `is_buffer`. GTA V's compute shaders read their constants
@@ -4459,10 +4476,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         is_buffer && live_sbase_vsharp_known ? &live_sbase_descriptor : nullptr;
                     std::optional<FoldTableSource> selected;
                     if (n == 4u && outer)
-                        selected = fold_buffer_table(ins, instruction_index, *outer);
+                        selected = fold_buffer_table(ins, instruction_index, *outer, wave32);
                     else if (n == 8u && base_ok && (outer || !is_buffer))
                         selected = fold_texture_table(ins, instruction_index,
-                                                      outer ? outer->base : base, outer);
+                                                      outer ? outer->base : base, outer, wave32);
                     if (selected && valid_reg(sdst) && valid_reg(sdst + static_cast<int>(n) - 1)) {
                         table_source[(size_t)sdst] = *selected;
                         table_source_known.set((size_t)sdst);
@@ -4495,7 +4512,12 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 if (have_pending_srt_use) {
                     const int64_t required = byte_off + (int64_t)n * 4;
                     bool measured_required_size = false;
-                    if (required > 0 && required <= (int64_t)UINT32_MAX) {
+                    if (!is_buffer && pending_srt_use.required_size != 0u) {
+                        // The use already has a window for all passes of a loop. How far the first
+                        // one reads says nothing about the others, and a number the guest has not
+                        // written yet made the window too large to bind.
+                        measured_required_size = true;
+                    } else if (required > 0 && required <= (int64_t)UINT32_MAX) {
                         pending_srt_use.required_size =
                             std::max(pending_srt_use.required_size, (uint32_t)required);
                         measured_required_size = true;
@@ -5260,6 +5282,17 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             publish_image(words, 0, UINT32_MAX,
                                           texture_table_element_pc(in.pc, element));
                         note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
+                        const FoldTableSource& table = table_source[(size_t)tbase];
+                        if (table.whole_records > kMaxTextureTableElements) {
+                            // One stand-in for all elements, with the instruction's own sampler.
+                            publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
+                                          UINT32_MAX, in.pc);
+                            SrtUse& heap = srt_uses->back();
+                            heap.kind = kTextureHeapUse;
+                            heap.table_base = table.base;
+                            heap.table_entry_stride = table.stride;
+                            heap.table_record_count = table.whole_records;
+                        }
                     }
                 }
                 break;
@@ -5293,12 +5326,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 const bool atomic_buffer_use_32 =
                     !is_mtbuf &&
                     (in.opcode == kMubufOpcodeAtomicSwap ||
-                     in.opcode == kMubufOpcodeAtomicAdd ||
-                     in.opcode == kMubufOpcodeAtomicSub ||
-                     (in.opcode >= kMubufOpcodeAtomicSmin &&
-                      in.opcode <= kMubufOpcodeAtomicXor) ||
-                     in.opcode == kMubufOpcodeAtomicFmin ||
-                     in.opcode == kMubufOpcodeAtomicFmax);
+                     in.opcode == kMubufOpcodeAtomicCompareSwap ||
+                     in.opcode == kMubufOpcodeAtomicAdd || in.opcode == kMubufOpcodeAtomicSub ||
+                     (in.opcode >= kMubufOpcodeAtomicSmin && in.opcode <= kMubufOpcodeAtomicXor) ||
+                     in.opcode == kMubufOpcodeAtomicFmin || in.opcode == kMubufOpcodeAtomicFmax);
                 const bool atomic_x2_candidate =
                     !is_mtbuf && (in.opcode == kMubufOpcodeAtomicSwapX2 ||
                                   in.opcode == kMubufOpcodeAtomicOrX2);
@@ -6280,6 +6311,7 @@ std::vector<SrtUse> add_compute_buffer_resources(
 
     std::set<uint64_t> seen;
     for (const auto& u : srt_uses) {
+        if (u.kind == kTextureHeapUse) continue;   // add_texture_heaps
         if (u.kind == 6) {
             add_owned_raw_wide_snapshot(table, u, code, dwords);
             continue;
@@ -7619,8 +7651,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         {
             // One publication per key, or per consuming pc: see srt_publication_dedupe.hpp.
             SrtPublicationDedupe dedupe(!linked.empty());
+            if (is_ps) add_texture_heaps(t, srt_uses);
             for (const auto& u : srt_uses) {
-                if (!dedupe.admit(u)) continue;
+                if (texture_heap_serves(t, u) || !dedupe.admit(u)) continue;
                 const bool exact_mtbuf = u.kind == 1 && u.instruction_format != UINT32_MAX;
                 bool clash = exact_mtbuf || dedupe.keyless(u);
                 if (!clash)
@@ -7937,42 +7970,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     }
                     ShaderResource r;
                     r.cls = wanted;
-                    r.format = fi.format; r.num_components = fi.num_components;
-                    r.gpu_addr = view.base;
-                    r.width = view.width;
-                    r.height = view.height;
-                    r.depth = view.depth;
-                    r.sample_count = d.sample_count;
-                    r.declared_mip_levels = d.sample_count > 1u ? 1u :
-                        (d.last_level >= d.base_level ?
-                            (uint32_t)(d.last_level - d.base_level) + 1u : 1u);
-                    shader_resource_apply_mip_chain_provenance(r, view);
-                    r.tile_mode = d.tile_mode; r.srgb = fi.srgb;
-                    r.in_mip_tail = view.in_mip_tail;
-                    r.mip_tail_offset = view.in_mip_tail
-                        ? static_cast<uint32_t>(view.mip_offset) : 0;
-                    r.mip_tail_bytes = view.mip_tail_bytes;
-                    r.mip_tail_x = view.mip_tail_x;
-                    r.mip_tail_y = view.mip_tail_y;
-                    r.layer_stride_bytes = static_cast<uint32_t>(view.layer_stride);
-                    r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
-                    r.max_uncompressed_block_size = d.max_uncompressed_block_size;
-                    r.max_compressed_block_size = d.max_compressed_block_size;
-                    const bool shifted_view =
-                        view.mip_offset != 0 || view.in_mip_tail || view.volume_chain;
-                    r.meta_pipe_aligned = shifted_view ? false : d.meta_pipe_aligned;
-                    r.write_compress_enabled = shifted_view ? false : d.write_compress_enabled;
-                    r.compression_enabled = shifted_view ? false : d.compression_enabled;
-                    r.alpha_is_on_msb = d.alpha_is_on_msb;
-                    r.color_transform = d.color_transform;
-                    r.metadata_addr = shifted_view ? 0 : d.metadata_addr;
-                    // T# TYPE -> MIMG dim (GFX10: 9=2D, 10=3D, 11=CUBE, 13=2D_ARRAY); a cube
-                    // uploads as six vertically-stacked faces (#273 — see agc_shader_layout).
-                    r.img_dim = img_dim;
+                    apply_image_view(r, d, fi, view);
                     r.depth_compare = u.is_depth_compare;
                     r.proven_zero_mip = proven_zero_mip;
-                    r.swizzle[0] = d.dst_sel[0]; r.swizzle[1] = d.dst_sel[1];
-                    r.swizzle[2] = d.dst_sel[2]; r.swizzle[3] = d.dst_sel[3];
                     const uint64_t backing_bytes_per_sample =
                         is_bcn ? static_cast<uint64_t>((view.width + 3) / 4) *
                                      ((view.height + 3) / 4) * view.depth * fi.bytes_per_block
@@ -8519,8 +8519,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 dispatch.indirect ? nullptr : &resource_dispatch_context);
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
+            add_texture_heaps(*table, srt_uses);
             for (const auto& u : srt_uses) {
-                if (u.kind != 0) continue;                 // buffers were materialized by the shared helper
+                // Buffers were materialized by the shared helper.
+                if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
                 // Texture/storage uses are instruction-specific even when their table keys repeat.
                 const uint64_t dk = 0x8000000000000000ull | u.use_pc;
                 if (!srt_seen.insert(dk).second) continue;
@@ -9103,26 +9105,32 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 recompile_diagnostic,
                 program_uses_guest_gds_for_item ? nullptr : &compiled_trip_witness);
         };
-        RecompileDiagnosticAttempt portable_attempt;
+        RecompileDiagnosticAttempt first_attempt;
         item.spirv = compile(config);
         // A group of several waves gets the portable lowering unless its program is known to gain
         // from exact subgroups. What that lowering refuses may still have an exact one: it cannot
         // reduce a Wave32 lane mask to SCC, for one. No module accepted today changes.
-        ComputeShaderConfig exact = config;
-        if (item.spirv.empty() && !config.native_subgroup_size && !config.wave64_exchange_width)
-            exact.native_subgroup_size = select_native_compute_subgroup_size(
+        // The other way round, the lowering for subgroups of any size holds masks as words and takes
+        // programs that the exact one cannot.
+        ComputeShaderConfig other = config;
+        if (item.spirv.empty() && config.native_subgroup_size)
+            other.native_subgroup_size = 0;
+        else if (item.spirv.empty() && !config.wave64_exchange_width)
+            other.native_subgroup_size = select_native_compute_subgroup_size(
                 shared_vulkan, config, true, native_subgroup_disabled || native_multiwave_disabled);
-        if (exact.native_subgroup_size != config.native_subgroup_size) {
-            RecompileDiagnosticAttempt exact_attempt;
-            item.spirv = compile(exact);
+        if (other.native_subgroup_size != config.native_subgroup_size) {
+            RecompileDiagnosticAttempt other_attempt;
+            item.spirv = compile(other);
             if (item.spirv.empty()) {
-                portable_attempt.note_failed_retry("exact-subgroups", exact_attempt);
+                first_attempt.note_failed_retry(other.native_subgroup_size ? "exact-subgroups"
+                                                                           : "any-subgroups",
+                                                other_attempt);
             } else {
-                config = std::move(exact);
-                portable_attempt.replace_with(exact_attempt);
+                config = std::move(other);
+                first_attempt.replace_with(other_attempt);
             }
         }
-        portable_attempt.commit();
+        first_attempt.commit();
         item.user_sgprs = config.user_sgprs;
         item.required_subgroup_size = config.native_subgroup_size;
         item.code_dwords = static_cast<uint32_t>(shader_dwords);
@@ -10132,119 +10140,6 @@ bool retained_draw_selected(const GpuState& st, size_t index) {
     return use_per_draw_policy(st) || index + 1 == st.draws.size();
 }
 
-bool resolve_indirect_draw_arguments(const GpuState& submit, const GpuState::Draw& source,
-                                     GpuState::Draw& resolved) {
-    resolved = source;
-    if (!source.indirect) return true;
-    if (!source.indexed) {
-        // sceAgcDcbDrawIndirect (#2929) — the NON-indexed form. Its argument buffer is FOUR dwords,
-        // not five: (vertexCount, instanceCount, startVertex, startInstance). Reading the indexed
-        // five-dword layout here would demand a fifth dword the guest never wrote and then reject
-        // the draw for having no index base, which is the same silent disappearance the missing
-        // registration caused. Resolves to the DrawIndexAuto shape the realizer already renders:
-        // vertex count in index_count with `indexed` false, and startVertex through the same
-        // per-draw vertex-offset override the indexed path uses (the realizer hands it to
-        // vkCmdDraw's firstVertex).
-        constexpr uint32_t kArgumentBytes = 4u * sizeof(uint32_t);
-        if (!source.indirect_args_addr || (source.indirect_args_addr & 3u) ||
-            !guest_readable(source.indirect_args_addr, kArgumentBytes)) {
-            static std::atomic<int> warned{0};
-            if (warned.fetch_add(1) < 24)
-                std::fprintf(stderr,
-                             "[agc] indirect draw skipped: unreadable arguments at 0x%llx\n",
-                             static_cast<unsigned long long>(source.indirect_args_addr));
-            return false;
-        }
-        uint32_t args[4] = {};
-        std::memcpy(args, reinterpret_cast<const void*>(source.indirect_args_addr), sizeof(args));
-        const uint32_t vertex_count = args[0];
-        const uint32_t instance_count = args[1];
-        const uint32_t first_vertex = args[2];
-        const uint32_t first_instance = args[3];
-        constexpr uint32_t kMaxIndirectCount = 1u << 20;
-        if (!vertex_count || !instance_count) return false;  // hardware no-op
-        if (vertex_count > kMaxIndirectCount || instance_count > kMaxIndirectCount ||
-            first_instance != 0) {
-            static std::atomic<int> warned{0};
-            if (warned.fetch_add(1) < 24)
-                std::fprintf(stderr,
-                             "[agc] indirect draw skipped: vertices=%u instances=%u first_vertex=%u "
-                             "first_instance=%u\n",
-                             vertex_count, instance_count, first_vertex, first_instance);
-            return false;
-        }
-        resolved.index_count = vertex_count;
-        resolved.instance_count = instance_count;
-        resolved.indexed = false;
-        resolved.indirect_vertex_offset = static_cast<int32_t>(first_vertex);
-        resolved.has_vertex_offset_override = true;
-        resolved.indirect = false;
-        if (PROSPER_ENV_ON("PROSPER_INDIRECTLOG")) {
-            static std::atomic<int> logged{0};
-            if (logged.fetch_add(1) < 256)
-                std::fprintf(stderr,
-                             "[agc-indirect] draw args=0x%llx vertices=%u instances=%u "
-                             "first_vertex=%u\n",
-                             static_cast<unsigned long long>(source.indirect_args_addr),
-                             vertex_count, instance_count, first_vertex);
-        }
-        return true;
-    }
-    constexpr uint32_t kArgumentBytes = 5u * sizeof(uint32_t);
-    if (!source.indirect_args_addr || (source.indirect_args_addr & 3u) ||
-        !guest_readable(source.indirect_args_addr, kArgumentBytes)) {
-        static std::atomic<int> warned{0};
-        if (warned.fetch_add(1) < 24)
-            std::fprintf(stderr, "[agc] indexed indirect draw skipped: unreadable arguments at 0x%llx\n",
-                         static_cast<unsigned long long>(source.indirect_args_addr));
-        return false;
-    }
-    uint32_t args[5] = {};
-    std::memcpy(args, reinterpret_cast<const void*>(source.indirect_args_addr), sizeof(args));
-    const uint32_t index_count = args[0];
-    const uint32_t instance_count = args[1];
-    const uint32_t first_index = args[2];
-    const int32_t vertex_offset = static_cast<int32_t>(args[3]);
-    const uint32_t first_instance = args[4];
-    constexpr uint32_t kMaxIndirectCount = 1u << 20;
-    if (!index_count || !instance_count) return false;  // hardware no-op
-    if (index_count > kMaxIndirectCount || instance_count > kMaxIndirectCount ||
-        first_instance != 0 || !source.index_base) {
-        static std::atomic<int> warned{0};
-        if (warned.fetch_add(1) < 24)
-            std::fprintf(stderr,
-                         "[agc] indexed indirect draw skipped: count=%u instances=%u first=%u "
-                         "vertex_offset=%d first_instance=%u index_base=0x%llx\n",
-                         index_count, instance_count, first_index, vertex_offset, first_instance,
-                         static_cast<unsigned long long>(source.index_base));
-        return false;
-    }
-    const GpuState& draw_state = source.state ? *source.state : submit;
-    const uint64_t element_bytes = index_elem_bytes(draw_state.index_type);
-    if (!element_bytes) return false;
-    if (first_index > (UINT64_MAX - source.index_base) / element_bytes) return false;
-    resolved.index_count = index_count;
-    resolved.instance_count = instance_count;
-    resolved.indexed = true;
-    resolved.index_offset = first_index;
-    resolved.index_addr = source.index_base + static_cast<uint64_t>(first_index) * element_bytes;
-    resolved.from_offset = true;
-    resolved.indirect_vertex_offset = vertex_offset;
-    resolved.has_vertex_offset_override = true;
-    resolved.indirect = false;
-    if (PROSPER_ENV_ON("PROSPER_INDIRECTLOG")) {
-        static std::atomic<int> logged{0};
-        if (logged.fetch_add(1) < 256)
-            std::fprintf(stderr,
-                         "[agc-indirect] draw args=0x%llx count=%u instances=%u first=%u "
-                         "vertex_offset=%d index_base=0x%llx\n",
-                         static_cast<unsigned long long>(source.indirect_args_addr), index_count,
-                         instance_count, first_index, vertex_offset,
-                         static_cast<unsigned long long>(source.index_base));
-    }
-    return true;
-}
-
 enum class DispatchArgumentResolution : uint8_t { Ready, Noop, Invalid };
 
 // Indirect dispatch outcome census, reported once at teardown.
@@ -10435,12 +10330,23 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
     const bool per_draw = use_per_draw_policy(st);
     const GpuState& draw_state = per_draw ? st.state_at_draw(index) : st;
     GpuState::Draw draw;
-    if (!resolve_indirect_draw_arguments(st, st.draws[index], draw))
+    const IndirectDrawResult arguments =
+        resolve_indirect_draw_arguments(draw_state, st.draws[index], draw);
+    if (arguments != IndirectDrawResult::Ready) {
+        if (arguments == IndirectDrawResult::Invalid)
+            prosper::diagnostics::perf::drop_draw(
+                prosper::diagnostics::perf::DropReason::IndirectDrawArguments);
         return note(RealizationFailureReason::IndirectArguments);
+    }
+    // An indirect draw that hands its start values to the shader runs with registers of its own.
+    // The read point speaks for the submitted registers, so such a draw takes the ordinary path.
+    const bool has_own_registers = draw.state != st.draws[index].state;
+    const GpuState& own_state = has_own_registers ? *draw.state : draw_state;
+    if (has_own_registers) scalar = {};
     const bool log = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
                      PROSPER_ENV_ON("PROSPER_EXECLOG");   // NOLINT(concurrency-mt-unsafe): cached
     const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);
-    if (!realize_draw_item(draw_state, &draw, draw.index_count, 0x10000, log, item, failure, true,
+    if (!realize_draw_item(own_state, &draw, draw.index_count, 0x10000, log, item, failure, true,
                            nullptr, raw_context, std::move(scalar.point), std::move(scalar.bank))) {
         // realize_draw_item resets and fills the record, including pipeline/targets/extent, but has
         // no notion of which retained operation it belongs to.

@@ -355,6 +355,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_branch(hdr);
     b.emit_label(merge);
     LoopExit exit{walk, L, check, chk_end, rs, loop_check_marks(rs), body_end};
+    walk.forget_promoted_scalar_words();
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
     if (!exit.publish(phis.records(), vcc_carry)) return false;
     numbers.leave_loop(rs, !leaves_early(L));

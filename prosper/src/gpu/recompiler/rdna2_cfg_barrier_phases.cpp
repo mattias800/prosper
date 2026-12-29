@@ -4,9 +4,11 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -74,6 +76,33 @@ bool terminal_guard_scc_is_workgroup_uniform(const std::vector<Rdna2Inst>& ins,
             return false;
     }
     return false;
+}
+
+size_t hoist_skipped_barriers(std::vector<Rdna2Inst>& ins) {
+    const auto is_branch = [](const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
+               in.opcode != 0x03;
+    };
+    size_t moved = 0;
+    for (size_t i = 0; i + 1 < ins.size() && !ins[i].is_end; ++i) {
+        Rdna2Inst &branch = ins[i], &barrier = ins[i + 1];
+        if (!is_branch(branch) || branch.opcode == 0x02 || barrier.fmt != Rdna2Format::SOPP ||
+            barrier.opcode != 0x0a || branch_target(branch) <= barrier.pc)
+            continue;
+        const uint32_t barrier_pc = barrier.pc;
+        // In a loop the waves may pass the branch a different number of times, and barriers that only
+        // some of them reach do not pair.
+        if (std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+                return is_branch(in) && (branch_target(in) == barrier_pc ||
+                                         (in.pc >= branch.pc && branch_target(in) <= branch.pc));
+            }))
+            continue;
+        std::swap(branch.pc, barrier.pc);
+        --branch.simm16;
+        std::swap(branch, barrier);
+        ++moved;
+    }
+    return moved;
 }
 
 // Recognize barrier-separated compute phases. A generated kernel may wrap the phases in one proven

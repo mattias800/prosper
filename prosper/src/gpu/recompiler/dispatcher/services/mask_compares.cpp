@@ -1,5 +1,6 @@
 // mask_compares.cpp -- SCC or VCC from comparing a whole wave mask.
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
+#include "gpu/recompiler/ir/lower/fragment_mask_compare.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
@@ -74,6 +75,19 @@ bool emit_vopc_mask_zero_compare(DispatchEmission& e, const WaveVoteService& vot
                                  "pc=%u reason=vopc-wave-mask-compare", in.pc);
         return false;
     }
+    const auto publish = [&](uint32_t condition) {
+        state.vcc = b.land(state.exec, condition);
+        state.sreg_bool[106] = state.vcc;
+        state.sreg_bool_narrowed[106] = true;
+        if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
+            b.store_function(saved_vcc->second, state.vcc);
+        return true;
+    };
+    if (recognize.vopc_compares_two_masks(in)) {
+        const uint32_t different = ir::fragment_masks_differ(b, state, in);
+        if (!different) return reject_cfg(b, in.pc, "missing-vopc-mask-compare-source");
+        return publish(in.opcode == 0xe2 ? b.logical_not(different) : different);
+    }
     const int source = recognize.vopc_mask_zero_compare_source(in);
     const auto saved_value = state.sreg_bool.find(source);
     const uint32_t mask = source == 106 && state.vcc             ? state.vcc
@@ -85,16 +99,10 @@ bool emit_vopc_mask_zero_compare(DispatchEmission& e, const WaveVoteService& vot
         const uint32_t wave_any =
             b.is_fragment ? b.fragment_wave_any(value) : b.native_wave_any(value);
         if (!wave_any) return reject_cfg(b, in.pc, "vopc-mask-vote");
-        const uint32_t condition =
-            recognize.vopc_mask_zero_compare_inverts(in) ? b.logical_not(wave_any) : wave_any;
-        state.vcc = b.land(state.exec, condition);
-        state.sreg_bool[106] = state.vcc;
-        state.sreg_bool_narrowed[106] = true;
-        if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
-            b.store_function(saved_vcc->second, state.vcc);
-    } else {
-        votes.publish_vcc(e, value, recognize.vopc_mask_zero_compare_inverts(in));
+        return publish(recognize.vopc_mask_zero_compare_inverts(in) ? b.logical_not(wave_any)
+                                                                    : wave_any);
     }
+    votes.publish_vcc(e, value, recognize.vopc_mask_zero_compare_inverts(in));
     return true;
 }
 

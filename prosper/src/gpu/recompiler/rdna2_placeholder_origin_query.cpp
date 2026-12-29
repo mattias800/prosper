@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -29,6 +30,21 @@ PlaceholderRoots describe(const PlaceholderOriginProgram* program, uint32_t pc,
     return roots;
 }
 } // namespace
+
+void name_arbitrary_scalars(PlaceholderRoots& roots, const PlaceholderOriginProgram& program,
+                            uint32_t pc) {
+    if (roots.empty() || !program.observations ||
+        !program.observations->arbitrary_scalar_reads.contains(pc))
+        return;
+    PlaceholderRoots named;
+    for (PlaceholderRoot root : roots) {
+        if (root.origin == PlaceholderOrigin::LostDefinition && root.pc == pc &&
+            root.word.file != PlaceholderFile::Vector)
+            root.origin = PlaceholderOrigin::Unloaded;
+        named.insert(root);
+    }
+    roots = std::move(named);
+}
 
 PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in,
                                          const PlaceholderOriginProgram* fallback,
@@ -77,9 +93,10 @@ PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in
         return {{PlaceholderOrigin::UnmodelledTransfer,
                  {PlaceholderFile::Vector, in.dst.value},
                  in.pc}};
-    auto roots =
-        describe(rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback,
-                 in.pc, words);
+    const auto* const program =
+        rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback;
+    auto roots = describe(program, in.pc, words);
+    if (program) name_arbitrary_scalars(roots, *program, in.pc);
     roots.merge(known);
     return roots;
 }

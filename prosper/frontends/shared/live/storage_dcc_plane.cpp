@@ -53,8 +53,8 @@ bool storage_dcc_plane_is_colour_clear(const StorageDccPlane& plane) {
                        [&](uint8_t code) { return code == plane.data[0]; });
 }
 
-void publish_uncompressed_storage_dcc(const ShaderResource& resource, const StorageDccPlane& plane,
-                                      const ComputeItem& item, uint32_t binding, bool trace) {
+void mark_storage_dcc_uncompressed(const ShaderResource& resource, const StorageDccPlane& plane,
+                                   const char* origin) {
     if (!plane.data || !plane.bytes) return;
     prosper::host::guest_write_watch_notify_host_write(reinterpret_cast<uintptr_t>(plane.data),
                                                        plane.bytes);
@@ -64,9 +64,15 @@ void publish_uncompressed_storage_dcc(const ShaderResource& resource, const Stor
     // well as stencil. So this reset can discard a retained depth image. Tagged so that consequence
     // is attributable rather than appearing as an anonymous `gpu` write; whether it SHOULD
     // invalidate is a separate question that needs the operation's real HTILE semantics proven.
-    set_guest_gpu_write_origin("compute-writeback(metadata-reset)");
+    set_guest_gpu_write_origin(origin);
     notify_metadata_output_write(&resource, plane.data, plane.bytes);
     set_guest_gpu_write_origin(nullptr);
+}
+
+void publish_uncompressed_storage_dcc(const ShaderResource& resource, const StorageDccPlane& plane,
+                                      const ComputeItem& item, uint32_t binding, bool trace) {
+    if (!plane.data || !plane.bytes) return;
+    mark_storage_dcc_uncompressed(resource, plane, "compute-writeback(metadata-reset)");
     if (!resource.dcc_metadata_host_data && writer_provenance_enabled())
         record_guest_write(GuestWriterKind::ComputeBuffer, resource.metadata_addr, plane.bytes,
                            item.submit_no, item.dispatch_index, item.command_order, item.code_addr);

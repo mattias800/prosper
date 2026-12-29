@@ -9,7 +9,25 @@
 #include <vector>
 
 namespace prosper::test::ir::dpp16_source {
-enum class Op { Mov, Cvt, Add, Sub, SubRev, Mul, Min, Max, Mac, Fmac, MinU32, Or, AddU32 };
+enum class Op {
+    Mov,
+    Cvt,
+    Add,
+    Sub,
+    SubRev,
+    Mul,
+    Min,
+    Max,
+    Mac,
+    Fmac,
+    MinU32,
+    Or,
+    AddU32,
+    Cndmask,
+    FromU32,
+    Fract,
+    Not
+};
 struct Case {
     uint32_t wave, control;
     Op op;
@@ -18,6 +36,7 @@ struct Case {
 inline constexpr std::array kFloatOps{Op::Add, Op::Sub, Op::SubRev, Op::Mul,
                                       Op::Min, Op::Max, Op::Mac,    Op::Fmac};
 inline constexpr std::array kIntegerOps{Op::MinU32, Op::Or, Op::AddU32};
+inline constexpr std::array kOtherOps{Op::Cndmask, Op::FromU32, Op::Fract, Op::Not};
 inline std::vector<Case> cases() {
     std::vector<Case> out;
     for (uint32_t wave : {32u, 64u}) {
@@ -26,6 +45,8 @@ inline std::vector<Case> cases() {
                 out.push_back({wave, control, Op::Mov, bound});
                 for (const auto op : kFloatOps) out.push_back({wave, control, op, bound});
                 for (const auto op : kIntegerOps) out.push_back({wave, control, op, bound});
+                out.push_back({wave, control, Op::Cvt, bound});
+                for (const auto op : kOtherOps) out.push_back({wave, control, op, bound});
             }
         // All 256 tables, including broadcasts and duplicates, at both wave widths.
         for (uint32_t control = 0; control < 256; ++control)
@@ -34,6 +55,7 @@ inline std::vector<Case> cases() {
             out.push_back({wave, control, Op::Mov, false});
             for (bool bound : {false, true}) {
                 out.push_back({wave, control, Op::Cvt, bound});
+                for (const auto op : kOtherOps) out.push_back({wave, control, op, bound});
                 for (const auto op : kFloatOps) out.push_back({wave, control, op, bound});
             }
         }
@@ -58,18 +80,26 @@ inline uint32_t opcode(Op op) {
         case Op::MinU32: return 0x13;
         case Op::Or: return 0x1c;
         case Op::AddU32: return 0x25;
+        case Op::Cndmask: return 1;
+        case Op::FromU32: return 6;
+        case Op::Fract: return 0x20;
+        case Op::Not: return 0x37;
     }
     return 0;
 }
 inline bool unary(Op op) {
-    return op == Op::Mov || op == Op::Cvt;
+    return op == Op::Mov || op == Op::Cvt || op == Op::FromU32 || op == Op::Fract || op == Op::Not;
 }
 inline LaneProgram program(const Case& c, bool fetch_inactive = false) {
     const uint32_t first =
         unary(c.op) ? vop1(opcode(c.op), kVdst, 250) : vop2(opcode(c.op), kVdst, 250);
     const uint32_t flags = 0xff000002u | (c.control << 8) | (uint32_t(c.bound) << 19) |
                            (uint32_t(fetch_inactive) << 18);
-    auto p = lane_program({first, flags}, c.wave, c.wave);
+    std::vector<uint32_t> code{first, flags};
+    // v_cmp_gt_f32_e32 vcc, 25.0, s1
+    if (c.op == Op::Cndmask)
+        code.insert(code.begin(), {0x7c0800ffu | (kVsrc1 << 9), std::bit_cast<uint32_t>(25.0f)});
+    auto p = lane_program(code, c.wave, c.wave);
     p.config.native_subgroup_size = c.wave;
     return p;
 }
@@ -114,6 +144,13 @@ inline std::vector<uint32_t> expected(const Case& c, const LaneInputs& in) {
             continue;
         }
         const float a = std::bit_cast<float>(word), b = std::bit_cast<float>(in.s1[lane]);
+        if (c.op == Op::Cndmask || c.op == Op::FromU32 || c.op == Op::Fract || c.op == Op::Not) {
+            out.push_back(c.op == Op::Cndmask   ? (b < 25.0f ? in.s1[lane] : word)
+                          : c.op == Op::FromU32 ? std::bit_cast<uint32_t>(static_cast<float>(word))
+                          : c.op == Op::Not     ? ~word
+                                                : 0u);   // every source is a whole number
+            continue;
+        }
         if (c.op == Op::Cvt) {
             out.push_back(static_cast<uint32_t>(a));
             continue;

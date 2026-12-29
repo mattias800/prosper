@@ -2,6 +2,7 @@
 // cannot make a saved predicate dead; a complete no-reader tail can. All instructions are synthetic.
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_fragment_terminal_tail.hpp"
@@ -21,6 +22,7 @@
 using namespace prosper::gpu;
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 constexpr uint32_t kEnd = 0xbf810000u, kNop = 0xbf800000u, kUnknown = 0xffffffffu;
 constexpr uint32_t kClearExec = 0xbefe0480u, kEmptyExport = 0xf8001c00u;
 

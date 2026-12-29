@@ -3,12 +3,14 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/live/cleared_depth_array.hpp"
 #include "shared/live/submit_renderer/changing_textures.hpp"
 #include "shared/live/submit_renderer/declared_array.hpp"
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
+#include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/submit_renderer/guest_mip_levels.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
@@ -18,11 +20,45 @@
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
 #include "shared/live/layer_writeback.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "diagnostics/readback_refusal.hpp"
 
 namespace prosper::frontend::submit_renderer {
 
+namespace {
+// The words that a surface's metadata holds, for a log line: the four most common and their counts.
+std::string most_common_words(std::vector<uint32_t> words) {
+    std::ranges::sort(words);
+    std::vector<std::pair<size_t, uint32_t>> counts;
+    for (size_t i = 0; i < words.size();) {
+        size_t end = i;
+        while (end < words.size() && words[end] == words[i]) ++end;
+        counts.emplace_back(end - i, words[i]);
+        i = end;
+    }
+    std::ranges::sort(counts, std::greater{});
+    std::string text = counts.empty() ? "nothing readable" : "";
+    for (size_t i = 0; i < std::min<size_t>(counts.size(), 4); ++i) {
+        std::array<char, 40> part{};
+        std::snprintf(part.data(), part.size(), "%s%08x x%zu", i ? ", " : "", counts[i].second,
+                      counts[i].first);
+        text += part.data();
+    }
+    return text;
+}
+
+// The images come from the heap's own descriptor set. The binding that the shader has for the resource
+// supplies the sampler, and gets one black texel for its image.
+void bind_texture_heap(const prosper::gpu::ShaderResource& r, uint64_t span,
+                       prosper::test::FrameResource& fr) {
+    static const std::array<uint8_t, 4> kTexel{0, 0, 0, 255};
+    fr.tex_rgba = kTexel.data();
+    fr.tw = fr.th = 1;
+    fr.texture_heap = true;
+    (void)refresh_texture_heap(r.heap_region, span);
+}
+}   // namespace
 
 ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBindingContext& binding, const prosper::gpu::DrawItem& draw, prosper::test::BackendSubmissionBatch* producer_batch) {
     auto& g_rtt = ctx.g_rtt;
@@ -127,6 +163,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               fr.storage_image_contract_valid = !fr.is_storage_image ||
                   reflected_binding->image_numeric_class !=
                       prosper::gpu::SpirvImageNumericClass::Unknown;
+              if (r.heap_records) {
+                  bind_texture_heap(r, decode_span_ordinal, fr);
+                  copy_sampler_state(r, fr);
+                  return {ImageDisposition::Keep};
+              }
               uint32_t tw = r.width ? r.width : 4, th = r.height ? r.height : 4;
               const bool float32_layered_texture = r.cls == RC::Texture &&
                   r.img_dim == 5u && r.depth > 1u &&
@@ -983,7 +1024,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       }
                       // Layers no retained identity names are read from guest memory
                       // (#3893). HTILE-compressed arrays keep the old all-retained rule:
-                      // their guest depth bytes are not the whole sampled value.
+                      // their guest depth bytes are not the whole sampled value, except where HTILE
+                      // says that a layer is cleared or is in those bytes.
                       const uint64_t scan_epoch =
                           guest_gpu_write_drain_epoch().load(std::memory_order_relaxed);
                       if (scan_epoch != depth_array_guest_scan_epoch) {
@@ -1005,10 +1047,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               });
                           };
                       prosper::test::DepthArrayGuestSource guest_source_storage{
-                          r.tile_mode, r.layer_stride_bytes, r.linear_row_pitch_bytes,
-                          r.host_data, static_cast<size_t>(r.host_data_size),
-                          &depth_array_guest_scans, &overlaps_color_target};
-                      const auto* guest_source = retained_exact && !r.compression_enabled &&
+                          r.tile_mode,
+                          r.layer_stride_bytes,
+                          r.linear_row_pitch_bytes,
+                          r.host_data,
+                          static_cast<size_t>(r.host_data_size),
+                          &depth_array_guest_scans,
+                          &overlaps_color_target,
+                          prosper::frontend::depth_array_htile(r)};
+                      const auto* guest_source = (!guest_source_storage.htile.empty() ||
+                                                  (retained_exact && !r.compression_enabled)) &&
                                                          r.layer_stride_bytes &&
                                                          !disable_guest_depth_layers
                                                      ? &guest_source_storage
@@ -1028,7 +1076,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           }
                           // A guest layer's CONTENT is part of the identity: the memo must
                           // not serve a snapshot taken before the guest rewrote it.
-                          if (guest_source && !planes.empty()) {
+                          if (guest_source &&
+                              (!planes.empty() || guest_source->htile_names_every_layer())) {
                               std::vector<prosper::test::DepthArrayGuestLayer> guest;
                               std::string guest_error;
                               if (!prosper::test::collect_depth_array_guest_layers(
@@ -1195,10 +1244,19 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
                   if (r.compression_enabled && !retained_depth_array && !retained_depth_array_gpu) {
                       static thread_local uint32_t array_reject_logged = 0;
-                      if (log_array_rejection(array_reject_logged, "compressed-no-depth"))
+                      if (log_array_rejection(array_reject_logged, "compressed-no-depth")) {
+                          std::vector<uint32_t> words(16384);
+                          words.resize(copy_resource(reinterpret_cast<uint8_t*>(words.data()),
+                                                     r.metadata_addr, words.size() * 4) /
+                                       4);
                           std::fprintf(stderr,
-                              "[render-array-reject] binding=%u compressed Float32 array has no retained depth addr=0x%llx\n",
-                              r.binding, (unsigned long long)r.gpu_addr);
+                                       "[render-array-reject] binding=%u compressed Float32 array "
+                                       "has no retained depth addr=0x%llx "
+                                       "%ux%ux%u meta=0x%llx holding %s\n",
+                                       r.binding, (unsigned long long)r.gpu_addr, tw, th, r.depth,
+                                       (unsigned long long)r.metadata_addr,
+                                       most_common_words(words).c_str());
+                      }
                       return {ImageDisposition::Reject, DropReason::ArrayCompressedNoDepth};
                   }
               }
@@ -1325,6 +1383,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool native_unorm16 = r.format == prosper::gpu::DataFormat::Unorm16 &&
                                           !fr.is_storage_image &&
                                           native_texel_format(r) != VK_FORMAT_UNDEFINED;
+              if (r.format == prosper::gpu::DataFormat::Unorm5_6_5)
+                  sampled_source_bpt = prosper::gpu::packed_image_texel_bytes(r.format);
               if (sampled_source_bpt == 0 ||
                   (sampled_source_bpt > 4 && !sampled_source_f16 && !sampled_source_f32 &&
                    !native_unorm16 && !(is_array && r.format == prosper::gpu::DataFormat::Unorm16)))
@@ -1479,8 +1539,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       ? storage_image_guest_texel_bytes(
                             r.format, r.num_components ? r.num_components : 1u)
                       : 0u;
+              // A compressed one is read and written as plain texels, as a dispatch does. A clear to a
+              // colour stands only in the plane, whose texels this route does not make.
+              StorageDccPlane storage_dcc;
+              const bool storage_dcc_served = !portable_raw_uvec4_storage ||
+                                              !r.compression_enabled ||
+                                              (!resolve_storage_dcc_plane(r, storage_dcc) &&
+                                               !storage_dcc_plane_is_colour_clear(storage_dcc));
               const bool portable_storage_shape =
-                  !r.compression_enabled && !reflected_binding->image_multisampled &&
+                  storage_dcc_served && !reflected_binding->image_multisampled &&
                   // An array gets here with one layer (plain_storage_image).
                   ((reflected_binding->image_dim == 1u && r.img_dim == 1u) ||
                    (reflected_binding->image_dim == 2u && !reflected_binding->image_arrayed &&
@@ -4211,6 +4278,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   } else if (decoded && source_bytes) {
                       got = copy_resource(source.data(), sampled_source_addr, source_bytes);
                   }
+                  if (storage_dcc_plane_is_zero_clear(storage_dcc)) std::ranges::fill(source, 0);
                   const bool materialized = decoded && got == source_bytes &&
                       storage_image_materialize_raw_uvec4(
                           source.data(), got, r.format,
@@ -4503,8 +4571,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const uint8_t* narrow_source = snapshot_source
                       ? persistent_validation_scratch.data() : nlin.data();
                   const bool unorm16 = r.format == prosper::gpu::DataFormat::Unorm16;
+                  const bool unorm565 = r.format == prosper::gpu::DataFormat::Unorm5_6_5;
                   for (size_t t = 0; t < volume_texels; t++) {
                       uint8_t* p = &texture_pixels[t * 4];
+                      if (unorm565) {
+                          uint16_t raw = 0;
+                          std::memcpy(&raw, &narrow_source[t * bpt], sizeof(raw));
+                          prosper::gpu::unorm5_6_5_to_rgba8(raw, p);
+                          continue;
+                      }
                       p[0] = p[1] = p[2] = 0;
                       p[3] = 255;
                       for (uint32_t c = 0; c < bpt / prosper::gpu::data_format_bytes(r.format);
@@ -5196,9 +5271,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const uint32_t mip_tail_x = r.mip_tail_x;
                       const uint32_t mip_tail_y = r.mip_tail_y;
                       fr.storage_image_writeback =
-                          [guest_addr, replay_data, guest_bytes, expanded_bytes, format, components,
-                           tw, th, writeback_depth, writeback_tile_mode, in_mip_tail,
-                           mip_tail_bytes, mip_tail_x, mip_tail_y,
+                          [dcc_resource = r, storage_dcc, guest_addr, replay_data, guest_bytes,
+                           expanded_bytes, format, components, tw, th, writeback_depth,
+                           writeback_tile_mode, in_mip_tail, mip_tail_bytes, mip_tail_x, mip_tail_y,
                            writeback_row_pitch](const uint8_t* pixels, size_t bytes) {
                               if (!pixels || bytes != expanded_bytes) return;
                               uint8_t* destination = replay_data;
@@ -5219,6 +5294,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                       mip_tail_bytes, mip_tail_x, mip_tail_y, destination,
                                       guest_bytes, writeback_row_pitch))
                                   return;
+                              mark_storage_dcc_uncompressed(dcc_resource, storage_dcc,
+                                                            "renderer-writeback(metadata-reset)");
                               if (guest_addr) {
                                   prosper::gpu::set_guest_gpu_write_origin(
                                       "renderer-writeback(portable-uvec4)");

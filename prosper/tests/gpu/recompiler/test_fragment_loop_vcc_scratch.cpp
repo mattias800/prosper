@@ -17,6 +17,7 @@
 // Encodings are assembled by hand from forms already used by the fixtures in this directory and
 // by the live shader; DecodesAsDescribed checks the three that matter through the project's own
 // decoder, so a mis-assembled word fails there instead of quietly changing what the arms test.
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -32,6 +33,7 @@
 using namespace prosper::gpu;
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 
 //  for (s0 = 0; s0 < 4; ++s0) v0 += 0.125, with the increment routed THROUGH vcc_lo. A loop that
 //  mishandles the scratch therefore runs the wrong number of iterations, or never ends. The step

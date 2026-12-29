@@ -154,7 +154,8 @@ public:
 private:
     using Variables = std::unordered_map<uint32_t, int>;   // a variable, and the marker it holds
 
-    static constexpr uint32_t kVariable = 59, kLoad = 61, kStore = 62, kSelect = 169, kLabel = 248;
+    static constexpr uint32_t kVariable = 59, kLoad = 61, kStore = 62, kSelect = 169, kLabel = 248,
+                              kSwitch = 251;
     static constexpr uint32_t kFunctionStorage = 7;
 
     // A case that no edge from the entry leads to never runs, so what it lost reaches nothing.
@@ -254,6 +255,7 @@ private:
 
     void store(size_t at, uint32_t variable, int marker, const CaseIndex::Entry& here) {
         join(stored_anywhere_, variable, marker);
+        if (marker >= 0) last_lost_store_[variable] = at;
         if (here.dispatcher != kOutside) {
             ends_ |= variable == lost_.dispatchers[here.dispatcher].active;
             // A case stores its registers once, in its last block, so the store replaces.
@@ -295,9 +297,23 @@ private:
         if (marker < 0) return;
         if (here.dispatcher != kOutside && !runs_[here.dispatcher][here.number]) return;
         if (acts(op))
-            effects_.push_back({marker, at});
+            effects_.push_back({marker, op == kSwitch ? decided_at(at) : at});
         else
             join(reached_, code_[at + 2], marker);
+    }
+
+    // The switch over the cases stands before all of them. What picked the case is the branch that
+    // stored the word it switches on.
+    size_t decided_at(size_t at) const {
+        const auto select = selects_.find(code_[at + 1]);
+        if (select == selects_.end()) return at;
+        for (const uint32_t operand : {3u, 4u, 5u}) {
+            const auto load = loads_.find(code_[select->second + operand]);
+            if (load == loads_.end()) continue;
+            const auto stored = last_lost_store_.find(load->second);
+            if (stored != last_lost_store_.end()) return stored->second;
+        }
+        return at;
     }
 
     const std::vector<uint32_t>& code_;
@@ -311,6 +327,7 @@ private:
     Variables in_case_, stored_anywhere_, stored_outside_;
     std::unordered_map<uint32_t, uint32_t> loads_;   // outside the cases: an id, and its variable
     std::unordered_map<uint32_t, size_t> selects_;   // outside the cases: an id, and its place
+    std::unordered_map<uint32_t, size_t> last_lost_store_;   // a variable: where it got a marker
     std::unordered_map<uint32_t, int> reached_;   // an id, and the marker its value comes from
     bool ends_ = false;   // the current case ends the wave on some path
     bool grew_ = false;

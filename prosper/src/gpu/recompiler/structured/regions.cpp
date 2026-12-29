@@ -297,6 +297,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
                                      F.branch_pc, F.target_pc))
         return false;
     numbers.leave_if(rs);
+    walk.forget_promoted_scalar_words();
     join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
     forget_one_word_masks(rs, *dead_b32_at_merge);
     merge_ud_alias(rs, pre_ud_alias);   // meet against the skipped edge (#1773)
@@ -403,6 +404,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
                                      F.branch_pc, F.merge_pc))
         return false;
     numbers.leave_if(rs);
+    walk.forget_promoted_scalar_words();
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
     forget_one_word_masks(rs, *dead_b32_at_merge);
     resume = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)

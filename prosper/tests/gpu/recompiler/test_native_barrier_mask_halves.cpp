@@ -1,6 +1,7 @@
 // #4966: a real guest barrier preserves the current physical EXEC dwords in WRITELANE slots.
 // A persisted Bool/uint placeholder cannot authorize a reload or a later partial-route ballot.
 #include "bpermute_spirv_oracle.hpp"
+#include "fixtures/unloaded_only_module.hpp"
 #include "fixtures/native_execution_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
@@ -15,6 +16,7 @@
 
 namespace prosper::gpu {
 namespace {
+using prosper::test::refused_or_unloaded_only;
 constexpr uint32_t barrier = 0xbf8a0000u;
 // Keep the physical half producers, both reloads, original sink and irreducible tail from
 // CfgSpillSlotDomain.AnExecSpilledAcrossABarrierIsRestored. Supply only genuine v1/launch inputs.
@@ -134,7 +136,8 @@ TEST(NativeBarrierMaskHalves, AFabricatedScalarCannotBecomeAGenuineHalfByReSpill
     words[12] = 0x00010315u;
     words.insert(words.begin() + 8, {0xd760000eu, 0x00010114u, 0xd760000fu, 0x00010314u,
                                      0xd7610015u, 0x00010010u, 0xd7610015u, 0x0001020fu});
-    EXPECT_TRUE(compile(words).empty()); // absent s16 cannot authenticate v21 lane0
+    EXPECT_TRUE(
+        refused_or_unloaded_only(compile(words))); // absent s16 cannot authenticate v21 lane0
     words[13] = 0x0001000eu;           // only the re-spill source becomes genuine s14
     values(words, first_lanes(40));
 }

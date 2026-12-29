@@ -28,7 +28,9 @@ private:
     // ds_*_addtid_b32.
     void write_lane(const Rdna2Inst& in, const Rdna2InstructionEffects& row);
     void read_lane_slot(const Rdna2Inst& in, int lane);
+    void mention_spilled_halves(std::span<const Rdna2Inst> ins);
     void addtid_spill(const Rdna2Inst& in);
+    void move_halves(WordId to, WordId from);
     void forget_addtid_slots();
     // The write of a VGPR reaches the slots that are lanes of it.
     void write_lane_slots(WordId first, WordId last, WriteRule rule, bool loaded);

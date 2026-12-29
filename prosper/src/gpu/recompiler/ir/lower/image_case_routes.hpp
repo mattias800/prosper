@@ -47,6 +47,8 @@ struct ImageCaseRoutes : LoweringContext {
     bool lower_resolved(bool for_this_pc);
     // An instruction whose texture the program picks from a table. Nullopt: it does not.
     std::optional<bool> chosen_texture(ImageResourceRequirement requirement);
+    // The same with `res`, a heap: its element for this instruction. False: the program lost it.
+    bool choose_from_heap();
 
     uint32_t vread(int r);
     // The VGPR of address operand `k`, or a constant of image_one_row.hpp. `vread` takes both.

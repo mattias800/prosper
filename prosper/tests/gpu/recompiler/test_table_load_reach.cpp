@@ -123,6 +123,27 @@ TEST(LoadedBufferKeys, AReadInAnotherBlockKeepsTheKeyOfItsLoad) {
         << "a read with a resource of its own needs none";
 }
 
+TEST(LoadedBufferKeys, TheUpperHalfOfAWideLoadHasTheLoadsKey) {
+    Program p;
+    p.add(std::vector<uint32_t>{0xf40c0001u, 0xfa000040u});   // s[0:7] = s_load_dwordx8 s[2:3]
+    p.add(kSkip2);
+    const uint32_t read = p.add(kRead);   // reads s[4:7]
+    p.add(kEnd);
+    EXPECT_EQ(keys(p), (std::map<uint32_t, uint32_t>{{read, 0x40}}));
+}
+
+TEST(LoadedBufferKeys, OneOfTwoDescriptorsOfALoadHasTheKey) {
+    Program p;
+    p.add(std::vector<uint32_t>{0xf40c0001u, 0xfa000040u});   // s[0:7] = s_load_dwordx8 s[2:3]
+    p.add(kSkip2);
+    const uint32_t lower = p.add(std::vector<uint32_t>{0xe0302000u, 0x80000100u});   // s[0:3]
+    const uint32_t upper = p.add(kRead);   // s[4:7]
+    p.add(kEnd);
+    EXPECT_EQ(keys(p), (std::map<uint32_t, uint32_t>{{lower, 0x40}}));
+    EXPECT_EQ(keys(p, 0x40, lower), (std::map<uint32_t, uint32_t>{{upper, 0x40}}))
+        << "the lower one has a resource of its own";
+}
+
 TEST(LoadedBufferKeys, AWordFromElsewhereLeavesNoKey) {
     Program p;
     p.add(kKeyed);

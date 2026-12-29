@@ -36,6 +36,8 @@ struct ServiceRecognizers {
     bool compute_dpp_add_row_mask(const Rdna2Inst& in) const;
     int vopc_mask_zero_compare_source(const Rdna2Inst& in) const;
     bool vopc_mask_zero_compare_inverts(const Rdna2Inst& in) const;
+    // V_CMP_{EQ,NE}_U64 vcc, mask, mask of a pixel program, where both are masks on every path.
+    bool vopc_compares_two_masks(const Rdna2Inst& in) const;
     bool b64_mask_logical_opcode(const Rdna2Inst& in) const;
     bool portable_mask_ffbh_candidate(const Rdna2Inst& in) const;
     bool portable_vcc_half_move_candidate(const Rdna2Inst& in) const;

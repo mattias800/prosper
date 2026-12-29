@@ -12,6 +12,7 @@
 //   - the definition happens on only one preheader path: a scalar branch may skip the v8 zeroing.
 // The positive arm carries the same two inserted words with the branch replaced by S_NOP, so every
 // arm has the same PCs and branch offsets.
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
 #include <gtest/gtest.h>
@@ -23,6 +24,7 @@
 #include <vector>
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 using namespace prosper::gpu;
 
 constexpr uint32_t kSkipDefinition = 0xbf850001u;   // s_cbranch_scc1 +1: skips v_mov_b32 v8, 0

@@ -26,6 +26,7 @@ namespace {
 constexpr uint32_t kSide = 16;
 constexpr size_t kBytes = 8192;   // over 4 KiB: smaller ones are hashed, which reads them too
 constexpr uint64_t kVertices = 0x10040;   // not page-aligned
+constexpr uint64_t kStored = 0x30000;
 constexpr uint64_t kLarge = 0x40000;   // a buffer larger than what a draw copies of one
 constexpr size_t kLargeBytes = kLargestCopiedDrawBuffer + 0x40000;
 
@@ -86,7 +87,8 @@ protected:
         return r;
     }
     // A pass of its own. Is the target green?
-    bool green(bool stores = false, uint32_t first_vertex = 0) const {
+    bool green(bool stores = false, uint32_t first_vertex = 0,
+               const uint8_t* stored = nullptr) const {
         BackendDraw draw;
         draw.vs = vs_;
         draw.fs = stores ? storing_fs_ : fs_;
@@ -99,7 +101,7 @@ protected:
         }
         draw.R.push_back(first_vertex ? whole(0, 3, at(kLarge), kLargeBytes)
                                       : whole(0, 3, at(kVertices)));
-        if (stores) draw.R.push_back(whole(1, 4, at(0x30000)));
+        if (stores) draw.R.push_back(whole(1, 4, stored ? stored : at(kStored)));
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
         EXPECT_EQ(image.size(), size_t{kSide} * kSide * 4);
@@ -148,11 +150,34 @@ TEST_F(InPlaceDrawBuffers, AMovedMappingIsLookedUpAgain) {
     EXPECT_TRUE(green());
 }
 
-// What such a pass stores may overlap what it reads, so all of it works on copies.
-TEST_F(InPlaceDrawBuffers, APassThatStoresWorksOnCopies) {
+TEST_F(InPlaceDrawBuffers, TheGuestGetsWhatAPassStores) {
+    const uint32_t old = 0x12345678u;
+    std::memcpy(at(kStored), &old, sizeof old);
+    static uint64_t announced = 0;
+    announced = 0;
+    set_guest_gpu_write_observer(
+        [](uint64_t address, uint64_t, const char*) { announced = address; });
+    // As the live renderer registers it. The query takes the lock that a pass already holds.
+    set_retained_depth_metadata_query(prosper::test::retained_depth_metadata_in);
     const uint64_t before = in_place();
     EXPECT_TRUE(green(true));
+    set_retained_depth_metadata_query(nullptr);
+    set_guest_gpu_write_observer(nullptr);
+    EXPECT_GT(in_place(), before);
+    uint32_t now = old;
+    std::memcpy(&now, at(kStored), sizeof now);
+    EXPECT_EQ(now, 0u);
+    EXPECT_EQ(announced, reinterpret_cast<uint64_t>(at(kStored)));
+}
+
+// What such a pass stores may overlap what it reads: when one buffer that it writes has to be copied,
+// all of them are.
+TEST_F(InPlaceDrawBuffers, APassThatStoresIntoACopyWorksOnCopies) {
+    std::vector<uint32_t> elsewhere(kBytes / 4, 7u);   // no memory of the emulated kernel
+    const uint64_t before = in_place();
+    EXPECT_TRUE(green(true, 0, reinterpret_cast<const uint8_t*>(elsewhere.data())));
     EXPECT_EQ(in_place(), before);
+    EXPECT_EQ(elsewhere[0], 7u);
 }
 
 // Silent Hill 2 draws from a 576 MiB geometry pool, Syberia from one of 122 MiB. A draw copies 64 MiB
@@ -163,8 +188,10 @@ TEST_F(InPlaceDrawBuffers, ALargeBufferHasNoCeiling) {
     const uint64_t before = in_place();
     EXPECT_TRUE(green(false, kPastTheCopy / sizeof(float[2])));
     EXPECT_GT(in_place(), before);
-    // A pass that stores works on copies, and says that it cut this one.
-    EXPECT_FALSE(green(true, kPastTheCopy / sizeof(float[2])));
+    // A pass that works on copies says that it cut this one.
+    std::vector<uint32_t> elsewhere(kBytes / 4);
+    EXPECT_FALSE(green(true, kPastTheCopy / sizeof(float[2]),
+                       reinterpret_cast<const uint8_t*>(elsewhere.data())));
 }
 
 // The colour's address is data: the pixel program loads it from a buffer (ADR 0042).
@@ -225,15 +252,22 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
         ASSERT_EQ(image.size(), size_t{kSide} * kSide * 4);
         for (size_t c = 0; c < 4; ++c) EXPECT_EQ(image[c], colour.at(c) * 255.0f) << c;
     }
-    // A storing pass works on copies, which this draw would not look at: it must not run there.
+    // Not beside a draw that stores into a copy, which this draw would not look at. A draw that
+    // stores into guest memory is no obstacle.
+    std::vector<uint32_t> elsewhere(kBytes / 4);
     BackendDraw storing;
     storing.vs = vs_;
     storing.fs = storing_fs_;
     storing.ps = &state_;
     storing.vcount = 4;
     storing.indices = draw.indices;
-    storing.R = {whole(0, 3, at(kVertices)), whole(1, 4, at(0x30000))};
     const float blue[4]{0, 0, 1, 1};
-    const auto image = render_draws_rgba({storing, draw}, kSide, kSide, nullptr, blue);
-    EXPECT_TRUE(image.empty() || image[0] == 0) << "the last colour of the loop is magenta";
+    for (const bool copied : {true, false}) {
+        const auto* target =
+            copied ? reinterpret_cast<const uint8_t*>(elsewhere.data()) : at(kStored);
+        storing.R = {whole(0, 3, at(kVertices)), whole(1, 4, target)};
+        const auto image = render_draws_rgba({storing, draw}, kSide, kSide, nullptr, blue);
+        // The last colour of the loop is magenta; what the storing draw paints is green.
+        EXPECT_EQ(!image.empty() && image[0] == 255, !copied);
+    }
 }

@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 
 #include <cstdint>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -31,5 +32,10 @@ std::vector<WordQuestion>& word_questions();
 // Prints a `why-word` line on stderr for each question about an instruction of `ins`.
 void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
                            std::span<const Rdna2Inst> ins);
+// The same while `facts` is being solved and has a new entry for `block`: prints `why-first` for a
+// question not in `told` whose word is no longer Defined. A loop that loses one word soon loses all
+// that depend on it, and the finished facts only lead around it; here the cause is still alone.
+void answer_first_loss(const WordFacts& facts, const cfg::GuestCfg& cfg,
+                       std::span<const Rdna2Inst> ins, uint32_t block, std::set<size_t>& told);
 
 }   // namespace prosper::gpu::ir::analysis

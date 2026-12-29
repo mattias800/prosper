@@ -57,8 +57,11 @@ TEST(LaunchWordUse, AnyOtherReadObservesTheWholeWord) {
 
 TEST(LaunchWordUse, OnlyACompleteWriteOnEveryPathEndsTheEntryValue) {
     EXPECT_EQ(bits({replace, read_whole}), 0u);
-    // A narrowed EXEC leaves the entry value in the other lanes.
-    EXPECT_EQ(bits({0x7da6029fu /* v_cmpx_le_u32 31, v1 */, replace, read_whole}), UINT32_MAX);
+    // A narrowed EXEC leaves the entry value in the other lanes, which a read under the same EXEC
+    // does not see.
+    constexpr uint32_t narrow = 0x7da6029fu, all_lanes = 0xbefe04c1u;   // v_cmpx_le_u32 31, v1
+    EXPECT_EQ(bits({narrow, replace, read_whole}), 0u);
+    EXPECT_EQ(bits({narrow, replace, all_lanes, read_whole}), UINT32_MAX);
     // s_cbranch_scc0 skips the write on one path.
     EXPECT_EQ(bits({0xbf840001u, replace, read_whole}), UINT32_MAX);
     // A back edge returns to a read above the write.
@@ -69,26 +72,27 @@ TEST(LaunchWordUse, AncillaryIsSuppliedExactlyWhenEveryReadBitIsBound) {
     using S = LaunchVgprState;
     EXPECT_EQ(ancillary_state({end}, false), S::Supplied);
     EXPECT_EQ(ancillary_state({bfe, bfe_layer, end}, false), S::Supplied);
-    // The sample number is bound (as 0) only for a draw proved to have one sample per pixel.
-    EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, false), S::Partial);
+    // Every draw is rasterized with one sample, so the sample number is 0 for a multisampled one too.
+    EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, false), S::Supplied);
     EXPECT_EQ(ancillary_state({bfe, bfe_sample, end}, true), S::Supplied);
     EXPECT_EQ(ancillary_state({read_whole, end}, true), S::Partial);
 }
 
-TEST(LaunchWordUse, TheSampleCountDecidesWhetherTheProgramIsAccepted) {
-    // The sample number is extracted, and v3 -- which hardware never loads -- is compared. That is
-    // admitted as an arbitrary value only when the launch profile is complete (#5174).
-    const Words code{bfe,         bfe_sample,  0x7d040080u | (3u << 9),
-                     0x7e120280u, 0x021012f2u, 0x7e140280u,
-                     0x7e1602f2u, 0xf800180fu, 0x0b0a0a08u,
-                     end};
+TEST(LaunchWordUse, APartlyBoundWordSaysNothingOfLaterRegisters) {
+    // A field of the word is extracted, and v3 -- which hardware never loads -- is compared. That is
+    // admitted as an arbitrary value (#5174) whether or not every bit of the field is supplied.
+    constexpr uint32_t bfe_low = 0x02110100u;   // (0, 4), which nothing supplies
+    Words code{bfe,         bfe_low,     0x7d040080u | (3u << 9),
+               0x7e120280u, 0x021012f2u, 0x7e140280u,
+               0x7e1602f2u, 0xf800180fu, 0x0b0a0a08u,
+               end};
     PixelSystemInputMapping inputs{1u << 13, 1u << 13};
     const auto compile = [&](uint64_t address) {
         return recompile_fragment(code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr,
                                   false, {RecompileDiagnosticStage::Fragment, address});
     };
-    EXPECT_TRUE(compile(0x5518000100ull).empty());
-    inputs.retain_sample_count(true, 0);
+    EXPECT_FALSE(compile(0x5518000100ull).empty()) << last_terminal_reject_reason(0x5518000100ull);
+    code[1] = bfe_sample;
     EXPECT_FALSE(compile(0x5518000200ull).empty()) << last_terminal_reject_reason(0x5518000200ull);
 }
 

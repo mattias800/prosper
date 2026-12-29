@@ -183,10 +183,11 @@ bool admit_arbitrary_placeholder_read(SpirvCompute& b, uint32_t pc, ArbitraryPla
     }
     current->eligible = true;
     if (!current->allow) return false;
-    std::string marker = kind == ArbitraryPlaceholderRead::FreshMask
-                             ? "Prosper.ArbitraryPlaceholderRead=fresh-mask:"
-                             : "Prosper.ArbitraryPlaceholderRead=loop-carry:";
-    marker += std::to_string(pc);
+    const char* const name = kind == ArbitraryPlaceholderRead::FreshMask     ? "fresh-mask:"
+                             : kind == ArbitraryPlaceholderRead::SpillReload ? "spill-reload:"
+                                                                             : "loop-carry:";
+    const std::string marker =
+        std::string("Prosper.ArbitraryPlaceholderRead=") + name + std::to_string(pc);
     std::vector<uint32_t> words;
     b.pstr(words, marker.c_str());
     SpirvCompute::putv(b.debug, Op_ModuleProcessed, words);

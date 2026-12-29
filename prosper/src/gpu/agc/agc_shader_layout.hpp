@@ -399,6 +399,10 @@ void warn_unsupported_image_view(const DecodedImageDescriptor& descriptor);
 // Map a T#'s 9-bit Gen5 IMG_FMT value to format info. Returns false (out left Unknown/zero) for
 // values not in the table — callers must not assume RGBA8 for those (#65). Pure; exposed for testing.
 bool gen5_image_format(uint32_t fmt, Gen5ImageFormatInfo* out);
+// What an image descriptor says of a resource: where its texels are, their format and order. Leaves
+// the class, the size in bytes, the sampler and the provenance to the caller.
+void apply_image_view(ShaderResource& r, const DecodedImageDescriptor& descriptor,
+                      const Gen5ImageFormatInfo& format, const DecodedImageView& view);
 
 // FRONT-HALF DELIVERABLE: build the resource table a shader uses. `user_sgprs` is the shader's bound
 // user-data SGPR block (num_user_sgprs dwords) — the V# descriptors live there at each sharp's

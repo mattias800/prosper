@@ -100,6 +100,8 @@ std::optional<bool> CfgScalarMergeRoutes::sopp() {
                 // workgroup execution order. For branches, enqueue every possible successor. Unknown
                 // scalar control flow remains fail-closed.
                 if (sopp_is_noop(in) || in.opcode == 0x0a) break;
+                // s_sendmsg reads M0, which this walk never answers for, and no other register.
+                if (in.opcode == 0x10) break;
                 if (in.opcode == 0x02 || (in.opcode >= 0x04 && in.opcode <= 0x09)) {
                     const int64_t branch_pc =
                         static_cast<int64_t>(in.pc) + in.len_dwords + in.simm16;

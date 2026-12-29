@@ -217,6 +217,9 @@ constexpr Row kMimg[] = {
     // into its _G16 form (0x22 -> 0xa2), so on a sample without derivatives it changes nothing.
     // GTA V samples ordinary textures with it, and lowering it as 0x20 renders them (#1140).
     {F::MIMG, 0xa0, image("image_sample_a0", MA::Load, AD::Image, MD::ImageDmask, kImageSampler)},
+    // CONFIDENCE: MED -- the same bit on image_sample_b; Requiem's materials use it.
+    {F::MIMG, 0xa5,
+     image("image_sample_b_a5", MA::Load, AD::Image, MD::ImageDmask, kImageSampler | kImageBias)},
     // CONFIDENCE: MED -- the same bit on image_sample_o; Metaphor's box filters use it.
     {F::MIMG, 0xb0,
      image("image_sample_o_b0", MA::Load, AD::Image, MD::ImageDmask, kImageSampler | kImageOffset)},

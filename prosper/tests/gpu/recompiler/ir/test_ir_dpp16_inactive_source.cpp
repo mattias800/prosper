@@ -156,7 +156,9 @@ void check_catalog(bool rows) {
         SCOPED_TRACE(::testing::Message()
                      << c.wave << ':' << c.control << ':' << int(c.op) << ':' << c.bound);
         const auto p = cases::program(c);
-        const auto inst = rdna2_decode_one(p.code.data() + 10, p.code.size() - 10);
+        const size_t at =
+            c.op == cases::Op::Cndmask ? 12 : 10;   // behind the compare that sets VCC
+        const auto inst = rdna2_decode_one(p.code.data() + at, p.code.size() - at);
         ASSERT_TRUE(inst.has_dpp);
         ASSERT_FALSE(inst.has_modifier);
         const auto& effects = rdna2_instruction_effects(inst.fmt, inst.opcode);
@@ -224,6 +226,6 @@ TEST(IrDpp16InactiveSource, ExportsEveryChangedSourceShapeAndControl) {
     }
     attributes.close();
     EXPECT_TRUE(attributes.good());
-    EXPECT_EQ(index, 1466u);
+    EXPECT_EQ(index, 1862u);
 }
 } // namespace

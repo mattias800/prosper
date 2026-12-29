@@ -43,6 +43,13 @@ TEST(ScalarLivenessReaders, AnImmediateOperationReadsItsOwnRegisterOnly) {
     EXPECT_FALSE(dead({0xb994f801u}, 40)) << "s_setreg_b32 stays unknown";
 }
 
+// s_sendmsg reads M0 alone. Requiem's merged vertex programs ask for their export space between the
+// last use of a VCC half and the select that replaces it.
+TEST(ScalarLivenessReaders, AMessageReadsNoScalarRegister) {
+    for (const int reg : {0, 20, 106, 107}) EXPECT_TRUE(dead({0xbf900009u}, reg)) << reg;
+    EXPECT_FALSE(dead({0xbf900009u, fixture::mov(30, 20)}, 20));
+}
+
 // ISA 70648 3.9: a wave of 32 lanes uses the lower half of VCC only, and VCCZ follows it.
 TEST(ScalarLivenessReaders, AWaveOf32LanesReadsNothingFromVccHi) {
     const auto dead_in = [](const Words& instruction, int reg, bool pair) {

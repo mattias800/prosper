@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -54,10 +55,13 @@ bool has_prior_partial_control(const SpirvCompute& b) {
     return false;
 }
 
-bool numeric_pair_source(const Rdna2Inst& in) {
+bool numeric_pair_source(const SpirvCompute& b, const Rdna2Inst& in) {
     // MOV/NOT/WQM/save-EXEC and mask reductions can consume a Bool without reading two DATA
     // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain,
     // and the highest set bit (S_FLBIT_I32_B64) has no per-lane reduction: it scans the words.
+    // The first set bit has a reduction in compute only.
+    if (b.is_fragment && in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeFf1I32B64)
+        return true;
     if (in.fmt == Rdna2Format::SOP1)
         return in.opcode != kSop1OpcodeMovB64 && in.opcode != 0x08 && in.opcode != 0x0a &&
                !(in.opcode >= kSop1OpcodeAndSaveexecB64 &&
@@ -385,7 +389,7 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
                  (in.src[k].kind == OperandKind::Special &&
                   (in.src[k].value == 106 || in.src[k].value == 107))) &&
                 (scalar_alu_source_words(in, k) == 1 ||
-                 (scalar_alu_source_words(in, k) == 2 && numeric_pair_source(in)))) {
+                 (scalar_alu_source_words(in, k) == 2 && numeric_pair_source(b, in)))) {
                 demand_word(in.src[k].value);
                 if (scalar_alu_source_words(in, k) == 2) demand_word(in.src[k].value + 1);
             }
@@ -498,6 +502,10 @@ void take_mask_of_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     const auto take = [&](int root) {
         const bool has_mask = root == 106 ? rs.vcc != 0 : rs.sreg_bool.contains(root);
         if (has_mask || !definite_word(rs, root) || !definite_word(rs, root + 1)) return;
+        // A pattern that is no ballot of this wave names other pixels here (scalar_pair_lane_bit).
+        if (b.is_fragment &&
+            (rs.sreg_memory_pattern.contains(root) || rs.sreg_memory_pattern.contains(root + 1)))
+            return;
         const uint32_t bit = lane_bit_of_words(b, rs.sreg.at(root), rs.sreg.at(root + 1));
         if (root == 106) rs.vcc = bit;
         rs.sreg_bool[root] = bit;
@@ -523,9 +531,15 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         const Operand& source = in.src[k];
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
         const uint32_t words = scalar_alu_source_words(in, k);
-        // s_cmp_*_u64 compares two dwords; shifts and bit fields move them.
+        // s_cmp_*_u64 compares two dwords; shifts and bit fields move them, and scans go through them.
+        const bool scans =
+            in.fmt == Rdna2Format::SOP1 &&
+            (in.opcode == kSop1OpcodeFlbitI32B64 || in.opcode == kSop1OpcodeFlbitI32I64 ||
+             in.opcode == kSop1OpcodeFf0I32B64 || in.opcode == kSop1OpcodeBcnt0I32B64 ||
+             (b.is_fragment &&
+              (in.opcode == kSop1OpcodeFf1I32B64 || in.opcode == kSop1OpcodeBcnt1I32B64)));
         const bool wide_data =
-            in.fmt == Rdna2Format::SOPC ||
+            scans || in.fmt == Rdna2Format::SOPC ||
             (in.fmt == Rdna2Format::SOP2 && (in.opcode == 0x1f || in.opcode == 0x21 ||
                                              in.opcode == 0x23 || in.opcode == kSop2OpcodeBfeU64));
         if (words == 1 || wide_data)
@@ -577,6 +591,10 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
             return;
         }
         const uint32_t mask = rs.sreg_bool.at(root);
+        if (!ballot_sees_every_lane(b, rs, mask)) {
+            rs.unavailable_saved_mask_words.insert({root, root + 1});
+            return;
+        }
         if (b.native_participating_mask_pcs.contains(in.pc)) b.mark_subgroup_min64();
         for (uint32_t half = 0; half < 2; ++half) {
             const int word = root + static_cast<int>(half);
@@ -589,8 +607,12 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
     });
 }
 
+bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask) {
+    return !b.lost_scalars.loops_lanes_leave || exec_within(rs, mask, rs.exec);
+}
+
 bool mask_gives_words(const SpirvCompute& b) {
-    if (!b.mask_words_by_ballot || !b.is_compute || !b.dispatcher_holds_whole_wave ||
+    if (!b.mask_words_by_ballot || b.is_fragment_packet() || !b.dispatcher_holds_whole_wave ||
         !uses_native_saved_mask_words(b))
         return false;
     // The merged-NGG shell dispatches whole waves of its own making, one native subgroup each.
@@ -599,8 +621,11 @@ bool mask_gives_words(const SpirvCompute& b) {
 }
 
 uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
-    // A word nobody wrote has no value in a mask either. One without a variable is the case here.
-    if (!mask_gives_words(b) || rs.sreg_merge_placeholder.contains(word)) return 0;
+    // A word nobody wrote has no value in a mask either. One without a variable is the case here. The
+    // retry gives it one; the mark stays, and each reader asks where the word comes from.
+    if (!mask_gives_words(b) ||
+        (rs.sreg_merge_placeholder.contains(word) && !arbitrary_placeholder_retry_active()))
+        return 0;
     for (const int half : {0, 1}) {
         const int root = word - half;
         if (root == 107) continue;   // VCC, not a pair of its own: root 106 answers
@@ -609,6 +634,10 @@ uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
             root != 106 && saved != rs.sreg_bool.end() && !rs.sreg_bool_b32.contains(root))
             mask = saved->second;
         if (!mask) continue;
+        if (b.is_fragment) {
+            b.mask_words_taken_by_ballot = true;
+            return b.fragment_wave_ballot_half(mask, static_cast<uint32_t>(half));
+        }
         b.mark_subgroup_min64();
         return b.native_wave_ballot_half(mask, static_cast<uint32_t>(half));
     }

@@ -18,6 +18,7 @@ enum class BranchRoute : uint8_t {
     Usual,
     NestedIfs,    // an execz branch inside another one's region is an if of its own
     Dispatcher,   // no structured body, even where the control flow has one
+    MaskWords,    // as Dispatcher, and its masks give their dwords by ballot (mask_gives_words)
 };
 
 class SavedMaskCopyFragmentDispatchScope {

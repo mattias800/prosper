@@ -27,6 +27,8 @@ uint32_t SpirvCompute::sampled_image_type(uint32_t dim, bool is_uint, bool array
 
 bool SpirvCompute::declare_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed,
                                    bool depth) {
+    if (texture_heap_choice.contains(binding))
+        return declare_heap_texture(binding, dim, is_uint, arrayed, depth);
     const uint32_t key = sampled_image_key(dim, is_uint, arrayed, depth);
     uint32_t simg = sampled_image_type(dim, is_uint, arrayed, depth);
     if (tex_var.count(binding)) return tex_binding_key[binding] == key;

@@ -27,6 +27,34 @@ void StepBuilder::mention_slots(std::span<const Rdna2Inst> ins) {
             options_.addtid_slots[i] != kUnknownWord)
             program_.words.mention(options_.addtid_slots[i]);
     }
+    mention_spilled_halves(ins);
+}
+
+// A slot has halves when a VGPR that has them is spilled to it, and so has the VGPR it is read into.
+void StepBuilder::mention_spilled_halves(std::span<const Rdna2Inst> ins) {
+    if (options_.addtid_slots.empty()) return;
+    StateWords& words = program_.words;
+    const auto give_halves = [&](WordId to, WordId from) {
+        if (from == kNoWord || to == kNoWord || !words.has_slot(from) || words.has_slot(to))
+            return false;
+        words.mention(to);
+        return true;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t i = 0; i < ins.size(); ++i) {
+            const WordId slot = options_.addtid_slots[i];
+            if (!is_addtid(ins[i]) || slot == kUnknownWord || !words.has_slot(slot)) continue;
+            const bool load = ins[i].opcode == 0xb1;
+            const Operand& moved = load ? ins[i].dst : ins[i].src[1];
+            const WordId vgpr = vgpr_word(moved.value);
+            if (moved.kind != OperandKind::VGPR || vgpr == kUnknownWord) continue;
+            for (int half = 0; half < 2; ++half) {
+                const WordId in_slot = addtid_half(slot, half), in_vgpr = vgpr_half(vgpr, half);
+                again |= load ? give_halves(in_vgpr, in_slot) : give_halves(in_slot, in_vgpr);
+            }
+        }
+    }
 }
 
 // CONFIDENCE: HIGH -- v_writelane_b32 ignores EXEC and replaces one lane.
@@ -75,7 +103,8 @@ void StepBuilder::write_lane_slots(WordId first, WordId last, WriteRule rule, bo
 
 void StepBuilder::forget_addtid_slots() {
     for (WordId slot : program_.words.slots())
-        if (is_addtid_slot(slot)) write({.word = slot, .rule = WriteRule::Forget});
+        if (is_addtid_slot(slot) || is_addtid_half(slot))
+            write({.word = slot, .rule = WriteRule::Forget});
 }
 
 // CONFIDENCE: HIGH -- slots nearer than one dword per lane overlap, one's lane on another's.
@@ -85,16 +114,38 @@ void StepBuilder::addtid_spill(const Rdna2Inst& in) {
     read_defined(kM0Word, 1);
     if (in.opcode == 0xb1) {
         read_word(slot);
-        return write_vgprs(in.dst.value, 1, WriteRule::LaneComplete);
+        const WordId vgpr = vgpr_word(in.dst.value);
+        if (vgpr == kUnknownWord) return;
+        write({.word = vgpr, .rule = WriteRule::LaneComplete});
+        move_halves(vgpr_half(vgpr, 0), slot == kUnknownWord ? kNoWord : addtid_half(slot, 0));
+        return write_lane_slots(vgpr, vgpr, WriteRule::LaneComplete, false);
     }
     if (slot == kUnknownWord) return forget_addtid_slots();
-    read_word(in.src[1].kind == OperandKind::VGPR ? vgpr_word(in.src[1].value) : kUnknownWord);
-    for (WordId other : program_.words.slots()) {
-        if (!is_addtid_slot(other)) continue;
-        if (other == slot)
+    const WordId vgpr =
+        in.src[1].kind == OperandKind::VGPR ? vgpr_word(in.src[1].value) : kUnknownWord;
+    read_word(vgpr);
+    for (WordId word : program_.words.slots()) {
+        if (!is_addtid_slot(word) && !is_addtid_half(word)) continue;
+        const WordId other = is_addtid_half(word) ? half_addtid(word) : word;
+        if (word == slot)
             write({.word = slot, .rule = WriteRule::LaneComplete});
-        else if (std::abs(int{other} - int{slot}) < static_cast<int>(options_.wave_size))
-            write({.word = other, .rule = WriteRule::Forget});
+        else if (other != slot &&
+                 std::abs(int{other} - int{slot}) < static_cast<int>(options_.wave_size))
+            write({.word = word, .rule = WriteRule::Forget});
+    }
+    move_halves(addtid_half(slot, 0), vgpr == kUnknownWord ? kNoWord : vgpr_half(vgpr, 0));
+}
+
+// The two halves of the dword the step moves, `to` and `from` being the low ones. A `from` nobody
+// follows is as good as the whole dword.
+void StepBuilder::move_halves(WordId to, WordId from) {
+    for (int half = 0; to != kNoWord && half < 2; ++half) {
+        const auto word = static_cast<WordId>(to + half);
+        if (!program_.words.has_slot(word)) continue;
+        const bool apart = from != kNoWord && program_.words.has_slot(from);
+        write({.word = word,
+               .rule = WriteRule::LaneComplete,
+               .half_of_last = apart ? static_cast<WordId>(from + half) : kNoWord});
     }
 }
 

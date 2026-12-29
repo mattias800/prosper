@@ -1,3 +1,4 @@
+#include "gpu/execute/looped_descriptor_loads.hpp"
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "diagnostics/exit_reports.hpp"
@@ -80,6 +81,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         // retain their spill VGPR writes too, so an ordinary VGPR write invalidates any saved lane values.
         result->constant_samplers = constant_samplers(decoded);
         result->address_loads = address_load_pcs(decoded);
+        result->looped_descriptor_loads = looped_descriptor_loads(decoded);
         std::set<int> scalar_spill_vgprs;
         std::set<int> fetch_vaddr_vgprs;
         std::set<int> zero_mip_vgprs;
@@ -101,6 +103,24 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                     scalar_spill_vgprs.insert(instruction.src[0].value);   // v_readlane_b32
             }
         }
+        // A selector that fills an address register passes on the index of the register it picks, so
+        // that register's writers count as well: `v5 += start vertex; v0 = select(v8, v5)`.
+        const auto is_index_select = [](const Rdna2Inst& instruction) {
+            return ((instruction.fmt == Rdna2Format::VOP3 && instruction.opcode == 0x101) ||
+                    (instruction.fmt == Rdna2Format::VOP2 && instruction.opcode == 0x01)) &&
+                   instruction.dst.kind == OperandKind::VGPR;
+        };
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const Rdna2Inst& instruction : decoded) {
+                if (!is_index_select(instruction) ||
+                    !fetch_vaddr_vgprs.contains(instruction.dst.value))
+                    continue;
+                for (const Operand& source : {instruction.src[0], instruction.src[1]})
+                    if (source.kind == OperandKind::VGPR)
+                        grew |= fetch_vaddr_vgprs.insert(source.value).second;
+            }
+        }
         auto retain_fold_instructions = [&](const std::vector<Rdna2Inst>& source,
                                             std::vector<Rdna2Inst>& retained) {
             retained.reserve(source.size());
@@ -110,11 +130,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 const bool scalar_spill =
                     instruction.fmt == Rdna2Format::VOP3 &&
                     (instruction.opcode == 0x360 || instruction.opcode == 0x361);
-                const bool vector_index_select =
-                    ((instruction.fmt == Rdna2Format::VOP3 && instruction.opcode == 0x101) ||
-                     (instruction.fmt == Rdna2Format::VOP2 && instruction.opcode == 0x01)) &&
-                    instruction.dst.kind == OperandKind::VGPR &&
-                    fetch_vaddr_vgprs.contains(instruction.dst.value);
+                const bool vector_index_select = is_index_select(instruction) &&
+                                                 fetch_vaddr_vgprs.contains(instruction.dst.value);
                 // Index provenance begins at the hardware ABI VGPRs and is killed by any later shader
                 // computation of a register used as VADDR. Keep only writes to actual fetch-address
                 // registers; retaining every VALU instruction would make the otherwise-small scalar fold
@@ -227,7 +244,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             sizeof(result->scalar_spill_written_vgprs) + result->control_plan.allocated_bytes() +
             result->shader_constant_control_plan.allocated_bytes() +
             result->constant_samplers.capacity() * sizeof(ConstantSampler) +
-            (result->raw_wave_wide_data_load_pcs.capacity() +
+            (result->looped_descriptor_loads.capacity() +
+             result->raw_wave_wide_data_load_pcs.capacity() +
              result->raw_wave_wide_data_load_pcs_wave64.capacity() +
              result->raw_data_load_pcs.capacity() + result->raw_x2_data_load_pcs.capacity() +
              result->raw_immediate_wide_data_load_pcs.capacity() +

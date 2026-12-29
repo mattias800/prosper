@@ -154,4 +154,23 @@ void advance_spill_slot_domains(SpillSlotDomains& state, const Rdna2Inst& in,
     if (mask_writelane_pcs && is_mask_domain(domain)) mask_writelane_pcs->insert(in.pc);
 }
 
+void advance_pixel_spill_slot_domains(SpillSlotDomains& state, const Rdna2Inst& in,
+                                      const std::set<int>& masks, const std::set<int>& scalar_words,
+                                      const std::vector<int>& vector_writes) {
+    const bool writelane = in.fmt == Rdna2Format::VOP3 && in.opcode == kOpWritelane;
+    if (!writelane || !constant_lane(in)) {
+        if (writelane) forget_vgpr(state, in.dst.value);
+        for (int vgpr : vector_writes) forget_vgpr(state, vgpr);
+        return;
+    }
+    const Operand& source = in.src[0];
+    SpillSlotDomain domain = SpillSlotDomain::Other;
+    if (source.kind == OperandKind::SGPR &&
+        spill_source_is_scalar_data(in, masks, scalar_words, {}))
+        domain = SpillSlotDomain::Data;
+    else if (source.kind == OperandKind::Special && (source.value == 126 || source.value == 127))
+        domain = source.value == 126 ? SpillSlotDomain::MaskLo : SpillSlotDomain::MaskHi;
+    state[{in.dst.value, in.src[1].value}] = domain;
+}
+
 }   // namespace prosper::gpu

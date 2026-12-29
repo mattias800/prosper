@@ -1148,6 +1148,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_saveexec_m0.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_indirect_draw
+    SOURCES tests/gpu/execute/test_indirect_draw.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    LABELS unit)
   prosper_add_gtest(test_scalar_alu_fold
     SOURCES tests/gpu/execute/test_scalar_alu_fold.cpp
     INCLUDES src
@@ -3432,6 +3437,11 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
 
   # The descriptor walk forgets an SGPR that a vector instruction overwrites.
+  prosper_add_gtest(test_looped_descriptor_loads
+    SOURCES tests/gpu/execute/test_looped_descriptor_loads.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    LABELS unit)
   prosper_add_gtest(test_fold_vector_scalar_results
     SOURCES tests/gpu/execute/test_fold_vector_scalar_results.cpp
     INCLUDES src
@@ -5355,6 +5365,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_fragment_parked_masks.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_mask_words
+    SOURCES tests/gpu/recompiler/test_fragment_mask_words.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_mask_zero_compares
     SOURCES tests/gpu/recompiler/test_mask_zero_compares.cpp
     LIBRARIES prosper_shader_fuzz
@@ -6032,6 +6046,10 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_cube_image.cpp
+                                               frontends/shared/live/cleared_depth_array.cpp
+                                               frontends/shared/live/submit_renderer/guest_layers.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
@@ -6470,6 +6488,10 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_cube_image.cpp
+                                               frontends/shared/live/cleared_depth_array.cpp
+                                               frontends/shared/live/submit_renderer/guest_layers.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
@@ -7025,12 +7047,22 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_texture_heap_draws
+        SOURCES tests/gpu/state/test_texture_heap_draws.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       # The image caches would hand the earlier results over before anything is read.
       prosper_add_gtest(test_gpu_detile_seed
         SOURCES tests/gpu/execute/test_gpu_detile_seed.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=100000 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=100000
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_cleared_depth_array
+        SOURCES tests/shared/live/test_cleared_depth_array.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_changing_textures
         SOURCES tests/gpu/execute/test_changing_textures.cpp
@@ -7637,6 +7669,11 @@ endif()
         ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=0 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=0)
 
       # A sampled image whose DCC plane says "cleared" reads as its clear value, not its base bytes.
+      prosper_add_gtest(test_draw_compressed_storage
+        SOURCES tests/shared/live/test_draw_compressed_storage.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        LABELS gpu)
       prosper_add_gtest(test_cleared_sampled_images
         SOURCES tests/shared/live/test_cleared_sampled_images.cpp
         INCLUDES tests frontends src
@@ -9425,6 +9462,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_packed_uint_image_exec
     SOURCES tests/gpu/execute/test_packed_uint_image_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_unorm5_6_5_image_exec
+    SOURCES tests/gpu/execute/test_unorm5_6_5_image_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

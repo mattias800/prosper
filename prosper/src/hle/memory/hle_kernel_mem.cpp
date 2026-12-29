@@ -8454,4 +8454,7 @@ prosper_renderer_guest_address_tracked(uint64_t addr) {
 extern "C" uint64_t prosper_renderer_next_committed_guest_byte(uint64_t addr, uint64_t end) {
     return next_committed_byte(g_maps, g_mx, addr, end);
 }
+extern "C" bool prosper_renderer_guest_range_is_unmapped(uint64_t addr, uint64_t bytes) {
+    return range_is_unmapped(g_maps, g_mx, addr, bytes);
+}
 } // namespace prosper

@@ -2,6 +2,7 @@
 // genuine words and the producing SCC, rather than requiring a stale Bool view or inventing one.
 #include "fixtures/dispatcher_route.hpp"
 #include "fixtures/fragment_compare_kill.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
 #include <gtest/gtest.h>
@@ -12,6 +13,7 @@
 #include <vector>
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 using namespace prosper::gpu;
 
 std::vector<uint32_t> program() {

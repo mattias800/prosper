@@ -161,6 +161,7 @@ bool ImageCaseRoutes::lower() {
                 .route())
         return *routed;
     if (!res) { return refuse_here(); }
+    if (res->heap_records && !choose_from_heap()) return refuse_here();
     return lower_resolved(resolved_for_this_pc);
 }
 
@@ -199,12 +200,12 @@ bool ImageCaseRoutes::lower_resolved(bool for_this_pc) {
     // VGPRs. GTA V's FSR1 RCAS pass depends on both halves of this contract: its dmask-f
     // R11G11B10F load writes v[12:13], and its dmask-f RGBA8 stores read v[14:15].
     // Unsigned D16 loads and stores pack integers instead.
-    d16_float_resource = res->format == DataFormat::Float32 || res->format == DataFormat::Float16 ||
-                         res->format == DataFormat::Unorm16 || res->format == DataFormat::Snorm16 ||
-                         res->format == DataFormat::Unorm8 || res->format == DataFormat::Snorm8 ||
-                         res->format == DataFormat::Float10_11_11 ||
-                         res->format == DataFormat::Unorm2_10_10_10 ||
-                         res->format == DataFormat::Snorm2_10_10_10;
+    d16_float_resource =
+        res->format == DataFormat::Float32 || res->format == DataFormat::Float16 ||
+        res->format == DataFormat::Unorm16 || res->format == DataFormat::Snorm16 ||
+        res->format == DataFormat::Unorm8 || res->format == DataFormat::Snorm8 ||
+        res->format == DataFormat::Float10_11_11 || res->format == DataFormat::Unorm5_6_5 ||
+        res->format == DataFormat::Unorm2_10_10_10 || res->format == DataFormat::Snorm2_10_10_10;
 
     // --- Storage-image path: image_load (0x00), image_store[_mip] (0x08/0x09), and R32_UINT
     if (res->cls == ResourceClass::StorageImage) {
