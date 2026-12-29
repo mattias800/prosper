@@ -20,6 +20,7 @@
 //   * Layered NGG depth: a depth-only VS-only draw whose layer addresses a depth array, replayed
 //     per slice, leaves layer k's exact depth in slice k, and two such draws split one pass with no
 //     colour carried.
+#include "fixtures/deferred_result_mapping.hpp"
 #include "fixtures/render_runner.h"
 
 #include "fixtures/ngg_merged_lut_fixture.hpp"
@@ -33,8 +34,10 @@
 #include "gpu/execute/ngg_live_draw.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"
 #include "gpu/execute/ngg_subgroup_plan.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/ngg_raster_commit.hpp"
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
+#include "host/memory/direct_memory_export.hpp"
 
 #include <gtest/gtest.h>
 
@@ -390,7 +393,13 @@ TEST(NggSubgroupBackend, ShellGuestBindingReflection) {
     EXPECT_TRUE(ngg_shell_guest_bindings(buffer(2, 1, false, 12), &bindings)) << "the shell's set";
     EXPECT_TRUE(bindings.empty());
     EXPECT_FALSE(ngg_shell_guest_bindings(buffer(1, 5, false, 12), nullptr)) << "set 1";
-    EXPECT_FALSE(ngg_shell_guest_bindings(buffer(0, 5, true, 12), nullptr)) << "descriptor array";
+    ASSERT_TRUE(ngg_shell_guest_bindings(buffer(0, 5, true, 12), &bindings)) << "two buffers";
+    ASSERT_EQ(bindings.size(), 1u);
+    EXPECT_EQ(ngg_guest_binding_number(bindings[0]), 5u);
+    EXPECT_EQ(ngg_guest_binding_count(bindings[0]), 2u);
+    auto endless = buffer(0, 5, true, 12);
+    *std::ranges::find(endless, 4u << 16 | 28u) = 4u << 16 | 29u;   // OpTypeRuntimeArray
+    EXPECT_FALSE(ngg_shell_guest_bindings(endless, nullptr)) << "of no known length";
     EXPECT_FALSE(ngg_shell_guest_bindings(buffer(0, 5, false, 2), nullptr)) << "uniform block";
     // %9 = image, %11 = the image with its sampler, %12 its UniformConstant pointer, %13 the variable.
     const auto texture = [&](uint32_t sampled, uint32_t pointee) {
@@ -1334,6 +1343,73 @@ TEST(NggSubgroupBackend, ThePrimitiveShaderSamplesATexture) {
     EXPECT_NEAR(covered[0], 0.8f, 0.005f) << "the texel the shell sampled";
     EXPECT_EQ(covered[1], 0.5f);
     EXPECT_EQ(texel(bytes, 0, 0, kSize - 1)[0], -1.0f) << "the uncovered half";
+}
+
+// The shell loads PARAM0.x from an address in its user data: all of guest memory is one array of
+// buffers to it (ADR 0042). Requiem's merged meshes find their vertices like this.
+TEST(NggSubgroupBackend, ThePrimitiveShaderLoadsFromAnAddressItReads) {
+    const RenderVkCtx* ctx = backend();
+    if (!ctx) GTEST_SKIP() << "no backend device";
+    if (!prosper::host::direct_memory_export_available()) GTEST_SKIP() << "no guest memory export";
+    constexpr uint64_t kValue = 0x4010;
+    const prosper::test::DeferredResultMapping memory{0x40000};
+    ASSERT_TRUE(memory.ok());
+    if (!draw_guest_memory(*ctx).ready()) GTEST_SKIP() << "this device cannot import guest memory";
+
+    std::vector<uint32_t> code(std::begin(kVsOnlyPrimitiveShader),
+                               std::end(kVsOnlyPrimitiveShader));
+    const auto quarter = std::find(code.begin(), code.end(), 0x7E2202FFu);
+    ASSERT_NE(quarter, code.end()) << "v_mov_b32 v17, 0.25";
+    // v_mov_b32 v20, s8 ; v_mov_b32 v21, s9 ; global_load_dword v17, v[20:21] ; s_waitcnt vmcnt(0)
+    const std::array<uint32_t, 5> load{0x7e280208u, 0x7e2a0209u, 0xdc308000u, 0x117d0014u,
+                                       0xbf8c3f70u};
+    code.insert(code.erase(quarter, quarter + 2), load.begin(), load.end());
+    ShaderResourceTable table;
+    const auto all = current_guest_memory_table();
+    ASSERT_TRUE(all);
+    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = 4 + i;
+    std::string why;
+    const auto built = vs_only_draw({1, 3, 2}, &why, code, nullptr, &table, /*user_sgprs*/ 2u);
+    if (!built) FAIL() << why;
+    const auto address = reinterpret_cast<uint64_t>(memory.view(0) + kValue);
+    auto ngg = std::make_shared<NggSubgroupDraw>(*built);
+    ngg->push_constants = {static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32)};
+
+    const ResolvedPipelineState state = flipped_state();
+    BackendDraw draw;
+    draw.ngg_subgroup = ngg;
+    draw.fs = ngg_param_fragment(0, false);
+    draw.ps = &state;
+    FrameResource directory;
+    directory.set = 0;
+    directory.binding = 4;
+    directory.dwords_view = reinterpret_cast<const uint32_t*>(all->directory->data());
+    directory.dwords_view_count = all->directory->size() / 4;
+    FrameResource blocks;
+    blocks.set = 0;
+    blocks.binding = 5;
+    for (const auto& entry : table.resources[1].table_entries) {
+        ShaderResource element = table.resources[1];
+        element.gpu_addr = entry.gpu_addr;
+        const auto phys = guest_table_element(element);
+        if (!phys) FAIL();
+        blocks.guest_blocks.push_back({*phys, entry.size});
+    }
+    ASSERT_FALSE(blocks.guest_blocks.empty());
+    draw.R = {directory, blocks};
+    BackendColorTarget target;
+    target.persistent_id = 0x4e4747340072ull;
+    target.load_existing = false;
+    target.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    for (const float value : {0.75f, -3.0f}) {
+        std::memcpy(memory.view(0) + kValue, &value, sizeof value);
+        const auto bytes = render_draws_rgba({draw}, kSize, kSize, nullptr, kClear, true, &target);
+        ASSERT_EQ(bytes.size(), static_cast<size_t>(kSize) * kSize * 16u);
+        EXPECT_EQ(texel(bytes, 0, kSize - 1, 0)[0], value);
+        EXPECT_EQ(texel(bytes, 0, kSize - 1, 0)[1], 0.5f);
+        EXPECT_EQ(texel(bytes, 0, 0, kSize - 1)[0], -1.0f) << "the uncovered half";
+    }
 }
 
 // #4808: a RectList through the live producer. Three corners of the screen, in each order that puts

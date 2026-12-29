@@ -109,7 +109,7 @@ struct NggSubgroupDrawRequest {
 // any refusal of its parts, or: ngg-draw-plan (the planner refused; its reason follows),
 // ngg-draw-empty (no subgroups), ngg-draw-layout-varies (the shells' record layouts differ by W),
 // ngg-draw-guest-resource-unsupported (a shell declares a storage image, a uniform block,
-// a descriptor array, or a set other than 0 and 2), ngg-draw-geometry-unavailable (the route needs a geometry stage that
+// an array of textures or of unknown length, or a set other than 0 and 2), ngg-draw-geometry-unavailable (the route needs a geometry stage that
 // could not be built), ngg-draw-push-constants (the words disagree with the shell configuration),
 // ngg-interpolation-geometry-needs-triangles (an interpolation stage for a line list).
 std::shared_ptr<const NggSubgroupDraw>
@@ -137,9 +137,16 @@ assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
 // FNV-1a over 32-bit words (the shell pipeline key).
 uint64_t ngg_words_hash(const std::vector<uint32_t>& words);
 
-// Set in a guest binding that is a sampled texture (a combined image and sampler); otherwise the binding
-// is a plain storage buffer.
+// A guest binding: its number, the storage buffers behind it less one (more than one for a table of
+// buffers or for guest memory itself), and whether it is a sampled texture (an image and its sampler).
 inline constexpr uint32_t kNggGuestTexture = 1u << 31;
+inline constexpr uint32_t kNggGuestCountShift = 16, kNggGuestMostBuffers = 1u << 15;
+constexpr uint32_t ngg_guest_binding_number(uint32_t guest) {
+    return guest & ((1u << kNggGuestCountShift) - 1u);
+}
+constexpr uint32_t ngg_guest_binding_count(uint32_t guest) {
+    return ((guest & ~kNggGuestTexture) >> kNggGuestCountShift) + 1u;
+}
 
 // The set-0 bindings a shell module declares, ascending within each kind, or false when it declares
 // anything the backend cannot bind as one of those two (see ngg-draw-guest-resource-unsupported).

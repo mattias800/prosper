@@ -306,11 +306,12 @@ ngg_shell_pipeline(const RenderVkCtx& ctx, const prosper::gpu::NggSubgroupStages
         std::vector<VkDescriptorSetLayoutBinding> entries;
         entries.reserve(bindings.size());
         for (uint32_t binding : bindings)
-            entries.push_back({binding & ~prosper::gpu::kNggGuestTexture,
+            entries.push_back({prosper::gpu::ngg_guest_binding_number(binding),
                                binding & prosper::gpu::kNggGuestTexture
                                    ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                                    : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                               1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+                               prosper::gpu::ngg_guest_binding_count(binding),
+                               VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         info.bindingCount = static_cast<uint32_t>(entries.size());
         info.pBindings = entries.empty() ? nullptr : entries.data();
@@ -368,7 +369,7 @@ ngg_shell_pipeline(const RenderVkCtx& ctx, const prosper::gpu::NggSubgroupStages
 }
 
 // Whether `draw`, an NGG draw, has the shape and resources the backend can expand: a plain draw,
-// exactly one plain buffer or sampled texture per guest binding of set 0, and set 2 free for the export and counter
+// exactly one sampled texture, or as many buffers as the shell declares, per guest binding of set 0, and set 2 free for the export and counter
 // views. Null when it does. Asked before the batch is split as well as at expansion, so a
 // refusal never lands inside a segment (where it would lose that segment's clear).
 inline const char* ngg_backend_draw_structure_refusal(const BackendDraw& draw) {
@@ -376,21 +377,21 @@ inline const char* ngg_backend_draw_structure_refusal(const BackendDraw& draw) {
         draw.index_count())
         return "ngg-backend-draw-shape";
     const auto bindable = [&](uint32_t guest) {
-        const uint32_t binding = guest & ~prosper::gpu::kNggGuestTexture;
+        const uint32_t binding = prosper::gpu::ngg_guest_binding_number(guest);
         const bool texture = guest & prosper::gpu::kNggGuestTexture;
         uint32_t count = 0;
         bool found = false;
         for (const FrameResource& r : draw.R)
             if (r.set == 0 && r.binding == binding) {
                 ++count;
-                found = r.is_texture() == texture && !r.is_storage_image &&
-                        r.table_entries.empty() && r.guest_blocks.empty() && !r.is_internal_gds;
+                found = r.is_texture() == texture && !r.is_storage_image && !r.is_internal_gds &&
+                        r.descriptor_arity() == prosper::gpu::ngg_guest_binding_count(guest);
             }
         for (const FrameBufferResource& r : draw.B)
             if (r.set == 0 && r.binding == binding) {
                 ++count;
-                found = !texture && r.table_entries.empty() && r.guest_blocks.empty() &&
-                        !r.is_internal_gds && !r.fragment_draw_buffer;
+                found = !texture && !r.is_internal_gds && !r.fragment_draw_buffer &&
+                        r.descriptor_arity() == prosper::gpu::ngg_guest_binding_count(guest);
             }
         return count == 1 && found;
     };
@@ -460,9 +461,11 @@ public:
     }
     uint32_t additional_storage_descriptors() const {
         uint32_t count = 0;
-        for (const Prelude& prelude : preludes_)
-            count += static_cast<uint32_t>(prelude.ngg->guest_bindings.size() +
-                                           2u * prelude.ngg->groups.size());
+        for (const Prelude& prelude : preludes_) {
+            count += static_cast<uint32_t>(2u * prelude.ngg->groups.size());
+            for (const uint32_t guest : prelude.ngg->guest_bindings)
+                count += prosper::gpu::ngg_guest_binding_count(guest);
+        }
         return count - additional_textures();
     }
     uint32_t additional_textures() const {
@@ -497,12 +500,13 @@ public:
         std::vector<VkDescriptorBufferInfo> infos;
         infos.reserve(2u * prelude.pipelines.size());
         for (uint32_t guest : prelude.ngg->guest_bindings) {
-            const uint32_t binding = guest & ~prosper::gpu::kNggGuestTexture;
+            const uint32_t binding = prosper::gpu::ngg_guest_binding_number(guest);
             const bool texture = guest & prosper::gpu::kNggGuestTexture;
             const auto found = std::find_if(writes.begin(), writes.end(), [&](const auto& w) {
                 return w.dstSet == set0 && w.dstBinding == binding;
             });
-            if (found == writes.end() || found->descriptorCount != 1 ||
+            if (found == writes.end() ||
+                found->descriptorCount != prosper::gpu::ngg_guest_binding_count(guest) ||
                 (texture ? !found->pImageInfo ||
                                found->descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                          : !found->pBufferInfo ||
