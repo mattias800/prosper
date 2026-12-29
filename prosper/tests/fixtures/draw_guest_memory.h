@@ -99,6 +99,7 @@ struct GuestStores {
     // Everything that they write is bound where it is, so all that they read may be as well.
     bool in_place = false;
     std::vector<std::pair<uint64_t, uint64_t>> ranges;   // address, bytes
+    const char* why_copied = "";   // where they are not bound in place
 };
 
 // Adds what one draw writes. False: it writes a buffer that has to be copied. A read of the same
@@ -115,8 +116,10 @@ bool plan_guest_stores(const RenderVkCtx& ctx, const BackendDraw& draw, const Re
         return writes.known;
     };
     if (!add(draw.vs_words(), draw.vs_shared) || !add(draw.fs_words(), draw.fs_shared) ||
-        !add(draw.gs_words()))
+        !add(draw.gs_words())) {
+        stores.why_copied = "what a shader writes is not known";
         return false;
+    }
     for (const auto& ref : resources) {
         const FrameBufferResource& r = ref.common();
         if (ref.is_texture() || r.is_internal_gds ||
@@ -135,6 +138,7 @@ bool plan_guest_stores(const RenderVkCtx& ctx, const BackendDraw& draw, const Re
                              "(%llu bytes): the guest does not get it\n",
                              static_cast<unsigned long long>(r.buffer_identity),
                              static_cast<unsigned long long>(bytes));
+            stores.why_copied = "a buffer that is written has to be a copy";
             return false;
         }
         const std::pair range{r.direct_guest_buffer_addr, bytes};
@@ -171,12 +175,14 @@ inline void record_guest_store_barrier(VkCommandBuffer cmd, bool before) {
 // elsewhere may be what it looks for. In a pass whose stores go to copies, a load by address would not
 // see them.
 inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource& resource,
-                              bool pass_only_reads, VkDescriptorBufferInfo* infos) {
-    if (!pass_only_reads) {
+                              const GuestStores& stores, VkDescriptorBufferInfo* infos) {
+    if (!stores.in_place) {
         static std::atomic<int> reports{0};
         if (reports.fetch_add(1) < 8)
-            std::fprintf(stderr, "[guest-table] a draw loads by address in a pass that stores into "
-                                 "copies of guest buffers: not drawn\n");
+            std::fprintf(stderr,
+                         "[guest-table] a draw loads by address in a pass that stores into copies of "
+                         "guest buffers (%s): not drawn\n",
+                         stores.why_copied);
         return false;
     }
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);

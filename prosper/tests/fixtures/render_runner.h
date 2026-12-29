@@ -10037,9 +10037,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             plan->in_place = true;
             return *plan;
         }
-        plan->in_place = share_backend_resources && !buffer_verify_enabled && !fragment_draw_batch &&
-                         (!ngg_batch || ngg_batch->only_reads_guest_buffers()) &&
-                         draw_guest_memory(ctx).ready();
+        plan->why_copied =
+            fragment_draw_batch                                    ? "an owned fragment batch"
+            : ngg_batch && !ngg_batch->only_reads_guest_buffers()  ? "an NGG program that stores"
+            : !share_backend_resources || buffer_verify_enabled    ? "buffers are not shared"
+            : !draw_guest_memory(ctx).ready()                      ? "no guest memory import"
+                                                                   : "";
+        plan->in_place = !*plan->why_copied;
         for (size_t i = 0; i < draws.size() && plan->in_place; ++i)
             plan->in_place = plan_guest_stores(ctx, draws[i], effective_resources[i], *plan);
         if (!plan->in_place) plan->ranges.clear();
@@ -12578,7 +12582,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         continue;
                     }
                     if (!r.guest_blocks.empty()) {
-                        if (!bind_guest_blocks(ctx, r, guest_stores().in_place,
+                        if (!bind_guest_blocks(ctx, r, guest_stores(),
                                                &draw_dbi[draw_dbi_offset[i]])) {
                             buffer_resources_ready = false;
                             break;

@@ -4265,6 +4265,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                                                             // for these, snapshotting a descriptor
                                                                             // from base+imm+0 instead of +m0/exec
                                                                             // -> wrong V#/T#, silently (#398).
+                // Known for the first pass of a loop only: the table is what every pass has in common.
+                if (soff_ok && n == 8u && texture_table_shape(ins, instruction_index, wave32) &&
+                    std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc))
+                    soff_ok = false;
                 // Descriptor-table use (#294): an s_buffer_load's SBASE is a V# — if that V# was
                 // snapshotted from a table load, report it as a ConstantBuffer use keyed by its load
                 // immediate (matching the recompiler's sreg_srt tag). Recorded BEFORE the dest write

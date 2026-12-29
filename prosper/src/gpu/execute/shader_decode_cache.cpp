@@ -1,3 +1,4 @@
+#include "gpu/execute/looped_descriptor_loads.hpp"
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "diagnostics/exit_reports.hpp"
@@ -80,6 +81,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         // retain their spill VGPR writes too, so an ordinary VGPR write invalidates any saved lane values.
         result->constant_samplers = constant_samplers(decoded);
         result->address_loads = address_load_pcs(decoded);
+        result->looped_descriptor_loads = looped_descriptor_loads(decoded);
         std::set<int> scalar_spill_vgprs;
         std::set<int> fetch_vaddr_vgprs;
         std::set<int> zero_mip_vgprs;
@@ -227,7 +229,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             sizeof(result->scalar_spill_written_vgprs) + result->control_plan.allocated_bytes() +
             result->shader_constant_control_plan.allocated_bytes() +
             result->constant_samplers.capacity() * sizeof(ConstantSampler) +
-            (result->raw_wave_wide_data_load_pcs.capacity() +
+            (result->looped_descriptor_loads.capacity() +
+             result->raw_wave_wide_data_load_pcs.capacity() +
              result->raw_wave_wide_data_load_pcs_wave64.capacity() +
              result->raw_data_load_pcs.capacity() + result->raw_x2_data_load_pcs.capacity() +
              result->raw_immediate_wide_data_load_pcs.capacity() +

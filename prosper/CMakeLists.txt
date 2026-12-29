@@ -3432,6 +3432,11 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
 
   # The descriptor walk forgets an SGPR that a vector instruction overwrites.
+  prosper_add_gtest(test_looped_descriptor_loads
+    SOURCES tests/gpu/execute/test_looped_descriptor_loads.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    LABELS unit)
   prosper_add_gtest(test_fold_vector_scalar_results
     SOURCES tests/gpu/execute/test_fold_vector_scalar_results.cpp
     INCLUDES src
