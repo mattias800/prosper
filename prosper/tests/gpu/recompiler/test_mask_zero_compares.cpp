@@ -16,7 +16,8 @@ TEST(MaskZeroCompares, AskTheWholeWaveUnderANarrowExec) {
                 for (const char* const compare :
                      {"v_cmp_ne_u64_e64 vcc, 0, s[4:5]", "v_cmp_eq_u64_e64 vcc, 0, s[4:5]",
                       "v_cmp_ne_u64_e64 vcc, s[4:5], 0", "v_cmp_ne_u64_e64 vcc, 0, vcc",
-                      "v_cmp_eq_u64_e64 vcc, exec, s[4:5]", "v_cmp_ne_u64_e64 vcc, s[4:5], exec"}) {
+                      "v_cmp_eq_u64_e64 vcc, exec, s[4:5]",
+                      "v_cmp_ne_u64_e64 vcc, s[4:5], exec"}) {
                     const std::string text =
                         std::string("v_mov_b32_e32 v3, 0\nv_cmp_le_u32_e64 s[4:5], ") + lanes +
                         ", v0\nv_cmp_le_u32_e32 vcc, " + lanes +
@@ -29,7 +30,6 @@ TEST(MaskZeroCompares, AskTheWholeWaveUnderANarrowExec) {
                     ASSERT_TRUE(body) << error;
                     const auto out = Harness{}.run(*body, target);
                     EXPECT_EQ(name(out.verdict), "pass")
-                        << name(target) << " " << out.detail << "\n"
-                        << text;
+                        << name(target) << " " << out.detail << "\n" << text;
                 }
 }

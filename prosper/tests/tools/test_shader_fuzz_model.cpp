@@ -375,23 +375,16 @@ TEST(ShaderFuzzModel, AWaveOf32LanesHasOneWordMasks) {
         return run_model(body.value_or(Program{}), {.slots = 0, .lanes = 32, .exports_v3 = true});
     };
     // The mask is 12 and EXEC is 10, as above.
-    const std::pair<const char*, uint32_t> rows[] = {{"and", 8},
-                                                     {"or", 14},
-                                                     {"xor", 6},
-                                                     {"andn2", 4},
-                                                     {"orn2", 0xfffffffdu},
-                                                     {"nand", 0xfffffff7u},
-                                                     {"nor", 0xfffffff1u},
-                                                     {"xnor", 0xfffffff9u},
-                                                     {"andn1", 2},
-                                                     {"orn1", 0xfffffffbu}};
+    const std::pair<const char*, uint32_t> rows[] = {
+        {"and", 8},           {"or", 14},           {"xor", 6},           {"andn2", 4},
+        {"orn2", 0xfffffffdu}, {"nand", 0xfffffff7u}, {"nor", 0xfffffff1u}, {"xnor", 0xfffffff9u},
+        {"andn1", 2},         {"orn1", 0xfffffffbu}};
     for (const auto& [operation, want] : rows) {
-        const auto got =
-            run("s_mov_b32 s18, exec_lo\ns_mov_b32 s14, 12\ns_mov_b32 exec_lo, 10\ns_" +
-                std::string(operation) +
-                "_saveexec_b32 s16, s14\ns_mov_b32 s22, exec_lo\n"
-                "s_mov_b32 exec_lo, s18\ns_add_u32 s20, s22, s16\n"
-                "v_mov_b32_e32 v3, s20\n");
+        const auto got = run("s_mov_b32 s18, exec_lo\ns_mov_b32 s14, 12\ns_mov_b32 exec_lo, 10\ns_" +
+                             std::string(operation) +
+                             "_saveexec_b32 s16, s14\ns_mov_b32 s22, exec_lo\n"
+                             "s_mov_b32 exec_lo, s18\ns_add_u32 s20, s22, s16\n"
+                             "v_mov_b32_e32 v3, s20\n");
         EXPECT_EQ(got.exported, Words(32, want + 10)) << operation;
     }
     // Lanes 5 and up; a selector wraps at 32; the carry of lane 31 has a place to go.

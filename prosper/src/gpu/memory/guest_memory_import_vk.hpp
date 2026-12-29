@@ -106,6 +106,7 @@ private:
         uint64_t phys = 0, bytes = 0;
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
+        uint32_t memory_type = 0;
     };
     const Import* import_for(uint64_t phys, uint64_t bytes);
     GuestMemoryWindow mirrored_window(uint64_t addr, uint64_t bytes);
@@ -196,10 +197,9 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
     std::fprintf(stderr, "[guest-import] %s (up to %llu MiB)\n",
                  copies_only_ ? "the GPU copies compute buffers from and to guest memory itself"
-                 : mirror_.ready()
-                     ? "shaders bind guest memory in place, also where it is mapped in "
-                       "pieces"
-                     : "shaders bind guest memory in place",
+                 : mirror_.ready() ? "shaders bind guest memory in place, also where it is mapped in "
+                                     "pieces"
+                                   : "shaders bind guest memory in place",
                  static_cast<unsigned long long>(import_limit_ >> 20));
 }
 
@@ -278,6 +278,7 @@ inline bool GuestMemoryImport::create(Import& import) {
                                                    : &from_fd};
     allocate.allocationSize = import.bytes;
     allocate.memoryTypeIndex = static_cast<uint32_t>(std::countr_zero(types));
+    import.memory_type = allocate.memoryTypeIndex;
     result = allocate_device_memory(device_, &allocate, &import.memory);
     if (result != VK_SUCCESS) {
         host::close_direct_memory_export(
@@ -342,7 +343,7 @@ inline GuestMemoryWindow GuestMemoryImport::mirrored_window(uint64_t addr, uint6
         const uint64_t held = std::min(wanted, step - phys % step);
         const Import* import = import_for(phys, held);
         if (!import) return {};
-        return {import->memory, phys - import->phys, held};
+        return {import->memory, phys - import->phys, held, import->memory_type};
     };
     const auto place = mirror_.place(addr, bytes, std::span(pieces).first(count),
                                      host::direct_memory_backing().serial, source);

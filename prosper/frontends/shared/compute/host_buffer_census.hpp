@@ -81,11 +81,10 @@ struct HostBufferCensus {
             refused(5))
             std::fprintf(stderr,
                          "[host-buffers] not in place: %llu in passes that write a guest buffer; "
-                         "%llu not direct memory, %llu in several pieces, %llu too large, %llu not "
-                         "importable, "
+                         "%llu not direct memory, %llu in several pieces, %llu too large, %llu not importable, "
                          "%llu misaligned, %llu other\n",
-                         static_cast<unsigned long long>(stores), refused(1), refused(5),
-                         refused(2), refused(3), refused(4), refused(0));
+                         static_cast<unsigned long long>(stores), refused(1), refused(5), refused(2),
+                         refused(3), refused(4), refused(0));
         if (!all.count) return direct != 0;
         std::ranges::sort(
             sorted, [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });

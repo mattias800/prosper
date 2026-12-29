@@ -9928,10 +9928,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     };
     auto direct_range_eligible = [](const FrameBufferResource& r) {
-        return !r.is_internal_gds && r.descriptor_arity() == 1 && r.dwords.empty() &&
-               r.direct_guest_buffer_addr != 0 && r.direct_guest_buffer_addr == r.buffer_identity &&
-               r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
-               r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
+        return !r.is_internal_gds && r.descriptor_arity() == 1 &&
+            r.dwords.empty() && r.direct_guest_buffer_addr != 0 &&
+            r.direct_guest_buffer_addr == r.buffer_identity &&
+            r.direct_guest_buffer_addr == reinterpret_cast<uintptr_t>(r.buffer_words_data()) &&
+            r.buffer_word_count() >= 1024 && r.buffer_word_count() <= UINT64_MAX / 4;
     };
     std::vector<BufferRangeGroup> buffer_range_groups;
     double res_buffer_range_plan_ms = 0;
@@ -12514,7 +12515,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         continue;
                     }
                     if (!r.guest_blocks.empty()) {
-                        if (!bind_guest_blocks(ctx, r, &draw_dbi[draw_dbi_offset[i]])) {
+                        if (!bind_guest_blocks(ctx, r, pass_only_reads_buffers(),
+                                               &draw_dbi[draw_dbi_offset[i]])) {
                             buffer_resources_ready = false;
                             break;
                         }

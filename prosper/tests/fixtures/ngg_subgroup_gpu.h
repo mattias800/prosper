@@ -384,13 +384,15 @@ inline const char* ngg_backend_draw_structure_refusal(const BackendDraw& draw) {
             if (r.set == 0 && r.binding == binding) {
                 ++count;
                 found = r.is_texture() == texture && !r.is_storage_image &&
-                        r.table_entries.empty() && r.guest_blocks.empty() && !r.is_internal_gds;
+                        r.table_entries.empty() && r.guest_blocks.empty() &&
+                        !r.is_internal_gds;
             }
         for (const FrameBufferResource& r : draw.B)
             if (r.set == 0 && r.binding == binding) {
                 ++count;
                 found = !texture && r.table_entries.empty() && r.guest_blocks.empty() &&
-                        !r.is_internal_gds && !r.fragment_draw_buffer;
+                        !r.is_internal_gds &&
+                        !r.fragment_draw_buffer;
             }
         return count == 1 && found;
     };

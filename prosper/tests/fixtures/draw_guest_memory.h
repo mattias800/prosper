@@ -94,9 +94,17 @@ inline void note_truncated_draw_buffer(uint32_t set, uint32_t binding, uint64_t 
 }
 
 // The blocks of guest memory that a draw loads from by address. Any compute result that is kept
-// elsewhere may be what it looks for.
+// elsewhere may be what it looks for. A pass that stores works on copies of its buffers, which a load by
+// address would not see.
 inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource& resource,
-                              VkDescriptorBufferInfo* infos) {
+                              bool pass_only_reads, VkDescriptorBufferInfo* infos) {
+    if (!pass_only_reads) {
+        static std::atomic<int> reports{0};
+        if (reports.fetch_add(1) < 8)
+            std::fprintf(stderr, "[guest-table] a draw loads by address in a pass that stores into "
+                                 "copies of guest buffers: not drawn\n");
+        return false;
+    }
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);
     if (!memory.ready()) return false;
     prosper::host::bring_all_guest_results_home();

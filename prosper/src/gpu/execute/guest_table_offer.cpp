@@ -19,6 +19,8 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
             "address was 0x%llx\n",
             miss.what == GuestTableNote::NoMemory
                 ? "read where no direct memory is mapped:"
+            : miss.what == GuestTableNote::SwizzledBuffer
+                ? "read zero through a loaded descriptor that swizzles, buffer"
                 : "tested a ray through a descriptor that is not translated, node",
             static_cast<unsigned long long>(miss.address), miss.pc,
             static_cast<unsigned long long>(last_program.load()));
@@ -28,6 +30,7 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
         last_program = program;
     }
 }
+
 
 void offer_guest_memory_table_to_draw(ShaderResourceTable& resources) {
     if (!shared_vulkan_context().guest_memory_import) return;

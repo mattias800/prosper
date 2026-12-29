@@ -35,8 +35,9 @@ LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t lo
 
 // Per ExecValue id. `full`: the values that enable every lane of the wave. `v0`: at the entry.
 std::vector<KnownLanes> known_lanes(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                                    const cfg::ExecValues& values, const std::vector<bool>& full,
-                                    uint32_t wave_size, LaneNumberInV0 v0 = {});
+                                    const cfg::ExecValues& values,
+                                    const std::vector<bool>& full, uint32_t wave_size,
+                                    LaneNumberInV0 v0 = {});
 
 // The instruction that made the SCC which holds before `end`, in `block` or one past its last:
 // searched up the block and the blocks that have one way in. Its index, or kNone.

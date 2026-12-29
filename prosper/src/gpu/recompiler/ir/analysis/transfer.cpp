@@ -62,8 +62,7 @@ LaneSet written_lanes(const LaneSets& lanes, const WordWrite& write, LaneSet old
         // describes: the result is known while EXEC is not empty.
         case WriteRule::FirstLane:
             if (source == kAllLanes) return kAllLanes;
-            if (const int lane = lanes.first_lane(exec);
-                lane >= 0 && lanes.holds_lane(source, lane))
+            if (const int lane = lanes.first_lane(exec); lane >= 0 && lanes.holds_lane(source, lane))
                 return kAllLanes;
             return exec != kNoLanes && lanes.within(exec, source) ? exec : kNoLanes;
         case WriteRule::SureFirstLane:

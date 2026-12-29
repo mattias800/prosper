@@ -36,7 +36,8 @@ uint32_t SpirvCompute::cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t
         const auto held = cbuf_table_selector_var.find(binding);
         const bool selector_held =
             saved_mask_in_dispatcher && held != cbuf_table_selector_var.end();
-        const bool have_live_selector = arity->second <= 4096u && (selector_here || selector_held);
+        const bool have_live_selector =
+            arity->second <= 4096u && (selector_here || selector_held);
         // Only the compute shell declares the user-SGPR push-constant block. Graphics paths do
         // not currently have a runtime source for that selector, so emitting an access there
         // would manufacture type/variable id zero and an invalid module.

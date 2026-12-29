@@ -56,8 +56,8 @@ uint64_t facts_bytes(const ComputeProgramFacts& facts) {
     uint64_t bytes = sizeof(ComputeProgramFacts) + facts.code.size() * sizeof(uint32_t) +
                      facts.decoded.size() * sizeof(Rdna2Inst) +
                      facts.address_loads.size() * sizeof(uint32_t) +
-                     facts.decoded.size() * sizeof(ComputeCrossLaneOp) +   // wave_ops, worst case
-                     facts.decoded.size() * 2 * sizeof(uint32_t);   // nested_wide_data, worst case
+                     facts.decoded.size() * sizeof(ComputeCrossLaneOp) +  // wave_ops, worst case
+                     facts.decoded.size() * 2 * sizeof(uint32_t);         // nested_wide_data, worst case
     for (const auto& [tag, payload] : facts.probe_reject_reasons)
         bytes += tag.size() + payload.size() + 2 * sizeof(std::string);
     return bytes;

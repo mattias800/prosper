@@ -217,12 +217,22 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
 
     const auto address = reinterpret_cast<uint64_t>(at(kColour));
     std::memcpy(at(kPointer), &address, sizeof address);
-    for (const auto& colour :
-         {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
+    for (const auto& colour : {std::array{0.0f, 1.0f, 0.0f, 1.0f}, std::array{1.0f, 0.0f, 1.0f, 1.0f}}) {
         std::memcpy(at(kColour), colour.data(), sizeof colour);
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
         ASSERT_EQ(image.size(), size_t{kSide} * kSide * 4);
         for (size_t c = 0; c < 4; ++c) EXPECT_EQ(image[c], colour.at(c) * 255.0f) << c;
     }
+    // A storing pass works on copies, which this draw would not look at: it must not run there.
+    BackendDraw storing;
+    storing.vs = vs_;
+    storing.fs = storing_fs_;
+    storing.ps = &state_;
+    storing.vcount = 4;
+    storing.indices = draw.indices;
+    storing.R = {whole(0, 3, at(kVertices)), whole(1, 4, at(0x30000))};
+    const float blue[4]{0, 0, 1, 1};
+    const auto image = render_draws_rgba({storing, draw}, kSide, kSide, nullptr, blue);
+    EXPECT_TRUE(image.empty() || image[0] == 0) << "the last colour of the loop is magenta";
 }

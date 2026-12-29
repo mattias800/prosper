@@ -69,20 +69,19 @@ TEST(IrLowerVop1Integer, ReservedLaneAndOtherFormatsFallBackUntouched) {
 }
 
 TEST(IrLowerVop1Integer, BitOperationsSelectTheirSourceAtTheRelocatedNumericStage) {
-    for (uint32_t op : {0x38u, 0x39u, 0x3au})
-        for (uint8_t selector = 0; selector <= 5; ++selector) {
-            LoweringFixture t;
-            auto in = instruction(op);
-            in.has_sdwa = true;
-            in.sdwa_src0_sel = selector;
-            const auto original = t.b.uconst(0x81234567);
-            auto a = original;
-            const auto before = t.code_words();
-            ir::select_vop1_integer_source(t.b, in, a);
-            EXPECT_NE(a, original);
-            EXPECT_GT(t.code_words(), before);
-            EXPECT_TRUE(t.ok);
-        }
+    for (uint32_t op : {0x38u, 0x39u, 0x3au}) for (uint8_t selector = 0; selector <= 5; ++selector) {
+        LoweringFixture t;
+        auto in = instruction(op);
+        in.has_sdwa = true;
+        in.sdwa_src0_sel = selector;
+        const auto original = t.b.uconst(0x81234567);
+        auto a = original;
+        const auto before = t.code_words();
+        ir::select_vop1_integer_source(t.b, in, a);
+        EXPECT_NE(a, original);
+        EXPECT_GT(t.code_words(), before);
+        EXPECT_TRUE(t.ok);
+    }
 }
 TEST(IrLowerVop1Integer, SourceSelectionLeavesOtherOperationsAndDwordFormsUntouched) {
     for (uint32_t op : {0x01u, 0x02u, 0x37u, 0x38u, 0x39u, 0x3au})

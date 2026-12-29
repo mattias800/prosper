@@ -3353,9 +3353,10 @@ struct VulkanComputeContext : DispatchObjects {
                 shared.storage_image_write_without_format);
             storage_image_device_adopted = true;
             bc_formats.probe(physical, shared.texture_compression_bc);
-            guest_memory.init(
-                physical, device, shared.guest_memory_import || shared.guest_memory_copies,
-                prosper::gpu::GuestMemoryUse::Copies, shared.guest_memory_mirror_family);
+            guest_memory.init(physical, device,
+                              shared.guest_memory_import || shared.guest_memory_copies,
+                              prosper::gpu::GuestMemoryUse::Copies,
+                              shared.guest_memory_mirror_family);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);

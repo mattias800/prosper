@@ -57,16 +57,12 @@ TEST(IrDsSubwordExecution, ALoadTakesItsBitsOfTheDword) {
         bool sign;
         Half half;
     };
-    constexpr Load kLoads[] = {{0x39, 8, true, {}},
-                               {0x3a, 8, false, {}},
-                               {0x3b, 16, true, {}},
-                               {0x3c, 16, false, {}},
-                               {0xa2, 8, false, {true, false}},
-                               {0xa3, 8, false, {true, true}},
-                               {0xa4, 8, true, {true, false}},
-                               {0xa5, 8, true, {true, true}},
-                               {0xa6, 16, false, {true, false}},
-                               {0xa7, 16, false, {true, true}}};
+    constexpr Load kLoads[] = {
+        {0x39, 8, true, {}},   {0x3a, 8, false, {}},
+        {0x3b, 16, true, {}},  {0x3c, 16, false, {}},
+        {0xa2, 8, false, {true, false}},  {0xa3, 8, false, {true, true}},
+        {0xa4, 8, true, {true, false}},   {0xa5, 8, true, {true, true}},
+        {0xa6, 16, false, {true, false}}, {0xa7, 16, false, {true, true}}};
     for (const uint32_t wave : {64u, 32u})
         for (const Load& load : kLoads)
             for (uint32_t byte = 0; byte < 4; byte += load.bits / 8) {

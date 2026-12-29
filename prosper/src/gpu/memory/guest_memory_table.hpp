@@ -59,7 +59,12 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table();
 
 // What a shader tells the host: a load where no direct memory is, or a ray test through a descriptor
 // of a kind that is not translated.
-enum class GuestTableNote : uint32_t { Nothing, NoMemory, UnknownBvhDescriptor };
+enum class GuestTableNote : uint32_t {
+    Nothing,
+    NoMemory,
+    UnknownBvhDescriptor,
+    SwizzledBuffer,   // a loaded descriptor that swizzles or adds the thread id
+};
 
 // The last note since the previous call.
 struct GuestTableMiss {
