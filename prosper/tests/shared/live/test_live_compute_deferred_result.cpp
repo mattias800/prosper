@@ -58,7 +58,8 @@ ComputeItem dispatch(const std::vector<uint32_t>& code, std::vector<ShaderResour
     config.tidig_comp_cnt = 1;
     if (typed)
         config.native_storage_format_support =
-            native_storage_format_support_bit(DataFormat::Uint32, 1);
+            native_storage_format_support_bit(DataFormat::Uint32, 1) |
+            native_storage_format_support_bit(DataFormat::Uint8, 1);
     ComputeItem item;
     item.spirv = recompile_compute(code.data(), code.size(), &table, config);
     item.user_sgprs = config.user_sgprs;
@@ -238,6 +239,57 @@ TEST_F(LiveComputeDeferredResult, AnImageClearedToZeroStartsAtZero) {
     }
 }
 
+// Texel (x, y) = the low byte of x ^ (y << 1) ^ key, in an image with compression metadata.
+ComputeItem small_texel_writer(uint8_t* to, uint32_t key, std::vector<uint8_t>& metadata,
+                               uint8_t code) {
+    ShaderResource target = image(to, 5, 8);
+    target.format = DataFormat::Uint8;   // 128x128 of them also take one 64 KiB block
+    target.compression_enabled = target.write_compress_enabled = true;
+    target.meta_pipe_aligned = true;
+    target.metadata_addr = target.gpu_addr;   // the footprint only needs an address
+    metadata.assign(gpu_capture_dcc_metadata_footprint(target), code);
+    target.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
+    target.dcc_metadata_size = metadata.size();
+    std::vector<uint32_t> program;
+    for_rows(program, {0x34040a81u,         // v_lshlrev_b32 v2, 1, v5
+                       0x3a040902u,         // v_xor_b32 v2, v2, v4
+                       0x3a0404ffu, key,    // v_xor_b32 v2, key, v2
+                       0xf0200108u, 0x00020204u});
+    return dispatch(program, {target}, 0x5eed4001u + key);
+}
+
+void expect_small_texels(const uint8_t* at, uint32_t key) {
+    std::vector<uint8_t> linear(size_t{kSide} * kSide);
+    detile_surface(linear.data(), at, kSide, kSide, static_cast<uint32_t>(TileMode::Sw64KbRX), 0,
+                   1);
+    size_t wrong = 0;
+    for (uint32_t y = 0; y < kSide; ++y)
+        for (uint32_t x = 0; x < kSide; ++x)
+            wrong += linear[y * kSide + x] != static_cast<uint8_t>(x ^ y << 1 ^ key);
+    EXPECT_EQ(wrong, 0u) << "key " << key;
+}
+
+bool says_uncompressed(const std::vector<uint8_t>& metadata) {
+    return !metadata.empty() &&
+           std::ranges::all_of(metadata, [](uint8_t code) { return code == 0xff; });
+}
+
+// Compression metadata does not send a small-texel result to guest memory at once.
+TEST_F(LiveComputeDeferredResult, ASmallTexelResultWithMetadataWaitsForItsReader) {
+    uint32_t key = 0x21;
+    for (const uint8_t code : {uint8_t{0x00}, uint8_t{0xff}}) {
+        SCOPED_TRACE(int{code});
+        std::memset(mapping_.view(0), 0xee, kBytes);
+        const uint64_t kept = since().deferred_results;
+        std::vector<uint8_t> metadata;
+        run(small_texel_writer(mapping_.view(0), ++key, metadata, code));
+        ASSERT_EQ(since().deferred_results, kept + 1) << "the result was written back at once";
+        EXPECT_EQ(mapping_.backing(0x3000), 0xee) << "nothing asked for these bytes yet";
+        EXPECT_TRUE(says_uncompressed(metadata));
+        expect_small_texels(mapping_.view(1), key);
+    }
+}
+
 TEST_F(LiveComputeDeferredResult, AReplacedResultIsNeverCopied) {
     for (uint32_t frame = 1; frame <= 6; ++frame) run(writer(mapping_.view(0), frame << 16));
     EXPECT_EQ(since().unread_bytes, 5u * kBytes);
@@ -310,6 +362,23 @@ TEST_F(LiveComputeUnwaited, EachDispatchReadsItsOwnInputs) {
         write_image(one, two);
     }
     check_images();
+}
+
+// The metadata says "uncompressed" before the GPU is done, and whoever reads the texels then waits.
+TEST_F(LiveComputeUnwaited, SmallTexelsWithMetadataAreRightForTheirReader) {
+    std::vector<std::vector<uint8_t>> metadata(8);
+    for (uint32_t i = 0; i < metadata.size(); ++i) {
+        ComputeItem item = small_texel_writer(mapping_.view(0) + i * kBytes, i * 29 + 1,
+                                              metadata[i], i % 2 ? 0xff : 0x00);
+        item.may_be_chained = true;
+        const uint64_t before = prosper::frontend::live_compute_chained_dispatches();
+        run(item);
+        EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 1)
+            << "image " << i << " was waited for";
+        EXPECT_TRUE(says_uncompressed(metadata[i]));
+    }
+    for (uint32_t i = 0; i < metadata.size(); ++i)
+        expect_small_texels(mapping_.view(1) + i * kBytes, i * 29 + 1);
 }
 
 // An input that is used again unchanged gets a lasting copy on a discrete GPU. It changes while
