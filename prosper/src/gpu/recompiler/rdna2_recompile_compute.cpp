@@ -1497,9 +1497,8 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                     if (i.opcode == kMimgOpcodeGather4L || i.opcode == kMimgOpcodeSampleLO)
                         return i.mimg_dim == 1u;
                     if (i.opcode == 0x24u || rdna2_mimg_sample_opcode(i.opcode) == 0x25u ||
-                        i.opcode == 0x40u ||
-                        i.opcode == 0x47u || i.opcode == 0x57u || i.opcode == 0x4fu ||
-                        i.opcode == 0x5fu)
+                        i.opcode == 0x40u || i.opcode == 0x47u || i.opcode == 0x57u ||
+                        i.opcode == 0x4fu || i.opcode == 0x5fu)
                         return i.mimg_dim == 1u || i.mimg_dim == 5u;
                     return false;
                 }

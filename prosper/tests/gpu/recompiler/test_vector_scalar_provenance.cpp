@@ -92,7 +92,8 @@ void expect_refused(Stage stage, const Words& body,
                     const char* cause = "scalar-fabricated-lane-mask") {
     const Words module = compile(stage, body);
     EXPECT_TRUE(refused_or_unloaded_only(module));
-    if (module.empty()) EXPECT_NE(terminal_reason.find(cause), std::string::npos) << terminal_reason;
+    if (module.empty())
+        EXPECT_NE(terminal_reason.find(cause), std::string::npos) << terminal_reason;
 }
 Words dispatcher() {
     // Crossed VCCZ regions force the shipping fragment CFG dispatcher.

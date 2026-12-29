@@ -76,7 +76,7 @@ struct SearchOutcome {
     uint32_t set = 0xFFFFFFFFu;
     std::vector<std::string> names;   // the first `hit` DirName slots, as NUL-terminated strings
     std::vector<std::string> titles;   // of each hit's SaveDataParam
-    std::vector<uint64_t> blocks;     // of each hit's SaveDataSearchInfo
+    std::vector<uint64_t> blocks;   // of each hit's SaveDataSearchInfo
     bool padded = true;               // every reported slot is NUL-padded to 32 bytes
     bool beyond_untouched = true;     // slots at index >= hit still hold the poison
 };
@@ -227,13 +227,16 @@ TEST(SavedataDirsearch, Contract) {
         param.title = "Chapter 2";
         param.user_param = 7;
         param.mtime = 2'000'000'000;
-        CHECK(save_param_store((title_dir / "SAVE_B").string(), param, "PPSA00000", "SAVE_B"), "[G] SAVE_B gets parameters");
+        CHECK(save_param_store((title_dir / "SAVE_B").string(), param, "PPSA00000", "SAVE_B"),
+              "[G] SAVE_B gets parameters");
         const SearchOutcome r = search("%", kSlots, {3, 1});
-        CHECK(r.hit == 3 && r.names[0] == "SAVE_B" && r.titles[0] == "Chapter 2" && r.titles[1].empty(),
+        CHECK(r.hit == 3 && r.names[0] == "SAVE_B" && r.titles[0] == "Chapter 2" &&
+                  r.titles[1].empty(),
               "[D] the newest save comes first, with its own title");
         CHECK(r.blocks[0] != 0, "[D] and the size of each save is reported");
         CHECK(search("%", kSlots, {3, 0}).names.back() == "SAVE_B", "[D] or last");
-        CHECK(search("%", kSlots, {1, 1}).names[0] == "SAVE_B", "[D] so does the largest user number");
+        CHECK(search("%", kSlots, {1, 1}).names[0] == "SAVE_B",
+              "[D] so does the largest user number");
     }
 
     // ------------------------------------------------------------------------ arm 5: capacity

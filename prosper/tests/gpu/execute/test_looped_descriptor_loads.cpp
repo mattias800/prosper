@@ -23,7 +23,8 @@ std::vector<uint32_t> found(std::initializer_list<uint32_t> before,
     code.insert(code.end(), in_loop);
     code.push_back(kRecord);
     const auto load = static_cast<uint32_t>(code.size());
-    code.insert(code.end(), {0xf42c0816u, 0xd4000010u});   // s_buffer_load_dwordx8 s[32:39], s[44:47], vcc_lo
+    code.insert(code.end(),
+                {0xf42c0816u, 0xd4000010u});   // s_buffer_load_dwordx8 s[32:39], s[44:47], vcc_lo
     code.insert(code.end(), {kCount, kMore});
     const auto branch = static_cast<uint32_t>(code.size());
     if (loop) code.push_back(0xbf850000u | ((head - branch - 1u) & 0xffffu));   // s_cbranch_scc1
@@ -39,7 +40,8 @@ const std::vector<uint32_t> kIt{0u}, kNone{};
 
 // Requiem's lights: the record of pass s2 names the shadow map.
 TEST(LoopedDescriptorLoads, AnIndexFromThePassesOwnRecordChanges) {
-    EXPECT_EQ(found({}, {0x93048602u, 0xf4200296u, 0x08000000u}), kIt);   // s4 = s2*6; s10 = buf[s4]
+    EXPECT_EQ(found({}, {0x93048602u, 0xf4200296u, 0x08000000u}),
+              kIt);   // s4 = s2*6; s10 = buf[s4]
     EXPECT_EQ(found({}, {0xbe8a0302u}), kIt);   // s10 = s2, counted after the load
     EXPECT_EQ(found({}, {0x810a810au}), kIt);   // s10 += 1
     EXPECT_EQ(found({}, {0xb78a0001u}), kIt);   // s_addk_i32 s10, 1

@@ -165,8 +165,8 @@ inline void record_guest_store_barrier(VkCommandBuffer cmd, bool before) {
         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = before ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_SHADER_WRITE_BIT;
-    barrier.dstAccessMask = before ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-                                   : VK_ACCESS_HOST_READ_BIT;
+    barrier.dstAccessMask =
+        before ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_HOST_READ_BIT;
     vkCmdPipelineBarrier(cmd, kShaders, before ? kShaders : VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
                          &barrier, 0, nullptr, 0, nullptr);
 }
@@ -179,10 +179,11 @@ inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource&
     if (!stores.in_place) {
         static std::atomic<int> reports{0};
         if (reports.fetch_add(1) < 8)
-            std::fprintf(stderr,
-                         "[guest-table] a draw loads by address in a pass that stores into copies of "
-                         "guest buffers (%s): not drawn\n",
-                         stores.why_copied);
+            std::fprintf(
+                stderr,
+                "[guest-table] a draw loads by address in a pass that stores into copies of "
+                "guest buffers (%s): not drawn\n",
+                stores.why_copied);
         return false;
     }
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);

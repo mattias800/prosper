@@ -47,16 +47,15 @@ void log_draw(const char* what, const GpuState& state, const GpuState::Draw& dra
               const Arguments& args) {
     const auto low = state.sh.find(agc::Pm4::SPI_SHADER_PGM_LO_ES);
     const uint64_t program = low == state.sh.end() ? 0 : uint64_t{low->second} << 8u;
-    std::fprintf(stderr,
-                 "[agc-indirect] %s indexed=%d args=0x%llx count=%u instances=%u first_index=%u "
-                 "base_vertex=%d first_instance=%u registers=%x/%x/%x index_base=0x%llx es=..%llx\n",
-                 what, draw.indexed ? 1 : 0,
-                 static_cast<unsigned long long>(draw.indirect_args_addr), args.count,
-                 args.instances, args.start_index, static_cast<int32_t>(args.base_vertex),
-                 args.start_instance, draw.indirect_registers.base_vertex,
-                 draw.indirect_registers.start_index, draw.indirect_registers.start_instance,
-                 static_cast<unsigned long long>(draw.index_base),
-                 static_cast<unsigned long long>(program));
+    std::fprintf(
+        stderr,
+        "[agc-indirect] %s indexed=%d args=0x%llx count=%u instances=%u first_index=%u "
+        "base_vertex=%d first_instance=%u registers=%x/%x/%x index_base=0x%llx es=..%llx\n",
+        what, draw.indexed ? 1 : 0, static_cast<unsigned long long>(draw.indirect_args_addr),
+        args.count, args.instances, args.start_index, static_cast<int32_t>(args.base_vertex),
+        args.start_instance, draw.indirect_registers.base_vertex,
+        draw.indirect_registers.start_index, draw.indirect_registers.start_instance,
+        static_cast<unsigned long long>(draw.index_base), static_cast<unsigned long long>(program));
 }
 
 // The registers of one draw, with the start values where the shader looks for them.

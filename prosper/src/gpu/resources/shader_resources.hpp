@@ -1384,7 +1384,8 @@ struct DescriptorValidationReport {
     // to a reflected writable descriptor; unknown pointer/extended instruction effects veto it.
     // Combine with per-binding/alias access flags, never with descriptor class alone.
     bool storage_buffer_writes_complete = false;
-    bool texture_heap = false;   // the module reads the set of texture_heap.hpp, which is not listed
+    bool texture_heap =
+        false;   // the module reads the set of texture_heap.hpp, which is not listed
     bool ok() const;
 };
 

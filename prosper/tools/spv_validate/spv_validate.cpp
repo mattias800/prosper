@@ -319,6 +319,9 @@ static const std::vector<KnownGap> kKnownGaps = {};
 // deliberate entry here can exempt one, and it has to say why.
 struct NotAnEmitter { const char* name; const char* why; };
 static const NotAnEmitter kNotEmitters[] = {
+    {"looped_descriptor_loads",
+     "a list of instruction addresses (gpu/execute/looped_descriptor_loads.hpp): the descriptor "
+     "loads that a loop repeats with another index"},
     {"rdna2_wave_dependent_loads",
      "a list of instruction addresses (gpu/recompiler/rdna2_wave_event_flow.hpp): the raw loads "
      "whose "

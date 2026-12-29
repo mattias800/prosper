@@ -9,7 +9,25 @@
 #include <vector>
 
 namespace prosper::test::ir::dpp16_source {
-enum class Op { Mov, Cvt, Add, Sub, SubRev, Mul, Min, Max, Mac, Fmac, MinU32, Or, AddU32, Cndmask, FromU32, Fract, Not };
+enum class Op {
+    Mov,
+    Cvt,
+    Add,
+    Sub,
+    SubRev,
+    Mul,
+    Min,
+    Max,
+    Mac,
+    Fmac,
+    MinU32,
+    Or,
+    AddU32,
+    Cndmask,
+    FromU32,
+    Fract,
+    Not
+};
 struct Case {
     uint32_t wave, control;
     Op op;

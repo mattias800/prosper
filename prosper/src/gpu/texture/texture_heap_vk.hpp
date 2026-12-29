@@ -222,7 +222,8 @@ private:
                                VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
             images += kSlotCounts[shape];
         }
-        for (VkDescriptorSetLayoutBinding& binding : bindings) binding.stageFlags = VK_SHADER_STAGE_ALL;
+        for (VkDescriptorSetLayoutBinding& binding : bindings)
+            binding.stageFlags = VK_SHADER_STAGE_ALL;
         VkDescriptorSetLayoutBindingFlagsCreateInfo binding_flags{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
         binding_flags.bindingCount = static_cast<uint32_t>(flags.size());
@@ -262,8 +263,9 @@ private:
     // Slot 0 of every shape, and the slot buffer, all of whose entries name slot 0.
     bool make_nothing() {
         constexpr VkDeviceSize bytes = VkDeviceSize{kTextureHeapSlotEntries} * sizeof(uint32_t);
-        if (!make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                         0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, slot_buffer_, slot_memory_))
+        if (!make_buffer(bytes,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, slot_buffer_, slot_memory_))
             return false;
         const VkDescriptorBufferInfo info{slot_buffer_, 0, bytes};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -332,7 +334,8 @@ private:
         auto& free = blocks_[index].free;
         for (auto range = free.begin(); range != free.end(); ++range) {
             const auto [begin, end] = *range;
-            const VkDeviceSize at = (begin + needs.alignment - 1) / needs.alignment * needs.alignment;
+            const VkDeviceSize at =
+                (begin + needs.alignment - 1) / needs.alignment * needs.alignment;
             if (at + needs.size > end) continue;
             free.erase(range);
             if (at > begin) free.emplace(begin, at);
@@ -359,8 +362,8 @@ private:
     }
 
     bool make_image(TextureHeapShape shape, const TextureHeapImage& in, Held& out) {
-        const uint32_t levels =
-            std::min(in.levels, static_cast<uint32_t>(std::bit_width(std::max(in.width, in.height))));
+        const uint32_t levels = std::min(
+            in.levels, static_cast<uint32_t>(std::bit_width(std::max(in.width, in.height))));
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         if (shape == TextureHeapShape::Cube) info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         info.imageType = VK_IMAGE_TYPE_2D;
@@ -446,7 +449,8 @@ private:
         Staging& staging = pending_.staging.back();
         std::memcpy(staging.mapped + staging.used, texels, bytes);
         for (VkBufferImageCopy& copy : upload.levels) copy.bufferOffset += staging.used;
-        staging.used = std::min(staging.size, (staging.used + bytes + kAlign - 1) / kAlign * kAlign);
+        staging.used =
+            std::min(staging.size, (staging.used + bytes + kAlign - 1) / kAlign * kAlign);
         upload.source = staging.buffer;
         return true;
     }
@@ -458,7 +462,8 @@ private:
 
     // Takes back what finished batches used.
     void collect() {
-        while (!running_.empty() && vkGetFenceStatus(device_, running_.front().fence) == VK_SUCCESS) {
+        while (!running_.empty() &&
+               vkGetFenceStatus(device_, running_.front().fence) == VK_SUCCESS) {
             Batch& done = running_.front();
             for (const auto& [shape, slot] : done.retired) {
                 Slots& slots = slots_of(shape);
@@ -515,7 +520,8 @@ private:
             barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.image = upload.image;
             barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0,
-                                        static_cast<uint32_t>(upload.levels.size()), 0, upload.layers};
+                                        static_cast<uint32_t>(upload.levels.size()), 0,
+                                        upload.layers};
             barriers.push_back(barrier);
         }
         if (barriers.empty()) return;
@@ -524,7 +530,8 @@ private:
         for (const Upload& upload : uploads_)
             vkCmdCopyBufferToImage(pending_.commands, upload.source, upload.image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                   static_cast<uint32_t>(upload.levels.size()), upload.levels.data());
+                                   static_cast<uint32_t>(upload.levels.size()),
+                                   upload.levels.data());
         for (VkImageMemoryBarrier& to_read : barriers) {
             to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -609,7 +616,7 @@ inline void bind_texture_heap(VkCommandBuffer commands, const TextureHeapStore& 
                               VkPipelineLayout layout,
                               VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS) {
     const VkDescriptorSet set = heap.set();
-    vkCmdBindDescriptorSets(commands, point, layout,
-                            kTextureHeapDescriptorSet, 1, &set, 0, nullptr);
+    vkCmdBindDescriptorSets(commands, point, layout, kTextureHeapDescriptorSet, 1, &set, 0,
+                            nullptr);
 }
 }   // namespace prosper::gpu

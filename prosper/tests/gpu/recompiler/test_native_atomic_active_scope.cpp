@@ -239,8 +239,9 @@ TEST(NativeAtomicActiveScope, AMissingScalarOffsetIsNeverKnown) {
     auto code = program();
     code[18] = 0x3c020007u; // the existing atomic packet with absent s60 as SOFFSET
     const auto table = resources();
-    EXPECT_TRUE(refused_or_unloaded_only(recompile_compute(code.data(), code.size(), &table, config(),
-                                  {RecompileDiagnosticStage::Compute, 0x5497090801ull})));
+    EXPECT_TRUE(refused_or_unloaded_only(
+        recompile_compute(code.data(), code.size(), &table, config(),
+                          {RecompileDiagnosticStage::Compute, 0x5497090801ull})));
 }
 // The atomic returns what memory held, and the lanes it leaves out keep the unloaded s60. Neither is
 // a value the program lost, so the comparison may read them (ADR 0038).

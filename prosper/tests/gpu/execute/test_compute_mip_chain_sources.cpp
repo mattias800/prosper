@@ -841,8 +841,8 @@ void expect_array_levels(const ArrayOfChains& array) {
     for (uint32_t lane = 0; lane < cases::kLanes; ++lane) {
         const uint32_t level = std::min(lane % 8, held - 1);
         const uint32_t place = lane % (array.g.width >> level);
-        EXPECT_EQ(out[lane], static_cast<float>(place * 65 + level * 4096 +
-                                                (lane % kArrayLayers) * 32768))
+        EXPECT_EQ(out[lane],
+                  static_cast<float>(place * 65 + level * 4096 + (lane % kArrayLayers) * 32768))
             << "lane " << lane;
     }
 }

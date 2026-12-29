@@ -66,8 +66,9 @@ std::optional<HeapSampler> dispatch_heap_sampler(const prosper::gpu::ShaderResou
     if (!refresh_texture_heap(heap.heap_region, uint64_t{1} << 63u | ++dispatches))
         return std::nullopt;
     const VkSamplerCreateInfo info = guest_sampler(heap, max_lod_bias, false, false);
-    const std::tuple key{info.magFilter, info.minFilter, info.mipmapMode, info.minLod, info.maxLod,
-                         info.mipLodBias, info.addressModeU, info.addressModeV, info.addressModeW};
+    const std::tuple key{info.magFilter,    info.minFilter,    info.mipmapMode,
+                         info.minLod,       info.maxLod,       info.mipLodBias,
+                         info.addressModeU, info.addressModeV, info.addressModeW};
     static std::map<std::remove_const_t<decltype(key)>, VkSampler> samplers;   // a few dozen
     auto found = samplers.find(key);
     if (found == samplers.end()) {

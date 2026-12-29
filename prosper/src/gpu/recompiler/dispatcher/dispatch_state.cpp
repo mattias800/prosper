@@ -507,6 +507,11 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (!own) {
             const auto lo = dword(base), hi = dword(base + 1);
             if (!lo || !hi) return refuse("mask-form-unavailable", 'm', base);
+            // The mask of a pixel program is read without its origin, so a pattern that is no ballot
+            // of this wave stops here (scalar_pair_lane_bit).
+            if (b.is_fragment && (state.sreg_memory_pattern.contains(base) ||
+                                  state.sreg_memory_pattern.contains(base + 1)))
+                return refuse("mask-from-a-pattern", 'm', base);
             // Whether the two dwords have a value is judged where they are read (EntryValidity).
             own = lane_bit_of_words(b, *lo, *hi);
         }

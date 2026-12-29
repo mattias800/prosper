@@ -26,7 +26,6 @@
 
 namespace prosper::frontend::submit_renderer {
 
-
 namespace {
 // The words that a surface's metadata holds, for a log line: the four most common and their counts.
 std::string most_common_words(std::vector<uint32_t> words) {
@@ -1048,9 +1047,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               });
                           };
                       prosper::test::DepthArrayGuestSource guest_source_storage{
-                          r.tile_mode, r.layer_stride_bytes, r.linear_row_pitch_bytes,
-                          r.host_data, static_cast<size_t>(r.host_data_size),
-                          &depth_array_guest_scans, &overlaps_color_target,
+                          r.tile_mode,
+                          r.layer_stride_bytes,
+                          r.linear_row_pitch_bytes,
+                          r.host_data,
+                          static_cast<size_t>(r.host_data_size),
+                          &depth_array_guest_scans,
+                          &overlaps_color_target,
                           prosper::frontend::depth_array_htile(r)};
                       const auto* guest_source = (!guest_source_storage.htile.empty() ||
                                                   (retained_exact && !r.compression_enabled)) &&
@@ -1073,7 +1076,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           }
                           // A guest layer's CONTENT is part of the identity: the memo must
                           // not serve a snapshot taken before the guest rewrote it.
-                          if (guest_source && (!planes.empty() || guest_source->htile_names_every_layer())) {
+                          if (guest_source &&
+                              (!planes.empty() || guest_source->htile_names_every_layer())) {
                               std::vector<prosper::test::DepthArrayGuestLayer> guest;
                               std::string guest_error;
                               if (!prosper::test::collect_depth_array_guest_layers(
@@ -1243,12 +1247,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       if (log_array_rejection(array_reject_logged, "compressed-no-depth")) {
                           std::vector<uint32_t> words(16384);
                           words.resize(copy_resource(reinterpret_cast<uint8_t*>(words.data()),
-                                                     r.metadata_addr, words.size() * 4) / 4);
+                                                     r.metadata_addr, words.size() * 4) /
+                                       4);
                           std::fprintf(stderr,
-                              "[render-array-reject] binding=%u compressed Float32 array has no retained depth addr=0x%llx "
-                              "%ux%ux%u meta=0x%llx holding %s\n",
-                              r.binding, (unsigned long long)r.gpu_addr, tw, th, r.depth,
-                              (unsigned long long)r.metadata_addr, most_common_words(words).c_str());
+                                       "[render-array-reject] binding=%u compressed Float32 array "
+                                       "has no retained depth addr=0x%llx "
+                                       "%ux%ux%u meta=0x%llx holding %s\n",
+                                       r.binding, (unsigned long long)r.gpu_addr, tw, th, r.depth,
+                                       (unsigned long long)r.metadata_addr,
+                                       most_common_words(words).c_str());
                       }
                       return {ImageDisposition::Reject, DropReason::ArrayCompressedNoDepth};
                   }
@@ -1535,10 +1542,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // A compressed one is read and written as plain texels, as a dispatch does. A clear to a
               // colour stands only in the plane, whose texels this route does not make.
               StorageDccPlane storage_dcc;
-              const bool storage_dcc_served =
-                  !portable_raw_uvec4_storage || !r.compression_enabled ||
-                  (!resolve_storage_dcc_plane(r, storage_dcc) &&
-                   !storage_dcc_plane_is_colour_clear(storage_dcc));
+              const bool storage_dcc_served = !portable_raw_uvec4_storage ||
+                                              !r.compression_enabled ||
+                                              (!resolve_storage_dcc_plane(r, storage_dcc) &&
+                                               !storage_dcc_plane_is_colour_clear(storage_dcc));
               const bool portable_storage_shape =
                   storage_dcc_served && !reflected_binding->image_multisampled &&
                   // An array gets here with one layer (plain_storage_image).
@@ -5265,8 +5272,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const uint32_t mip_tail_y = r.mip_tail_y;
                       fr.storage_image_writeback =
                           [dcc_resource = r, storage_dcc, guest_addr, replay_data, guest_bytes,
-                           expanded_bytes, format, components, tw, th, writeback_depth, writeback_tile_mode, in_mip_tail,
-                           mip_tail_bytes, mip_tail_x, mip_tail_y,
+                           expanded_bytes, format, components, tw, th, writeback_depth,
+                           writeback_tile_mode, in_mip_tail, mip_tail_bytes, mip_tail_x, mip_tail_y,
                            writeback_row_pitch](const uint8_t* pixels, size_t bytes) {
                               if (!pixels || bytes != expanded_bytes) return;
                               uint8_t* destination = replay_data;

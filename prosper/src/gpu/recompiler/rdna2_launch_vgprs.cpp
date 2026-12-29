@@ -52,8 +52,7 @@ bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits) {
                  "[launch-input-unbound] stage=fragment program=0x%llx field=ANCILLARY bits=0x%08x "
                  "effect=read-as-zero%s; see #5160\n",
                  static_cast<unsigned long long>(program_address), bits,
-                 bits & kAncillarySampleBits ? " (sample number: only sample 0 is drawn)"
-                                             : "");
+                 bits & kAncillarySampleBits ? " (sample number: only sample 0 is drawn)" : "");
     return true;
 }
 

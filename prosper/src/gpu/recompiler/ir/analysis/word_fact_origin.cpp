@@ -226,16 +226,15 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
         const Validity validity = facts.validity(block, inst, question.word);
         const LaneSet exec = facts.exec_before(inst);
         const WordFact fact = facts.fact(facts.facts_at(block, inst), question.word);
-        std::fprintf(stderr, "why-word pc=%u word=%s exec=%s defined-in=%s in-exec=%s validity=%s%s%s\n",
-                     question.pc, word_name(question.word).c_str(), lane_set(exec).c_str(),
-                     lane_set(fact.defined_in).c_str(),
-                     validity_name(facts.lanes().validity(fact, exec)), validity_name(validity),
-                     validity == Validity::Defined ? "" : " reason=",
-                     validity == Validity::Defined ? ""
-                                                   : fact_origin(facts, cfg, ins, inst, false,
-                                                                 question.word,
-                                                                 best_wanted(validity))
-                                                         .c_str());
+        std::fprintf(
+            stderr, "why-word pc=%u word=%s exec=%s defined-in=%s in-exec=%s validity=%s%s%s\n",
+            question.pc, word_name(question.word).c_str(), lane_set(exec).c_str(),
+            lane_set(fact.defined_in).c_str(), validity_name(facts.lanes().validity(fact, exec)),
+            validity_name(validity), validity == Validity::Defined ? "" : " reason=",
+            validity == Validity::Defined
+                ? ""
+                : fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity))
+                      .c_str());
     }
 }
 
@@ -251,10 +250,10 @@ void answer_first_loss(const WordFacts& facts, const cfg::GuestCfg& cfg,
         // Arbitrary and Hard are two losses with a cause each.
         const bool hard = validity == Validity::Hard;
         if (!told.insert(2 * i + (hard ? 1 : 0)).second) continue;
-        std::fprintf(
-            stderr, "why-first pc=%u word=%s validity=%s reason=%s\n", question.pc,
-            word_name(question.word).c_str(), validity_name(validity),
-            fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity)).c_str());
+        std::fprintf(stderr, "why-first pc=%u word=%s validity=%s reason=%s\n", question.pc,
+                     word_name(question.word).c_str(), validity_name(validity),
+                     fact_origin(facts, cfg, ins, inst, false, question.word, best_wanted(validity))
+                         .c_str());
     }
 }
 

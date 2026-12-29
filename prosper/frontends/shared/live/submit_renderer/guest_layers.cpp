@@ -102,7 +102,7 @@ size_t level_bytes(const MipChainLevel& level, uint32_t block, uint32_t element_
 
 // The levels of one layer in the guest's elements, one after the other.
 std::vector<uint8_t> read_layer(const ShaderResource& resource, const LayeredSource& source,
-                               uint32_t index) {
+                                uint32_t index) {
     const uint32_t block = prosper::gpu::bc_block_bytes(source.layer.format) ? 4u : 1u;
     const uint32_t element = source.format.guest_element_bytes;
     size_t bytes = 0;
@@ -137,20 +137,21 @@ void convert_level(const LayeredSource& source, const MipChainLevel& level, cons
 }   // namespace
 
 LayeredSource layered_source(const ShaderResource& resource, uint32_t layers,
-                       bool (*can_sample_blocks)(VkFormat)) {
+                             bool (*can_sample_blocks)(VkFormat)) {
     LayeredSource out;
     out.layers = layers;
     out.layer = layer_of(resource);
     out.format = layer_format(out.layer, can_sample_blocks);
     out.plan = layer_levels(out.layer);
     out.base = out.layer.gpu_addr - out.plan.levels[0].byte_offset;
-    out.stride = resource.layer_stride_bytes ? resource.layer_stride_bytes : out.plan.allocation_bytes;
+    out.stride =
+        resource.layer_stride_bytes ? resource.layer_stride_bytes : out.plan.allocation_bytes;
     return out;
 }
 
 std::shared_ptr<const std::vector<uint8_t>>
 read_layers(const ShaderResource& resource, const LayeredSource& source,
-          const std::vector<std::optional<ClearColour>>& cleared) {
+            const std::vector<std::optional<ClearColour>>& cleared) {
     const LayerFormat& format = source.format;
     size_t layer_bytes = 0;
     for (const MipChainLevel& level : source.plan.levels)

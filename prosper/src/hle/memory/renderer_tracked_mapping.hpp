@@ -24,8 +24,8 @@ extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
 // skipped.
 extern "C" uint64_t prosper_renderer_next_committed_guest_byte(uint64_t addr, uint64_t end);
 
-// The guest reserved the whole range and has mapped nothing in it. False for a range that is in no
-// mapping record at all.
+// The guest has mapped nothing in the range, whether it reserved it or not. False for a range the
+// guest could not map anything at.
 extern "C" bool prosper_renderer_guest_range_is_unmapped(uint64_t addr, uint64_t bytes);
 
 // Advances whenever the set of tracked guest mappings changes. A result derived from the mapping table

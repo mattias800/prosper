@@ -30,7 +30,8 @@ using prosper::frontend::submit_renderer::TextureHeapContents;
 namespace {
 constexpr uint32_t kSide = 8, kRecords = 100, kStride = 48, kInRecord = 16, kBinding = 4;
 constexpr uint32_t kWidth = 64, kHeight = 64;
-constexpr size_t kTextureBytes = size_t{kWidth} * kHeight * 4;   // rows of 256 bytes, as linear ones are
+constexpr size_t kTextureBytes =
+    size_t{kWidth} * kHeight * 4;   // rows of 256 bytes, as linear ones are
 constexpr uint64_t kOutput = 0x8000;   // of a dispatch, behind the heap
 constexpr uint64_t kTextures = 0x10000;
 
@@ -103,11 +104,15 @@ protected:
     // s14 = readfirstlane(element) * 48; s[16:23] = heap[s14 + 16]; v[0:3] = image_sample_lz(
     // (0.5, 0.5, layer), s[16:23], s[8:11]). The guest counts across a cube's face from 1.
     static std::vector<uint32_t> program(uint32_t element, const Kind& kind, float layer) {
-        const auto across = kind.sample == kLoadMip.sample ? 5u
-                            : std::bit_cast<uint32_t>(kind.type == kCube.type ? 1.5f : 0.5f);
-        return {0x7e0802ffu, element,     0x7e1c0504u, 0x930eb00eu,
-                0xf42c0400u, 0x1c000010u, 0x7e0002ffu, across,
-                0x7e0202ffu, across,      0x7e0402ffu, std::bit_cast<uint32_t>(layer),
+        const auto across = kind.sample == kLoadMip.sample
+                                ? 5u
+                                : std::bit_cast<uint32_t>(kind.type == kCube.type ? 1.5f : 0.5f);
+        return {0x7e0802ffu, element,
+                0x7e1c0504u, 0x930eb00eu,
+                0xf42c0400u, 0x1c000010u,
+                0x7e0002ffu, across,
+                0x7e0202ffu, across,
+                0x7e0402ffu, std::bit_cast<uint32_t>(layer),
                 kind.sample, kind.sample == kLoadMip.sample ? 0x00040000u : 0x00440000u};
     }
     // The heap that `code` reads, and the buffer of its T# load: the front end describes both.
@@ -218,7 +223,9 @@ protected:
 
     // Covers the target: x = index & 2 ? 1 : -1, y = (index + 1) & 2 ? 1 : -1.
     static std::vector<uint32_t> quad_vs() {
-        const uint32_t code[]{0x36020082u, 0x4a040081u, 0x36040482u, 0x7e020b01u, 0x7e040b02u, 0x060202f3u, 0x060404f3u, 0x7e060280u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u};
+        const uint32_t code[]{0x36020082u, 0x4a040081u, 0x36040482u, 0x7e020b01u,
+                              0x7e040b02u, 0x060202f3u, 0x060404f3u, 0x7e060280u,
+                              0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u};
         return recompile_vertex(code, std::size(code));
     }
 
@@ -325,8 +332,7 @@ TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {
 
 TEST_F(TextureHeapDraws, ADispatchReadsLayersAndFaces) {
     for (uint32_t index : {0u, 1u})
-        for (uint32_t face = 0; face < 6; ++face)
-            paint(index, face == 2 ? kBlue : kWhite, face);
+        for (uint32_t face = 0; face < 6; ++face) paint(index, face == 2 ? kBlue : kWhite, face);
     put(3, texture(0, kPlanes));
     put(4, texture(1, kCube));
     EXPECT_EQ(dispatch(3, kPlanes, 2.0f), kBlue);

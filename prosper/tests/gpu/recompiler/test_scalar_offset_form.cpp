@@ -43,7 +43,8 @@ TEST(ScalarOffsetForm, AProductAndASum) {
 
 // Resident Evil Requiem keeps the offset in VCC_HI across a compare.
 TEST(ScalarOffsetForm, ACompareLeavesVccHiInWave32) {
-    constexpr uint32_t kVccLo = 106, kVccHi = 107, kCompare = 0x7c041480u;   // v_cmp_eq_f32 vcc, 0, v10
+    constexpr uint32_t kVccLo = 106, kVccHi = 107,
+                       kCompare = 0x7c041480u;   // v_cmp_eq_f32 vcc, 0, v10
     const auto product = [&](uint32_t to) {
         return form({sop2(kMul, to, 55, number(48)), kCompare, kEnd}, static_cast<int>(to), true);
     };

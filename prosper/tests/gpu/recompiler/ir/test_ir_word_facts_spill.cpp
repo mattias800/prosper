@@ -215,10 +215,10 @@ TEST(IrWordFactsSpill, AnAddtidSlotHasTheHalvesOfTheVgprSpilledToIt) {
     EXPECT_EQ(after(spill + load + read_half_of(4, 5, 0), v4, true), D);
     EXPECT_EQ(after(spill + load + read_half_of(4, 5, 1), v4, true), A);
     // Through a second slot, and with the other half written after the reload.
-    EXPECT_EQ(after(spill + load + store_addtid(0x300, 5) + load_addtid(3, 0x300) +
-                        read_half_of(4, 3, 0),
-                    v4, true),
-              D);
+    EXPECT_EQ(
+        after(spill + load + store_addtid(0x300, 5) + load_addtid(3, 0x300) + read_half_of(4, 3, 0),
+              v4, true),
+        D);
     EXPECT_EQ(after(spill + load + write_half(5, 1, 1), v5, true), D);
     // Every store to the slot counts, one of a VGPR that no half of is written included.
     EXPECT_EQ(after(spill + store_addtid(0x100, 2) + load + read_half_of(4, 5, 1), v4, true), D);

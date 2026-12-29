@@ -1303,7 +1303,7 @@ TEST(NggSubgroupBackend, AMixedPassIntoTwoTargetsKeepsEveryDraw) {
     if (!ngg) FAIL() << why;
     // v_mov_b32 v0, <a> ; v_mov_b32 v1, 1.0 ; exp mrt0 v0, v0, v0, v1 ; exp mrt1 v0, v0, v0, v1 done
     const auto both = [](uint32_t value) {
-        const uint32_t code[]{0x7e0002ffu, value, 0x7e0202f2u, 0xf800000fu,
+        const uint32_t code[]{0x7e0002ffu, value,       0x7e0202f2u, 0xf800000fu,
                               0x01000000u, 0xf800181fu, 0x01000000u, 0xbf810000u};
         return recompile_fragment(code, std::size(code));
     };
@@ -1318,8 +1318,8 @@ TEST(NggSubgroupBackend, AMixedPassIntoTwoTargetsKeepsEveryDraw) {
     floor.ps = mesh.ps = &state;
     last.ps = &corner;
     floor.fs = both(0x3e800000u);   // 0.25
-    mesh.fs = both(0x3f000000u);    // 0.5
-    last.fs = both(0x3f400000u);    // 0.75
+    mesh.fs = both(0x3f000000u);   // 0.5
+    last.fs = both(0x3f400000u);   // 0.75
     ASSERT_FALSE(floor.fs.empty());
     mesh.ngg_subgroup = ngg;
     for (const bool retained : {true, false}) {
@@ -1334,9 +1334,9 @@ TEST(NggSubgroupBackend, AMixedPassIntoTwoTargetsKeepsEveryDraw) {
         BackendMrtOutputs mrt;
         mrt.color_count = 2;
         const StatsSnapshot before = stats_now();
-        const auto slot0 = render_draws_rgba({floor, mesh, last}, kSize, kSize, nullptr, kClear,
-                                             true, &target, nullptr, nullptr, nullptr, nullptr,
-                                             false, &mrt);
+        const auto slot0 =
+            render_draws_rgba({floor, mesh, last}, kSize, kSize, nullptr, kClear, true, &target,
+                              nullptr, nullptr, nullptr, nullptr, false, &mrt);
         EXPECT_EQ(stats_now().draws - before.draws, 1u) << "the merged mesh is not dropped";
         std::vector<uint8_t> slot1 = mrt.colors[1];
         std::string error;

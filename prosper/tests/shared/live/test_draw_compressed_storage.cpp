@@ -23,8 +23,9 @@ constexpr uint64_t kAddress = 0x3407a00000ull;
 constexpr uint32_t kVs[]{0x36020081u, 0x2c040081u, 0x7e020d01u, 0x7e040d02u, 0x7e0a02f6u,
                          0x7e0c02f2u, 0x10020b01u, 0x08020d01u, 0x10040b02u, 0x08040d02u,
                          0x7e060280u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u};
-constexpr uint32_t kPs[]{0x7e0002f2u, 0x7e080280u, 0x7e0a0280u, 0xf0200108u,   // image_store v0, v[4:5]
-                         0x00020004u, 0xf800000fu, 0x00000000u, 0xbf810000u};
+constexpr uint32_t kPs[]{
+    0x7e0002f2u, 0x7e080280u, 0x7e0a0280u, 0xf0200108u,   // image_store v0, v[4:5]
+    0x00020004u, 0xf800000fu, 0x00000000u, 0xbf810000u};
 constexpr uint32_t kStored = 0x3f800000u;
 
 struct Image {
@@ -38,8 +39,8 @@ Image drawn_over(uint8_t code) {
     std::vector<uint32_t> linear(size_t{kSide} * kSide, kHeld);
     Image image;
     image.tiled.resize(bytes);
-    tile_surface(image.tiled.data(), reinterpret_cast<const uint8_t*>(linear.data()), kSide, kSide, 27,
-                 0, 4);
+    tile_surface(image.tiled.data(), reinterpret_cast<const uint8_t*>(linear.data()), kSide, kSide,
+                 27, 0, 4);
     ShaderResource storage{};
     storage.cls = ResourceClass::StorageImage;
     storage.binding = 4;
@@ -73,8 +74,8 @@ Image drawn_over(uint8_t code) {
     item.prt = std::make_shared<ShaderResourceTable>(table);
     render_submit_items({item}, 1, 1);
     image.texels.resize(linear.size());
-    detile_surface(reinterpret_cast<uint8_t*>(image.texels.data()), image.tiled.data(), kSide, kSide, 27,
-                   0, 4);
+    detile_surface(reinterpret_cast<uint8_t*>(image.texels.data()), image.tiled.data(), kSide,
+                   kSide, 27, 0, 4);
     return image;
 }
 bool all(const std::vector<uint8_t>& plane, uint8_t code) {

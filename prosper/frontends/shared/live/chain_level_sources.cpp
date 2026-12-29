@@ -181,9 +181,9 @@ const char* fill_one_chain(const ShaderResource& resource, const MipChainPlan& p
                            ChainNeed need, uint8_t* upload) {
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
-        uint8_t* destination = upload + staging_offsets[level] +
-                               size_t{layer} * source.width * source.height *
-                                   resource.mip_chain_bytes_per_block;
+        uint8_t* destination =
+            upload + staging_offsets[level] +
+            size_t{layer} * source.width * source.height * resource.mip_chain_bytes_per_block;
         const RendererLevel held = copy_renderer_level(resource, plan, level, destination);
         if (held == RendererLevel::Copied) continue;
         if (held == RendererLevel::Unusable) {
@@ -207,10 +207,10 @@ const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan
     if (plan.layers == 1u)
         return fill_one_chain(resource, plan, allocation_base, staging_offsets, 0, need, upload);
     for (uint32_t layer = 0; layer < plan.layers; ++layer)
-        if (const char* reason = fill_one_chain(
-                layer_of(resource, layer), plan,
-                allocation_base + uint64_t{resource.layer_stride_bytes} * layer, staging_offsets,
-                layer, need, upload))
+        if (const char* reason =
+                fill_one_chain(layer_of(resource, layer), plan,
+                               allocation_base + uint64_t{resource.layer_stride_bytes} * layer,
+                               staging_offsets, layer, need, upload))
             return reason;
     return nullptr;
 }

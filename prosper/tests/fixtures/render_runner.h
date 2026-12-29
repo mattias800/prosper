@@ -900,8 +900,9 @@ inline BackendRenderTimingStats backend_render_timing_stats() {
 #include "render_vk_context.h"
 
 enum class BackendQueueCallOrigin : uint8_t;
-inline VkResult render_locked_queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
-                                           VkFence fence, BackendQueueCallOrigin* origin = nullptr);
+inline VkResult render_locked_queue_submit(VkQueue queue, uint32_t count,
+                                           const VkSubmitInfo* submits, VkFence fence,
+                                           BackendQueueCallOrigin* origin = nullptr);
 inline void publish_ngg_backend_capabilities(const RenderVkCtx& ctx);   // ngg_subgroup_gpu.h
 inline std::atomic<const RenderVkCtx*>& published_render_cache_context() {
     static std::atomic<const RenderVkCtx*> context{nullptr};
@@ -1859,7 +1860,7 @@ inline const char* backend_queue_call_origin_name(BackendQueueCallOrigin origin)
 // Origin describes this call, not the gate's later state or the cause of a driver failure.
 // Existing callers may omit it; admission, returned VkResult and locking remain identical.
 inline VkResult render_locked_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f,
-                                          BackendQueueCallOrigin* origin) {
+                                           BackendQueueCallOrigin* origin) {
     if (origin) *origin = BackendQueueCallOrigin::NotAttempted;
     // #3533: the memory standing, on a cadence, from the path where the failure actually happens --
     // "Not enough memory for command submission" is a SUBMIT-time validation over the resident BO
@@ -7082,8 +7083,8 @@ struct DepthArrayGuestSource {
         return layer < htile.size() && htile[layer] != prosper::gpu::HtileLayer::Unknown;
     }
     bool htile_names_every_layer() const {
-        return !htile.empty() &&
-               std::find(htile.begin(), htile.end(), prosper::gpu::HtileLayer::Unknown) == htile.end();
+        return !htile.empty() && std::find(htile.begin(), htile.end(),
+                                           prosper::gpu::HtileLayer::Unknown) == htile.end();
     }
 };
 
@@ -7339,7 +7340,8 @@ inline PersistentDsDepthArrayStatus select_persistent_ds_depth_array(
         if (format != VK_FORMAT_UNDEFINED && format != key.fmt)
             return unavailable("retained depth array has ambiguous formats");
         format = key.fmt;
-        if (!image.depth_valid && guest_source && guest_source->htile_names(key.slice - first_layer))
+        if (!image.depth_valid && guest_source &&
+            guest_source->htile_names(key.slice - first_layer))
             continue;
         if (!image.last_depth_write &&
             (!image.image || !image.layout_initialized || !image.depth_valid))
@@ -10053,11 +10055,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             return *plan;
         }
         plan->why_copied =
-            fragment_draw_batch                                    ? "an owned fragment batch"
-            : ngg_batch && !ngg_batch->only_reads_guest_buffers()  ? "an NGG program that stores"
-            : !share_backend_resources || buffer_verify_enabled    ? "buffers are not shared"
-            : !draw_guest_memory(ctx).ready()                      ? "no guest memory import"
-                                                                   : "";
+            fragment_draw_batch                                   ? "an owned fragment batch"
+            : ngg_batch && !ngg_batch->only_reads_guest_buffers() ? "an NGG program that stores"
+            : !share_backend_resources || buffer_verify_enabled   ? "buffers are not shared"
+            : !draw_guest_memory(ctx).ready()                     ? "no guest memory import"
+                                                                  : "";
         plan->in_place = !*plan->why_copied;
         for (size_t i = 0; i < draws.size() && plan->in_place; ++i)
             plan->in_place = plan_guest_stores(ctx, draws[i], effective_resources[i], *plan);
@@ -11156,8 +11158,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         const auto& R = effective_resources[di];
         v.use_desc = !R.empty();
         v.texture_heap = ctx.texture_heap && std::ranges::any_of(R, [](const auto& resource) {
-            return resource.is_texture() && resource.full->texture_heap;
-        });
+                             return resource.is_texture() && resource.full->texture_heap;
+                         });
         for (const auto& ref : R)
             v.n_sets = std::max(v.n_sets, ref.common().set + 1);
         if (v.n_sets > v.dsets.size()) {
@@ -13253,11 +13255,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                     (want_color_readback && readback_extra_wanted);
     const bool stores_into_guest = !guest_stores().ranges.empty();
     const bool storage_writeback_requested =
-        stores_into_guest ||
-        std::any_of(texture_uploads.begin(), texture_uploads.end(),
-                    [](const SharedTextureUpload& upload) {
-                        return !upload.storage_writebacks.empty();
-                    });
+        stores_into_guest || std::any_of(texture_uploads.begin(), texture_uploads.end(),
+                                         [](const SharedTextureUpload& upload) {
+                                             return !upload.storage_writebacks.empty();
+                                         });
     const bool synchronous_results_requested =
         readback_requested || storage_writeback_requested;
     // The fragment funnel below reads its queries back in this call, so it needs every pass flushed;

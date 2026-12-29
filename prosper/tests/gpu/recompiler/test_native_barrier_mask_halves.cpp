@@ -136,7 +136,8 @@ TEST(NativeBarrierMaskHalves, AFabricatedScalarCannotBecomeAGenuineHalfByReSpill
     words[12] = 0x00010315u;
     words.insert(words.begin() + 8, {0xd760000eu, 0x00010114u, 0xd760000fu, 0x00010314u,
                                      0xd7610015u, 0x00010010u, 0xd7610015u, 0x0001020fu});
-    EXPECT_TRUE(refused_or_unloaded_only(compile(words))); // absent s16 cannot authenticate v21 lane0
+    EXPECT_TRUE(
+        refused_or_unloaded_only(compile(words))); // absent s16 cannot authenticate v21 lane0
     words[13] = 0x0001000eu;           // only the re-spill source becomes genuine s14
     values(words, first_lanes(40));
 }

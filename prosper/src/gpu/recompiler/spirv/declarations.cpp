@@ -12,20 +12,20 @@ void SpirvCompute::declare_descriptor_indexing() {
         if (descriptor_indexing_declared) return;
         descriptor_indexing_declared = true;
         declare_nonuniform_indexing(Cap_StorageBufferArrayNonUniformIndexing);
-    }
+}
 
 void SpirvCompute::declare_nonuniform_indexing(uint32_t capability) {
-        if (nonuniform_capabilities.empty()) {
-            put(caps, Op_Capability, {Cap_ShaderNonUniform});
-            std::vector<uint32_t> o; pstr(o, "SPV_EXT_descriptor_indexing");
-            putv(exts, Op_Extension, o);
-        }
-        if (nonuniform_capabilities.insert(capability).second)
-            put(caps, Op_Capability, {capability});
-        if (capability == Cap_SampledImageArrayNonUniformIndexing &&
-            nonuniform_capabilities.insert(Cap_RuntimeDescriptorArray).second)
-            put(caps, Op_Capability, {Cap_RuntimeDescriptorArray});
+    if (nonuniform_capabilities.empty()) {
+        put(caps, Op_Capability, {Cap_ShaderNonUniform});
+        std::vector<uint32_t> o;
+        pstr(o, "SPV_EXT_descriptor_indexing");
+        putv(exts, Op_Extension, o);
     }
+    if (nonuniform_capabilities.insert(capability).second) put(caps, Op_Capability, {capability});
+    if (capability == Cap_SampledImageArrayNonUniformIndexing &&
+        nonuniform_capabilities.insert(Cap_RuntimeDescriptorArray).second)
+        put(caps, Op_Capability, {Cap_RuntimeDescriptorArray});
+}
 
 void SpirvCompute::declare_float_controls(uint32_t entry) {
         if (float_controls_declared) return;

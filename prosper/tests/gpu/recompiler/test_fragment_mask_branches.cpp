@@ -27,13 +27,12 @@ std::vector<uint32_t> dropped(const std::vector<uint32_t>& code) {
 }
 }   // namespace
 
-TEST_P(FragmentMaskBranches, IsRefusedRatherThanDropped) {
+TEST_P(FragmentMaskBranches, IsTheWavesBranchRatherThanDropped) {
     std::string error;
     const auto body = parse(GetParam().text, error);
     if (!body) FAIL() << error;
     const Outcome out = Harness{}.run(*body, Target::Pixel64);
-    EXPECT_EQ(name(out.verdict), name(Verdict::Refused)) << out.detail;
-    EXPECT_NE(out.detail.find("poisoned SCC at branch"), std::string::npos) << out.detail;
+    EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
 }
 
 INSTANTIATE_TEST_SUITE_P(

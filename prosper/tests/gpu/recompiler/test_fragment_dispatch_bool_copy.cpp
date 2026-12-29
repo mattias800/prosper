@@ -2,6 +2,7 @@
 // generation proof through its real counted postlude, without granting DATA words.
 #include "fixtures/fragment_dispatch_bool_copy.hpp"
 #include "fragment_constant_output_oracle.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
@@ -10,6 +11,7 @@
 
 namespace prosper::gpu {
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 namespace fixture = prosper::test::fragment_dispatch_bool_copy;
 std::vector<Rdna2Inst> decode(const std::vector<uint32_t>& code) {
     std::vector<Rdna2Inst> ins;

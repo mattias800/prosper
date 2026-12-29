@@ -55,8 +55,7 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
     }
     const uint32_t acc = operand_bits(b, state, in, in.src[1], &operand_ok);
     const auto event = services.mbcnt_event_for_pc.find(in.pc);
-    if (!mask || !operand_ok ||
-        (!pixel_wave && event == services.mbcnt_event_for_pc.end())) {
+    if (!mask || !operand_ok || (!pixel_wave && event == services.mbcnt_event_for_pc.end())) {
         const bool packet = b.is_fragment_packet();
         const char* reason = !mask         ? "packet-mbcnt-mask-state-unavailable"
                              : !operand_ok ? "packet-mbcnt-accumulator-state-unavailable"
@@ -69,9 +68,8 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
         // off lanes exactly as an RDNA VGPR write does, instead of dynamically selecting a
         // destination across the entire persistent register file in the common phase.
         const bool low = in.opcode == 0x365;
-        const uint32_t result = pixel_wave
-                                    ? b.fragment_mbcnt(mask, acc, low)
-                                    : b.native_compute_mbcnt(mask, acc, low ? e.yes : e.no);
+        const uint32_t result = pixel_wave ? b.fragment_mbcnt(mask, acc, low)
+                                           : b.native_compute_mbcnt(mask, acc, low ? e.yes : e.no);
         const int dst = in.dst.value;
         const auto old = state.vreg.find(dst);
         state.vreg[dst] = b.sel(state.exec, result, old == state.vreg.end() ? e.zero : old->second);

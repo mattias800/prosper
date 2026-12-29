@@ -130,9 +130,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 const bool scalar_spill =
                     instruction.fmt == Rdna2Format::VOP3 &&
                     (instruction.opcode == 0x360 || instruction.opcode == 0x361);
-                const bool vector_index_select =
-                    is_index_select(instruction) &&
-                    fetch_vaddr_vgprs.contains(instruction.dst.value);
+                const bool vector_index_select = is_index_select(instruction) &&
+                                                 fetch_vaddr_vgprs.contains(instruction.dst.value);
                 // Index provenance begins at the hardware ABI VGPRs and is killed by any later shader
                 // computation of a register used as VADDR. Keep only writes to actual fetch-address
                 // registers; retaining every VALU instruction would make the otherwise-small scalar fold

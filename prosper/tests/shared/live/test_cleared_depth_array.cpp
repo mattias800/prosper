@@ -80,9 +80,10 @@ protected:
                                 0x7e0c02f2u, 0x10020b01u, 0x08020d01u, 0x10040b02u, 0x08040d02u,
                                 0x7e060280u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u};
         // v0, v1 = 0.5; v2 = layer; image_sample v[0:3], v[0:2], s[8:15] 2D_ARRAY; export.
-        const uint32_t fragment[]{0x7e0002f0u, 0x7e0202f0u, 0x7e0402ffu,
-                                  std::bit_cast<uint32_t>(layer), 0xf0800f28u, 0x00820000u,
-                                  0xf800080fu, 0x03020100u, 0xbf810000u};
+        const uint32_t fragment[]{
+            0x7e0002f0u, 0x7e0202f0u, 0x7e0402ffu, std::bit_cast<uint32_t>(layer),
+            0xf0800f28u, 0x00820000u, 0xf800080fu, 0x03020100u,
+            0xbf810000u};
         DrawItem item;
         item.vs = recompile_vertex(vertex, std::size(vertex));
         item.fs = recompile_fragment(fragment, std::size(fragment), &table);

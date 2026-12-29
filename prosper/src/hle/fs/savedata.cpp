@@ -923,7 +923,8 @@ static void savedata_param_write_text(uint8_t* field, size_t capacity, const std
 }
 static void savedata_param_write_all(uint8_t* out, const SaveDataParam& param) {
     memset(out, 0, SAVE_DATA_PARAM_ALL_SIZE);
-    savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_TITLE, SAVE_DATA_TITLE_MAXSIZE, param.title);
+    savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_TITLE, SAVE_DATA_TITLE_MAXSIZE,
+                              param.title);
     savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_SUBTITLE, SAVE_DATA_SUBTITLE_MAXSIZE,
                               param.sub_title);
     savedata_param_write_text(out + SAVE_DATA_PARAM_OFF_DETAIL, SAVE_DATA_DETAIL_MAXSIZE,
@@ -1104,9 +1105,7 @@ HLE(s_savedata_getparam) {
     save_param_load(dir, param);
     uint8_t* out = (uint8_t*)PW(a2);
     switch (type) {
-        case SAVE_DATA_PARAM_TYPE_ALL:
-            savedata_param_write_all(out, param);
-            break;
+        case SAVE_DATA_PARAM_TYPE_ALL: savedata_param_write_all(out, param); break;
         case SAVE_DATA_PARAM_TYPE_TITLE:
             savedata_param_write_text(out, SAVE_DATA_TITLE_MAXSIZE, param.title); break;
         case SAVE_DATA_PARAM_TYPE_SUB_TITLE:
@@ -1222,7 +1221,7 @@ HLE(s_savedata_dirsearch) {
         cap ? std::min<uint32_t>(cap, (uint32_t)found.size()) : (uint32_t)found.size();
     for (uint32_t i = 0; i < hit; ++i) {
         const FoundSave& save = found[i];
-        if (buf) {                                       // SceSaveDataDirName = char dirName[32]
+        if (buf) {   // SceSaveDataDirName = char dirName[32]
             char* entry = (char*)PW(buf) + (size_t)i * 32;
             memset(entry, 0, 32);
             strncpy(entry, save.name.c_str(), 31);
@@ -1234,7 +1233,8 @@ HLE(s_savedata_dirsearch) {
             uint8_t* info = (uint8_t*)PW(infos) + (size_t)i * SAVE_DATA_MOUNT_INFO_SIZE;
             memset(info, 0, SAVE_DATA_MOUNT_INFO_SIZE);
             memcpy(info + SAVE_DATA_MOUNT_INFO_OFF_BLOCKS, &save.capacity.blocks, sizeof(uint64_t));
-            memcpy(info + SAVE_DATA_MOUNT_INFO_OFF_FREE, &save.capacity.free_blocks, sizeof(uint64_t));
+            memcpy(info + SAVE_DATA_MOUNT_INFO_OFF_FREE, &save.capacity.free_blocks,
+                   sizeof(uint64_t));
         }
     }
     *(uint32_t*)(res + 0x00) = hit;        // hitNum

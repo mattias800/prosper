@@ -4479,8 +4479,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         selected = fold_buffer_table(ins, instruction_index, *outer, wave32);
                     else if (n == 8u && base_ok && (outer || !is_buffer))
                         selected = fold_texture_table(ins, instruction_index,
-                                                      outer ? outer->base : base, outer,
-                                                      wave32);
+                                                      outer ? outer->base : base, outer, wave32);
                     if (selected && valid_reg(sdst) && valid_reg(sdst + static_cast<int>(n) - 1)) {
                         table_source[(size_t)sdst] = *selected;
                         table_source_known.set((size_t)sdst);
@@ -5286,8 +5285,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         const FoldTableSource& table = table_source[(size_t)tbase];
                         if (table.whole_records > kMaxTextureTableElements) {
                             // One stand-in for all elements, with the instruction's own sampler.
-                            publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu},
-                                          0, UINT32_MAX, in.pc);
+                            publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
+                                          UINT32_MAX, in.pc);
                             SrtUse& heap = srt_uses->back();
                             heap.kind = kTextureHeapUse;
                             heap.table_base = table.base;
@@ -5328,12 +5327,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     !is_mtbuf &&
                     (in.opcode == kMubufOpcodeAtomicSwap ||
                      in.opcode == kMubufOpcodeAtomicCompareSwap ||
-                     in.opcode == kMubufOpcodeAtomicAdd ||
-                     in.opcode == kMubufOpcodeAtomicSub ||
-                     (in.opcode >= kMubufOpcodeAtomicSmin &&
-                      in.opcode <= kMubufOpcodeAtomicXor) ||
-                     in.opcode == kMubufOpcodeAtomicFmin ||
-                     in.opcode == kMubufOpcodeAtomicFmax);
+                     in.opcode == kMubufOpcodeAtomicAdd || in.opcode == kMubufOpcodeAtomicSub ||
+                     (in.opcode >= kMubufOpcodeAtomicSmin && in.opcode <= kMubufOpcodeAtomicXor) ||
+                     in.opcode == kMubufOpcodeAtomicFmin || in.opcode == kMubufOpcodeAtomicFmax);
                 const bool atomic_x2_candidate =
                     !is_mtbuf && (in.opcode == kMubufOpcodeAtomicSwapX2 ||
                                   in.opcode == kMubufOpcodeAtomicOrX2);
@@ -9126,8 +9122,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             RecompileDiagnosticAttempt other_attempt;
             item.spirv = compile(other);
             if (item.spirv.empty()) {
-                first_attempt.note_failed_retry(
-                    other.native_subgroup_size ? "exact-subgroups" : "any-subgroups", other_attempt);
+                first_attempt.note_failed_retry(other.native_subgroup_size ? "exact-subgroups"
+                                                                           : "any-subgroups",
+                                                other_attempt);
             } else {
                 config = std::move(other);
                 first_attempt.replace_with(other_attempt);
@@ -10342,7 +10339,10 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         return note(RealizationFailureReason::IndirectArguments);
     }
     // An indirect draw that hands its start values to the shader runs with registers of its own.
-    const GpuState& own_state = draw.state != st.draws[index].state ? *draw.state : draw_state;
+    // The read point speaks for the submitted registers, so such a draw takes the ordinary path.
+    const bool has_own_registers = draw.state != st.draws[index].state;
+    const GpuState& own_state = has_own_registers ? *draw.state : draw_state;
+    if (has_own_registers) scalar = {};
     const bool log = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
                      PROSPER_ENV_ON("PROSPER_EXECLOG");   // NOLINT(concurrency-mt-unsafe): cached
     const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);

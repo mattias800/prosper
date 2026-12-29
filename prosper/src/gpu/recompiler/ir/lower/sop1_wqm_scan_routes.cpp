@@ -155,7 +155,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
             const bool proven_saved_mask =
                 b.structured_wave64_mask_reduction_pcs.contains(in.pc);
             // Where a mask gives its words, words beside a mask are that mask's own.
-            const bool competing_data = !proven_saved_mask && !mask_gives_words(b) &&
+            const bool competing_data =
+                !proven_saved_mask && !mask_gives_words(b) &&
                 (data_word_present(source) || data_word_present(source + 1));
             if (!competing_data && source == 106) {
                 mask = rs.vcc;

@@ -2165,10 +2165,9 @@ int main() {
           "Wave64 scalar BFE_U64 into VCC retains exact SCC across a dispatcher reload");
     std::vector<uint32_t> code17d1_bfe_u64_vcc_missing = code17d1_bfe_u64_vcc;
     code17d1_bfe_u64_vcc_missing[1] = 0xbf800000u; // remove the high source-word definition
-    CHECK(prosper::test::refused_or_unloaded_only(
-              recompile_compute(code17d1_bfe_u64_vcc_missing.data(),
-                                code17d1_bfe_u64_vcc_missing.size(), nullptr,
-                                native_linear_cfg17d)),
+    CHECK(prosper::test::refused_or_unloaded_only(recompile_compute(
+              code17d1_bfe_u64_vcc_missing.data(), code17d1_bfe_u64_vcc_missing.size(), nullptr,
+              native_linear_cfg17d)),
           "same-site VCC BFE_U64 cannot invent an absent source half");
 
     // Ordinary scalar S_NOT writes exact SCC, but the supported Wave64 self-VCC form writes only a
@@ -4811,11 +4810,13 @@ int main() {
     // Mutation arm: perturb the production pc88 opcode itself to the still-deferred two-operand
     // FCMPSWAP shape. If admission drifts away from the exact FMIN/FMAX switch site this must fail.
     uint32_t code_atomic_fmin_mutated[] = {
-        0xe0f80000u, 0x80010000u,  // buffer_atomic_fcmpswap, deliberately unsupported here
+        0xe0f80000u,
+        0x80010000u,   // buffer_atomic_fcmpswap, deliberately unsupported here
         0xbf810000u,
     };
-    CHECK(recompile_valu(code_atomic_fmin_mutated, std::size(code_atomic_fmin_mutated),
-                         1, 0, &rt_atomic_float).empty(),
+    CHECK(recompile_valu(code_atomic_fmin_mutated, std::size(code_atomic_fmin_mutated), 1, 0,
+                         &rt_atomic_float)
+              .empty(),
           "GTA pc88 mutation to BUFFER_ATOMIC_FCMPSWAP remains fail-visible");
 
     // GTA V rebuilds this exact stride-8 V# with a dispatch-sized record count. Use its live two-

@@ -73,13 +73,15 @@ struct LoopBody {
                 if (keeps_its_destination(in.opcode)) return true;
                 break;
             case Rdna2Format::SOP2:
-                if (in.opcode == 0x0au || in.opcode == 0x0bu) return true;   // s_cselect: by the SCC
+                if (in.opcode == 0x0au || in.opcode == 0x0bu)
+                    return true;   // s_cselect: by the SCC
                 break;
             default: return true;   // a lane's number, a mask
         }
         // Both halves, so that a pair needs no table of widths. One too many only asks for the table.
         return std::ranges::any_of(in.src, [&](const Operand& source) {
-            if (!scalar_register(source)) return source.kind == OperandKind::Special;   // M0, EXEC, SCC
+            if (!scalar_register(source))
+                return source.kind == OperandKind::Special;   // M0, EXEC, SCC
             return changes(source.value, at) ||
                    (scalar_write_width(in) > 1u && source.value < kVccHi &&
                     changes(source.value + 1, at));

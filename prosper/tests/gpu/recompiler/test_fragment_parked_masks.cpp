@@ -16,7 +16,6 @@ using namespace prosper::shader_fuzz;
 struct Case {
     const char* name;
     std::string text;
-    Verdict verdict = Verdict::Pass;
 };
 
 std::vector<Case> cases() {
@@ -124,12 +123,11 @@ std::vector<Case> cases() {
         Case{"copied_on_one_way", kMask + kCopy +
                                       "s_mov_b32 s12, 0\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc1 L1\n" +
                                       kNewMask + kCopy + "L1:\n" + kSelect},
-        // The pair is halves of two masks, or no mask any more: only numbers.
+        // The pair is halves of two masks: two numbers, or the mask that they make.
         Case{"copied_around_a_new_mask",
              kMask + "s_mov_b32 s6, s4\n" + kNewMask + "s_mov_b32 s7, s5\n" + kReadBoth},
         Case{"copied_around_a_new_mask_as_a_mask",
-             kMask + "s_mov_b32 s6, s4\n" + kNewMask + "s_mov_b32 s7, s5\n" + kSelect,
-             Verdict::Refused},
+             kMask + "s_mov_b32 s6, s4\n" + kNewMask + "s_mov_b32 s7, s5\n" + kSelect},
         Case{"copied_swapped", kMask + "s_mov_b32 s7, s4\ns_mov_b32 s6, s5\n" + kReadBoth},
         // The halves are read as numbers after all.
         Case{"read_as_a_number",
@@ -151,18 +149,15 @@ std::vector<Case> cases() {
         // The first mask's low half is overwritten twice; the second mask's high half is parked.
         Case{"overwritten_after_a_new_mask",
              kMask + "v_writelane_b32 v9, s4, 3\ns_mov_b32 s4, 7\n" + kNewMask +
-                 "s_mov_b32 s4, 7\nv_writelane_b32 v9, s5, 4\n" + kReload + kSelect,
-             Verdict::Refused},
-        // Two numbers are no mask to select with.
+                 "s_mov_b32 s4, 7\nv_writelane_b32 v9, s5, 4\n" + kReload + kSelect},
+        // Two numbers become a mask when something selects with them.
         Case{"overwritten_before_a_branch",
              kMask +
                  "v_writelane_b32 v9, s4, 3\ns_mov_b32 s4, 7\ns_cmp_eq_u32 s4, 7\n"
                  "s_cbranch_scc1 L1\nv_mov_b32_e32 v3, 5\nL1:\nv_writelane_b32 v9, s5, 4\n" +
-                 kReload + kSelect,
-             Verdict::Refused},
-        Case{"two_masks_as_one", kMask + kParkTwo + kClobber + kReload + kSelect, Verdict::Refused},
-        Case{"swapped_as_a_mask", kMask + kPark + kClobber + kReloadSwapped + kSelect,
-             Verdict::Refused},
+                 kReload + kSelect},
+        Case{"two_masks_as_one", kMask + kParkTwo + kClobber + kReload + kSelect},
+        Case{"swapped_as_a_mask", kMask + kPark + kClobber + kReloadSwapped + kSelect},
         // A 64-bit AND into EXEC takes any two words, and its result is never read as a number.
         Case{"half_and_a_number_into_exec",
              kMask + "v_writelane_b32 v9, s4, 3\ns_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
@@ -179,22 +174,19 @@ std::vector<Case> cases() {
                  "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
                  "v_writelane_b32 v9, exec_lo, 3\ns_mov_b64 exec, s[10:11]\n"
                  "s_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
-                 kIntoExec,
-             Verdict::Refused},
+                 kIntoExec},
         // Half of an EXEC, or of a VCC, that is gone by the time it is parked.
         Case{"exec_overwritten",
              kMask +
                  "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
                  "v_writelane_b32 v9, exec_lo, 3\ns_mov_b32 exec_lo, 0\n"
                  "v_writelane_b32 v9, exec_hi, 4\ns_mov_b64 exec, s[10:11]\n" +
-                 kReload + kSelect,
-             Verdict::Refused},
+                 kReload + kSelect},
         Case{"vcc_overwritten",
              kMask +
                  "s_mov_b64 vcc, s[4:5]\nv_writelane_b32 v9, vcc_lo, 3\n"
                  "s_not_b32 vcc_lo, vcc_lo\nv_writelane_b32 v9, vcc_hi, 4\n" +
-                 kReload + kSelect,
-             Verdict::Refused},
+                 kReload + kSelect},
         // Control flow without a structure: the parked mask goes from one dispatcher case to another.
         Case{"through_the_dispatcher",
              kMask + kPark +
@@ -217,8 +209,7 @@ std::vector<Case> cases() {
                  "s_mov_b32 s12, 0\nL1:\nv_add_nc_u32_e32 v4, s12, v0\n"
                  "v_cmp_le_u32_e64 s[4:5], 5, v4\n" +
                  kPark + "s_add_u32 s12, s12, 1\ns_cmp_lt_u32 s12, 3\ns_cbranch_scc1 L1\n" +
-                 kClobber + kReload + kSelect,
-             Verdict::Refused},
+                 kClobber + kReload + kSelect},
         // Lanes 0 to 2 are not here: a compare gives them a clear bit either way.
         Case{"behind_an_early_out",
              kEarlyOut + kMask + kPark + kClobber + kReload + kReadBoth + kEnd},
@@ -237,8 +228,7 @@ std::vector<Case> cases() {
                  kClobber + kReload + kSum + kLoopEnd},
         Case{"number_read_on_one_way",
              kLoop + "s_cmp_eq_u32 s12, 1\ns_cbranch_scc1 L2\n" + kPark + "L2:\n" + kClobber +
-                 kReload + kSum + kLoopEnd,
-             Verdict::Refused}};
+                 kReload + kSum + kLoopEnd}};
 }
 
 class FragmentParkedMask : public testing::TestWithParam<Case> {};
@@ -249,7 +239,7 @@ TEST_P(FragmentParkedMask, ComesBackAsTheMaskItWas) {
     const auto body = parse(GetParam().text, error);
     if (!body) FAIL() << error;
     const Outcome out = Harness{}.run(*body, Target::Pixel64);
-    EXPECT_EQ(name(out.verdict), name(GetParam().verdict)) << out.detail;
+    EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
 }
 
 INSTANTIATE_TEST_SUITE_P(Programs, FragmentParkedMask, testing::ValuesIn(cases()),

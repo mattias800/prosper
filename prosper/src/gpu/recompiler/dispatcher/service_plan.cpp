@@ -296,8 +296,7 @@ bool ServiceDiscovery::compares_and_branches(size_t i) {
     if (recognize.mask_zero_compare_candidate_source(in) >= 0 ||
         recognize.exec_saved_mask_compare_source(in) >= 0 ||
         recognize.saved_mask_pair_compare_sources(in)[0] >= 0 ||
-        recognize.vopc_mask_zero_compare_source(in) >= 0 ||
-        recognize.vopc_compares_two_masks(in) ||
+        recognize.vopc_mask_zero_compare_source(in) >= 0 || recognize.vopc_compares_two_masks(in) ||
         services.b64_mask_scc_vote_pcs.contains(in.pc))
         services.service_pcs.insert(in.pc);
     const bool branch = !recognize.linearized_branch(in) && in.fmt == Rdna2Format::SOPP &&

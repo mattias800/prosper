@@ -166,8 +166,7 @@ uint32_t launch_word_bits_read(const std::vector<Rdna2Inst>& instructions, uint3
     using Flow = InterpolationWordUse::Flow;
     const Flow flow(instructions, wave_size);
     if (!flow.described) return kAllBits;
-    const uint32_t reached =
-        flow.bits(vgpr, {0}, [](uint32_t) { return Flow::Step::Ordinary; });
+    const uint32_t reached = flow.bits(vgpr, {0}, [](uint32_t) { return Flow::Step::Ordinary; });
     if (!reached) return 0;
     // That walk only believes a write under a full EXEC. Of the bits it found, keep those that some
     // lane can still read once the masks are followed.

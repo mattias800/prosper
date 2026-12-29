@@ -90,8 +90,11 @@ size_t hoist_skipped_barriers(std::vector<Rdna2Inst>& ins) {
             barrier.opcode != 0x0a || branch_target(branch) <= barrier.pc)
             continue;
         const uint32_t barrier_pc = barrier.pc;
+        // In a loop the waves may pass the branch a different number of times, and barriers that only
+        // some of them reach do not pair.
         if (std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
-                return is_branch(in) && branch_target(in) == barrier_pc;
+                return is_branch(in) && (branch_target(in) == barrier_pc ||
+                                         (in.pc >= branch.pc && branch_target(in) <= branch.pc));
             }))
             continue;
         std::swap(branch.pc, barrier.pc);

@@ -1801,9 +1801,8 @@ size_t gfx10_htile_metadata_bytes(uint32_t width, uint32_t height, uint32_t laye
 }
 
 // The observed 4xaa surface only.
-size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height,
-                                       uint32_t tile_mode, uint32_t sample_count,
-                                       bool pipe_aligned) {
+size_t gfx10_htile_msaa_metadata_bytes(uint32_t width, uint32_t height, uint32_t tile_mode,
+                                       uint32_t sample_count, bool pipe_aligned) {
     return sample_count == 4u
                ? gfx10_htile_metadata_bytes(width, height, 1, tile_mode, pipe_aligned)
                : 0;

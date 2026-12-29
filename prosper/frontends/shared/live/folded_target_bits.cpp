@@ -64,9 +64,9 @@ void restore_unorm565(bool red_low, const uint8_t* rgba8, size_t texels, uint8_t
     const size_t low = red_low ? 0 : 2;
     for (size_t t = 0; t < texels; ++t) {
         const uint8_t* texel = rgba8 + t * 4;
-        const auto word = static_cast<uint16_t>(requantize(texel[low], 31) |
-                                                (requantize(texel[1], 63) << 5) |
-                                                (requantize(texel[2 - low], 31) << 11));
+        const auto word =
+            static_cast<uint16_t>(requantize(texel[low], 31) | (requantize(texel[1], 63) << 5) |
+                                  (requantize(texel[2 - low], 31) << 11));
         std::memcpy(out + t * 2, &word, sizeof(word));
     }
 }

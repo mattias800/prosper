@@ -29,9 +29,9 @@ bool compares_mask_with_zero(const Rdna2Inst& in, uint32_t wave_size, bool& equa
 bool tests_mask_result(const Rdna2Inst& in, uint32_t wave_size) {
     if (in.fmt == Rdna2Format::SOP2)
         return in.opcode >= 0x0e && in.opcode <= 0x1d && (in.opcode & 1u) == (wave_size == 64);
-    return in.fmt == Rdna2Format::SOP1 && (wave_size == 64
-                                               ? sop1_opcode_is_saveexec_b64(in.opcode)
-                                               : sop1_opcode_is_saveexec_b32(in.opcode));
+    return in.fmt == Rdna2Format::SOP1 &&
+           (wave_size == 64 ? sop1_opcode_is_saveexec_b64(in.opcode)
+                            : sop1_opcode_is_saveexec_b32(in.opcode));
 }
 
 class NonEmpty {

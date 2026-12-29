@@ -150,9 +150,9 @@ void GuestValidity::replay_block(uint32_t block) {
         Validity scalar_read = Validity::Defined;
         for (const WordRead& read : program.reads_of(step))
             if (read.word <= kSccWord || is_lane_slot(read.word))
-                scalar_read =
-                    std::max(scalar_read,
-                             facts.lanes().validity(state[program.words.index(read.word)], kAllLanes));
+                scalar_read = std::max(
+                    scalar_read,
+                    facts.lanes().validity(state[program.words.index(read.word)], kAllLanes));
         if (scalar_read == Validity::Arbitrary) arbitrary_scalar_reads_.insert(ins_[inst].pc);
         for (const WordRead& read : program.reads_of(step))
             if (addtid_m0_ && is_addtid_slot(read.word)) {

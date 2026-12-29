@@ -82,10 +82,10 @@ TEST(LaunchWordUse, APartlyBoundWordSaysNothingOfLaterRegisters) {
     // A field of the word is extracted, and v3 -- which hardware never loads -- is compared. That is
     // admitted as an arbitrary value (#5174) whether or not every bit of the field is supplied.
     constexpr uint32_t bfe_low = 0x02110100u;   // (0, 4), which nothing supplies
-    Words code{bfe,         bfe_low,   0x7d040080u | (3u << 9),
-                     0x7e120280u, 0x021012f2u, 0x7e140280u,
-                     0x7e1602f2u, 0xf800180fu, 0x0b0a0a08u,
-                     end};
+    Words code{bfe,         bfe_low,     0x7d040080u | (3u << 9),
+               0x7e120280u, 0x021012f2u, 0x7e140280u,
+               0x7e1602f2u, 0xf800180fu, 0x0b0a0a08u,
+               end};
     PixelSystemInputMapping inputs{1u << 13, 1u << 13};
     const auto compile = [&](uint64_t address) {
         return recompile_fragment(code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr,

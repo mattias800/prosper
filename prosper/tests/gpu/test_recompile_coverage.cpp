@@ -804,7 +804,8 @@ int main() {
         std::vector<uint32_t> code = wave64_vcc_lo_scalar_offset;
         code[79] = word;
         return !recompile_compute(code.data(), code.size(), &wave64_vcc_lo_scalar_rt,
-                                  wave64_vcc_lo_scalar_config).empty();
+                                  wave64_vcc_lo_scalar_config)
+                    .empty();
     };
     CHECK(compiles_with_second_source(0x876a6b6au),   // s_and_b32 vcc_lo,vcc_lo,vcc_hi
           "GTA V pc79 same-site read of an unloaded VCC_HI compiles");

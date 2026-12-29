@@ -171,8 +171,7 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
         if (!cube.host_data) {
             // Armed before the read, so that a write during it is seen.
             if (!cached.watch)
-                cached.watch =
-                    prosper::host::GuestWriteWatch::create(source.base, source.bytes());
+                cached.watch = prosper::host::GuestWriteWatch::create(source.base, source.bytes());
             if (cached.watch && !cached.watch.rearm()) cached.watch = {};
         }
         auto pixels =

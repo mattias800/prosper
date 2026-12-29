@@ -30,14 +30,14 @@ enum class Arm : uint32_t {
     LoadArrayA16,   // image_load v1, v[2:3], s[16:23] dmask:0x1 dim:2D_ARRAY a16
     LoadArrayA16Nsa,   // image_load v1, [v2, v5], s[16:23] dmask:0x1 dim:2D_ARRAY a16
 };
-inline constexpr Arm kArms[] = {Arm::Load2d,    Arm::Load2dNsa,       Arm::Load2dA16,
-                                Arm::Load3dNsa, Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
-                                Arm::Load3dA16, Arm::Load3dA16Nsa,    Arm::LoadArray,
+inline constexpr Arm kArms[] = {Arm::Load2d,       Arm::Load2dNsa,       Arm::Load2dA16,
+                                Arm::Load3dNsa,    Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
+                                Arm::Load3dA16,    Arm::Load3dA16Nsa,    Arm::LoadArray,
                                 Arm::LoadArrayA16, Arm::LoadArrayA16Nsa};
 inline const char* name(Arm a) {
-    constexpr const char* names[] = {"Load2d",    "Load2dNsa",       "Load2dA16",
-                                     "Load3dNsa", "SampleLz2dTexel", "SampleLz3dTexel",
-                                     "Load3dA16", "Load3dA16Nsa",    "LoadArray",
+    constexpr const char* names[] = {"Load2d",       "Load2dNsa",       "Load2dA16",
+                                     "Load3dNsa",    "SampleLz2dTexel", "SampleLz3dTexel",
+                                     "Load3dA16",    "Load3dA16Nsa",    "LoadArray",
                                      "LoadArrayA16", "LoadArrayA16Nsa"};
     return names[static_cast<uint32_t>(a)];
 }

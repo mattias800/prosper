@@ -79,8 +79,7 @@ ShaderResourceTable output_table() {
 enum class Stage { Compute, Fragment };
 
 Words compile_whole(Stage stage, const Words& code,
-                    const PixelSystemInputMapping* system_inputs = nullptr,
-                    size_t user_sgprs = 0) {
+                    const PixelSystemInputMapping* system_inputs = nullptr, size_t user_sgprs = 0) {
     if (stage == Stage::Fragment)
         return recompile_fragment(code.data(), code.size(), nullptr, system_inputs, UINT32_MAX,
                                   nullptr, false, {RecompileDiagnosticStage::Fragment, kAddress});

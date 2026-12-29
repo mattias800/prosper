@@ -22,7 +22,13 @@ struct FoundSave {
 };
 
 // SceSaveDataSortKey and SceSaveDataSortOrder.
-enum class SaveSortKey : uint32_t { DirName = 0, UserParam = 1, Blocks = 2, Mtime = 3, FreeBlocks = 5 };
+enum class SaveSortKey : uint32_t {
+    DirName = 0,
+    UserParam = 1,
+    Blocks = 2,
+    Mtime = 3,
+    FreeBlocks = 5
+};
 void sort_saves(std::vector<FoundSave>& saves, uint32_t key, bool descending);
 
 }   // namespace prosper

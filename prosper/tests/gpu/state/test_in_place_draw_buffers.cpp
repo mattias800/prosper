@@ -155,7 +155,8 @@ TEST_F(InPlaceDrawBuffers, TheGuestGetsWhatAPassStores) {
     std::memcpy(at(kStored), &old, sizeof old);
     static uint64_t announced = 0;
     announced = 0;
-    set_guest_gpu_write_observer([](uint64_t address, uint64_t, const char*) { announced = address; });
+    set_guest_gpu_write_observer(
+        [](uint64_t address, uint64_t, const char*) { announced = address; });
     // As the live renderer registers it. The query takes the lock that a pass already holds.
     set_retained_depth_metadata_query(prosper::test::retained_depth_metadata_in);
     const uint64_t before = in_place();
@@ -262,7 +263,8 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
     storing.indices = draw.indices;
     const float blue[4]{0, 0, 1, 1};
     for (const bool copied : {true, false}) {
-        const auto* target = copied ? reinterpret_cast<const uint8_t*>(elsewhere.data()) : at(kStored);
+        const auto* target =
+            copied ? reinterpret_cast<const uint8_t*>(elsewhere.data()) : at(kStored);
         storing.R = {whole(0, 3, at(kVertices)), whole(1, 4, target)};
         const auto image = render_draws_rgba({storing, draw}, kSide, kSide, nullptr, blue);
         // The last colour of the loop is magenta; what the storing draw paints is green.

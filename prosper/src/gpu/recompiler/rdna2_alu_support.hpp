@@ -518,8 +518,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 return refuse_unavailable_saved_mask_word(b, in, ok);
             // A draw whose module takes a ballot runs in subgroups of the guest's wave size.
             const bool pixel_wave = b.is_fragment && !b.is_fragment_packet() && b.wave_size == 64;
-            if (mask && (pixel_wave || (b.native_subgroup_size &&
-                                        b.native_subgroup_size == b.wave_size))) {
+            if (mask &&
+                (pixel_wave || (b.native_subgroup_size && b.native_subgroup_size == b.wave_size))) {
                 if ((reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in)) ||
                     !ballot_sees_every_lane(b, rs, mask))
                     return refuse_unavailable_saved_mask_word(b, in, ok);

@@ -1096,7 +1096,9 @@ std::vector<std::string> savedata0_list_dirs() {
     return out;
 }
 
-std::string savedata0_dir_path(const std::string& dirname) { return save0_base() + "/" + dirname; }
+std::string savedata0_dir_path(const std::string& dirname) {
+    return save0_base() + "/" + dirname;
+}
 
 bool savedata0_dir_mtime(const std::string& dirname, int64_t& modified) {
     modified = 0;

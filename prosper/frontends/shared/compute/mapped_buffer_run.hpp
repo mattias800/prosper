@@ -42,7 +42,8 @@ inline bool shorten_to_mapped_run(prosper::gpu::ShaderResource& buffer) {
 inline bool bind_unmapped_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
                                           std::array<uint32_t, 4>& zeros) {
     using prosper::gpu::ResourceClass;
-    if ((buffer.cls != ResourceClass::ConstantBuffer && buffer.cls != ResourceClass::VertexBuffer) ||
+    if ((buffer.cls != ResourceClass::ConstantBuffer &&
+         buffer.cls != ResourceClass::VertexBuffer) ||
         !prosper_renderer_guest_range_is_unmapped(buffer.gpu_addr, buffer.size))
         return false;
     static std::mutex mutex;
@@ -50,14 +51,14 @@ inline bool bind_unmapped_buffer_as_empty(prosper::gpu::ShaderResource& buffer,
     static size_t count = 0;
     {
         const std::scoped_lock lock(mutex);
-        if (count < reported.size() &&
-            std::find(reported.begin(), reported.begin() + count, buffer.gpu_addr) ==
-                reported.begin() + count) {
+        if (count < reported.size() && std::find(reported.begin(), reported.begin() + count,
+                                                 buffer.gpu_addr) == reported.begin() + count) {
             reported[count++] = buffer.gpu_addr;
-            std::fprintf(stderr,
-                         "[unmapped-buffer] a dispatch has the buffer at 0x%llx (%u bytes), where the "
-                         "guest has mapped nothing: it is bound as an empty one\n",
-                         static_cast<unsigned long long>(buffer.gpu_addr), buffer.size);
+            std::fprintf(
+                stderr,
+                "[unmapped-buffer] a dispatch has the buffer at 0x%llx (%u bytes), where the "
+                "guest has mapped nothing: it is bound as an empty one\n",
+                static_cast<unsigned long long>(buffer.gpu_addr), buffer.size);
         }
     }
     buffer.gpu_addr = 0;

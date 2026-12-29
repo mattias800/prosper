@@ -82,9 +82,9 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
 // A compressed image does not count: such a load gets its compressed bytes on the console, which tell
 // a program nothing. Requiem's culling both draws small triangles into one and loads by address.
 // CONFIDENCE: HIGH -- MED that no program loads them just to copy them.
-inline const InPlaceBinding* output_loads_would_miss(
-    const std::vector<InPlaceBinding>& bindings,
-    const std::vector<prosper::gpu::ShaderResource>& resources) {
+inline const InPlaceBinding*
+output_loads_would_miss(const std::vector<InPlaceBinding>& bindings,
+                        const std::vector<prosper::gpu::ShaderResource>& resources) {
     for (size_t k = 0; k < bindings.size(); ++k) {
         const InPlaceBinding& output = bindings[k];
         if (output.writable && !output.window && !output.compressed && output.addr &&

@@ -30,8 +30,7 @@ uint32_t texture_heap_region(const TextureHeap& heap) {
     const std::scoped_lock lock(all.mutex);
     for (const auto& region : all.taken)
         if (region.heap == heap) return region.start;
-    if (all.taken.size() >= kMaxTextureHeaps ||
-        heap.records > kTextureHeapSlotEntries - all.next) {
+    if (all.taken.size() >= kMaxTextureHeaps || heap.records > kTextureHeapSlotEntries - all.next) {
         if (!all.full)
             std::fprintf(stderr,
                          "[texture-heap] no room for a heap of %u at 0x%llx beside %zu others: the "
@@ -57,6 +56,10 @@ std::optional<TextureHeap> texture_heap_at(uint32_t region) {
     return std::nullopt;
 }
 
-void serve_texture_heaps(bool served) { served_now.store(served, std::memory_order_release); }
-bool texture_heaps_served() { return served_now.load(std::memory_order_acquire); }
+void serve_texture_heaps(bool served) {
+    served_now.store(served, std::memory_order_release);
+}
+bool texture_heaps_served() {
+    return served_now.load(std::memory_order_acquire);
+}
 }   // namespace prosper::gpu

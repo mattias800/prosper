@@ -274,9 +274,9 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     const auto& request = e.request;
     const bool arbitrary_reload =
         validity.at_pc.addtid_reload_arbitrary.contains(in.pc) &&
-        admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::SpillReload,
-                                         {{PlaceholderOrigin::Unloaded,
-                                           {PlaceholderFile::AddtidSlot, int(in.literal)}}});
+        admit_arbitrary_placeholder_read(
+            b, in.pc, ArbitraryPlaceholderRead::SpillReload,
+            {{PlaceholderOrigin::Unloaded, {PlaceholderFile::AddtidSlot, int(in.literal)}}});
     if (e.plan.addtid_slots.unproven_reloads.contains(in.pc) && !arbitrary_reload)
         return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
     if (validity.at_pc.addtid_reload.contains(in.pc) || arbitrary_reload)

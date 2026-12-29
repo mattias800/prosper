@@ -4,6 +4,7 @@
 #include "fixtures/arbitrary_placeholder.hpp"
 #include "fixtures/dispatch_validity.hpp"
 #include "fixtures/dispatcher_route.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/dispatcher/dispatcher_matrix.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -15,6 +16,7 @@
 #include <string>
 
 namespace {
+const prosper::gpu::FragmentMaskWordsOff kOtherAttemptsOnly;
 namespace fixture = prosper::test::dispatch_validity;
 namespace matrix = prosper::test::dispatcher;
 using namespace prosper::gpu;

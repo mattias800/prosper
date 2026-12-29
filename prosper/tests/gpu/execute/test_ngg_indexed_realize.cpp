@@ -1202,12 +1202,12 @@ TEST_F(NggIndexedRealize, IndirectZeroCountsRemainNoops) {
         }
 }
 
-TEST_F(NggIndexedRealize, IndirectCountBoundsAndFirstInstanceRemainGuarded) {
+TEST_F(NggIndexedRealize, IndirectCountBoundsRemainGuarded) {
     alignas(4) const uint16_t indices[] = {0, 1, 2};
     for (const bool indexed : {false, true})
-        for (const uint32_t invalid_field : {0u, 1u, indexed ? 4u : 3u}) {
+        for (const uint32_t invalid_field : {0u, 1u}) {
             std::array<uint32_t, 5> args = {3, 1, 0, 0, 0};
-            args[invalid_field] = invalid_field <= 1u ? (1u << 20) + 1u : 1u;
+            args[invalid_field] = (1u << 20) + 1u;
             EXPECT_TRUE(execute(indirect_state(indexed, args.data(), indices)).empty())
                 << "indexed=" << indexed << " invalid field=" << invalid_field;
         }
@@ -1226,17 +1226,19 @@ TEST_F(NggIndexedRealize, IndirectUnreadableAndUnalignedArgumentsRemainGuarded) 
 }
 
 // Requiem draws its world this way: points from a first vertex that its culling writes.
-TEST_F(NggIndexedRealize, AnIndirectVertexOffsetIsAddedToEveryVertexNumber) {
+// Hardware writes the start values to the registers that the packet names, and the program adds them.
+TEST_F(NggIndexedRealize, IndirectStartValuesLeaveTheLaunchNumbersAlone) {
     alignas(4) const uint16_t indices[] = {0, 2, 1};
     for (const bool indexed : {false, true}) {
         std::array<uint32_t, 5> args = {3, 1, 0, 0, 0};
         args[indexed ? 3u : 2u] = 5;
+        args[indexed ? 4u : 3u] = 7;
         const auto submitted = execute(indirect_state(indexed, args.data(), indices));
         ASSERT_EQ(submitted.size(), 1u) << indexed;
         ASSERT_TRUE(submitted[0].ngg_subgroup) << indexed;
         const auto launched = prosper::test::ngg_launched_subgroup(*submitted[0].ngg_subgroup, 0);
-        EXPECT_EQ(launched.es_vertex, indexed ? (std::vector<uint32_t>{5, 7, 6})
-                                              : (std::vector<uint32_t>{5, 6, 7}));
+        EXPECT_EQ(launched.es_vertex,
+                  indexed ? (std::vector<uint32_t>{0, 2, 1}) : (std::vector<uint32_t>{0, 1, 2}));
     }
 }
 

@@ -65,8 +65,8 @@ struct Search {
     ScalarOffsetForm reg(int number, size_t at, int depth) const {
         constexpr int kDepth = 8;
         while (depth <= kDepth && at-- > first) {
-            bool writes = (number == 106 || (number == 107 && !wave32)) &&
-                          writes_vcc_as_mask(ins[at]);
+            bool writes =
+                (number == 106 || (number == 107 && !wave32)) && writes_vcc_as_mask(ins[at]);
             bool whole = false;
             for_each_scalar_write(
                 ins[at],

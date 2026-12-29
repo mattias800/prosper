@@ -107,14 +107,13 @@ TEST(FoldVectorScalarResults, ALoopReadsThroughOneWindowWhateverItStartsWith) {
     const auto window = [&](uint32_t load, uint32_t first) {
         const std::array<uint32_t, 4> user{static_cast<uint32_t>(base),
                                            static_cast<uint32_t>(base >> 32), first, 100};
-        const std::array<uint32_t, 9> code{
-            0x9304b002u,                // s_mul_i32 s4, s2, 48
-            load,        0x08000000u,   // s_load_* s6, s[0:1], s4
-            0x7e000206u,                // v_mov_b32 v0, s6
-            0x81028102u,                // s_add_i32 s2, s2, 1
-            0xbf0a0302u,                // s_cmp_lt_u32 s2, s3
-            0xbf85fff9u,                // s_cbranch_scc1 0
-            0xbf810000u, 0u};
+        const std::array<uint32_t, 9> code{0x9304b002u,   // s_mul_i32 s4, s2, 48
+                                           load,        0x08000000u,   // s_load_* s6, s[0:1], s4
+                                           0x7e000206u,   // v_mov_b32 v0, s6
+                                           0x81028102u,   // s_add_i32 s2, s2, 1
+                                           0xbf0a0302u,   // s_cmp_lt_u32 s2, s3
+                                           0xbf85fff9u,   // s_cbranch_scc1 0
+                                           0xbf810000u, 0u};
         std::vector<SrtUse> uses;
         resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
         for (const auto& use : uses)
@@ -144,13 +143,16 @@ TEST(FoldVectorScalarResults, ALoopReadsTheWholeListOfTexturesWhateverItStartsWi
                                            100,
                                            0x31004facu};
         const std::array<uint32_t, 10> code{
-            0x936ab002u,                // s_mul_i32 vcc_lo, s2, 48
-            0xf42c0202u, 0xd4000000u,   // s_buffer_load_dwordx8 s[8:15], s[4:7], vcc_lo
-            0xf0000108u, 0x00020000u,   // image_load v0, v[0:1], s[8:15] dmask:0x1 dim:2D
-            0x81028102u,                // s_add_i32 s2, s2, 1
-            0xbf0a0302u,                // s_cmp_lt_u32 s2, s3
+            0x936ab002u,   // s_mul_i32 vcc_lo, s2, 48
+            0xf42c0202u,
+            0xd4000000u,   // s_buffer_load_dwordx8 s[8:15], s[4:7], vcc_lo
+            0xf0000108u,
+            0x00020000u,   // image_load v0, v[0:1], s[8:15] dmask:0x1 dim:2D
+            0x81028102u,   // s_add_i32 s2, s2, 1
+            0xbf0a0302u,   // s_cmp_lt_u32 s2, s3
             loop ? 0xbf85fff8u : 0xbf800000u,   // s_cbranch_scc1 0, or nothing
-            0xbf810000u, 0u};
+            0xbf810000u,
+            0u};
         std::vector<SrtUse> uses;
         resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
         const auto heap = std::ranges::find(uses, kTextureHeapUse, &SrtUse::kind);

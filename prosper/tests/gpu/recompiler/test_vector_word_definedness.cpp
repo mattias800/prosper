@@ -17,8 +17,8 @@
 #include <vector>
 
 using namespace prosper::gpu;
-using prosper::test::refused_or_unloaded_only;
 using prosper::test::compiled_from_known_words;
+using prosper::test::refused_or_unloaded_only;
 
 namespace {
 using Words = std::vector<uint32_t>;
@@ -89,9 +89,7 @@ void expect_refused(const Words& body) {
         SCOPED_TRACE(stage == Stage::Fragment ? "fragment" : "compute");
         const Words module = compile(stage, body);
         EXPECT_TRUE(refused_or_unloaded_only(module)) << terminal_reason;
-        if (module.empty())
-            EXPECT_TRUE(the_word_was_named())
-            << terminal_reason;
+        if (module.empty()) EXPECT_TRUE(the_word_was_named()) << terminal_reason;
     }
 }
 
@@ -214,8 +212,7 @@ TEST(VectorWordDefinedness, OneArmWriterCannotSupplyTheMissingEdge) {
     EXPECT_TRUE(refused_or_unloaded_only(
         compile(Stage::Compute, {0xbf800000u, 0xbf068004u, 0xbf840001u, 0x7e0c0280u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, BothArmWritersSupplyTheCurrentWord) {
@@ -230,8 +227,7 @@ TEST(VectorWordDefinedness, OneNarrowedExecEdgePreservesMissingLanes) {
         compile(Stage::Compute, {0xbf800000u, 0xbf068004u, 0xbf840002u, 0xbefe0480u, 0xbf820001u,
                                  0xbf800000u, 0x7e0c02c1u, 0xbefe04c1u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, FullExecResetAfterTheJoinRetiresMissingLanes) {
@@ -243,10 +239,10 @@ TEST(VectorWordDefinedness, FullExecResetAfterTheJoinRetiresMissingLanes) {
 }
 
 TEST(VectorWordDefinedness, MissingRelaySurvivesBarrierPhaseReload) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0x7e580506u}, true)))
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0x7e580506u}, true)))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, GenuineRelaySurvivesBarrierPhaseReload) {
@@ -265,8 +261,7 @@ TEST(VectorWordDefinedness, MissingRelaySurvivesRepeatedBarrierReloads) {
     EXPECT_TRUE(refused_or_unloaded_only(
         compile(Stage::Compute, {0x7e0c0314u, 0xbf8a0000u, 0xbf8a0000u, 0x7e580506u}, true)))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, GenuineRelaySurvivesRepeatedBarrierReloads) {
@@ -286,9 +281,9 @@ TEST(VectorWordDefinedness, NopKeepsItsGenuineOldDestination) {
 
 TEST(VectorWordDefinedness, NativeInterpolationP1CannotInventItsDestination) {
     // Native P1 is an emitter no-op; its encoded source/destination are not actual varying reads.
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, {0xc8180014u, 0x7e580506u}))) << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
+    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Fragment, {0xc8180014u, 0x7e580506u})))
         << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, NativeInterpolationP1KeepsGenuineOldData) {
@@ -307,10 +302,10 @@ TEST(VectorWordDefinedness, SwizzleUsesOnlyItsActualSingleWordSource) {
 }
 
 TEST(VectorWordDefinedness, SwizzleCannotInventItsActualSource) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xd8d4001fu, 0x06000014u, 0x7e580506u})))
+    EXPECT_TRUE(
+        refused_or_unloaded_only(compile(Stage::Compute, {0xd8d4001fu, 0x06000014u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, BpermuteUsesOnlyItsAddressAndDataWords) {
@@ -320,10 +315,10 @@ TEST(VectorWordDefinedness, BpermuteUsesOnlyItsAddressAndDataWords) {
 }
 
 TEST(VectorWordDefinedness, BpermuteCannotInventItsActualData) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xdacc0000u, 0x06001400u, 0x7e580506u})))
+    EXPECT_TRUE(
+        refused_or_unloaded_only(compile(Stage::Compute, {0xdacc0000u, 0x06001400u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, LdsReadUsesOnlyItsActualAddressWord) {
@@ -334,10 +329,10 @@ TEST(VectorWordDefinedness, LdsReadUsesOnlyItsActualAddressWord) {
 }
 
 TEST(VectorWordDefinedness, LdsReadCannotInventItsActualAddress) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0xd8d80000u, 0x06000008u, 0x7e580506u})))
+    EXPECT_TRUE(
+        refused_or_unloaded_only(compile(Stage::Compute, {0xd8d80000u, 0x06000008u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, RelativeReadCannotInventTheWordBeyondItsEncodedBase) {
@@ -361,8 +356,7 @@ TEST(VectorWordDefinedness, DynamicRelativeReadCannotAssumeEveryCandidateExists)
     EXPECT_TRUE(refused_or_unloaded_only(
         compile(Stage::Compute, {0x7e280280u, 0x7e2a0280u, 0xbefc0304u, 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, FullReplacementRetiresAnUnprovedRelativeRead) {
@@ -377,11 +371,11 @@ TEST(VectorWordDefinedness, RelativeReadRetainsTheSelectedWordsMissingOrigin) {
 }
 
 TEST(VectorWordDefinedness, RelativeReadCannotTrustAnEqualValuedMarkedSelectorMerge) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e280280u, 0xbe910380u, 0xbf068004u, 0xbf840001u,
-                                         0xbe91033cu, 0xbefc0311u, 0x7e0c8714u, 0x7e580506u})))
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0x7e280280u, 0xbe910380u, 0xbf068004u, 0xbf840001u, 0xbe91033cu,
+                                 0xbefc0311u, 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, RelativeReadKeepsAnEqualValuedGenuineSelectorMerge) {
@@ -392,11 +386,11 @@ TEST(VectorWordDefinedness, RelativeReadKeepsAnEqualValuedGenuineSelectorMerge) 
 }
 
 TEST(VectorWordDefinedness, RelativeReadCannotBorrowOneArmsSelectedWord) {
-    EXPECT_TRUE(refused_or_unloaded_only(compile(Stage::Compute, {0x7e280280u, 0xbf068004u, 0xbf840001u, 0x7e2a0280u,
-                                         0xbefc0381u, 0x7e0c8714u, 0x7e580506u})))
+    EXPECT_TRUE(refused_or_unloaded_only(
+        compile(Stage::Compute, {0x7e280280u, 0xbf068004u, 0xbf840001u, 0x7e2a0280u, 0xbefc0381u,
+                                 0x7e0c8714u, 0x7e580506u})))
         << terminal_reason;
-    EXPECT_TRUE(the_word_was_named())
-        << terminal_reason;
+    EXPECT_TRUE(the_word_was_named()) << terminal_reason;
 }
 
 TEST(VectorWordDefinedness, RelativeReadKeepsBothArmsGenuineSelectedWord) {

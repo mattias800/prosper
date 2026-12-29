@@ -1578,9 +1578,8 @@ int main() {
         });
         execute_ordered_and_present(ordered, W, H, 78, /*publish=*/false);
         set_submit_renderer({});
-        CHECK(submitted_indices == std::vector<uint32_t>({0, 1, 2}) &&
-              submitted_instances == 2 && submitted_vertex_offset == 0 &&
-              submitted_raw_count == 3,
+        CHECK(submitted_indices == std::vector<uint32_t>({0, 1, 2}) && submitted_instances == 2 &&
+                  submitted_vertex_offset == 0 && submitted_raw_count == 3,
               "indexed indirect arguments resolve lazily after their ordered producer");
         GpuCaptureFile indirect_capture;
         GpuReplayFrame indirect_replay;
@@ -1600,18 +1599,17 @@ int main() {
                             dma.destination_blob_offset + sizeof(consumed_args)),
                         [](uint8_t value) { return value == 0; });
                 }();
-        CHECK(captured && indirect_capture.draws.size() == 1 &&
-                  indirect_capture.draws[0].raw_draw_count == 3 &&
-                  indirect_capture.draws[0].instance_count == 2 &&
-                  indirect_capture.draws[0].vertex_offset == 0 &&
-                  indirect_capture.dma_copies.size() == 1 && destination_was_zero &&
-                  materialize_gpu_replay(indirect_capture, indirect_replay,
-                                         indirect_capture_error) &&
-                  indirect_replay.items.size() == 1 &&
-                  indirect_replay.items[0].raw_draw_count == 3 &&
-                  indirect_replay.items[0].instance_count == 2 &&
-                  indirect_replay.items[0].vertex_offset == 0,
-              "deferred capture combines exact post-DMA indirect draw fields with pre-submit bytes");
+        CHECK(
+            captured && indirect_capture.draws.size() == 1 &&
+                indirect_capture.draws[0].raw_draw_count == 3 &&
+                indirect_capture.draws[0].instance_count == 2 &&
+                indirect_capture.draws[0].vertex_offset == 0 &&
+                indirect_capture.dma_copies.size() == 1 && destination_was_zero &&
+                materialize_gpu_replay(indirect_capture, indirect_replay, indirect_capture_error) &&
+                indirect_replay.items.size() == 1 && indirect_replay.items[0].raw_draw_count == 3 &&
+                indirect_replay.items[0].instance_count == 2 &&
+                indirect_replay.items[0].vertex_offset == 0,
+            "deferred capture combines exact post-DMA indirect draw fields with pre-submit bytes");
         std::filesystem::remove(capture_path, capture_filesystem_error);
     }
 
@@ -1654,7 +1652,7 @@ int main() {
         execute_ordered_and_present(nonindexed, W, H, 79, /*publish=*/false);
         set_submit_renderer({});
         CHECK(submitted && submitted_raw_count == 3 && submitted_instances == 2 &&
-              submitted_vertex_offset == 0 && !submitted_indexed,
+                  submitted_vertex_offset == 0 && !submitted_indexed,
               "#2929: non-indexed indirect arguments resolve to a real non-indexed draw");
     }
 

@@ -92,27 +92,27 @@ INSTANTIATE_TEST_SUITE_P(
 // programs 1042305357 and 1042306893).
 TEST(MasksInALeftLoop, KeepTheBitsOfTheLanesThatLeft) {
     for (const Case& test : {Case{"count", "v_mov_b32_e32 v3, 0\n"
-"v_cmp_gt_u32_e64 s[18:19], 6, v0\n"
-"s_mov_b32 s30, 0\n"
-"L0:\n"
-"s_bcnt1_i32_b64 s20, s[18:19]\n"
-"v_xor_b32_e32 v3, s20, v3\n"
-"s_add_i32 s30, s30, 32\n"
-"v_cmpx_lt_u32_e32 s30, v0\n"
-"s_cbranch_execnz L0\n"},
-                    Case{"first_lane", "v_mov_b32_e32 v3, 0\n"
-"s_mov_b32 s20, 25\n"
-"v_cmp_le_u32_e64 s[16:17], 56, v0\n"
-"s_mov_b32 s30, 0\n"
-"s_mov_b64 s[42:43], exec\n"
-"L0:\n"
-"v_xor_b32_e32 v3, s20, v3\n"
-"s_ff1_i32_b64 s20, s[16:17]\n"
-"s_add_i32 s30, s30, 17\n"
-"v_cmp_gt_u32_e64 s[16:17], s30, v0\n"
-"s_andn2_b64 s[42:43], s[42:43], s[16:17]\n"
-"s_and_b64 exec, exec, s[42:43]\n"
-"s_cbranch_execnz L0\n"}}) {
+                                           "v_cmp_gt_u32_e64 s[18:19], 6, v0\n"
+                                           "s_mov_b32 s30, 0\n"
+                                           "L0:\n"
+                                           "s_bcnt1_i32_b64 s20, s[18:19]\n"
+                                           "v_xor_b32_e32 v3, s20, v3\n"
+                                           "s_add_i32 s30, s30, 32\n"
+                                           "v_cmpx_lt_u32_e32 s30, v0\n"
+                                           "s_cbranch_execnz L0\n"},
+                             Case{"first_lane", "v_mov_b32_e32 v3, 0\n"
+                                                "s_mov_b32 s20, 25\n"
+                                                "v_cmp_le_u32_e64 s[16:17], 56, v0\n"
+                                                "s_mov_b32 s30, 0\n"
+                                                "s_mov_b64 s[42:43], exec\n"
+                                                "L0:\n"
+                                                "v_xor_b32_e32 v3, s20, v3\n"
+                                                "s_ff1_i32_b64 s20, s[16:17]\n"
+                                                "s_add_i32 s30, s30, 17\n"
+                                                "v_cmp_gt_u32_e64 s[16:17], s30, v0\n"
+                                                "s_andn2_b64 s[42:43], s[42:43], s[16:17]\n"
+                                                "s_and_b64 exec, exec, s[42:43]\n"
+                                                "s_cbranch_execnz L0\n"}}) {
         std::string error;
         const auto body = parse(test.text, error);
         if (!body) FAIL() << error;

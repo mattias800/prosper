@@ -502,6 +502,10 @@ void take_mask_of_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     const auto take = [&](int root) {
         const bool has_mask = root == 106 ? rs.vcc != 0 : rs.sreg_bool.contains(root);
         if (has_mask || !definite_word(rs, root) || !definite_word(rs, root + 1)) return;
+        // A pattern that is no ballot of this wave names other pixels here (scalar_pair_lane_bit).
+        if (b.is_fragment &&
+            (rs.sreg_memory_pattern.contains(root) || rs.sreg_memory_pattern.contains(root + 1)))
+            return;
         const uint32_t bit = lane_bit_of_words(b, rs.sreg.at(root), rs.sreg.at(root + 1));
         if (root == 106) rs.vcc = bit;
         rs.sreg_bool[root] = bit;
@@ -528,12 +532,12 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
         const uint32_t words = scalar_alu_source_words(in, k);
         // s_cmp_*_u64 compares two dwords; shifts and bit fields move them, and scans go through them.
-        const bool scans = in.fmt == Rdna2Format::SOP1 &&
-                           (in.opcode == kSop1OpcodeFlbitI32B64 ||
-                            in.opcode == kSop1OpcodeFlbitI32I64 ||
-                            in.opcode == kSop1OpcodeFf0I32B64 || in.opcode == kSop1OpcodeBcnt0I32B64 ||
-                            (b.is_fragment && (in.opcode == kSop1OpcodeFf1I32B64 ||
-                                               in.opcode == kSop1OpcodeBcnt1I32B64)));
+        const bool scans =
+            in.fmt == Rdna2Format::SOP1 &&
+            (in.opcode == kSop1OpcodeFlbitI32B64 || in.opcode == kSop1OpcodeFlbitI32I64 ||
+             in.opcode == kSop1OpcodeFf0I32B64 || in.opcode == kSop1OpcodeBcnt0I32B64 ||
+             (b.is_fragment &&
+              (in.opcode == kSop1OpcodeFf1I32B64 || in.opcode == kSop1OpcodeBcnt1I32B64)));
         const bool wide_data =
             scans || in.fmt == Rdna2Format::SOPC ||
             (in.fmt == Rdna2Format::SOP2 && (in.opcode == 0x1f || in.opcode == 0x21 ||

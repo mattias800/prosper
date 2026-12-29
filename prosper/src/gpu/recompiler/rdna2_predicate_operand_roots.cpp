@@ -75,11 +75,10 @@ std::optional<std::set<uint64_t>> roots_of_words_defined_in_exec(const RegState&
         const Operand& operand = in.src[k];
         if (operand.kind != OperandKind::VGPR) {
             if (globally_genuine_scalar(rs, in, k)) continue;
-            const auto* scope =
-                operand.kind == OperandKind::SGPR &&
-                        scalar_source_mark_words(in, k, rs.vector_wave_size) == 1
-                    ? current_scalar_exec_scope(rs, operand.value)
-                    : nullptr;
+            const auto* scope = operand.kind == OperandKind::SGPR &&
+                                        scalar_source_mark_words(in, k, rs.vector_wave_size) == 1
+                                    ? current_scalar_exec_scope(rs, operand.value)
+                                    : nullptr;
             if (!scope || !defined(*scope)) return std::nullopt;
             continue;
         }

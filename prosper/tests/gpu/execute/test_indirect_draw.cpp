@@ -17,7 +17,9 @@ namespace {
 
 constexpr uint32_t kUserData = agc::Pm4::SPI_SHADER_USER_DATA_GS_0;
 
-uint64_t address_of(const void* memory) { return reinterpret_cast<uint64_t>(memory); }
+uint64_t address_of(const void* memory) {
+    return reinterpret_cast<uint64_t>(memory);
+}
 
 uint32_t user_word(const GpuState::Draw& draw, uint32_t number) {
     const auto found = draw.state->sh.find(kUserData + number);

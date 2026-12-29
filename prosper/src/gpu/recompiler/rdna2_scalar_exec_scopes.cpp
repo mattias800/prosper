@@ -133,6 +133,8 @@ bool scalar_scope_local_index_waterfall(const SpirvCompute& b, const Rdna2Inst& 
     // CONFIDENCE: HIGH -- a compute lane that reads its own index makes the same one body execution,
     // with or without the back edge: the compare holds in every lane, so none is left for a second.
     const bool compute = b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane;
+    // The attempt that reads mask words by ballot runs the loop as it is.
+    if (b.is_fragment && b.mask_words_by_ballot) return false;
     if ((!b.is_fragment && !compute) || (b.wave_size != 32 && b.wave_size != 64) ||
         (!first && !m0 && !relative))
         return false;

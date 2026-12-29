@@ -165,7 +165,8 @@ void advance_pixel_spill_slot_domains(SpillSlotDomains& state, const Rdna2Inst& 
     }
     const Operand& source = in.src[0];
     SpillSlotDomain domain = SpillSlotDomain::Other;
-    if (source.kind == OperandKind::SGPR && spill_source_is_scalar_data(in, masks, scalar_words, {}))
+    if (source.kind == OperandKind::SGPR &&
+        spill_source_is_scalar_data(in, masks, scalar_words, {}))
         domain = SpillSlotDomain::Data;
     else if (source.kind == OperandKind::Special && (source.value == 126 || source.value == 127))
         domain = source.value == 126 ? SpillSlotDomain::MaskLo : SpillSlotDomain::MaskHi;

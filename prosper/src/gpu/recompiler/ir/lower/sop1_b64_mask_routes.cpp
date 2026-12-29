@@ -45,7 +45,8 @@ std::optional<bool> Sop1Lowering::route_bcnt1_b64() {
                 const bool proven_saved_mask =
                     b.structured_wave64_mask_reduction_pcs.contains(in.pc);
                 // Where a mask gives its words, words beside a mask are that mask's own.
-                const bool competing_data = !proven_saved_mask && !mask_gives_words(b) &&
+                const bool competing_data =
+                    !proven_saved_mask && !mask_gives_words(b) &&
                     (data_word_present(source) || data_word_present(source + 1));
                 if (!competing_data && source == 106) {
                     source_mask = rs.vcc;
@@ -92,8 +93,7 @@ std::optional<bool> Sop1Lowering::route_bcnt1_b64() {
                 return false;
             };
             uint32_t lo = 0, hi = 0;
-            const bool vcc_words =
-                in.src[0].kind == OperandKind::Special && in.src[0].value == 106;
+            const bool vcc_words = in.src[0].kind == OperandKind::Special && in.src[0].value == 106;
             if (in.src[0].kind == OperandKind::SGPR || vcc_words) {
                 if (!scalar_half(in.src[0].value, lo) ||
                     !scalar_half(in.src[0].value + 1, hi)) {

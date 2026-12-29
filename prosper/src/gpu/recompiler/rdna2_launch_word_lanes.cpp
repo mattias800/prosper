@@ -153,11 +153,11 @@ void write_exec(State& state, const Rdna2Inst& in, const MaskResult& to, bool wa
     state.in_exec = before;
     if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2) return;
     const uint32_t opcode = mask_opcode(in, wave32);
-    const bool contains_sources =
-        in.fmt == Rdna2Format::SOP1
-            ? opcode == kSop1OpcodeMovB64 || opcode == kSop1OpcodeWqmB64 ||
-                  opcode == kSop1OrSaveexecB64 || opcode == kSop1Orn2SaveexecB64
-            : opcode == kSop2OpcodeOrB64;
+    const bool contains_sources = in.fmt == Rdna2Format::SOP1 ? opcode == kSop1OpcodeMovB64 ||
+                                                                    opcode == kSop1OpcodeWqmB64 ||
+                                                                    opcode == kSop1OrSaveexecB64 ||
+                                                                    opcode == kSop1Orn2SaveexecB64
+                                                              : opcode == kSop2OpcodeOrB64;
     if (!contains_sources) return;
     for (uint32_t k = 0; k < in.n_src; ++k)
         if (in.src[k].kind == OperandKind::SGPR || in.src[k].kind == OperandKind::Special)
@@ -171,7 +171,7 @@ void write_masks(State& state, const Rdna2Inst& in, bool wave32) {
     const Lanes old_exec = state.lanes(kExec);
     const bool compare = in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode);
     // A saved EXEC and a source named in the same instruction are read before the write.
-    if (rdna2_instruction_may_change_exec(in)) 
+    if (rdna2_instruction_may_change_exec(in))
         write_exec(state, in, result.value_or(MaskResult{}), wave32);
     for_each_scalar_write(
         in,

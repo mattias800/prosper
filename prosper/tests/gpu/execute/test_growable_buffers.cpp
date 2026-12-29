@@ -30,9 +30,9 @@ using Words = std::array<uint32_t, 4>;
 constexpr uint32_t kCopyElement[] = {0x7e080204u, 0x7e0a0205u, 0xe00c2000u, 0x80000004u,
                                      0xbf8c3f70u, 0xe01c2000u, 0x80020005u, 0xbf810000u};
 // The same with scalar loads: s4 is the byte offset, and s[12:15] go to element s5.
-constexpr uint32_t kCopyScalars[] = {0xf4280300u, 0x08000000u, 0xbf8c0000u, 0x7e00020cu, 0x7e02020du,
-                                     0x7e04020eu, 0x7e06020fu, 0x7e0a0205u, 0xe01c2000u, 0x80020005u,
-                                     0xbf810000u};
+constexpr uint32_t kCopyScalars[] = {0xf4280300u, 0x08000000u, 0xbf8c0000u, 0x7e00020cu,
+                                     0x7e02020du, 0x7e04020eu, 0x7e06020fu, 0x7e0a0205u,
+                                     0xe01c2000u, 0x80020005u, 0xbf810000u};
 
 ShaderResource buffer(uint32_t binding, uint32_t sgpr, uint64_t guest) {
     ShaderResource r{};

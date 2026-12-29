@@ -231,8 +231,8 @@ int main() {
     // is then the program's sum, not the draw's index (Resident Evil Requiem's text).
     const uint32_t ngg_offset_select_fetch[] = {
         0xD55D0005u, 0x0415000Eu,   // v_sad_u32 v5, s14, 0, v5
-        0xBF066A80u,                // s_cmp_eq_u32 0, s106
-        0x85A0807Eu,                // s_cselect_b64 s[32:33], exec, 0
+        0xBF066A80u,   // s_cmp_eq_u32 0, s106
+        0x85A0807Eu,   // s_cselect_b64 s[32:33], exec, 0
         0xD5010000u, 0x00820B08u,   // v_cndmask_b32_e64 v0, v8, v5, s[32:33]
         0xE0082000u, 0x6B100E00u,   // buffer_load_format_xyz v[14:16], v0, s[64:67], 0 idxen
         0xBF810000u,

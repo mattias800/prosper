@@ -92,6 +92,12 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
     if (std::ranges::none_of(program,
                              [&](const auto& in) { return descriptor_of(in).has_value(); }))
         return keys;
+    struct Read {
+        uint32_t pc, load_pc;
+        int word;   // of the load's result, where the descriptor starts
+        uint32_t key;
+    };
+    std::vector<Read> found;
     const auto cfg = ir::cfg::build_guest_cfg(program, {});
     for (uint32_t b = 0; b < cfg.blocks.size(); ++b) {
         if (!cfg.reachable[b]) continue;
@@ -103,16 +109,23 @@ std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& pr
             const auto load = std::ranges::find(program, *writes.pcs.begin(), &Rdna2Inst::pc);
             const bool immediate =
                 load->src[1].kind == OperandKind::Special && load->src[1].value == 125;
-            // An x8 load may bring two descriptors. Both are published under the load's offset; a
-            // read whose descriptor is not the one that holds the key has a resource of its own.
+            // An x8 load may bring two descriptors, and both are published under the load's offset.
             const int loaded = load->opcode == 0x03 ? 8 : 4;
             if (load->fmt == Rdna2Format::SMEM && (load->opcode == 0x02 || load->opcode == 0x03) &&
                 immediate && load->dst.value <= *descriptor &&
                 *descriptor + 4 <= load->dst.value + loaded &&
                 resources.by_srt_offset(load->literal))
-                keys.emplace(program[i].pc, load->literal);
+                found.push_back(
+                    {program[i].pc, load->pc, *descriptor - load->dst.value, load->literal});
         }
     }
+    // One resource has the key. Where reads through both descriptors of a load ask for it, one of the
+    // two was not published (a null descriptor), and the key is taken for the first one's.
+    for (const Read& read : found)
+        if (read.word == 0 || std::ranges::none_of(found, [&](const Read& other) {
+                return other.load_pc == read.load_pc && other.word != read.word;
+            }))
+            keys.emplace(read.pc, read.key);
     return keys;
 }
 
