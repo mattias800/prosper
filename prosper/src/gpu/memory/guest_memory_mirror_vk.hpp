@@ -71,6 +71,7 @@ public:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize offset = 0;
         VkDeviceSize bytes = 0;   // how much of the run it holds
+        uint32_t memory_type = 0;
     };
     struct Place {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -152,6 +153,7 @@ private:
     };
     struct Stretch {
         uint64_t base = 0, backing = 0;
+        uint32_t memory_types = 0;   // what the driver lets the buffer be bound to
         bool outdated = false;
         VkBuffer buffer = VK_NULL_HANDLE;
         std::map<uint64_t, Bound> bound;   // by guest address, none within another
@@ -192,6 +194,7 @@ private:
             vkDestroyBuffer(device_, made.buffer, nullptr);
             return nullptr;
         }
+        made.memory_types = needs.memoryTypeBits;
         vk_name_object(device_, VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(made.buffer),
                        "prosper guest memory in pieces");
         return &stretches_.emplace_back(std::move(made));
@@ -204,7 +207,9 @@ private:
         const auto add = [&](uint64_t at, uint64_t end, uint64_t phys) {
             while (at < end) {
                 const Source found = source(phys, end - at);
-                if (!found.memory || !found.bytes) return false;
+                if (!found.memory || !found.bytes ||
+                    !(stretch.memory_types >> found.memory_type & 1u))
+                    return false;
                 const uint64_t bytes = std::min<uint64_t>(found.bytes, end - at);
                 binds.push_back({at - stretch.base, bytes, found.memory, found.offset, 0});
                 added.emplace(at, Bound{at + bytes, phys, found.memory});
