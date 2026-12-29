@@ -725,6 +725,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         advance_spill_slot_domains(
             slot_domains, in, {masks, ambiguous, scalar_words, readlane_words}, slot_context,
             vector_writes, record_compare ? &tags.mask_writelane_pcs : nullptr, proven_reload);
+    else if (b.is_fragment)
+        advance_pixel_spill_slot_domains(slot_domains, in, masks, scalar_words, vector_writes);
     if (half == 1 && in.opcode == 0x361 &&
         slot_domains[{in.dst.value, in.src[1].value}] == SpillSlotDomain::Other) {
         slot_domains[{in.dst.value, in.src[1].value}] = SpillSlotDomain::MaskHi;
