@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_raw_wide_lifetime.hpp"
 #include "gpu/recompiler/rdna2_wave_event_flow.hpp"
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
+#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -836,6 +837,7 @@ std::vector<uint32_t> rdna2_proven_raw_nested_wide_data_loads(
 
 std::vector<RawNestedWideChain> rdna2_owned_nested_wide_chains(
         const std::vector<Rdna2Inst>& ins) {
+    if (std::getenv("PROSPER_XX_CHAINS") == nullptr) return {};   // EXPERIMENT
     if (std::any_of(ins.begin(), ins.end(), rdna2_may_write_guest_memory)) return {};
     const auto children = rdna2_proven_raw_nested_wide_data_loads(ins);
     const auto parents = rdna2_proven_raw_immediate_wide_data_loads(ins);
