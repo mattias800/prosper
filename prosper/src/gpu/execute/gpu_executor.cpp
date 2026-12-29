@@ -4463,10 +4463,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         is_buffer && live_sbase_vsharp_known ? &live_sbase_descriptor : nullptr;
                     std::optional<FoldTableSource> selected;
                     if (n == 4u && outer)
-                        selected = fold_buffer_table(ins, instruction_index, *outer);
+                        selected = fold_buffer_table(ins, instruction_index, *outer, wave32);
                     else if (n == 8u && base_ok && (outer || !is_buffer))
                         selected = fold_texture_table(ins, instruction_index,
-                                                      outer ? outer->base : base, outer);
+                                                      outer ? outer->base : base, outer,
+                                                      wave32);
                     if (selected && valid_reg(sdst) && valid_reg(sdst + static_cast<int>(n) - 1)) {
                         table_source[(size_t)sdst] = *selected;
                         table_source_known.set((size_t)sdst);

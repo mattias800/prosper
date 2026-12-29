@@ -12,10 +12,10 @@
 
 namespace prosper::gpu {
 std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,
-                                                 const DecodedBufferDescriptor& outer) {
+                                                 const DecodedBufferDescriptor& outer, bool wave32) {
     const Rdna2Inst& in = ins[at];
     // The register holds record * stride, and may add the V#'s place in the record.
-    const ScalarOffsetForm form = scalar_offset_form(ins, at, in.src[1].value);
+    const ScalarOffsetForm form = scalar_offset_form(ins, at, in.src[1].value, wave32);
     // The emitter picks record SOFFSET / stride, so only the rest is a place in it.
     const bool whole_records = outer.stride && form.multiple % outer.stride == 0u;
     const uint32_t element = in.literal + (whole_records ? form.constant_in(outer.stride) : 0u);
@@ -35,8 +35,8 @@ std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins,
 
 std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins, size_t at,
                                                   uint64_t base,
-                                                  const DecodedBufferDescriptor* outer) {
-    const auto shape = texture_table_shape(ins, at);
+                                                  const DecodedBufferDescriptor* outer, bool wave32) {
+    const auto shape = texture_table_shape(ins, at, wave32);
     if (!shape) return {};
     const int64_t first = shape->first + static_cast<int32_t>(ins[at].literal);
     if (first < 0 || first % 4 != 0 || base <= 0x10000u || base % 4u != 0u) return {};

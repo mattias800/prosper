@@ -9,11 +9,11 @@
 using namespace prosper::gpu;
 
 namespace {
-// The form of s4 where the last instruction reads it.
-ScalarOffsetForm form(const std::vector<uint32_t>& words) {
+// The form of a register, s4, where the last instruction reads it.
+ScalarOffsetForm form(const std::vector<uint32_t>& words, int reg = 4, bool wave32 = false) {
     std::vector<Rdna2Inst> ins;
     EXPECT_EQ(rdna2_walk(words.data(), words.size(), ins), words.size());
-    return scalar_offset_form(ins, ins.size() - 1, 4);
+    return scalar_offset_form(ins, ins.size() - 1, reg, wave32);
 }
 constexpr uint32_t sop2(uint32_t op, uint32_t dst, uint32_t a, uint32_t b) {
     return 0x80000000u | op << 23 | dst << 16 | b << 8 | a;
@@ -39,6 +39,17 @@ TEST(ScalarOffsetForm, AProductAndASum) {
                     sop2(kAdd, 4, 4, 5), kEnd}),
               (ScalarOffsetForm{16, 0}));
     EXPECT_EQ(form({0xbe840388u, kEnd}), (ScalarOffsetForm{0, 8}));   // s_mov_b32 s4, 8
+}
+
+// Resident Evil Requiem keeps the offset in VCC_HI across a compare.
+TEST(ScalarOffsetForm, ACompareLeavesVccHiInWave32) {
+    constexpr uint32_t kVccLo = 106, kVccHi = 107, kCompare = 0x7c041480u;   // v_cmp_eq_f32 vcc, 0, v10
+    const auto product = [&](uint32_t to) {
+        return form({sop2(kMul, to, 55, number(48)), kCompare, kEnd}, static_cast<int>(to), true);
+    };
+    EXPECT_EQ(product(kVccHi), (ScalarOffsetForm{48, 0}));
+    EXPECT_EQ(product(kVccLo), kAny);
+    EXPECT_EQ(form({sop2(kMul, kVccHi, 55, number(48)), kCompare, kEnd}, kVccHi, false), kAny);
 }
 
 TEST(ScalarOffsetForm, WhatIsNotKnownIsAnyValue) {

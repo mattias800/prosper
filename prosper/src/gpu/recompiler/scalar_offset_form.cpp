@@ -25,6 +25,7 @@ size_t block_start(std::span<const Rdna2Inst> ins, size_t at) {
 struct Search {
     std::span<const Rdna2Inst> ins;
     size_t first;
+    bool wave32;
 
     ScalarOffsetForm operand(const Rdna2Inst& in, const Operand& source, size_t at,
                              int depth) const {
@@ -64,11 +65,16 @@ struct Search {
     ScalarOffsetForm reg(int number, size_t at, int depth) const {
         constexpr int kDepth = 8;
         while (depth <= kDepth && at-- > first) {
-            bool writes = number >= 106 && writes_vcc_as_mask(ins[at]), whole = false;
-            for_each_scalar_write(ins[at], [&](int base, uint32_t width) {
-                writes |= number >= base && number < base + static_cast<int>(width);
-                whole |= number == base && width == 1;
-            });
+            bool writes = (number == 106 || (number == 107 && !wave32)) &&
+                          writes_vcc_as_mask(ins[at]);
+            bool whole = false;
+            for_each_scalar_write(
+                ins[at],
+                [&](int base, uint32_t width) {
+                    writes |= number >= base && number < base + static_cast<int>(width);
+                    whole |= number == base && width == 1;
+                },
+                wave32);
             if (writes) return whole ? written(ins[at], at, depth) : ScalarOffsetForm{};
         }
         return {};
@@ -76,7 +82,8 @@ struct Search {
 };
 }   // namespace
 
-ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg) {
-    return Search{ins, block_start(ins, at)}.reg(reg, at, 0);
+ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg,
+                                    bool wave32) {
+    return Search{ins, block_start(ins, at), wave32}.reg(reg, at, 0);
 }
 }   // namespace prosper::gpu

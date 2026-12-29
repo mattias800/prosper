@@ -20,6 +20,8 @@ struct ScalarOffsetForm {
     bool operator==(const ScalarOffsetForm&) const = default;
 };
 // The form of scalar register `reg` where instruction `at` reads it. The search stays in that
-// instruction's basic block, so a register written before it is {1, 0}: any value.
-ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg);
+// instruction's basic block, so a register written before it is {1, 0}: any value. In Wave32 a compare
+// writes only VCC_LO.
+ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg,
+                                    bool wave32);
 }   // namespace prosper::gpu

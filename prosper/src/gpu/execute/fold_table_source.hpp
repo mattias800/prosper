@@ -25,12 +25,12 @@ struct FoldTableSource {
 };
 // A V# table that the four-dword load `ins[at]` reads through the bounded buffer `outer`.
 std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,
-                                                 const DecodedBufferDescriptor& outer);
+                                                 const DecodedBufferDescriptor& outer, bool wave32);
 // A T# table that the eight-dword load `ins[at]` reads, through `outer` or else from the raw
 // pointer `base`, which bounds nothing.
 std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins, size_t at,
                                                   uint64_t base,
-                                                  const DecodedBufferDescriptor* outer);
+                                                  const DecodedBufferDescriptor* outer, bool wave32);
 
 using TextureWords = std::array<uint32_t, 8>;
 // The elements that hold a texture. Reads as `read` does: nullopt where nothing is mapped. A table
