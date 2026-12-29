@@ -69,22 +69,28 @@ bool address_computed_in_lanes(const PlaceholderOriginProgram& program, const Rd
                                });
 }
 
-// A buffer whose descriptor or scalar offset is doubted, though prosper has a number for every word
-// in doubt. The load reads through whatever they say, and the trace follows each of them
+// A buffer or image whose descriptor or scalar offset is doubted, though prosper has a number for
+// every word in doubt. The load reads through whatever they say, and the trace follows each of them
 // (PlaceholderOriginTrace::sources): a word that prosper lost is found there.
-bool holds_doubted_buffer(const RegState& rs, const Rdna2Inst& in) {
-    if (in.fmt != Rdna2Format::MUBUF && in.fmt != Rdna2Format::MTBUF) return false;
-    if (in.src[1].kind != OperandKind::SGPR) return false;
-    const auto held = [&](int reg) {
-        return !rs.unavailable_saved_mask_words.contains(reg) &&
-               (!rs.sreg_merge_placeholder.contains(reg) || rs.sreg.contains(reg));
+bool holds_doubted_resource(const RegState& rs, const Rdna2Inst& in) {
+    const auto held = [&](const Operand& first, uint32_t words) {
+        for (int reg = first.value; reg < first.value + static_cast<int>(words); ++reg)
+            if (rs.unavailable_saved_mask_words.contains(reg) ||
+                (rs.sreg_merge_placeholder.contains(reg) && !rs.sreg.contains(reg)))
+                return false;
+        return true;
     };
-    for (int word = 0; word < 4; ++word)
-        if (!held(in.src[1].value + word)) return false;
+    if (in.src[1].kind != OperandKind::SGPR) return false;
+    if (in.fmt == Rdna2Format::MIMG)
+        return held(in.src[1], rdna2_mimg_resource_words(in)) &&
+               (!rdna2_mimg_reads_sampler(in) ||
+                (in.src[2].kind == OperandKind::SGPR && held(in.src[2], 4)));
+    if (in.fmt != Rdna2Format::MUBUF && in.fmt != Rdna2Format::MTBUF) return false;
     const Operand& offset = in.src[2];
-    if (offset.kind == OperandKind::Special && offset.value == 253) return false;
+    if (!held(in.src[1], 4) || (offset.kind == OperandKind::Special && offset.value == 253))
+        return false;
     return (offset.kind != OperandKind::SGPR && offset.kind != OperandKind::Special) ||
-           held(offset.value);
+           held(offset, 1);
 }
 }   // namespace
 
@@ -105,7 +111,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
         genuine_address || (vector_word_defined_in_exec(rs, source, rs.exec) &&
                             source_roots_in_exec(rs, source, rs.exec).empty());
     bool contract = arbitrary_read_form(in) &&
-                    (arbitrary_read_resource_genuine(rs, in) || holds_doubted_buffer(rs, in));
+                    (arbitrary_read_resource_genuine(rs, in) || holds_doubted_resource(rs, in));
     // A buffer atomic that returns the old value (GLC) reads memory as a load does; the data it adds
     // is no more part of the result than an earlier store's is of a load's. What its address owes is
     // the trace's to follow, as for a load; a lost address is refused where the atomic is lowered.
