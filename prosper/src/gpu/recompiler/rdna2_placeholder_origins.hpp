@@ -100,7 +100,7 @@ std::string format_placeholder_origins(const PlaceholderRoots&);
 // at worst what a register that was never loaded holds. Each is its own unloaded root.
 // A trace that ends in no root says that each definition reaching the read is the guest's. What may be
 // unfixed all the same is which lanes took part in them. Where the word analysis says that the scalar
-// words and spill slots read at `pc` are Arbitrary at worst, the roots become one unloaded word.
+// words and spill slots read at `pc` are Arbitrary at worst, such a root becomes an unloaded word.
 void name_arbitrary_scalars(PlaceholderRoots& roots, const PlaceholderOriginProgram&, uint32_t pc);
 PlaceholderRoots fresh_placeholder_roots(const RegState&, const Rdna2Inst&,
                                          const PlaceholderOriginProgram* fallback = nullptr,

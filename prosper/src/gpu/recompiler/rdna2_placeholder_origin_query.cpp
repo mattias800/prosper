@@ -36,13 +36,14 @@ void name_arbitrary_scalars(PlaceholderRoots& roots, const PlaceholderOriginProg
     if (roots.empty() || !program.observations ||
         !program.observations->arbitrary_scalar_reads.contains(pc))
         return;
-    if (!std::ranges::all_of(roots, [&](const PlaceholderRoot& root) {
-            return root.origin == PlaceholderOrigin::LostDefinition && root.pc == pc &&
-                   root.word.file != PlaceholderFile::Vector;
-        }))
-        return;
-    const PlaceholderWord word = roots.begin()->word;
-    roots = {{PlaceholderOrigin::Unloaded, word, pc}};
+    PlaceholderRoots named;
+    for (PlaceholderRoot root : roots) {
+        if (root.origin == PlaceholderOrigin::LostDefinition && root.pc == pc &&
+            root.word.file != PlaceholderFile::Vector)
+            root.origin = PlaceholderOrigin::Unloaded;
+        named.insert(root);
+    }
+    roots = std::move(named);
 }
 
 PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in,
