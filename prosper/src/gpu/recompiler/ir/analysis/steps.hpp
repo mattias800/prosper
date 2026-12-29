@@ -83,6 +83,7 @@ struct WordWrite {
     bool also_bool = false;   // where the dwords are kept, the Bool is too
     bool loaded = false;
     LaneSet scanned = kAllLanes;   // ScannedLane
+    bool scanned_has_lane = false;   // ScannedLane: `scanned` is not empty, whatever EXEC is
     // WordFactAblations: a result an older model has only where it is Defined in every lane.
     enum class Lost : uint8_t {
         No,

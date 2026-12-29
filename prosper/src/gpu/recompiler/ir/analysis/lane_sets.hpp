@@ -89,6 +89,8 @@ public:
     Validity validity(const WordFact& fact, LaneSet exec) const;
     // The lane of this number is in `set` whenever the wave has one (known_lanes.hpp).
     bool holds_lane(LaneSet set, int lane) const;
+    // The number of the first lane of `set`, or -1 where that is not known.
+    int first_lane(LaneSet set) const;
 
 private:
     static constexpr LaneSet kFirstUnion = 1u << 30;

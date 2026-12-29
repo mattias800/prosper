@@ -48,7 +48,8 @@ LaneSet written_lanes(const LaneSets& lanes, const WordWrite& write, LaneSet old
         // The lane is one of `scanned`, not always one of EXEC's.
         case WriteRule::ScannedLane:
             if (source == kAllLanes) return kAllLanes;
-            return exec != kNoLanes && lanes.within(write.scanned, source) ? exec : kNoLanes;
+            if (!lanes.within(write.scanned, source)) return kNoLanes;
+            return write.scanned_has_lane ? kAllLanes : exec;
         case WriteRule::BothHalves:   // both_halves() raises it to what the halves are
         case WriteRule::LaneMayWrite:
         case WriteRule::LanePartial:
@@ -61,6 +62,8 @@ LaneSet written_lanes(const LaneSets& lanes, const WordWrite& write, LaneSet old
         // describes: the result is known while EXEC is not empty.
         case WriteRule::FirstLane:
             if (source == kAllLanes) return kAllLanes;
+            if (const int lane = lanes.first_lane(exec); lane >= 0 && lanes.holds_lane(source, lane))
+                return kAllLanes;
             return exec != kNoLanes && lanes.within(exec, source) ? exec : kNoLanes;
         case WriteRule::SureFirstLane:
             return exec != kNoLanes && lanes.within(exec, source) ? kAllLanes : kNoLanes;

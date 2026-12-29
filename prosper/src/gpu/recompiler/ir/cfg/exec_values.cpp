@@ -115,6 +115,20 @@ public:
     bool wqm(const Rdna2Inst& in) const {
         return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeWqmB64 - (wave32_ ? 1u : 0u);
     }
+    // S_BITSET0: D without one of its lanes.
+    bool clears_lane(const Rdna2Inst& in) const {
+        return in.fmt == Rdna2Format::SOP1 &&
+               in.opcode == (wave32_ ? kSop1OpcodeBitset0B32 : kSop1OpcodeBitset0B64);
+    }
+    // S_FF1_I32, S_BCNT1_I32 and S_CMP_EQ/LG look at a whole mask and make a number or a flag.
+    bool measures(const Rdna2Inst& in) const {
+        if (in.fmt == Rdna2Format::SOPC)
+            return wave32_ ? in.opcode <= 0x01 || in.opcode == 0x06 || in.opcode == 0x07
+                           : in.opcode == 0x12 || in.opcode == 0x13;
+        const uint32_t narrow = wave32_ ? 1u : 0u;
+        return in.fmt == Rdna2Format::SOP1 && (in.opcode == kSop1OpcodeFf1I32B64 - narrow ||
+                                               in.opcode == kSop1OpcodeBcnt1I32B64 - narrow);
+    }
     // s_mov, and s_wqm of a mask whose quads are whole (Builder::whole_quads): the emitter moves the
     // mask's SPIR-V id.
     bool copy(const Rdna2Inst& in) const {
@@ -421,6 +435,10 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
     } else if (options_.ancestor_relations && forms_.select(in) && dst >= 0) {
         operands = {value_of(in.src[0]), value_of(in.src[1])};
         define(dst);
+    } else if (options_.ancestor_relations && forms_.clears_lane(in) && dst >= 0 &&
+               dst != kExecLocation && value_of(in.dst) != kNone) {
+        operands.left = value_of(in.dst);
+        define(dst);
     } else if (forms_.saveexec(in)) {
         operands.left = value_of(in.src[0]);
         if (dst >= 0 && dst != kExecLocation) {   // D = old EXEC: the same value
@@ -451,6 +469,8 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
             operands.left = value_of(in.src[2]);   // v_cndmask_b32: the lanes that take src1
         if (options_.ancestor_relations && in.fmt == Rdna2Format::VOP2 && in.opcode == 0x01)
             operands.left = lookup(state, kVccLocation);
+        if (options_.ancestor_relations && forms_.measures(in))
+            operands.left = value_of(in.src[0]);
         if (options_.mask_halves) move_half(in, state);
         // A carry names no SGPR for the VCC it writes, so the list below leaves it out.
         if (writes_vcc_as_mask(in)) define(kVccLocation);
@@ -633,6 +653,10 @@ void Builder::relate_inst(uint32_t inst) {
         // CONFIDENCE: HIGH -- V_CMPX: EXEC' = EXEC & cmp. Any other compare writes EXEC & cmp
         // (ISA 70648 3.9), whether or not EXEC is narrowed; the emitter records it only when it is.
         if (!out_.defined[inst].empty()) subset(out_.defined[inst].front().second, before);
+        return;
+    }
+    if (options_.ancestor_relations && forms_.clears_lane(in)) {
+        if (!out_.defined[inst].empty()) subset(out_.defined[inst].front().second, ops.left);
         return;
     }
     if (options_.ancestor_relations && forms_.select(in)) {
