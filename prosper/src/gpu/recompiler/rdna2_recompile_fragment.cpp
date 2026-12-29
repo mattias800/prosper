@@ -883,7 +883,7 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
             retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
             return module;
         if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
-            const auto useful = without_unused_scalars(code, dwords, wave32 ? 32u : 64u);
+            const auto useful = reduced_program(code, dwords, wave32 ? 32u : 64u);
             if (!useful.empty()) {
                 const auto original = std::exchange(program, useful);
                 const bool compiled = retry("without-unused-scalars",

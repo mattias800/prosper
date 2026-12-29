@@ -749,7 +749,7 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     }
     // Only for a refused program, so no accepted module changes.
     if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher) {
-        const std::vector<uint32_t> useful = without_unused_scalars(code, dwords, config.wave_size);
+        const std::vector<uint32_t> useful = reduced_program(code, dwords, config.wave_size);
         if (!useful.empty()) {
             RecompileDiagnosticAttempt retry;
             ComputeConstantFoldAttempt useful_attempt;

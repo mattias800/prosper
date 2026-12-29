@@ -1,6 +1,7 @@
 // unused_scalars.cpp -- see unused_scalars.hpp.
 #include "gpu/recompiler/unused_scalars.hpp"
 
+#include "gpu/recompiler/decided_branches.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
@@ -94,6 +95,15 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
             out[in.pc] = *narrow;
     }
     return out;
+}
+
+std::vector<uint32_t> reduced_program(const uint32_t* code, size_t dwords, uint32_t wave_size) {
+    if (as_written.load(std::memory_order_relaxed)) return {};
+    std::vector<uint32_t> decided = with_decided_branches(code, dwords);
+    std::vector<uint32_t> useful = decided.empty()
+                                       ? without_unused_scalars(code, dwords, wave_size)
+                                       : without_unused_scalars(decided.data(), decided.size(), wave_size);
+    return useful.empty() ? decided : useful;
 }
 
 }   // namespace prosper::gpu
