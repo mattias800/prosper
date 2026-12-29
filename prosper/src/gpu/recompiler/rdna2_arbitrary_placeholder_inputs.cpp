@@ -281,10 +281,9 @@ bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const
         if (pair && (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
             return false;
     }
-    const auto* const program = b.placeholder_origin_program.get();
-    auto roots = fresh_placeholder_roots(rs, in, program);
-    if (program) name_arbitrary_scalars(roots, *program, in.pc);
-    return admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::FreshMask, roots);
+    return admit_arbitrary_placeholder_read(
+        b, in.pc, ArbitraryPlaceholderRead::FreshMask,
+        fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get()));
 }
 
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,

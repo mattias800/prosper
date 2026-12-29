@@ -92,9 +92,10 @@ PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in
         return {{PlaceholderOrigin::UnmodelledTransfer,
                  {PlaceholderFile::Vector, in.dst.value},
                  in.pc}};
-    auto roots =
-        describe(rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback,
-                 in.pc, words);
+    const auto* const program =
+        rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback;
+    auto roots = describe(program, in.pc, words);
+    if (program) name_arbitrary_scalars(roots, *program, in.pc);
     roots.merge(known);
     return roots;
 }
