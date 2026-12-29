@@ -2,6 +2,7 @@
 // state and synthetic descriptors cannot establish the live compiler decision. These CPU-only
 // tests drive shipping cache/NGG boundaries and construct missing-source/choice negative arms.
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "gpu/diagnostics/refused_shader_dump.hpp"
 #include "gpu/execute/gpu_execute.hpp"
@@ -809,6 +810,24 @@ TEST(RefusedGraphicsInputs, IdentityDistinguishesOpaquePresenceAndAliasing) {
     EXPECT_EQ(separate.invocation.resources.resources[1].host_data, nullptr);
     EXPECT_EQ(absent.invocation.resources.resources[1].host_data, nullptr);
     EXPECT_NE(refused_graphics_inputs_identity(separate), refused_graphics_inputs_identity(absent));
+}
+// It is all of guest memory, whose bytes nobody owns, and a replay makes one of its own.
+TEST(RefusedGraphicsInputs, TheGuestMemoryTableIsLeftOut) {
+    const std::array<prosper::host::DirectMemoryRun, 1> page{{{0x41'0000'4000, 0x4000, 0}}};
+    const auto all = build_guest_memory_table(page, 0x4000);
+    ASSERT_TRUE(all);
+    ShaderResourceTable table;
+    ShaderResource own;
+    own.cls = ResourceClass::ConstantBuffer;
+    own.sgpr_base = 8;
+    table.resources = {own};
+    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    ASSERT_GT(table.resources.size(), 1u);
+    RefusedGraphicsInputs recorded;
+    own_refused_graphics_resources(recorded, &table);
+    ASSERT_EQ(recorded.invocation.resources.resources.size(), 1u);
+    EXPECT_EQ(recorded.invocation.resources.resources[0].sgpr_base, 8u);
+    EXPECT_TRUE(recorded.invocation.resources.owned_host_data.empty());
 }
 TEST(RefusedGraphicsInputs, WriterReservesItsOwnTemporaryAndReportsInstallFailure) {
     const auto root = fresh("refused_graphics_writer");

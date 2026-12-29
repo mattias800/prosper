@@ -50,6 +50,10 @@ void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTab
 const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
                                            GuestTableResource which);
 
+// `resources` without the table, for a recording: it is all of guest memory, and a replay makes one of
+// its own. Null when there is none to leave out.
+std::optional<ShaderResourceTable> without_guest_memory_table(const ShaderResourceTable& resources);
+
 // The table of the memory as it is mapped now, or null.
 std::shared_ptr<const GuestMemoryTable> current_guest_memory_table();
 

@@ -14,6 +14,12 @@
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
 namespace prosper::gpu::ir {
+namespace {
+int wave_lanes(const SpirvCompute& b) {
+    return b.wave_size == 32 ? 32 : 64;
+}
+}   // namespace
+
 std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
     // SCALAR-SPILL lane slots (#273): v_writelane_b32 (0x361) / v_readlane_b32 (0x360) with a
     // COMPILE-TIME lane index — the pack-scalars-into-a-VGPR's-lanes idiom (DOLL's big post PS
@@ -58,7 +64,9 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             rs.vgpr_lane_mask_slots.erase(in.dst.value);
             return true;
         }
-        if (in.src[1].kind != OperandKind::InlineInt || in.src[1].value < 0 || in.src[1].value > 63) {
+        // The hardware wraps a selector past the wave. The slots do not, and no compiler emits one.
+        if (in.src[1].kind != OperandKind::InlineInt || in.src[1].value < 0 ||
+            in.src[1].value >= wave_lanes(b)) {
             ok = false; return true;
         }
         const int lane = in.src[1].value;
@@ -234,8 +242,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
         // path below may publish a replacement.  record_scalar_write consequently knows
         // that map presence after emission describes this instruction, not stale state.
         expire_wave64_mask_half(rs, in.dst.value);
-        if (b.is_fragment && b.wave_size == 32 &&
-            in.src[1].kind == OperandKind::InlineInt && in.src[1].value >= 32) {
+        if (in.src[1].kind == OperandKind::InlineInt && in.src[1].value >= wave_lanes(b)) {
             ok = false; return true;
         }
         auto vit = rs.vgpr_lane_slots.find(in.src[0].value);

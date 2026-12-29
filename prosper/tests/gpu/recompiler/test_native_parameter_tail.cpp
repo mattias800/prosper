@@ -51,7 +51,7 @@ TEST(NativeParameterTail, ARealNumericalSccReadStillRefusesAtItsOwnInstruction) 
         EXPECT_NE(result.reason.find("pc=14"), std::string::npos) << result.reason;
         // Computed from an EXEC the launch supplies; a Wave32 one has no upper half.
         const char* origin =
-            wave32 ? "origin=unknown-launch word=s107" : "origin=lost-definition word=scc at=13";
+            wave32 ? "origin=unknown-launch word=s127" : "origin=lost-definition word=scc at=13";
         EXPECT_NE(result.reason.find(origin), std::string::npos) << result.reason;
     }
 }

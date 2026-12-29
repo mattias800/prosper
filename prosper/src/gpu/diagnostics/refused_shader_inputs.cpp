@@ -175,19 +175,8 @@ FragmentCompileCase carrier_for(uint64_t address, const ShaderResourceTable* tab
     c.reason = kCarrierReason;
     c.compiler = "refused-shader-inputs";
     c.program_address = address;
-    // The guest memory table is all of guest memory. A replay makes one of its own.
-    std::optional<ShaderResourceTable> without_guest_memory;
-    if (table && std::ranges::any_of(table->resources, &ShaderResource::guest_table)) {
-        without_guest_memory.emplace(*table);
-        std::erase_if(without_guest_memory->resources,
-                      [](const ShaderResource& r) { return r.guest_table != 0u; });
-        const auto directory =
-            guest_table_resource(*table, GuestTableResource::Directory)->host_data;
-        std::erase_if(without_guest_memory->owned_host_data,
-                      [&](const auto& bytes) { return bytes && bytes->data() == directory; });
-        table = &*without_guest_memory;
-    }
-    own_fragment_compile_case_resources(c, table);
+    const auto rest = table ? without_guest_memory_table(*table) : std::nullopt;
+    own_fragment_compile_case_resources(c, rest ? &*rest : table);
     uint64_t payload = 0;
     for (const auto& blob : c.blobs)
         if (!blob.opaque && blob.alias_of == UINT32_MAX && blob.bytes)

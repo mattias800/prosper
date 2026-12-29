@@ -210,7 +210,8 @@ TEST(EntryVccDead, Contract) {
         0xBE800385u, 0xBF068004u, 0xBF84000Fu, 0xBF8A0000u,
         0xBEEA0385u, 0xBF068004u, 0xBF840001u, 0x7E040281u,
         0xd7600002u, 0x00010100u, 0xBF8A0000u,
-        0xBF068004u,                            // pc11: s_cmp_eq_u32 s4, 0     entry block starts
+        0xBF068005u,                            // pc11: s_cmp_eq_u32 s5, 0     entry block starts
+                                                //       (not s4: pc1 has answered that already)
         0xBF840001u,                            // pc12: s_cbranch_scc0 -> pc14 entry block ends
         0x7D860080u,                            // pc13: v_cmp_le_u32 vcc, 0, v0  (successor block)
         0x7E040281u,                            // pc14: v_mov_b32 v2, 1

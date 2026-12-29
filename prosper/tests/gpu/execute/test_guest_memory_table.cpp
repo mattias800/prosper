@@ -381,16 +381,14 @@ TEST_F(GuestMemoryLoads, AddAScalarBaseAndLeaveInactiveLanesAlone) {
 
 // The shader might load what it stored, and a copy would not show it.
 TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
-    uint8_t* const shuffled = memory.map([](uint64_t page) { return page ^ 1u; });
-    ASSERT_NE(shuffled, nullptr);
+    alignas(64) static std::array<uint8_t, kLanes * 16> outside{};   // not of direct memory
     std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),
                 kLanes * 8ull);
     gpu::ShaderResourceTable table;
     table.resources = {buffer(0, memory.view(0) + kPointers, 8),
-                       buffer(8, shuffled + kPage - 0x200, 16)};   // over two pages that lie apart
+                       buffer(8, outside.data(), 16)};
     runs = false;
     run(kFollowPointers, table, std::vector<uint32_t>(16));
-    memory.unmap(shuffled);
 }
 
 // Other programs work on a copy where a depth image's metadata may be, to see whether they changed it.

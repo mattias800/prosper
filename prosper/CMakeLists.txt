@@ -4085,6 +4085,7 @@ if(TARGET prosper_core)
           ir_lower_vop1_float_source
           ir_float_source_modifier
           ir_ds_addtid_execution
+          ir_ds_subword_execution
           ir_image_linear_index_execution
           ir_lower_vop3_float_integer
           ir_vector_float_integer_e64_execution
@@ -5310,7 +5311,7 @@ endif()
   add_library(prosper_shader_fuzz STATIC
     tools/shader_fuzz/alu.cpp tools/shader_fuzz/generate.cpp tools/shader_fuzz/interpret.cpp
     tools/shader_fuzz/known.cpp tools/shader_fuzz/model.cpp tools/shader_fuzz/program.cpp
-    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp)
+    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp tools/shader_fuzz/wave32.cpp)
   target_include_directories(prosper_shader_fuzz PUBLIC tools tests)
   target_link_libraries(prosper_shader_fuzz PUBLIC prosper_core)
   add_executable(shader_fuzz tools/shader_fuzz/main.cpp)
@@ -5352,6 +5353,10 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_fragment_parked_masks
     SOURCES tests/gpu/recompiler/test_fragment_parked_masks.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_wave32_pixel_masks
+    SOURCES tests/gpu/recompiler/test_wave32_pixel_masks.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_exec_word_owners

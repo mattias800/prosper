@@ -164,6 +164,18 @@ const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
     return found == resources.resources.end() ? nullptr : &*found;
 }
 
+std::optional<ShaderResourceTable> without_guest_memory_table(const ShaderResourceTable& resources) {
+    const ShaderResource* const directory =
+        guest_table_resource(resources, GuestTableResource::Directory);
+    if (!directory) return std::nullopt;
+    ShaderResourceTable rest = resources;
+    std::erase_if(rest.resources, [](const ShaderResource& r) { return r.guest_table != 0u; });
+    std::erase_if(rest.owned_host_data, [&](const auto& bytes) {
+        return bytes && bytes->data() == directory->host_data;
+    });
+    return rest;
+}
+
 GuestTableMiss take_guest_table_miss() {
     std::array<uint32_t, 4> note{};
     std::memcpy(note.data(), miss_note().data(), sizeof(note));

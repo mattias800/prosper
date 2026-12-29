@@ -241,8 +241,8 @@ TEST(LaneSlotCarry, ABackEdgeWithoutANumberRefusesTheHeaderRead) {
     EXPECT_TRUE(compile(scc).empty());
 }
 
-// Outer loop { inner loop { read W; W = f(s5) }; s5 = s60 }: W is right on the inner back edge only as
-// far as s5 is on the outer one, and s60 has no writer. W is SCC, a scalar register and a slot.
+// Outer loop { inner loop { read W; W = f(s5) }; s5 = s39 }: W is right on the inner back edge only as
+// far as s5 is on the outer one, and s39 has no writer. W is SCC, a scalar register and a slot.
 TEST(LaneSlotCarry, AnInnerLoopKeepsWhatItOwesTheOuterOne) {
     const auto pixel = [](std::vector<uint32_t> code, size_t s5_write, uint32_t value) {
         code[s5_write] = value;
@@ -269,7 +269,7 @@ TEST(LaneSlotCarry, AnInnerLoopKeepsWhatItOwesTheOuterOne) {
     for (const auto& form : forms) {
         EXPECT_FALSE(pixel(form.code, form.s5_write, 0xbe850387u).empty())   // s5 = 7
             << "control: " << form.what;
-        EXPECT_TRUE(pixel(form.code, form.s5_write, 0xbe85033cu).empty()) << form.what;   // s60
+        EXPECT_TRUE(pixel(form.code, form.s5_write, 0xbe850327u).empty()) << form.what;   // s39
     }
 }
 

@@ -1,6 +1,8 @@
 // The frame around a body, and the comparison of the model with an executor.
 #include "target.hpp"
 
+#include "wave32.hpp"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -15,7 +17,7 @@ std::string hex(uint32_t value) {
     return text.data();
 }
 
-std::string first_difference(const Words& got, const Words& want) {
+std::string first_difference(const Words& got, const Words& want, uint32_t lanes) {
     if (got.size() != want.size()) return "the result has another size";
     size_t first = 0, count = 0;
     for (size_t i = want.size(); i-- > 0;)
@@ -23,7 +25,7 @@ std::string first_difference(const Words& got, const Words& want) {
             first = i;
             ++count;
         }
-    return "lane " + std::to_string(first % kLanes) + " slot " + std::to_string(first / kLanes) +
+    return "lane " + std::to_string(first % lanes) + " slot " + std::to_string(first / lanes) +
            ": got " + hex(got[first]) + ", want " + hex(want[first]) + " (" +
            std::to_string(count) + " words differ)";
 }
@@ -34,6 +36,7 @@ std::string_view name(Target target) {
         case Target::Compute0: return "compute-portable";
         case Target::Compute64: return "compute-native64";
         case Target::Ballot64: return "compute-ballot64";
+        case Target::Pixel32: return "pixel-native32";
         default: return "pixel-native64";
     }
 }
@@ -55,6 +58,10 @@ std::string_view name(Verdict verdict) {
     }
 }
 
+Program for_target(Program body, Target target) {
+    return lanes(target) == 32 ? wave32_form(body) : body;
+}
+
 bool fits(const Program& body, Target target) {
     return !is_pixel(target) || std::none_of(body.begin(), body.end(), [](const Inst& inst) {
         const auto format = info(inst.op).format;
@@ -69,15 +76,16 @@ Program with_frame(const Program& body, Target target) {
         out.push_back({Op::VMbcntHi, vgpr(0), inline_int(-1), vgpr(0)});
     }
     const bool moves_exec = std::any_of(body.begin(), body.end(), writes_exec);
-    if (moves_exec) out.push_back({Op::SMov64, kSavedExec, kExecLo});
+    const Op move = lanes(target) == 32 ? Op::SMov32 : Op::SMov64;
+    if (moves_exec) out.push_back({move, kSavedExec, kExecLo});
     out.insert(out.end(), body.begin(), body.end());
-    if (moves_exec) out.push_back({Op::SMov64, kExecLo, kSavedExec});
+    if (moves_exec) out.push_back({move, kExecLo, kSavedExec});
     if (!is_pixel(target)) out.push_back({Op::BufferWrite, 0, vgpr(3)});
     return out;
 }
 
 WaveInput model_input(Target target) {
-    if (is_pixel(target)) return {.slots = 0, .exports_v3 = true};
+    if (is_pixel(target)) return {.slots = 0, .lanes = lanes(target), .exports_v3 = true};
     return {.slots = kSlots, .fill = kFill, .lane_in_v0 = true};
 }
 
@@ -115,7 +123,7 @@ Outcome Harness::run(const Program& body, Target target) const {
     const auto& want = is_pixel(target) ? model.exported : model.memory;
     if (got.words != want) {
         out.verdict = Verdict::Wrong;
-        out.detail = first_difference(got.words, want);
+        out.detail = first_difference(got.words, want, lanes(target));
     }
     return out;
 }

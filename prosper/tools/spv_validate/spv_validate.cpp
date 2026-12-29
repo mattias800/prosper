@@ -329,6 +329,14 @@ static const NotAnEmitter kNotEmitters[] = {
     {"without_unused_scalars",
      "a rewrite of guest words (gpu/recompiler/unused_scalars.hpp); it returns RDNA2 code, which "
      "the recompile_* entries translate"},
+    {"with_decided_branches",
+     "a rewrite of guest words (gpu/recompiler/decided_branches.hpp); it returns RDNA2 code"},
+    {"reduced_program",
+     "with_decided_branches and without_unused_scalars together (gpu/recompiler/unused_scalars.hpp)"},
+    {"address_load_pcs",
+     "a list of instruction addresses (gpu/recompiler/rdna2_to_spirv.hpp)"},
+    {"reads_through_loaded_descriptor",
+     "a list of instruction addresses (gpu/recompiler/rdna2_table_load_reach.hpp)"},
     {"emit_spirv",
      "the recompiler IR's emitter (gpu/recompiler/ir/emit): returns the result ids of one IR "
      "block's instructions appended to the caller's SpirvCompute; it assembles no module, and the "

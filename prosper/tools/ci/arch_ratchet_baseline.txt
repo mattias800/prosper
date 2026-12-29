@@ -200,6 +200,7 @@ blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFenc
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkWaitForFences 1
+blocking-sync|prosper/src/gpu/memory/guest_memory_mirror_vk.hpp|vkWaitForFences 1  # note: a buffer over guest memory in pieces has its pages before the first draw that reads them; waits for the bind alone, once per mapping the guest makes
 blocking-sync|prosper/tests/fixtures/render_runner.h|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 10
 blocking-sync|prosper/tests/fixtures/render_runner.h|vkQueueWaitIdle 2
 blocking-sync|prosper/tests/fixtures/render_runner.h|vkWaitForFences 5
@@ -407,4 +408,5 @@ vk-object|prosper/frontends/shared/live/live_compute.cpp|vkCreateFence 1
 vk-object|prosper/frontends/shared/present/compute_scanout.cpp|vkCreateFence 1
 vk-object|prosper/frontends/shared/present/present_blit.cpp|vkCreateFence 1
 vk-object|prosper/src/gpu/diagnostics/gpu_memory_budget_vk.hpp|vkAllocateMemory 1
+vk-object|prosper/src/gpu/memory/guest_memory_mirror_vk.hpp|vkCreateFence 1  # note: one per device, made with it
 vk-object|prosper/tests/fixtures/render_runner.h|vkCreateFence 5

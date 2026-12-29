@@ -18,13 +18,15 @@ struct Undefined {};   // thrown where the program has no right answer from here
 
 class Wave {
 public:
-    Wave(const Program& program, const WaveInput& input) : program_(program), input_(input) {
+    Wave(const Program& program, const WaveInput& input)
+        : lanes_(input.lanes), program_(program), input_(input) {
         for (size_t at = 0; at < program.size(); ++at)
             if (program[at].op == Op::Label) labels_[program[at].label] = at;
-        sgprs_[kExecLo] = sgprs_[kExecHi] = {0xffffffffu, true};
+        for (uint32_t word = 0; word < mask_words(); ++word)
+            sgprs_.at(kExecLo + word) = {0xffffffffu, true};
         if (input.lane_in_v0)
-            for (uint32_t lane = 0; lane < kLanes; ++lane) vgprs_[0][lane] = {lane, true};
-        memory_.assign(size_t{input.slots} * kLanes, {input.fill, true});
+            for (uint32_t lane = 0; lane < lanes_; ++lane) vgprs_[0][lane] = {lane, true};
+        memory_.assign(size_t{input.slots} * lanes_, {input.fill, true});
     }
 
     WaveResult run() {
@@ -41,7 +43,8 @@ public:
             }
             for (const auto& word : memory_) result.memory.push_back(need(word));
             if (input_.exports_v3)
-                for (const auto& word : vgprs_[3]) result.exported.push_back(need(word));
+                for (uint32_t lane = 0; lane < lanes_; ++lane)
+                    result.exported.push_back(need(vgprs_[3][lane]));
         } catch (const Undefined&) {
             result.status = WaveResult::Status::Undefined;
             result.why = at < program_.size() ? to_text(program_[at]) : "the result";
@@ -55,6 +58,8 @@ private:
         return word.value;
     }
 
+    uint32_t mask_words() const { return lanes_ / 32; }
+    // EXEC_HI is not written in a wave of 32 lanes and stays zero here.
     uint64_t exec() const { return uint64_t{sgprs_[kExecHi].value} << 32 | sgprs_[kExecLo].value; }
     bool active(uint32_t lane) const { return exec() >> lane & 1; }
 
@@ -128,7 +133,9 @@ private:
     }
 
     bool taken(Op op) const {
-        const auto vcc = [&] { return need(sgprs_[kVccLo]) | need(sgprs_[kVccHi]); };
+        const auto vcc = [&] {
+            return need(sgprs_[kVccLo]) | (mask_words() == 2 ? need(sgprs_[kVccHi]) : 0);
+        };
         switch (op) {
             case Op::BranchScc0: return !scc();
             case Op::BranchScc1: return scc();
@@ -143,10 +150,19 @@ private:
     void scalar_step(const Inst& inst, const OpInfo& op) {
         const uint64_t a = wide(inst.a, op.a, inst);
         const uint64_t b = op.b ? wide(inst.b, op.b, inst) : 0;
-        if (inst.op >= Op::SAndSave && inst.op <= Op::SOrn1Save) {
-            const uint64_t before = exec(), after = saveexec(inst.op, a, before);
-            write_scalar(inst.dst, 2, before);
-            write_scalar(kExecLo, 2, after);
+        const bool one_word = inst.op >= Op::SAndSave32 && inst.op <= Op::SOrn1Save32;
+        if (one_word || (inst.op >= Op::SAndSave && inst.op <= Op::SOrn1Save)) {
+            if (op.dst != mask_words()) throw Undefined{};   // no compiler mixes the two forms
+            const auto wide_form =
+                one_word ? static_cast<Op>(static_cast<int>(inst.op) -
+                                           static_cast<int>(Op::SAndSave32) +
+                                           static_cast<int>(Op::SAndSave))
+                         : inst.op;
+            const uint64_t before = exec();
+            const uint64_t after =
+                saveexec(wide_form, a, before) & (one_word ? 0xffffffffull : ~0ull);
+            write_scalar(inst.dst, op.dst, before);
+            write_scalar(kExecLo, op.dst, after);
             scc_ = after != 0;
             return;
         }
@@ -192,35 +208,35 @@ private:
         uint64_t mask = 0;
         // Two pairs of SGPRs give every lane the same answer.
         if (op.a == 2 && compare_wide(inst.op, wide(inst.a, 2, inst), wide(inst.b, 2, inst)))
-            mask = wide(kExecLo, 2, inst);
-        for (uint32_t lane = 0; lane < kLanes && op.a == 1; ++lane)
+            mask = exec();
+        for (uint32_t lane = 0; lane < lanes_ && op.a == 1; ++lane)
             if (active(lane) &&
                 eval_compare(inst.op, source(inst.a, inst, lane), source(inst.b, inst, lane)))
                 mask |= uint64_t{1} << lane;
         const uint16_t dst = op.format == Format::Vopc    ? kVccLo
                              : op.format == Format::Vopcx ? kExecLo
                                                           : inst.dst;
-        write_scalar(dst, 2, mask);
+        write_scalar(dst, mask_words(), mask);
     }
 
     void carry_step(const Inst& inst) {
-        const uint64_t carry_in = wide(kVccLo, 2, inst);
+        const uint64_t carry_in = wide(kVccLo, mask_words(), inst);
         uint64_t carry_out = 0;
-        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        for (uint32_t lane = 0; lane < lanes_; ++lane) {
             if (!active(lane)) continue;
             const uint64_t sum = uint64_t{source(inst.a, inst, lane)} + source(inst.b, inst, lane) +
                                  (carry_in >> lane & 1);
             vgprs_[inst.dst - kVgpr][lane] = {static_cast<uint32_t>(sum), true};
             carry_out |= (sum >> 32) << lane;
         }
-        write_scalar(kVccLo, 2, carry_out);
+        write_scalar(kVccLo, mask_words(), carry_out);
     }
 
     void vector_step(const Inst& inst, const OpInfo& op) {
         const bool masked = op.format == Format::Vop2Mask || op.format == Format::Vop3Mask;
         const uint64_t mask =
-            masked ? wide(op.format == Format::Vop2Mask ? kVccLo : inst.c, 2, inst) : 0;
-        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+            masked ? wide(op.format == Format::Vop2Mask ? kVccLo : inst.c, mask_words(), inst) : 0;
+        for (uint32_t lane = 0; lane < lanes_; ++lane) {
             if (!active(lane)) continue;
             auto& dst = vgprs_[inst.dst - kVgpr][lane];
             if (masked) {   // the value that is not chosen may be anything
@@ -244,7 +260,7 @@ private:
 
     // Neither lane instruction looks at EXEC.
     void lane_step(const Inst& inst) {
-        const uint32_t lane = scalar(inst.b, inst) & (kLanes - 1);
+        const uint32_t lane = scalar(inst.b, inst) & (lanes_ - 1);
         if (inst.op == Op::VReadLane) return read_lane(inst, lane);
         vgprs_[inst.dst - kVgpr][lane] = {scalar(inst.a, inst), true};
     }
@@ -252,10 +268,10 @@ private:
     void memory_step(const Inst& inst, const OpInfo& op) {
         const bool share = op.format == Format::DsWrite || op.format == Format::DsRead;
         const uint32_t base = share ? need(sgprs_[kM0]) & 0xffffu : 0;
-        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        for (uint32_t lane = 0; lane < lanes_; ++lane) {
             if (!active(lane)) continue;
             auto& word = share ? local_[base + inst.literal + lane * 4]
-                               : memory_.at(size_t{inst.literal} * kLanes + need(vgprs_[0][lane]));
+                               : memory_.at(size_t{inst.literal} * lanes_ + need(vgprs_[0][lane]));
             if (op.dst)
                 vgprs_[inst.dst - kVgpr][lane] = {need(word), true};
             else
@@ -263,6 +279,7 @@ private:
         }
     }
 
+    uint32_t lanes_;
     const Program& program_;
     const WaveInput& input_;
     std::map<int, size_t> labels_;

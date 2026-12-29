@@ -1,6 +1,6 @@
 # tools/shader_fuzz — random shaders against an independent model
 
-`shader_fuzz` makes a random RDNA2 program, works out what a 64-lane wave computes from the published
+`shader_fuzz` makes a random RDNA2 program, works out what a wave of 64 or 32 lanes computes from the published
 instruction set, compiles the program with prosper's recompiler, runs the SPIR-V, and compares every
 word of the result. When they differ it shrinks the program and prints it with its seed. Its target is
 the error no other check sees: a shader that compiles, validates and computes the wrong value.
@@ -26,7 +26,7 @@ which nothing passed is 2, not 0. It is single-threaded; run several ranges side
 
 `ops.inc` is the instruction table. `program` encodes and prints it (LLVM's assembler reads the text),
 `alu` and `model` are the reference, `generate` the random programs, `target` the frame around a program
-and the comparison, `interpret` and `gpu` the two executors, `shrink` the minimizer, `known` the list.
+and the comparison, `wave32` the same program with one-word masks (target `pixel-native32`), `interpret` and `gpu` the two executors, `shrink` the minimizer, `known` the list.
 To add an instruction: a row in `ops.inc`, its rule in `alu.cpp` or `model.cpp` written from the ISA (not
 from the recompiler), its LLVM encoding and a hand-computed value in
 `tests/tools/test_shader_fuzz_model.cpp`, and a use in `generate.cpp`. The last one moves every seed.
@@ -58,8 +58,8 @@ variant of an entry.
 
 - **Instructions outside `ops.inc`**: floating point, 16-bit and 64-bit vector arithmetic, images,
   buffer formats, atomics, LDS other than the add-TID spill slots, and `s_setpc`.
-- **Vertex and geometry programs, wave32 guests, and hosts with 32-lane subgroups.**
-- **Partial waves and helper lanes.** All 64 lanes start active, and no pixel is a helper.
+- **Vertex and geometry programs, compute programs of 32-lane waves, and hosts with 32-lane subgroups.**
+- **Partial waves and helper lanes.** All lanes start active, and no pixel is a helper.
 - **What the driver does with the module.** The default executor is the test suite's SPIR-V interpreter.
   It takes the lanes at the first of the waiting subgroup operations as the ones that take part, which
   is how structured control flow reconverges but is not a promise of Vulkan's. `--gpu` asks the real one.

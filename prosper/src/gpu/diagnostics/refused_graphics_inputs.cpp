@@ -1,5 +1,6 @@
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
 #include <algorithm>
@@ -175,8 +176,9 @@ std::vector<uint8_t> encode(const std::string& stage, const RefusedGraphicsInput
 } // namespace
 
 void own_refused_graphics_resources(RefusedGraphicsInputs& g, const ShaderResourceTable* table) {
-    own_fragment_compile_case_resources(g.invocation, table, kRefusedShaderInputsMaxPayloadBytes,
-                                        &g.payload_omitted);
+    const auto rest = table ? without_guest_memory_table(*table) : std::nullopt;
+    own_fragment_compile_case_resources(g.invocation, rest ? &*rest : table,
+                                        kRefusedShaderInputsMaxPayloadBytes, &g.payload_omitted);
     // Ownership failures named by the existing carrier remain unavailable, never replay authority.
     if (!g.invocation.complete) g.incomplete = g.invocation.reason;
 }

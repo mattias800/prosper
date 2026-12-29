@@ -218,13 +218,13 @@ TEST(GpuCaptureObservation, OtherBranchesOutOfTheInstructionsStayRefused) {
 }
 
 // Admitting the edge must not lose what the rest of the program owes. The same exit in front of
-// a loop whose wide scalar load has a numeric reader: the inventory still reaches the load, and
+// a wide scalar load whose pointer differs between the waves: the inventory still reaches the load, and
 // a draw that carries no wave owners is refused for it, by its pc.
 TEST(GpuCaptureObservation, AnExitEdgeDoesNotHideALoadThatNeedsOwners) {
     const std::vector<uint32_t> words{
         0x8aa86a28u,                // pc 0   s_andn2_b64 s40, s40, vcc
         0xbf84000du,                // pc 1   s_cbranch_scc0 -> pc 15, past the program
-        0x7e020280u,                // pc 2   v_mov_b32 v1, 0
+        0x7e380501u,                // pc 2   v_readfirstlane_b32 s28, v1
         0xf408040eu, 0xfa0000f0u,   // pc 3   s_load_dwordx4 s[16:19], s[28:29], 0xf0
         0xf4280208u, 0xfa0000c0u,   // pc 5   s_buffer_load_dwordx4 s[8:11], s[16:19], 0xc0
         0xbefe046au,                // pc 7   s_mov_b64 exec, vcc
