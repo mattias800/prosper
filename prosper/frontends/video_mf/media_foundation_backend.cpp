@@ -372,10 +372,20 @@ bool copy_dxgi_video_sample(IMFMediaBuffer* buffer, D3DDecodeContext& d3d,
 bool copy_cpu_video_sample(IMFMediaBuffer* buffer, Session& session, VideoPacket& packet) {
     BYTE* data = nullptr;
     DWORD maximum = 0, current = 0;
+    // The buffer knows its own row pitch, and tells it only while locked in 2D. The media type's
+    // stride can be the picture's width instead (126 for a 126x94 picture in rows of 128).
+    size_t stride = session.video_stride;
+    ComPtr<IMF2DBuffer> rows;
+    LONG pitch = 0;
+    if (SUCCEEDED(buffer->QueryInterface(IID_IMF2DBuffer, reinterpret_cast<void**>(rows.put()))) &&
+        SUCCEEDED(rows->Lock2D(&data, &pitch))) {
+        rows->Unlock2D();
+        if (pitch >= static_cast<LONG>(session.stream_info.width))
+            stride = static_cast<size_t>(pitch);
+    }
     if (FAILED(buffer->Lock(&data, &maximum, &current))) return false;
-    const size_t y_bytes = static_cast<size_t>(session.video_stride) * session.stream_info.height;
-    const size_t uv_bytes = static_cast<size_t>(session.video_stride) *
-                            ((session.stream_info.height + 1u) / 2u);
+    const size_t y_bytes = stride * session.stream_info.height;
+    const size_t uv_bytes = stride * ((session.stream_info.height + 1u) / 2u);
     const size_t required = y_bytes + uv_bytes;
     bool ok = current >= required;
     if (ok) {
@@ -384,15 +394,15 @@ bool copy_cpu_video_sample(IMFMediaBuffer* buffer, Session& session, VideoPacket
         const uint32_t uv_rows = (height + 1u) / 2u;
         packet.bytes.resize(static_cast<size_t>(width) * (height + uv_rows));
         for (uint32_t row = 0; row < height; ++row)
-            std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width,
-                        data + static_cast<size_t>(row) * session.video_stride, width);
+            std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width, data + row * stride,
+                        width);
         // As above: the buffer may hold more rows than the picture, and its size tells how many.
-        const size_t stored_rows = std::max<size_t>(height, current / session.video_stride * 2 / 3);
-        const auto* source_uv = data + static_cast<size_t>(session.video_stride) * stored_rows;
+        const size_t stored_rows = std::max<size_t>(height, current / stride * 2 / 3);
+        const auto* source_uv = data + stride * stored_rows;
         auto* destination_uv = packet.bytes.data() + static_cast<size_t>(width) * height;
         for (uint32_t row = 0; row < uv_rows; ++row)
-            std::memcpy(destination_uv + static_cast<size_t>(row) * width,
-                        source_uv + static_cast<size_t>(row) * session.video_stride, width);
+            std::memcpy(destination_uv + static_cast<size_t>(row) * width, source_uv + row * stride,
+                        width);
         packet.width = width;
         packet.height = height;
         packet.stride = width;

@@ -1225,9 +1225,12 @@ static uint64_t avp_add_source(uint64_t handle, const char* guest_path, uint32_t
                 p.texture_frames.clear(); p.texture_frame_bytes = 0; p.next_texture_frame = 0;
                 p.backend = nullptr; p.backend_id = -1;
                 // Non-zero placeholder dims/fps: a title that queries GetStreamInfo up-front (before it
-                // discovers the immediate EOF) then gets a benign aspect (w/h) and never a 0x0 surface or
+                // discovers the immediate EOF) then gets square pixels and never a 0x0 surface or
                 // a divide-by-zero. The source still delivers zero frames and EOFs on the first poll.
-                p.width = 1920; p.height = 1080; p.fps = 30.0f;
+                p.width = 1920;
+                p.height = 1080;
+                p.fps = 30.0f;
+                p.pixel_aspect = 1.0f;
                 p.has_audio = false; p.audio_channels = 0; p.audio_rate = 0; p.duration_ms = 0;
                 obj = p.ev_obj; cb = p.ev_cb;
                 if (p.auto_start) { p.playing = true; play = true; }
@@ -1273,7 +1276,10 @@ static uint64_t avp_add_source(uint64_t handle, const char* guest_path, uint32_t
             p.backend = backend_id >= 0 ? selected_backend : nullptr;
             p.backend_id = backend_id;
             if (synthetic) {
-                p.width = 1920; p.height = 1080; p.fps = 30.0f;
+                p.width = 1920;
+                p.height = 1080;
+                p.fps = 30.0f;
+                p.pixel_aspect = 1.0f;
                 p.has_audio = true; p.audio_channels = 2; p.audio_rate = 48000;
                 p.duration_ms = avp_synth_duration_ms();
             } else {

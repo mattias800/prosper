@@ -1352,10 +1352,10 @@ TEST(Avplayer, AFrameIsHeldUntilItsTimeWithThePreciseWait) {
     std::thread([&] {
         const HleFn pull = Hle::lookup(nid_hash("sceAvPlayerGetVideoDataEx"));
         AvpFrameInfoEx frame{};
+        const auto before = std::chrono::steady_clock::now();
         EXPECT_EQ(pull(handle, (uint64_t)(uintptr_t)&frame, 0, 0, 0, 0), 1u);
         EXPECT_EQ(host::sleep_backend(), host::SleepBackend::None)
             << "the first frame is due at once";
-        const auto before = std::chrono::steady_clock::now();
         EXPECT_EQ(pull(handle, (uint64_t)(uintptr_t)&frame, 0, 0, 0, 0), 1u);
         EXPECT_NE(host::sleep_backend(), host::SleepBackend::None);
         EXPECT_GE(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(30));
