@@ -10004,6 +10004,21 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     (!ngg_batch || ngg_batch->only_reads_guest_buffers());
         return *proof;
     };
+    auto guest_stores = [&, plan = std::optional<GuestStores>{}]() mutable -> const GuestStores& {
+        if (plan) return *plan;
+        plan.emplace();
+        if (pass_only_reads_buffers()) {
+            plan->in_place = true;
+            return *plan;
+        }
+        plan->in_place = share_backend_resources && !buffer_verify_enabled && !fragment_draw_batch &&
+                         (!ngg_batch || ngg_batch->only_reads_guest_buffers()) &&
+                         draw_guest_memory(ctx).ready();
+        for (size_t i = 0; i < draws.size() && plan->in_place; ++i)
+            plan->in_place = plan_guest_stores(ctx, draws[i], effective_resources[i], *plan);
+        if (!plan->in_place) plan->ranges.clear();
+        return *plan;
+    };
     const bool readonly_buffer_watch =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
         !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BACKEND_BUFFER_WRITE_WATCH");
@@ -11148,7 +11163,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (word_count * 4 > kLargestCopiedDrawBuffer && direct_guest_addr &&
                     !(share_backend_resources && identity && !buffer_verify_enabled &&
                       draw_guest_window(ctx, direct_guest_addr, word_count * 4,
-                                        pass_only_reads_buffers()))) {
+                                        guest_stores().in_place))) {
                     note_truncated_draw_buffer(set, binding, direct_guest_addr, word_count * 4);
                     word_count = kLargestCopiedDrawBuffer / 4;
                 }
@@ -11225,7 +11240,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (shareable && direct_guest_addr && !buffer_verify_enabled)
                     in_place = draw_guest_window(ctx, direct_guest_addr,
                                                  static_cast<VkDeviceSize>(word_count) * 4,
-                                                 pass_only_reads_buffers());
+                                                 guest_stores().in_place);
                 const bool hash_dedup =
                     shareable && !in_place && word_count <= kSharedBufferHashDedupMaxDwords;
                 uint64_t content_hash = 0;
@@ -12537,7 +12552,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         continue;
                     }
                     if (!r.guest_blocks.empty()) {
-                        if (!bind_guest_blocks(ctx, r, pass_only_reads_buffers(),
+                        if (!bind_guest_blocks(ctx, r, guest_stores().in_place,
                                                &draw_dbi[draw_dbi_offset[i]])) {
                             buffer_resources_ready = false;
                             break;
@@ -13191,11 +13206,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     const bool readback_color1 = want_color_readback && readback_color1_wanted;
     const bool readback_requested = readback_color0 || readback_color1 ||
                                     (want_color_readback && readback_extra_wanted);
-    const bool storage_writeback_requested = std::any_of(
-        texture_uploads.begin(), texture_uploads.end(),
-        [](const SharedTextureUpload& upload) {
-            return !upload.storage_writebacks.empty();
-        });
+    const bool stores_into_guest = !guest_stores().ranges.empty();
+    const bool storage_writeback_requested =
+        stores_into_guest ||
+        std::any_of(texture_uploads.begin(), texture_uploads.end(),
+                    [](const SharedTextureUpload& upload) {
+                        return !upload.storage_writebacks.empty();
+                    });
     const bool synchronous_results_requested =
         readback_requested || storage_writeback_requested;
     // The fragment funnel below reads its queries back in this call, so it needs every pass flushed;
@@ -13928,6 +13945,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     };
     if (fragment_draw_batch) fragment_draw_batch->record(cmd, std::span<const DV>(dv));
     if (ngg_batch) ngg_batch->record(cmd, active_submission, std::span<DV>(dv));
+    if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ true);
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     for (size_t di = 0; di < dv.size(); di++) {
         auto& v = dv[di];
@@ -14035,6 +14053,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     }
     vkCmdEndRenderPass(cmd);
+    if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ false);
     if (ngg_batch) ngg_batch->record_after_pass(cmd);
     if (fragment_draw_batch && flush_now)
         fragment_draw_batch->record_observations_after_replay(cmd, std::span<const DV>(dv));
@@ -14990,6 +15009,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     }
 
+    if (batch_completed) publish_guest_stores(guest_stores());
     if (storage_writeback_requested && batch_completed) {
         for (SharedTextureUpload& upload : texture_uploads) {
             if (upload.storage_writebacks.empty() || !upload.staging ||

@@ -13,14 +13,20 @@
 // BackendPersistentResourceGuard and has proved that no program of the pass writes a buffer.
 #pragma once
 
-// True when `words` provably writes no guest buffer. backend_module_has_readonly_buffers asks more:
-// it also refuses the shell set, which holds only buffers prosper itself makes for one NGG draw (its
-// export records and counters), never guest memory. The proof is kept per shared module.
-inline bool module_only_reads_guest_buffers(const std::vector<uint32_t>& words,
-                                            const prosper::gpu::SharedShaderWords& owner = {}) {
-    if (words.empty()) return false;
+// The guest buffers a module may write, by set and binding.
+struct GuestBufferWrites {
+    bool known = false;   // false: any of them
+    std::vector<std::pair<uint32_t, uint32_t>> bindings;
+};
+
+// backend_module_has_readonly_buffers asks more: it also refuses the shell set, which holds only
+// buffers prosper itself makes for one NGG draw (its export records and counters), never guest memory.
+// The answer is kept per shared module.
+inline GuestBufferWrites guest_buffer_writes(const std::vector<uint32_t>& words,
+                                             const prosper::gpu::SharedShaderWords& owner = {}) {
+    if (words.empty()) return {};
     const bool shared = owner && owner.get() == &words;
-    using Proof = std::pair<std::weak_ptr<const std::vector<uint32_t>>, bool>;
+    using Proof = std::pair<std::weak_ptr<const std::vector<uint32_t>>, GuestBufferWrites>;
     static std::unordered_map<const std::vector<uint32_t>*, Proof> known;
     if (shared) {
         const auto found = known.find(owner.get());
@@ -31,19 +37,26 @@ inline bool module_only_reads_guest_buffers(const std::vector<uint32_t>& words,
     }
     const auto report = prosper::gpu::validate_spirv_descriptor_interface(
         words, nullptr, 0, prosper::gpu::SpirvShaderStage::Unknown, false);
-    const bool reads =
-        prosper::gpu::spirv_descriptor_reflection_complete(report) &&
-        report.storage_buffer_writes_complete &&
-        std::ranges::none_of(report.descriptors, [](const auto& descriptor) {
-            return descriptor.kind == prosper::gpu::SpirvDescriptorKind::StorageBuffer &&
-                   (descriptor.writable || descriptor.atomic_access) &&
-                   descriptor.set != prosper::gpu::kNggShellDescriptorSet;
-        });
+    GuestBufferWrites writes;
+    writes.known = prosper::gpu::spirv_descriptor_reflection_complete(report) &&
+                   report.storage_buffer_writes_complete;
+    for (const auto& descriptor : report.descriptors)
+        if (descriptor.kind == prosper::gpu::SpirvDescriptorKind::StorageBuffer &&
+            (descriptor.writable || descriptor.atomic_access) &&
+            descriptor.set != prosper::gpu::kNggShellDescriptorSet)
+            writes.bindings.emplace_back(descriptor.set, descriptor.binding);
     if (shared) {
         if (known.size() >= 4096) known.clear();
-        known.emplace(owner.get(), Proof{owner, reads});
+        known.emplace(owner.get(), Proof{owner, writes});
     }
-    return reads;
+    return writes;
+}
+
+// True when `words` provably writes no guest buffer.
+inline bool module_only_reads_guest_buffers(const std::vector<uint32_t>& words,
+                                            const prosper::gpu::SharedShaderWords& owner = {}) {
+    const GuestBufferWrites writes = guest_buffer_writes(words, owner);
+    return writes.known && writes.bindings.empty();
 }
 
 inline bool draw_only_reads_guest_buffers(const BackendDraw& draw) {
