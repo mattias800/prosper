@@ -82,6 +82,8 @@ struct WordWrite {
     Held held = Held::BySource;
     bool also_bool = false;   // where the dwords are kept, the Bool is too
     bool loaded = false;
+    // A half of a dword that a spill moves: of the step's last read it takes this half alone.
+    WordId half_of_last = kNoWord;
     LaneSet scanned = kAllLanes;   // ScannedLane
     bool scanned_has_lane = false;   // ScannedLane: `scanned` is not empty, whatever EXEC is
     // WordFactAblations: a result an older model has only where it is Defined in every lane.

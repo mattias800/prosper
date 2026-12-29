@@ -180,6 +180,8 @@ std::string word_name(WordId word) {
         return word_name(slot_vgpr(word)) + "[" + std::to_string((word - kLaneSlots) % 64) + "]";
     if (is_vgpr_half(word))
         return word_name(half_vgpr(word)) + ((word - kVgprHalves) % 2 ? ".hi" : ".lo");
+    if (is_addtid_half(word))
+        return word_name(half_addtid(word)) + ((word - kAddtidHalves) % 2 ? ".hi" : ".lo");
     if (is_addtid_slot(word)) return "lds[" + std::to_string((word - kAddtidSlots) * 4) + "]";
     if (word >= kVgprWords) return "v" + std::to_string(word - kVgprWords);
     if (word == kSccWord) return "scc";
@@ -217,8 +219,12 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
         const auto inst = static_cast<uint32_t>(at - ins.begin());
         const uint32_t block = block_of(cfg, inst);
         const Validity validity = facts.validity(block, inst, question.word);
-        std::fprintf(stderr, "why-word pc=%u word=%s validity=%s%s%s\n", question.pc,
-                     word_name(question.word).c_str(), validity_name(validity),
+        const LaneSet exec = facts.exec_before(inst);
+        const WordFact fact = facts.fact(facts.facts_at(block, inst), question.word);
+        std::fprintf(stderr, "why-word pc=%u word=%s exec=%s defined-in=%s in-exec=%s validity=%s%s%s\n",
+                     question.pc, word_name(question.word).c_str(), lane_set(exec).c_str(),
+                     lane_set(fact.defined_in).c_str(),
+                     validity_name(facts.lanes().validity(fact, exec)), validity_name(validity),
                      validity == Validity::Defined ? "" : " reason=",
                      validity == Validity::Defined ? ""
                                                    : fact_origin(facts, cfg, ins, inst, false,

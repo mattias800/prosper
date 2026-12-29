@@ -314,6 +314,19 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
                 state.arbitrary_scalars.erase(base + static_cast<int>(k));
             }
         });
+    // What the analysis says of the word counts only while prosper holds that word as a dword.
+    if (const auto after = validity.arbitrary_after.find(in.pc);
+        handled && ok && after != validity.arbitrary_after.end()) {
+        for (const int reg : after->second.scalars)
+            if (state.sreg.contains(reg) && !state.sreg_bool.contains(reg) &&
+                !scalar_word_lost(state, reg))
+                state.arbitrary_scalars.insert(reg);
+        for (const auto& slot : after->second.slots) {
+            const auto lanes = state.vgpr_lane_slots.find(slot.first);
+            if (lanes != state.vgpr_lane_slots.end() && lanes->second.contains(slot.second))
+                state.arbitrary_slots.insert(slot);
+        }
+    }
     if (handled && ok) restore_active_vector_instruction(validity.exec_vectors_after, in, state);
     if (const auto scoped = validity.exec_scalars_after.find(in.pc);
         handled && ok && scoped != validity.exec_scalars_after.end())

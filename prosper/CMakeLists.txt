@@ -2989,6 +2989,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_refused_program_idioms.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_arbitrary_scalar_words
+    SOURCES tests/gpu/recompiler/dispatcher/test_arbitrary_scalar_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_addtid_spill_cases
     SOURCES tests/gpu/recompiler/test_addtid_spill_cases.cpp
     INCLUDES tests

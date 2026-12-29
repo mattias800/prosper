@@ -2,6 +2,8 @@
 // lanes that are Defined, or the lanes that are not Hard), and applied to both.
 #include "gpu/recompiler/ir/analysis/transfer.hpp"
 
+#include <algorithm>
+
 namespace prosper::gpu::ir::analysis {
 
 namespace {
@@ -254,26 +256,36 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
         return;
     }
     if (!step.write_count) return;
-    // Every source is read before any result is written: a destination may be a source.
-    SourceFacts first, all;
+    // Every source is read before any result is written: a destination may be a source. A spill's is
+    // not, so the halves it moves can be read as they are written.
     const auto reads = program.reads_of(step);
-    for (size_t i = 0; i < reads.size(); ++i) {
-        add_source(all, program, lanes, exec, state, reads[i]);
-        if (i == 0) first = all;
-        if (i == 0 && step.any_exec_will_do) {
-            all.exec_arbitrary = all.defined_in == kNoLanes && all.no_hard_in == kAllLanes;
-            continue;
+    const auto sources = [&](size_t count, WordId half_of_last) {
+        SourceFacts all;
+        for (size_t i = 0; i < count; ++i) {
+            WordRead read = reads[i];
+            if (half_of_last != kNoWord && i + 1 == reads.size()) read.half = half_of_last;
+            add_source(all, program, lanes, exec, state, read);
+            if (i == 0 && step.any_exec_will_do) {
+                all.exec_arbitrary = all.defined_in == kNoLanes && all.no_hard_in == kAllLanes;
+                continue;
+            }
+            if (!all.exec_arbitrary) continue;
+            SourceFacts own;
+            add_source(own, program, lanes, exec, state, read);
+            all.own_defined_in = lanes.meet(all.own_defined_in, own.defined_in);
         }
-        if (!all.exec_arbitrary) continue;
-        SourceFacts own;
-        add_source(own, program, lanes, exec, state, reads[i]);
-        all.own_defined_in = lanes.meet(all.own_defined_in, own.defined_in);
-    }
+        return all;
+    };
+    SourceFacts first = sources(std::min<size_t>(reads.size(), 1), kNoWord);
+    first.exec_arbitrary = false;
+    const SourceFacts all = sources(reads.size(), kNoWord);
     WordFact copied;
     if (!reads.empty() && reads[0].word != kUnknownWord)
         copied = read_word_fact(program, state, reads[0]);
     for (const WordWrite& write : program.writes_of(step)) {
         const SourceFacts& source = write.first_read_only ? first : all;
+        const SourceFacts moved =
+            write.half_of_last == kNoWord ? source : sources(reads.size(), write.half_of_last);
         const uint16_t index = program.words.index(write.word);
         if (write.last == kNoWord) {
             if (index == kNoWord) continue;
@@ -282,7 +294,7 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
             else if (write.rule == WriteRule::OfWhole)
                 state[index] = state[program.words.index(half_vgpr(write.word))];
             else
-                write_word(write, step, source, lanes, exec, state[index]);
+                write_word(write, step, moved, lanes, exec, state[index]);
             if (write.rule == WriteRule::BothHalves)
                 both_halves(program, lanes, state, write.word, state[index]);
             continue;

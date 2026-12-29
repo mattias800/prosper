@@ -176,6 +176,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
               return fact;
           }
           if (is_vgpr_half(word)) word = half_vgpr(word);
+          if (is_addtid_half(word)) word = half_addtid(word);
           if (is_addtid_slot(word) && options.addtid_slots_unspilled)
               return uniform_fact(Validity::Arbitrary);
           // Nothing has been spilled yet, and what LDS held before is not known.

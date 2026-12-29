@@ -391,7 +391,9 @@ TEST(IrWordFactsTransfer, AComparesMaskIsNotAWordFromMemory) {
 TEST(IrWordFactsTransfer, AScalarAddressMustBeDefined) {
     for (Validity bad : {A, H}) {
         EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);   // SOFFSET
-        EXPECT_EQ(run({0xF4240504u, 0x18000000u}, inputs({{12, bad}}))[21], H);
+        EXPECT_EQ(run({0xF4040504u, 0x18000000u}, inputs({{12, bad}}))[21], H);   // s_load_dwordx2
+        // A buffer's range holds whatever offset it is read at.
+        EXPECT_EQ(run({0xF4240504u, 0x18000000u}, inputs({{12, bad}}))[21], bad);
     }
 }
 

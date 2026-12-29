@@ -53,6 +53,7 @@ private:
     std::vector<std::vector<ir::analysis::LaneSet>> nonempty_;
     std::vector<Scalars> before_;   // per instruction
     std::map<uint32_t, std::set<int>> exec_vectors_after_, exec_scalars_after_;
+    std::map<uint32_t, DispatchValidity::ArbitraryWrites> arbitrary_after_;
     // The one constant M0 of every ADDTID access. Without one, no slot is named.
     std::optional<uint32_t> addtid_m0_;
     std::unordered_set<uint32_t> addtid_reloads_;   // PcValidity::addtid_reload

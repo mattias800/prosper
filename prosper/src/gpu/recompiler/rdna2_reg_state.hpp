@@ -135,7 +135,9 @@ struct RegState {
     // EntryValidity::lost_scalars of the dispatcher case being emitted, and the lane slots that are
     // genuine and of which nothing says in which of two variables.
     std::set<int> lost_scalars;
-    std::set<int> arbitrary_scalars;   // EntryValidity's, until the case writes them
+    // EntryValidity's, until the case writes them.
+    std::set<int> arbitrary_scalars;
+    std::set<std::pair<int, int>> arbitrary_slots;
     std::set<std::pair<int, int>> lost_slots;
     // The values a dispatcher phase handed on that the validity analysis proved genuine at its end.
     // The ids: a later value in the same place has no such proof, nor has the false every shell

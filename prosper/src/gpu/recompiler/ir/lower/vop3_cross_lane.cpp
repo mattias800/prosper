@@ -176,6 +176,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             }
         } else {
             rs.vgpr_lane_slots[in.dst.value][lane] = val(in.src[0]);
+            rs.arbitrary_slots.erase({in.dst.value, lane});
             auto masks = rs.vgpr_lane_mask_slots.find(in.dst.value);
             if (masks != rs.vgpr_lane_mask_slots.end()) {
                 masks->second.erase(lane);

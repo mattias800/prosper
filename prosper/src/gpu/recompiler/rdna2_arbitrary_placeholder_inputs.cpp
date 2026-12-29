@@ -282,6 +282,10 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
                            (!rs.vreg.contains(reg) && trace.writelane_destinations.contains(reg));
         const int lane = in.src[1].kind == OperandKind::InlineInt ? in.src[1].value : -1;
         if (spill) word = {PlaceholderFile::Spill, reg, lane};
+        const auto lanes = rs.vgpr_lane_slots.find(reg);
+        if (spill && rs.arbitrary_slots.contains({reg, lane}) &&
+            lanes != rs.vgpr_lane_slots.end() && lanes->second.contains(lane))
+            return false;
         roots = trace.before(in.pc, {word});
     } else {
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});

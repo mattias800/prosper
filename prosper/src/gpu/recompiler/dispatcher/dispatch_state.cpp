@@ -232,6 +232,9 @@ void CaseReload::load_lane_slots() {
             if (lost) state.lost_slots.insert(kv.first);
             if (lost || !known_ || !known_->defined_slots.contains(kv.first))
                 state.lane_slot_merge_placeholder.insert(kv.first);
+            if (!lost && known_ && known_->arbitrary_slots.contains(kv.first) &&
+                (!e.vars.lane_masks.contains(kv.first) || slot_holds(kv.first, /*mask*/ false)))
+                state.arbitrary_slots.insert(kv.first);
         }
     for (const auto& kv : e.vars.lane_masks)
         if (!(e.vars.lane_words.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
