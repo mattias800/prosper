@@ -1898,6 +1898,14 @@ size_t tiled_elements_bytes(uint32_t ew, uint32_t eh, uint32_t bpe, uint32_t til
     return sw4kb_tiled_bytes(ew, eh, /*pitch*/0, bpe);
 }
 
+// How many elements a mip level occupies in memory. A level that is not a whole number of elements
+// is stored rounded UP, while the size a shader sees is rounded down. AMD's AddrLib does this for
+// every layout (GetMipSize, ShiftCeil). Level 4 of Nine Sols' 374x520 title logo is 23.4x32.5, which
+// is two 32x32 blocks and not one; rounding down put level 0 one block early.
+static uint32_t mip_level_elements(uint32_t elements, uint32_t level) {
+    return ((elements - 1u) >> level) + 1u;
+}
+
 TiledMipLevelLayout tiled_mip_level_layout(uint32_t ew, uint32_t eh, uint32_t bpe,
                                            uint32_t tile_mode, uint32_t max_mip,
                                            uint32_t mip_level) {
@@ -1913,8 +1921,8 @@ TiledMipLevelLayout tiled_mip_level_layout(uint32_t ew, uint32_t eh, uint32_t bp
         const uint32_t pitch_align = 256 / bpe;
         size_t offset = 0;
         for (uint32_t level = max_mip; level > mip_level; --level) {
-            const uint32_t width = std::max(ew >> level, 1u);
-            const uint32_t height = std::max(eh >> level, 1u);
+            const uint32_t width = mip_level_elements(ew, level);
+            const uint32_t height = mip_level_elements(eh, level);
             const uint32_t pitch = ((width + pitch_align - 1) / pitch_align) * pitch_align;
             const size_t level_bytes = static_cast<size_t>(pitch) * height * bpe;
             if (offset > SIZE_MAX - level_bytes) return {};
@@ -1938,8 +1946,8 @@ TiledMipLevelLayout tiled_mip_level_layout(uint32_t ew, uint32_t eh, uint32_t bp
         // has no shared mip tail.
         size_t offset = 0;
         for (uint32_t level = max_mip; level > mip_level; --level) {
-            const uint32_t width = std::max(ew >> level, 1u);
-            const uint32_t height = std::max(eh >> level, 1u);
+            const uint32_t width = mip_level_elements(ew, level);
+            const uint32_t height = mip_level_elements(eh, level);
             const uint32_t pitch = (width + block_width - 1u) / block_width * block_width;
             const uint32_t padded_height =
                 (height + block_height - 1u) / block_height * block_height;
@@ -1977,8 +1985,8 @@ TiledMipLevelLayout tiled_mip_level_layout(uint32_t ew, uint32_t eh, uint32_t bp
         ? 1u + (1u << (block_log2 - 9u)) : block_log2 - 4u;
     uint32_t first_tail = num_levels;
     for (uint32_t level = 0; level < num_levels; ++level) {
-        const uint32_t width = std::max(ew >> level, 1u);
-        const uint32_t height = std::max(eh >> level, 1u);
+        const uint32_t width = mip_level_elements(ew, level);
+        const uint32_t height = mip_level_elements(eh, level);
         if (width <= tail_width && height <= tail_height &&
             num_levels - level <= max_tail_levels) {
             first_tail = level;
@@ -2040,8 +2048,8 @@ TiledMipLevelLayout tiled_mip_level_layout(uint32_t ew, uint32_t eh, uint32_t bp
             result.byte_offset = offset;
             return result;
         }
-        const uint32_t width = std::max(ew >> level, 1u);
-        const uint32_t height = std::max(eh >> level, 1u);
+        const uint32_t width = mip_level_elements(ew, level);
+        const uint32_t height = mip_level_elements(eh, level);
         const uint32_t pitch = (width + block_width - 1) / block_width * block_width;
         const uint32_t padded_height =
             (height + block_height - 1) / block_height * block_height;
