@@ -32,8 +32,6 @@ coupled_graphics_read_source(const std::shared_ptr<const DecodedShader>& decoded
     }
     GraphicsReadSource result;
     result.words = SharedShaderWords(decoded, &decoded->code);
-    result.chains = std::shared_ptr<const std::vector<RawNestedWideChain>>(
-        decoded, &decoded->owned_nested_wide_chains);
     result.packet_requirements = std::shared_ptr<const FragmentPacketVgprRequirements>(
         decoded, &decoded->packet_requirements);
     result.vertex_effects =

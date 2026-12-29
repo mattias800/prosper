@@ -30,7 +30,6 @@ class OrderedGraphicsReadPoint {
     struct Source {
         uint64_t address;
         std::shared_ptr<const std::vector<uint32_t>> words;
-        std::shared_ptr<const std::vector<RawNestedWideChain>> chains;
         std::shared_ptr<const FragmentPacketVgprRequirements> packet_requirements;
         bool fragment = false;
     };
@@ -51,7 +50,6 @@ public:
     std::shared_ptr<const std::vector<uint32_t>> packet_source(uint64_t address) const;
     std::shared_ptr<const FragmentPacketVgprRequirements>
     packet_requirements(uint64_t address) const;
-    bool owns_chains(uint64_t address, const std::vector<RawNestedWideChain>& chains) const;
     bool valid_for(uint64_t submit, uint64_t order, uint64_t source_address,
                    const std::shared_ptr<const std::vector<uint32_t>>& source) const;
     bool valid_for_packet(uint64_t submit, uint64_t order, uint64_t source_address,
@@ -189,45 +187,5 @@ bool prepare_owned_fragment_waves(const RasterQuadInputs& inputs, const RasterQu
                                   const std::vector<PacketRawWaveWindow>& observed_windows,
                                   FragmentFloatMode float_mode, FragmentFloatFlags float_flags,
                                   GraphicsWaveStagePlan& plan, std::string& refusal);
-
-// One reader/lease per stage realization. The first exact-PC probe copies the effective load;
-// the scalar fold and emitted resource consume that same owner, never a second guest read.
-class GraphicsNestedWideReader final : public FoldReader {
-    struct Observation {
-        uint64_t address = 0;
-        std::shared_ptr<std::vector<uint8_t>> bytes;
-    };
-    std::vector<RawNestedWideChain> chains_;
-    std::map<uint32_t, uint32_t> widths_;
-    std::map<uint32_t, Observation> observations_;
-    std::vector<std::pair<uint64_t, uint64_t>> output_allocations_;
-    std::unique_ptr<prosper::GuestMappingLease> owned_lease_;
-    const prosper::GuestMappingLease* lease_ = nullptr;
-    bool allowed_ = false;
-    std::shared_ptr<const OrderedGraphicsReadPoint> read_point_;
-    std::shared_ptr<const std::vector<uint32_t>> source_;
-    uint64_t source_address_ = 0, source_submit_ = 0, command_order_ = 0;
-    bool checked_order_ = false;
-    bool ordered_source_current() const;
-
-public:
-    GraphicsNestedWideReader(std::vector<RawNestedWideChain> chains,
-                             const GraphicsRawSnapshotContext* context,
-                             const prosper::GuestMappingLease* borrowed_lease = nullptr);
-    // Live graphics uses this checked overload. The legacy overload remains for compute and
-    // existing explicit offline contexts; it cannot manufacture an executor-issued ticket.
-    GraphicsNestedWideReader(std::vector<RawNestedWideChain> chains,
-                             const GraphicsRawSnapshotContext* context, uint64_t source_address,
-                             std::shared_ptr<const std::vector<uint32_t>> source,
-                             uint64_t source_submit, uint64_t command_order,
-                             const prosper::GuestMappingLease* borrowed_lease = nullptr);
-    bool owns_raw_wide(uint32_t pc) const override { return widths_.contains(pc); }
-    bool probe(FoldProbe kind, uint32_t pc, uint64_t address, uint32_t bytes) override;
-    uint32_t word(uint32_t pc, uint64_t address) override;
-    void prefix(uint32_t pc, uint64_t address, void* destination, uint32_t bytes) override;
-    // No publication until every parent/child equation is validated. Adds code-derived capture
-    // obligations even on refusal; these vectors are not serialized as admission authority.
-    bool publish(ShaderResourceTable& table) const;
-};
 
 } // namespace prosper::gpu

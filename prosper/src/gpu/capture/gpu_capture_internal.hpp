@@ -1648,10 +1648,6 @@ inline bool capture_authority_requires_backing(const ShaderResourceTable* table,
                     table->owned_raw_snapshot_requirements.end(), [&](const auto& requirement) {
             return requirement.first == resource.fetch_pc;
         })) return true;
-    if (std::any_of(table->owned_nested_snapshot_requirements.begin(),
-                    table->owned_nested_snapshot_requirements.end(), [&](const auto& requirement) {
-            return requirement.first == resource.fetch_pc;
-        })) return true;
     const uint64_t footprint = resource_footprint(resource);
     return footprint && std::any_of(
         table->resources.begin(), table->resources.end(),

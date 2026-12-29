@@ -51,8 +51,6 @@ checked_graphics_source(std::shared_ptr<const OrderedScalarBankReadPoint> point,
         return {};
     GraphicsReadSource source;
     source.words = original;
-    source.chains = std::shared_ptr<const std::vector<RawNestedWideChain>>(
-        decoded, &decoded->owned_nested_wide_chains);
     source.packet_requirements = std::shared_ptr<const FragmentPacketVgprRequirements>(
         decoded, &decoded->packet_requirements);
     source.vertex_effects =

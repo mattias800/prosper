@@ -56,7 +56,7 @@
         proven_zero_mip) X(cube_image) X(cube_array) X(binding) X(stride) X(one_record_tail_semantic)                          \
         X(atomic_x2_record_count) X(scalar_buffer_dword_count) X(scalar_buffer_contract_valid) X(  \
             srt_offset) X(user_data_bytes) X(sgpr_base) X(fetch_pc) X(nested_raw_snapshot_bytes)   \
-            X(owned_nested_snapshot_bytes) X(raw_register_snapshot_bytes) X(                       \
+            X(raw_register_snapshot_bytes) X(                                                      \
                 raw_offset_scalar_snapshot_bytes) X(raw_owned_wide_snapshot_bytes)                 \
                 X(fetch_index_mode) X(table_index_count) X(table_entry_stride) X(table_index_sgpr) \
                     X(table_selector_mode) X(table_load_pc) X(table_contract_valid) X(             \

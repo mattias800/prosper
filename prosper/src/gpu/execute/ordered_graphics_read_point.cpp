@@ -51,8 +51,8 @@ OrderedGraphicsReadPointIssuer::issue(uint64_t submit, uint64_t order,
             prosper_agc_fused_back_header_for_front(address))
             return {};
         auto original = registered_graphics_read_source(address);
-        if (!original.words || original.words->empty() || !original.chains) return {};
-        sources.push_back({address, std::move(original.words), std::move(original.chains),
+        if (!original.words || original.words->empty()) return {};
+        sources.push_back({address, std::move(original.words),
                            std::move(original.packet_requirements), pixel});
     }
     const auto after = graphics_producer_status();
@@ -106,13 +106,6 @@ bool OrderedGraphicsReadPoint::valid_for_packet(
     // The original RAW contract remains exact and unchanged. Packet authority additionally
     // requires the issuer's coupled full-stream manifest, not a guessed equal byte vector.
     return valid_for(submit, order, address, words);
-}
-
-bool OrderedGraphicsReadPoint::owns_chains(uint64_t address,
-                                           const std::vector<RawNestedWideChain>& chains) const {
-    for (const auto& candidate : sources_)
-        if (candidate.address == address) return candidate.chains && *candidate.chains == chains;
-    return false;
 }
 
 bool OrderedGraphicsReadPoint::valid_for(

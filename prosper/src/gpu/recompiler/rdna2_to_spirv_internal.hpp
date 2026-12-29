@@ -649,14 +649,6 @@ inline bool retain_original_owned_raw_wide_proof(
     return true;
 }
 
-inline bool retain_original_owned_nested_wide_proof(
-        RegState& rs, const std::vector<RawNestedWideChain>& original) {
-    for (const auto& chain : rs.smem_owned_nested_wide_chains)
-        if (std::find(original.begin(), original.end(), chain) == original.end()) return false;
-    rs.smem_owned_nested_wide_chains = original;
-    return true;
-}
-
 // The value a structured emitter seeds a phi or merge with for register `r`: the register's value,
 // including genuine ordinary launch data, or the fabricated zero when it is absent.
 // CONFIDENCE: HIGH -- operand_bits reads these same producing sreg_input words. An arm-local

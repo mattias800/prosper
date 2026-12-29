@@ -531,82 +531,6 @@ public:
         }
         return true;
     }
-    bool restore_nested_inputs(const std::shared_ptr<ShaderResourceTable>& resources,
-                               const GpuCapturedTable& captured_table, uint32_t raw_index,
-                               WaveWidth width) {
-        const bool marked = resources && std::any_of(resources->resources.begin(),
-            resources->resources.end(), [](const auto& resource) {
-                return resource.owned_nested_snapshot_bytes != 0u;
-            });
-        if (raw_index >= c.raw_shader_versions.size()) {
-            if (marked) {
-                error = "owned nested replay lacks exact raw shader provenance";
-                return false;
-            }
-            return true;
-        }
-        const auto& raw = c.raw_shader_versions[raw_index].words;
-        std::vector<Rdna2Inst> decoded;
-        const size_t consumed = rdna2_walk(raw.data(), raw.size(), decoded);
-        const auto chains = rdna2_owned_nested_wide_chains(decoded);
-        if ((marked || !chains.empty()) && (!consumed ||
-                rdna2_recompile_code_span(raw.data(), raw.size()) != raw.size() || !resources)) {
-            error = "owned nested replay lacks complete original shader or resource table";
-            return false;
-        }
-        if (!resources) return true;
-        std::map<uint32_t, uint32_t> widths;
-        for (const auto& chain : chains)
-            for (const auto [pc, width] : {std::pair{chain.parent_pc, chain.parent_bytes},
-                                          std::pair{chain.child_pc, chain.child_bytes}}) {
-                const auto [it, inserted] = widths.emplace(pc, width);
-                if (!inserted && it->second != width) {
-                    error = "owned nested replay has conflicting original widths";
-                    return false;
-                }
-            }
-        for (const auto& resource : resources->resources)
-            if (resource.owned_nested_snapshot_bytes && (!widths.contains(resource.fetch_pc) ||
-                    widths.at(resource.fetch_pc) != resource.owned_nested_snapshot_bytes)) {
-                error = "owned nested replay obligation is not proven by original shader";
-                return false;
-            }
-        for (const auto& [pc, width] : widths) {
-            const auto* source = owned_nested_snapshot_at(*resources, pc, width);
-            if (!source) {
-                error = "owned nested replay lacks exact-PC owned shape";
-                return false;
-            }
-            const size_t index = static_cast<size_t>(source - resources->resources.data());
-            const auto& captured = captured_table.resources[index];
-            if (captured.blob_index >= c.blobs.size() || captured.blob_offset != 0u ||
-                c.blobs[captured.blob_index].bytes_read < width) {
-                error = "owned nested replay exceeds actually observed bytes";
-                return false;
-            }
-        }
-        for (const auto& chain : chains) {
-            const auto* parent = owned_nested_snapshot_at(*resources, chain.parent_pc, chain.parent_bytes);
-            const auto* child = owned_nested_snapshot_at(*resources, chain.child_pc, chain.child_bytes);
-            uint64_t pointer = 0;
-            std::memcpy(&pointer, parent->host_data, sizeof(pointer));
-            if (child->gpu_addr < chain.child_offset ||
-                pointer != child->gpu_addr - chain.child_offset) {
-                error = "owned nested replay parent and child observations disagree";
-                return false;
-            }
-        }
-        for (const auto& [pc, width] : widths) {
-            auto* source = const_cast<ShaderResource*>(owned_nested_snapshot_at(*resources, pc, width));
-            auto owner = std::make_shared<std::vector<uint8_t>>(source->host_data,
-                                                               source->host_data + width);
-            source->host_data = owner->data();
-            source->host_data_size = owner->size();
-            resources->owned_host_data.push_back(std::move(owner));
-            resources->owned_nested_snapshot_requirements.emplace_back(pc, width);
-        }
-        return true;
-    }
     bool normalize_draw(const GpuCapturedDraw& x, DrawItem& d) {
         if (!x.ps_launch_rsrc1.canonical()) {
             error = "invalid realized-draw RSRC1_PS evidence";
@@ -690,21 +614,6 @@ public:
         if ((!ngg && !restore_owned_raw_inputs(d.vrt, x.vrt, x.vs_raw_shader_index)) ||
             !restore_owned_raw_inputs(d.prt, x.prt, x.fs_raw_shader_index))
             return false;
-        // A geometry draw records its width. A vertex launch's is not recorded (#5677): the 64-lane
-        // answer demands less than the unknown one, and realization has already refused a draw that
-        // needed more.
-        if (!restore_nested_inputs(d.vrt, x.vrt, x.vs_raw_shader_index,
-                                   ngg ? wave_width(x.ngg_subgroup->wave_lanes)
-                                       : WaveWidth::Wave64) ||
-            !restore_nested_inputs(d.prt, x.prt, x.fs_raw_shader_index,
-                                   !x.fragment_wave_config_available ? WaveWidth::Unknown
-                                   : x.ps_wave32                     ? WaveWidth::Wave32
-                                                                     : WaveWidth::Wave64))
-            return false;
-        if (x.vs_chain_raw_shader_index != UINT32_MAX && d.vrt &&
-            !d.vrt->owned_nested_snapshot_requirements.empty()) {
-            error = "owned nested replay requires a direct vertex stage"; return false;
-        }
         if (d.vrt) {
             d.vrt->vertices_per_instance = d.vertex_count;
             d.vrt->instances = d.instance_count;
@@ -982,10 +891,6 @@ public:
         if (!table(x.resources, true, compute.resources)) return false;
         if (!restore_owned_raw_inputs(compute.resources, x.resources, x.raw_shader_index))
             return false;
-        // Older captures mark a dispatch's x2 loads as owned; their bytes are ordinary buffers.
-        if (compute.resources)
-            for (auto& resource : compute.resources->resources)
-                resource.owned_nested_snapshot_bytes = 0;
         const bool has_cf9200_no_backing =
             captured_compute_has_gta5_cf9200_no_backing(x);
         if (has_cf9200_no_backing &&
