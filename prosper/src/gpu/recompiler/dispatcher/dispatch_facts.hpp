@@ -121,6 +121,9 @@ struct PcValidity {
     std::unordered_set<uint32_t> first_lane_defined;
     // v_readfirstlane that takes a lane nothing fixed (PlaceholderOriginObservations).
     std::unordered_set<uint32_t> first_lane_arbitrary;
+    // Some scalar word or spill slot that the instruction reads may hold what nothing fixed, and none
+    // of them can be a word that is missing (PlaceholderOriginObservations).
+    std::unordered_set<uint32_t> arbitrary_scalar_read;
     ir::analysis::IndexRanges relative_indices;   // WordFactOptions
 };
 

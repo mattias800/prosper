@@ -57,6 +57,8 @@ struct PlaceholderOriginObservations {
     // V_READFIRSTLANE pcs whose result the word analysis calls Arbitrary: nothing fixed which lane it
     // takes, and prosper holds what those lanes have.
     std::unordered_set<uint32_t> arbitrary_first_lanes;
+    // Instructions whose scalar words and spill slots the word analysis calls Arbitrary at worst.
+    std::unordered_set<uint32_t> arbitrary_scalar_reads;
 };
 namespace detail {
 struct PlaceholderTraceShape;

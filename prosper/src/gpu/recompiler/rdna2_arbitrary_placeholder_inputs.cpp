@@ -197,6 +197,9 @@ bool trace_found_no_root(const PlaceholderRoots& roots, const PlaceholderWord& w
     return roots.size() == 1 &&
            *roots.begin() == PlaceholderRoot{PlaceholderOrigin::LostDefinition, word, pc};
 }
+bool reads_arbitrary_scalars(const PlaceholderOriginProgram& program, uint32_t pc) {
+    return program.observations && program.observations->arbitrary_scalar_reads.contains(pc);
+}
 }   // namespace
 
 bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
@@ -222,10 +225,12 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         roots = trace.before(in.pc, {word});
-        // Every definition that reaches the read is the guest's: only the lanes beside those may hold
-        // what nothing fixed. The marks know that this is all they doubt.
-        if (!missing && word.file == PlaceholderFile::Vector && trace_found_no_root(roots, word, in.pc) &&
-            rs.vreg_source_marks.at(word.reg).arbitrary)
+        // Every definition that reaches the read is the guest's. What may still be unfixed is which
+        // lanes took part, and the analysis says that this is all there is to doubt.
+        if (!missing && trace_found_no_root(roots, word, in.pc) &&
+            (word.file == PlaceholderFile::Vector
+                 ? rs.vreg_source_marks.at(word.reg).arbitrary
+                 : reads_arbitrary_scalars(*program, in.pc)))
             return false;
         if (missing && placeholder_roots_are_unloaded(roots))
             retain_dropped_definition(roots, trace, in.pc, word);
@@ -304,6 +309,9 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
         const int lane = in.src[1].kind == OperandKind::InlineInt ? in.src[1].value : -1;
         if (spill) word = {PlaceholderFile::Spill, reg, lane};
         roots = trace.before(in.pc, {word});
+        if (spill && lane >= 0 && !rs.lost_slots.contains({reg, lane}) &&
+            trace_found_no_root(roots, word, in.pc) && reads_arbitrary_scalars(*program, in.pc))
+            return false;
     } else {
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }

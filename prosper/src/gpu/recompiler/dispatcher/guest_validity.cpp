@@ -147,6 +147,13 @@ void GuestValidity::replay_block(uint32_t block) {
         before_[inst] = known;
         const Step& step = program.steps[inst];
         const LaneSet before = facts.exec_before(inst), after = facts.exec_after(inst);
+        Validity scalar_read = Validity::Defined;
+        for (const WordRead& read : program.reads_of(step))
+            if (read.word <= kSccWord || is_lane_slot(read.word))
+                scalar_read =
+                    std::max(scalar_read,
+                             facts.lanes().validity(state[program.words.index(read.word)], kAllLanes));
+        if (scalar_read == Validity::Arbitrary) arbitrary_scalar_reads_.insert(ins_[inst].pc);
         for (const WordRead& read : program.reads_of(step))
             if (addtid_m0_ && is_addtid_slot(read.word)) {
                 const Validity slot =
@@ -276,6 +283,7 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     validity.exec_scalars_after = exec_scalars_after_;
     validity.at_pc.first_lane_defined = first_lanes_defined_;
     validity.at_pc.first_lane_arbitrary = first_lanes_arbitrary_;
+    validity.at_pc.arbitrary_scalar_read = arbitrary_scalar_reads_;
     validity.at_pc.addtid_reload = addtid_reloads_;
     validity.at_pc.addtid_reload_arbitrary = arbitrary_addtid_reloads_;
     validity.at_pc.relative_indices = region_.options.relative_indices;
