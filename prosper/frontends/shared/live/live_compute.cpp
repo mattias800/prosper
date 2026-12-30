@@ -36,6 +36,7 @@
 #include "shared/live/borrowed_seed_copy.hpp"
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/layered_image_sources.hpp"
+#include "shared/live/compute_alias_census.hpp"
 #include "shared/live/dispatch_repeats.hpp"
 #include "shared/live/left_images.hpp"
 #include "shared/live/gpu_home_copies.hpp"
@@ -217,40 +218,6 @@ std::atomic<uint64_t> g_in_place_buffers{0};
 std::atomic<bool> g_chain_on_own_device_for_test{false};
 std::atomic<uint64_t> g_dcc_post_writeback_promotions{0};
 
-// #3157 alias census (PROSPER_COMPUTE_ALIAS_CENSUS=1, default OFF).
-//
-// Measures how often a dispatch seeds from guest bytes the PREVIOUS dispatch wrote back. That
-// overlap is what makes the obvious fix for the per-dispatch fence wait unsound: deferring
-// writebacks to batch the waits would let the later dispatch seed from stale guest memory.
-// The rate bounds the achievable win -- if consecutive dispatches usually alias, a
-// correctness-preserving pipeline drains every time and gains nothing.
-//
-// Compute submits are serialized (one AGC submit executes at a time), so the previous-writeback
-// set needs no lock; the counters are atomic only so the summary can be read from atexit.
-prosper::frontend::ComputeAliasCensusCounters g_alias_census{};
-std::vector<prosper::frontend::ComputeGuestRange> g_alias_prev_writes;
-
-bool alias_census_enabled() {
-    static const bool on = std::getenv("PROSPER_COMPUTE_ALIAS_CENSUS") != nullptr;
-    return on;
-}
-
-void report_alias_census() {
-    const auto& c = g_alias_census;
-    if (c.dispatches == 0) {
-        std::fprintf(stderr, "[alias-census] no dispatch declared a guest seed source\n");
-        return;
-    }
-    std::fprintf(stderr,
-                 "[alias-census] dispatches_with_seeds=%llu aliasing=%llu (%.1f%%) "
-                 "seed_ranges=%llu write_ranges=%llu\n",
-                 static_cast<unsigned long long>(c.dispatches),
-                 static_cast<unsigned long long>(c.aliasing_dispatches),
-                 100.0 * static_cast<double>(c.aliasing_dispatches) /
-                     static_cast<double>(c.dispatches),
-                 static_cast<unsigned long long>(c.seed_ranges),
-                 static_cast<unsigned long long>(c.write_ranges));
-}
 // #3155 write-watch promotion census (see shared/texture/write_watch_census.hpp for why it is
 // counted from inside the decision rather than by interposing on memcmp).
 //
@@ -10207,7 +10174,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!renderer_owned) kept = kept_inputs.read(*r, guest_bytes);
                 const uint8_t* src = kept.data;
                 bi.input = kept.result;
-                if (alias_census_enabled() && compute_guest_range_is_real({r->gpu_addr, guest_bytes})) {
+                if (prosper::frontend::alias_census_enabled() && compute_guest_range_is_real({r->gpu_addr, guest_bytes})) {
                     // A renderer-owned input reads no guest seed here. Other storage inputs retain
                     // their guest-read obligation even when the shader is write-only. The
                     // `r->gpu_addr` guard is the same rule the buffer loop applies -- address 0 is
@@ -10859,7 +10826,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // channel missing from BOTH sides of the census, so the rate is a lower bound.
                     // Covering it needs the metadata range, not `gpu_addr`, which is a larger
                     // change than this instrument warrants; #3157 carries it.
-                    if (alias_census_enabled() && src && need) {
+                    if (prosper::frontend::alias_census_enabled() && src && need) {
                         // A SAMPLED binding reads guest memory and never writes back, so it
                         // contributes a seed range and no write range. Omitting these was the
                         // census's blind spot and it hid the archetypal case: dispatch A writes a
@@ -13264,7 +13231,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             ctx.guest_pages_needed.bring_home_by_cpu();
         }
         if (!vk_ok(vkEndCommandBuffer(command), "command-end")) break;
-        if (alias_census_enabled()) {
+        if (prosper::frontend::alias_census_enabled()) {
             // Storage buffers alias through guest memory exactly as images do, so a guard that
             // saw only the image path would be a correctness hole rather than a tradeoff. An
             // `alias_of` entry shares an earlier entry's guest range and would double-count.
@@ -13293,25 +13260,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     alias_writes.push_back({b.resource->gpu_addr, b.guest_bytes});
             }
         }
-        if (alias_census_enabled() && !alias_seeds.empty()) {
-            g_alias_census.dispatches++;
-            g_alias_census.seed_ranges += alias_seeds.size();
-            g_alias_census.write_ranges += alias_writes.size();
-            bool aliases = false;
-            for (const auto& sd : alias_seeds) {
-                for (const auto& w : g_alias_prev_writes)
-                    if (prosper::frontend::compute_guest_ranges_overlap(sd, w)) { aliases = true; break; }
-                if (aliases) break;
-            }
-            if (aliases) g_alias_census.aliasing_dispatches++;
-            // Report periodically as well as at exit: a bounded run is usually stopped with
-            // SIGTERM, whose default action skips atexit handlers entirely -- so an atexit-only
-            // census yields a clean run and no number.
-            if (g_alias_census.dispatches % 2048 == 0) report_alias_census();
-            static const bool once = [] { std::atexit(report_alias_census); return true; }();
-            (void)once;
-        }
-        if (alias_census_enabled()) g_alias_prev_writes = alias_writes;
+        if (prosper::frontend::alias_census_enabled())
+            prosper::frontend::note_dispatch_aliases(alias_seeds, alias_writes);
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         std::array<VkCommandBuffer, 2> commands{ctx.home_copies, command};
         submit.commandBufferCount = 1;
