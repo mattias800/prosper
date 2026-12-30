@@ -308,11 +308,11 @@ TEST(AgcSubmit, Contract) {
         const uint64_t S = (uint64_t)(uintptr_t)&sync;
         const uint64_t A = (uint64_t)(uintptr_t)&label;
         release(S, 0x28, 0, 1, 0, A, 2, 1, 0);
-        waitmem(S, 8, 3, 0, 0, A, 1, 0xffffffffu, 0x20);
+        waitmem(S, 0, 3, 0, 0, A, 1, 0xffffffffu, 0x20);
 
         // ReleaseMem is 8 dwords — the size of the RDNA2 RELEASE_MEM it stands for, which the guest
-        // reserves space for (#1748); WaitRegMem is 9.
-        CHECK(sync.cursor_up - sync_buffer == 17, "ReleaseMem + WaitRegMem emitted 8 + 9 dwords");
+        // reserves space for (#1748); a 32-bit wait is 14, as on the console.
+        CHECK(sync.cursor_up - sync_buffer == 22, "ReleaseMem + WaitRegMem emitted 8 + 14 dwords");
         CHECK(sync_buffer[3] == 2 && sync_buffer[4] == 1 && sync_buffer[5] == 0,
               "ReleaseMem encoded stack args data_sel=2 and data=1");
         const uint32_t* wait = sync_buffer + 8;

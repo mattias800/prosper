@@ -1678,6 +1678,9 @@ if(TARGET prosper_core)
   add_executable(test_json2 tests/hle/test_json2.cpp)
   target_link_libraries(test_json2 PRIVATE prosper_core)
   add_test(NAME json2_hle COMMAND test_json2)
+  prosper_add_gtest(test_json2_constructors
+    SOURCES tests/hle/test_json2_constructors.cpp
+    LIBRARIES prosper_core)
 
   prosper_add_gtest(test_equeue_events
     SOURCES tests/hle/test_equeue_events.cpp

@@ -178,6 +178,8 @@ void set_guest_execution_thread_enter_test_hook(GuestExecutionThreadEnterTestHoo
 // Report the calling guest thread's registered stack bounds (false if not registered).
 bool guest_stack_for_current_thread(void** base, size_t* size);
 bool guest_stack_for_thread(uint64_t tid, void** base, size_t* size);
+// A guest thread that ran and ended, as far as this host can tell; false for one never seen.
+bool guest_thread_ended(uint64_t tid);
 
 // Run dependent-module init functions (C++ global ctors etc.) before entry. Each is
 // called under a per-thread recovery point; a faulting init is skipped (best-effort).

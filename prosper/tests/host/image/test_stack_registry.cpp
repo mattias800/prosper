@@ -64,6 +64,30 @@ void late_guest_init(uint64_t, uint64_t) {
 }
 }
 
+#ifdef __linux__
+// Resident Evil 4 takes a thread slot back only for 0x80020003, so an ended thread has to answer it
+// and a live one, or one this host never saw, must not.
+TEST(StackRegistry, AttrGetSaysThatAnEndedThreadIsGone) {
+    register_builtin_hle();
+    const auto init = Hle::lookup(nid_hash("scePthreadAttrInit"));
+    const auto get = Hle::lookup(nid_hash("scePthreadAttrGet"));
+    ASSERT_TRUE(init && get);
+    void* attr = nullptr;
+    ASSERT_EQ(init((uint64_t)(uintptr_t)&attr, 0, 0, 0, 0, 0), 0u);
+    const auto ask = [&](uint64_t thread) {
+        return get(thread, (uint64_t)(uintptr_t)&attr, 0, 0, 0, 0);
+    };
+    EXPECT_EQ(ask(0x7777000), 0u) << "never seen";
+    register_thread_stack(0x7777000, (void*)0x40000000ull, 0x8000);
+    EXPECT_EQ(ask(0x7777000), 0u) << "running";
+    unregister_thread_stack(0x7777000);
+    EXPECT_EQ(ask(0x7777000), 0x80020003u) << "ended";
+    register_thread_stack(0x7777000, (void*)0x40000000ull, 0x8000);
+    EXPECT_EQ(ask(0x7777000), 0u) << "the host gave its id to a new thread";
+    unregister_thread_stack(0x7777000);
+}
+#endif
+
 TEST(StackRegistry, Contract) {
     printf("== test_stack_registry ==\n");
 

@@ -64,14 +64,18 @@ using Words = std::vector<uint32_t>;
 // tests/data/console_oracle/agcbuild.golden.tsv, the packet between the two register writes. The
 // console's third argument is even in every marker call, so its count stays in the packet; the
 // address is kept out of ours in that case.
+// The console writes 16 dwords; the six that are not the draw set a register of its own.
+constexpr uint32_t kNopOfSix = 0xc0041000;
+
 TEST(IndirectDrawSeries, TheCallsBuildTheConsolesPacket) {
     CommandBufferCalls indexed;   // agcbuild_DcbDrawIndexIndirectMulti_b
     indexed.call(kDrawIndexIndirectMulti, 1, 2, 3, 0, 5);
-    EXPECT_EQ(indexed.words(), (Words{0xc0083800, 1, 0x280, 0x280, 0x280, 3, 0, 0, 5, 0}));
+    EXPECT_EQ(indexed.words(),
+              (Words{0xc0083800, 1, 0x280, 0x280, 0x280, 3, 0, 0, 5, 0, kNopOfSix, 0, 0, 0, 0, 0}));
     CommandBufferCalls plain;   // agcbuild_DcbDrawIndirectMulti_a
     plain.call(kDrawIndirectMulti, 0x11111111, 0x22222222, 0x33333333, 0, 0x55555555);
     EXPECT_EQ(plain.words(), (Words{0xc0082c00, 0x11111111, 0x280, 0x280, 0x280, 0x33333333, 0, 0,
-                                    0x55555555, 2}));
+                                    0x55555555, 2, kNopOfSix, 0, 0, 0, 0, 0}));
 }
 
 // The five-word arguments of three draws, eight words apart.

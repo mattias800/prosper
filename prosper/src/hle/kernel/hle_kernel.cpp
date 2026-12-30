@@ -1716,8 +1716,14 @@ HLE(k_attr_get) {
         uint64_t host_key = a0;
         if (a0) {
             pthread_t host{};
-            if (!guest_thread_handle_resolve(a0, &host)) return 3; // bare ESRCH, like Getname
+            // Resident Evil 4 numbers its threads in 64 slots, and takes a slot back when this call
+            // answers 0x80020003 for the thread in it. Any other answer keeps the slot for good, and
+            // the 65th thread then runs without one. CONFIDENCE: HIGH (guest disassembly).
+            constexpr uint64_t kNoSuchThread = 0x80020003u;
+            if (!guest_thread_handle_resolve(a0, &host)) return kNoSuchThread;
             host_key = (uint64_t)(uintptr_t)host;
+            if (!pthread_equal(host, pthread_self()) && guest_thread_ended(host_key))
+                return kNoSuchThread;
         }
         // A supplied handle names a specific thread. Never replace a failed target lookup with
         // the caller's stack: a collector querying a parked worker would then scan itself.

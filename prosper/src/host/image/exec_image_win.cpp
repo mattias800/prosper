@@ -1624,6 +1624,10 @@ void register_thread_stack(uint64_t tid, void* base, uint64_t size) {
 void unregister_thread_stack(uint64_t tid) {
     std::lock_guard<std::mutex> lk(*g_smx); g_stacks->erase(tid);
 }
+// Handles are objects of their own here, and one stops resolving once its thread is gone.
+bool guest_thread_ended(uint64_t) {
+    return false;
+}
 bool guest_stack_for_thread(uint64_t tid, void** base, size_t* size) {
     auto lookup = [&](uint64_t key) {
         std::lock_guard<std::mutex> lk(*g_smx);

@@ -51,6 +51,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <mutex>
 #include <atomic>
 #include <chrono>
@@ -116,6 +117,7 @@ namespace {
     // handlers — after a plain namespace-scope container's destructor would have run.
     // See host/immortal.hpp.
     Immortal<std::map<uint64_t, std::pair<uint64_t, uint64_t>>> g_stacks;   // tid -> (base, size)
+    Immortal<std::set<uint64_t>> g_ended;   // ids that had a stack and gave it back
     Immortal<std::mutex> g_smx;
     static_assert(std::is_trivially_destructible_v<decltype(g_stacks)> &&
                   std::is_trivially_destructible_v<decltype(g_smx)>,
@@ -4024,10 +4026,15 @@ bool exec_image_statics_destroyed() {   // #2613, see the canary at the top of t
 void register_thread_stack(uint64_t tid, void* base, uint64_t size) {
     std::lock_guard<std::mutex> lk(*g_smx);
     (*g_stacks)[tid] = { (uint64_t)base, size };
+    g_ended->erase(tid);
 }
 void unregister_thread_stack(uint64_t tid) {
     std::lock_guard<std::mutex> lk(*g_smx);
-    g_stacks->erase(tid);
+    if (g_stacks->erase(tid) != 0) g_ended->insert(tid);
+}
+bool guest_thread_ended(uint64_t tid) {
+    std::lock_guard<std::mutex> lk(*g_smx);
+    return g_ended->count(tid) != 0;
 }
 bool guest_stack_for_thread(uint64_t tid, void** base, size_t* size) {
     std::lock_guard<std::mutex> lk(*g_smx);
