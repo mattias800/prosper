@@ -1368,6 +1368,14 @@ bool append_stubs(const std::vector<ImportSlot>& slots, size_t first_new, std::s
     return true;
 }
 
+bool redirect_stub(uint64_t slot, uint64_t target) {
+    if (slot >= g_nstubs || g_stub_size < 16 || g_stub_size % 8) return false;
+    detail::redirect_stub_bytes(
+        reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(g_stub_base + slot * g_stub_size)),
+        g_stub_size, target);
+    return true;
+}
+
 // --- import-DATA aperture (#3529) ------------------------------------------------------------
 //
 // One zero-filled READWRITE (never EXECUTE) slot per unresolved STT_OBJECT import, so a guest read

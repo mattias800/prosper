@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace prosper {
@@ -47,6 +48,7 @@ std::recursive_mutex g_mx;       // serialises the whole load; also guards every
 Program* g_prog = nullptr;
 std::deque<RuntimeModule> g_loaded;
 std::unordered_map<std::string, uint32_t> g_nid_to_slot;   // NID -> import stub-slot index
+std::unordered_set<uint32_t> g_redirected_slots;   // stubs that go to a runtime module
 std::unordered_map<std::string, uint32_t> g_nid_to_data_slot;   // NID -> import-DATA slot index (#3529)
 TlsSymbolMap g_tls_symbols;      // exported TLS symbol NID -> {defining module id, in-block offset}
 unsigned g_next_base_slot = 0;
@@ -82,6 +84,28 @@ extern "C" uint64_t prosper_call_guest_sysv4(uint64_t fn, uint64_t a0, uint64_t 
                                              uint64_t a3);
 #endif
 
+// The console binds a function at its first call. A program that loads its own libraries has calls to
+// them that were linked before the library was there; their stubs now go to the real functions. An
+// earlier library keeps what it already serves, and so does prosper.
+void bind_earlier_imports(const RuntimeModule& rm) {
+    size_t bound = 0, variables = 0;
+    for (const auto& [nid, address] : rm.nids) {
+        if (g_nid_to_data_slot.contains(nid)) ++variables;
+        const auto slot = g_nid_to_slot.find(nid);
+        if (slot == g_nid_to_slot.end() || Hle::lookup_address(nid)) continue;
+        if (g_redirected_slots.insert(slot->second).second && redirect_stub(slot->second, address))
+            ++bound;
+    }
+    if (bound)
+        fprintf(stderr,
+                "[loadmod] '%s': %zu functions that earlier modules import are bound to it\n",
+                rm.guest_path.c_str(), bound);
+    if (variables)
+        fprintf(
+            stderr,
+            "[loadmod] '%s': earlier modules import %zu of its variables and keep reading zero\n",
+            rm.guest_path.c_str(), variables);
+}
 } // namespace
 
 // The entry is guest code compiled for System V. On Windows the host ABI is Microsoft x64, so a plain
@@ -115,6 +139,7 @@ void runtime_module_loader_init(Program* p) {
     g_next_base_slot = 0;
     g_nid_to_slot.clear();
     g_nid_to_data_slot.clear();
+    g_redirected_slots.clear();
     g_tls_symbols.clear();
     if (!p) return;
     // The linker deduped stub slots by NID but kept that map local to link_program. Rebuild it so a
@@ -418,6 +443,8 @@ uint64_t runtime_load_start_module(const char* guest_path, uint64_t args, uint64
             guest_path, rm.name.c_str(), (unsigned long long)base, rm.nids.size(),
             rm.mod->imports.size(), cross, stubbed, bound_data,
             g_prog->slots.size() - first_new_slot, (unsigned long long)rm.handle);
+
+    bind_earlier_imports(rm);
 
     // --- Start it. DT_INIT (module_start) first, then DT_INIT_ARRAY, matching the order
     // link_program + run_guest_inits use for a pre-linked dependent module. The init_array entries

@@ -36,6 +36,9 @@ bool install_stubs(const std::vector<ImportSlot>& slots, uint64_t stub_base,
 // Publishes the grown table to the dispatcher after the last new stub is written.
 bool append_stubs(const std::vector<ImportSlot>& slots, size_t first_new, std::string* err);
 
+// Make the stub of an unimplemented import jump to `target`, guest code that a later module exports.
+bool redirect_stub(uint64_t slot, uint64_t target);
+
 // The aperture the import-DATA table lives in, sized like the stub aperture. install_import_data
 // claims exactly this much from `data_base`; for the production base it is
 // [BOOT_IMPORT_DATA, BOOT_IMPORT_DATA_END).
