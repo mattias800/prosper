@@ -166,4 +166,3 @@ picture that the access unit was coded in. Electra attaches a block of its own a
 a string in it (`P = *(void**)block`, C-string at `P+0x08`, flag at `P+0x30`) and frees it. prosper had
 put a block of its own there: `FMallocBinned3 Attempt to free an unrecognized block`, fatal. The two
 time stamps go back the same way.
-
