@@ -112,6 +112,9 @@ TEST_F(ImagesTakenOver, ACompressedImageWhoseControlBytesNobodyElseUses) {
     auto compressed = image(kImage);
     compressed.compression_enabled = true;
     compressed.metadata_addr = kPlane;
+    compressed.img_dim = 1;
+    compressed.depth = 1;
+    compressed.tile_mode = 27;
     const auto first = item({compressed});
     EXPECT_EQ(images_taken_over(first, item({compressed}), {}), taken_);
     EXPECT_EQ(images_taken_over(first, item({image(kImage)}), {}), none_) << "another description";
