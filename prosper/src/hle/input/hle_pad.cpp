@@ -14,6 +14,7 @@
 // HIGH (contract), MED (which titles gate on `connected`).
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "hle/input/ime_input.hpp"
 #include "input/pad.hpp"
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not make every scripted press zero-length
 #include <algorithm>
@@ -487,6 +488,7 @@ HLE(pad_ok) { if (padlog()) fprintf(stderr, "[pad] init/ok call\n"); return 0; }
 
 // scePadOpen(userId, type, index, param) -> positive handle.
 HLE(pad_open) {
+    prosper::ime_note_controller_opened();
     const int h = g_pad_handle.fetch_add(1);
     {
         std::lock_guard<std::mutex> lock(g_pad_handle_mx);

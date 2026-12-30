@@ -10,6 +10,7 @@
 #include "hle/util/hle_json2.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"   // libkernel error encoding (libSceRandom reject arms)
+#include "diagnostics/env_cache.hpp"
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not unregister a default-ON NID family
 #include "hle/dispatch/callback_fs.hpp"
 #include "hle/input/ime_input.hpp"
@@ -142,6 +143,8 @@ struct ImeKeyboardContext {
 };
 std::mutex g_ime_mx;
 std::deque<ImeKeyEvent> g_ime_queue;
+std::set<uint16_t> g_ime_pressed;   // keys the title was told are down
+std::atomic<bool> g_controller_opened{false};
 ImeKeyboardContext g_ime_keyboard;
 
 void ime_deliver(uint64_t handler, uint64_t arg, const ImeKeyEvent& ev, uint64_t guest_fs) {
@@ -403,7 +406,19 @@ bool parse_ime_script_route(const std::string& text, std::vector<ImeScriptWindow
 // Mirrors pad_set_backend's role for libScePad.
 void ime_push_key(uint16_t hid_usage, bool down) {
     std::lock_guard<std::mutex> lk(g_ime_mx);
+    // A release follows its press, also when the controller was opened in between.
+    if (down ? !host_keyboard_offered() && g_controller_opened : !g_ime_pressed.erase(hid_usage))
+        return;
+    if (down) g_ime_pressed.insert(hid_usage);
     g_ime_queue.push_back({hid_usage, down});
+}
+
+void ime_note_controller_opened() {
+    g_controller_opened = true;
+}
+
+bool host_keyboard_offered() {
+    return PROSPER_ENV_ON("PROSPER_HOST_KEYBOARD");
 }
 
 HLE(s_ime_kbd_open) {
@@ -447,8 +462,8 @@ HLE(s_ime_update) {   // Windows/MinGW: no import-boundary %fs swap -> dispatch 
 }
 #endif
 // sceImeKeyboardGetResourceId(userId, OrbisImeKeyboardResourceIdArray* out): report the user's keyboard
-// resource ids. Headless -> none (all-zero). A registered PlatformUi (a windowed frontend with a host
-// keyboard) reports its own ids, so a title enables keyboard input (#347).
+// resource ids. None (all-zero), unless a registered PlatformUi offers one (#347): the windowed frontend
+// does only under PROSPER_HOST_KEYBOARD.
 HLE(s_ime_kbd_resid) {
     svc_log("sceImeKeyboardGetResourceId", a0,a1,a2,a3,a4,a5);
     if (!a1) return 0x80BC0031ull;   // ORBIS_IME_ERROR_INVALID_ADDRESS

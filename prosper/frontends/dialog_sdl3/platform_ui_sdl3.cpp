@@ -7,6 +7,7 @@
 #include "diagnostics/env_cache.hpp"
 #include "dialog_helpers.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "hle/input/ime_input.hpp"
 #include "hle/service/platform_ui.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -402,11 +403,13 @@ struct SdlPlatformUi : PlatformUi {
         return true;
     }
 
-    // Ime keyboard presence: a windowed session runs on a host with a keyboard, so report one (#347).
-    // This makes sceImeKeyboardGetResourceId/GetInfo report a connected keyboard, enabling a title's
-    // keyboard-input option. (Delivering the raw key events to the guest handler is a further step.)
+    // The host's keyboard stands in for a controller. A title that hears of a keyboard as well shows
+    // keyboard prompts and settings, so it is reported only on request (#347).
     int keyboardResourceIds(int32_t /*userId*/, uint32_t* outIds, int max) override {
-        if (max >= 1 && outIds) { outIds[0] = 1; return 1; }
+        if (prosper::host_keyboard_offered() && max >= 1 && outIds) {
+            outIds[0] = 1;
+            return 1;
+        }
         return 0;
     }
 

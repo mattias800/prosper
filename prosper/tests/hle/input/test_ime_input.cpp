@@ -149,3 +149,27 @@ TEST(ImeInput, Contract) {
     std::filesystem::remove(script_path, remove_error);
     EXPECT_EQ(fails, 0);
 }
+
+// The Forgotten City: a host key that also drives the controller is not a keyboard's key.
+TEST(ImeInput, ATitleWithAControllerGetsNoKeyPress) {
+    const auto update = reinterpret_cast<UpdateFn>(Hle::lookup(nid_hash("sceImeUpdate")));
+    const auto pad_open = Hle::lookup(nid_hash("scePadOpen"));
+    ASSERT_TRUE(update && pad_open);
+    const auto handler = reinterpret_cast<uint64_t>(&fake_handler);
+    const auto events = [&] {
+        g_rec.clear();
+        update(handler, 0, 0, 0, 0, 0, 0);
+        return g_rec.size();
+    };
+    events();
+    ime_push_key(0x04, true);
+    EXPECT_EQ(events(), 1u);
+    pad_open(1, 0, 0, 0, 0, 0);
+    ime_push_key(0x05, true);
+    ime_push_key(0x05, false);
+    EXPECT_EQ(events(), 0u);
+    ime_push_key(0x04, false);   // its press was delivered
+    ASSERT_EQ(events(), 1u);
+    EXPECT_EQ(g_rec[0].id, 0x102u);
+    EXPECT_EQ(g_rec[0].keycode, 0x04u);
+}
