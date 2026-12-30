@@ -288,6 +288,21 @@ TEST_F(TextureHeapDraws, ReadTheLayersOfAnArray) {
     EXPECT_EQ(draw(4, kPlanes, 2.0f), kRed) << "a 2D texture has one layer";
 }
 
+// Onimusha's materials name more arrays than a store of 1024 holds: the rest read as zero.
+TEST_F(TextureHeapDraws, AStoreHoldsThousandsOfArrays) {
+    TextureHeapStore& store = *render_vk_ctx().texture_heap;
+    const std::array<uint8_t, 4> texel{9, 9, 9, 9};
+    TextureHeapImage image;
+    image.texels = texel.data();
+    image.bytes = texel.size();
+    std::vector<uint32_t> slots;
+    for (uint32_t count = 0; count < 3000; ++count)
+        slots.push_back(store.add(TextureHeapShape::Planes, image));
+    EXPECT_EQ(std::ranges::count(slots, 0u), 0);
+    for (const uint32_t slot : slots) store.remove(TextureHeapShape::Planes, slot);
+    EXPECT_TRUE(store.flush());
+}
+
 TEST_F(TextureHeapDraws, ReadTheFacesOfACube) {
     const std::array<Colour, 6> faces{kRed, kGreen, kBlue, kWhite, kRed, kGreen};
     for (uint32_t face = 0; face < faces.size(); ++face) paint(0, faces[face], face);
