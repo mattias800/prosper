@@ -119,6 +119,11 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
     const bool full_exec = trace.full_exec[index];
     if (word.file == PlaceholderFile::Spill &&
         !(in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361u)) {
+        // A lane picked at run time reads whatever the vector write left there, in any lane.
+        if (word.lane < 0) {
+            step.from.push_back(id(index, false, {PlaceholderFile::Vector, word.reg}, Lanes::All));
+            return step;
+        }
         step.own.insert({PlaceholderOrigin::Spill, word, in.pc});
         return step;
     }

@@ -80,7 +80,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         // destination (the conservative unknown-value invalidation). Scalar lane spills are the exception:
         // retain their spill VGPR writes too, so an ordinary VGPR write invalidates any saved lane values.
         result->constant_samplers = constant_samplers(decoded);
-        result->address_loads = address_load_pcs(decoded);
+        result->address_loads = address_loads(decoded);
         result->looped_descriptor_loads = looped_descriptor_loads(decoded);
         std::set<int> scalar_spill_vgprs;
         std::set<int> fetch_vaddr_vgprs;

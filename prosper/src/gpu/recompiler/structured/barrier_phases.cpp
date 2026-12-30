@@ -94,7 +94,8 @@ DispatcherServices find_dispatcher_services(const SpirvCompute& b,
     DispatcherServices found;
     found.mask_reduction =
         b.is_compute && b.wave_size == 64 && !b.native_subgroup_size &&
-        dispatcher::mask_counts_exact(b) && std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
+        dispatcher::mask_counts_exact(b) &&
+        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::SOP1 &&
                    (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64) &&
                    (in.src[0].kind == OperandKind::SGPR ||

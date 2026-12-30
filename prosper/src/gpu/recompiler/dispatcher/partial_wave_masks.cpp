@@ -47,8 +47,7 @@ bool sop1_reaches_absent_lanes(const Rdna2Inst& in, uint32_t launched) {
     }
     // The other S_*_SAVEEXEC and S_*_WREXEC forms invert a source.
     return (in.opcode >= kSop1OpcodeAndSaveexecB64 && in.opcode <= kSop1OpcodeXnorSaveexecB64) ||
-           (in.opcode >= kSop1OpcodeAndn1SaveexecB64 &&
-            in.opcode <= kSop1OpcodeAndn2WrexecB32) ||
+           (in.opcode >= kSop1OpcodeAndn1SaveexecB64 && in.opcode <= kSop1OpcodeAndn2WrexecB32) ||
            writes_exec(in);
 }
 

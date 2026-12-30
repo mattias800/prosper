@@ -79,6 +79,13 @@ void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote wh
 }
 
 namespace {
+// What the program or the launch left in a scalar register.
+std::optional<uint32_t> scalar_number(const RegState& rs, int reg) {
+    for (const auto* words : {&rs.sreg, &rs.sreg_input})
+        if (const auto value = words->find(reg); value != words->end()) return value->second;
+    return std::nullopt;
+}
+
 // A buffer by the descriptor words that the program loaded itself.
 struct LoadedBuffer {
     SpirvCompute& b;
@@ -90,15 +97,14 @@ struct LoadedBuffer {
     static std::optional<LoadedBuffer> of(SpirvCompute& b, const RegState& rs,
                                           const ShaderResourceTable& resources, uint32_t pc,
                                           int descriptor) {
-        if (!rs.loaded_descriptor_reads) return std::nullopt;
-        const auto& reads = *rs.loaded_descriptor_reads;
+        if (!rs.loads_by_address || !rs.loads_by_address->contains(pc)) return std::nullopt;
         const auto table = GuestTableReader::of(b, resources);
-        if (!table || std::ranges::find(reads, pc) == reads.end()) return std::nullopt;
+        if (!table) return std::nullopt;
         std::array<uint32_t, 4> word{};
         for (int k = 0; k < 4; ++k) {
-            const auto value = rs.sreg.find(descriptor + k);
-            if (value == rs.sreg.end()) return std::nullopt;
-            word[k] = value->second;
+            const auto value = scalar_number(rs, descriptor + k);
+            if (!value) return std::nullopt;
+            word[k] = *value;
         }
         const uint32_t stride = b.bfe_u(word[1], b.uconst(16), b.uconst(14));
         const uint32_t unit = b.sel(b.ucmp(Op_IEqual, stride, b.uconst(0)), b.uconst(1), stride);
@@ -144,6 +150,61 @@ bool SmemCaseRoutes::through_loaded_descriptor(uint32_t n, uint32_t byte_offset)
     for (uint32_t k = 0; k < n; ++k) {
         rs.sreg[in.dst.value + static_cast<int>(k)] = values[k];
         rs.sreg_srt.erase(in.dst.value + static_cast<int>(k));
+    }
+    end_smem_vcc_data_lifetime(rs, in, n);
+    return true;
+}
+
+bool SmemCaseRoutes::by_address(uint32_t n) {
+    if (!rt || !goes_by_address()) return false;
+    const auto table = GuestTableReader::of(b, *rt);
+    if (!table) return false;
+    const auto lo = scalar_number(rs, in.src[0].value), hi = scalar_number(rs, in.src[0].value + 1);
+    std::optional<uint32_t> offset;
+    if (in.src[1].kind == OperandKind::InlineInt)
+        offset = b.uconst(static_cast<uint32_t>(in.src[1].value));
+    else if (in.src[1].kind != OperandKind::Special || in.src[1].value != 125)
+        offset = scalar_number(rs, in.src[1].value);
+    else
+        offset = b.uconst(0);
+    if (!lo || !hi || !offset) return false;
+    const auto start = GuestAddress{*lo, *hi}
+                           .plus(b, b.uconst(in.literal),
+                                 b.uconst(static_cast<int32_t>(in.literal) < 0 ? ~0u : 0u))
+                           .plus(b, *offset, b.uconst(0));
+    // At most two pages: those of the first and the last dword.
+    const auto first = table->find(start);
+    const auto last =
+        n > 1 ? table->find(start.plus(b, b.uconst((n - 1) * 4), b.uconst(0))) : first;
+    const uint32_t missed = b.logical_not(b.land(first.present, last.present));
+    std::array<uint32_t, 16> values{};
+    values[0] = table->load(first, 0);
+    for (uint32_t k = 1; k < n; ++k) {
+        const uint32_t from_last = b.ibin(Op_ISub, last.index, b.uconst(n - 1 - k));
+        // The dword is in the first page when it does not wrap within one.
+        constexpr uint32_t kInPage = (1u << (GuestMemoryTableLayout::kPageShift - 2)) - 1;
+        const uint32_t next_page = b.ucmp(
+            Op_UGreaterThan,
+            b.ibin(Op_IAdd, b.ibin(Op_BitwiseAnd, first.index, b.uconst(kInPage)), b.uconst(k)),
+            b.uconst(kInPage));
+        values[k] = table->load(
+            {.present = b.bsel(next_page, last.present, first.present),
+             .element = b.sel(next_page, last.element, first.element),
+             .index = b.sel(next_page, from_last, b.ibin(Op_IAdd, first.index, b.uconst(k)))},
+            0);
+    }
+    table->note(rs, missed, GuestTableNote::NoMemory, start, in.pc);
+    // Another use of the same words may be one that the front half looked up.
+    const bool descriptor = (in.opcode == 0x2 || in.opcode == 0x3) &&
+                            in.src[1].kind == OperandKind::Special && in.src[1].value == 125 &&
+                            !rs.smem_raw_wide_data_loads.contains(in.pc);
+    for (uint32_t k = 0; k < n; ++k) {
+        const int reg = in.dst.value + static_cast<int>(k);
+        rs.sreg[reg] = values[k];
+        if (descriptor)
+            rs.sreg_srt[reg] = in.literal;
+        else
+            rs.sreg_srt.erase(reg);
     }
     end_smem_vcc_data_lifetime(rs, in, n);
     return true;

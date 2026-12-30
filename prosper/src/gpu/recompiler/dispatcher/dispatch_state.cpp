@@ -107,7 +107,7 @@ void CaseReload::copy_region_analyses() {
     state.smem_x2_descriptor_fragment_loads = e.initial.smem_x2_descriptor_fragment_loads;
     state.smem_x2_descriptor_fragment_analysis_done =
         e.initial.smem_x2_descriptor_fragment_analysis_done;
-    state.loaded_descriptor_reads = e.initial.loaded_descriptor_reads;
+    state.loads_by_address = e.initial.loads_by_address;
     state.reads_scc = e.initial.reads_scc;
     state.native_saved_mask_words = uses_native_saved_mask_words(b);
     state.invalidated_vgpr_lane_slots = e.initial.invalidated_vgpr_lane_slots;

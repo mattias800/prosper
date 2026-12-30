@@ -4,6 +4,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/ngg_draw_admission.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/resources/graphics_user_data.hpp"
@@ -175,7 +176,9 @@ void attach_graphics_user_data(std::shared_ptr<ShaderResourceTable>& table, cons
     namespace P = prosper::agc::Pm4;
     const bool pixel = stage != GraphicsValueStage::Vertex;
     if (table && table->resources.empty()) return;
-    const uint32_t read = graphics_value_words(program, stage);
+    // A load by guest address can start from any of them.
+    const bool by_address = table && guest_table_resource(*table, GuestTableResource::Directory);
+    const uint32_t read = by_address ? ~0u : graphics_value_words(program, stage);
     if (!read) return;   // nearly every draw
     const uint32_t loaded = loaded_user_words(state.sh, pixel, program.header);
     if (!(read & (loaded == 32 ? ~0u : (1u << loaded) - 1u))) return;

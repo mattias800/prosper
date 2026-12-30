@@ -28,6 +28,7 @@ keeps the switch.
 | entry: builds the plan, then emits the loop and hands back the terminal state | `emit_dispatcher.cpp` |
 | the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage`, `addtid_slots` |
 | where values are and whether they are genuine (`DispatchTags`, `DispatchValidity`, `EntryM0Tokens`) | `dispatch_facts`, `wave64_mask_facts`, `entry_m0_tokens` |
+| masks where a workgroup is not a whole number of waves | `partial_wave_masks` |
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |
 | which registers may have been written before a block (a read of the others is reported) | `written_words` |

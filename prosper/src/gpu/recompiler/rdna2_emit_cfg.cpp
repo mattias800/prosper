@@ -19,6 +19,7 @@
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_structured_mask_reductions.hpp"
+#include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/smem_x16_descriptor_proof.hpp"
@@ -69,9 +70,9 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
             proven_smem_x2_descriptor_fragment_loads(ins, rt, b.wave_size);
         rs.smem_x2_descriptor_fragment_analysis_done = true;
     }
-    if (rt && !rs.loaded_descriptor_reads &&
-        guest_table_resource(*rt, GuestTableResource::Directory))
-        rs.loaded_descriptor_reads = reads_through_loaded_descriptor(ins);
+    if (rt && !rs.loads_by_address && guest_table_resource(*rt, GuestTableResource::Directory))
+        rs.loads_by_address =
+            unresolved_address_loads(address_loads(ins), *rt, rs.smem_x2_descriptor_fragment_loads);
     rs.chosen_buffer_reads = b.chosen_buffer_reads;
     // Fold PC-relative embedded-table loads (s_getpc_b64-built V#s) before the walk — emit_alu's
     // SMEM/MUBUF/SOP1 handlers consult the proven table maps (#273/#1054).
