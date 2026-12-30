@@ -3006,6 +3006,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_position_agreement
+    SOURCES tests/gpu/recompiler/test_position_agreement.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_vertex_export_lanes
     SOURCES tests/gpu/recompiler/test_vertex_export_lanes.cpp
     INCLUDES tests
@@ -3903,6 +3907,10 @@ if(TARGET prosper_core)
   set_tests_properties(shader_source_window_both_off PROPERTIES
     ENVIRONMENT "PROSPER_NO_SHADER_ANALYSIS_CACHE=1;PROSPER_NO_SHADER_DECODE_CACHE=1;PROSPER_NO_SHADER_CACHE=1")
 
+  prosper_add_gtest(test_compiles_in_flight
+    SOURCES tests/gpu/execute/test_compiles_in_flight.cpp
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 120)
   add_executable(test_shader_recompile_cache tests/gpu/execute/test_shader_recompile_cache.cpp)
   add_executable(fragment_compile_replay tools/fragment_compile_replay/main.cpp)
   target_link_libraries(fragment_compile_replay PRIVATE prosper_core)

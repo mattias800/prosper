@@ -194,7 +194,8 @@ PlaceholderTraceMemo::merge(PlaceholderRoots own, const std::vector<SharedRoots>
 
 // `open` ends with the finished component; `first` is its oldest member.
 void PlaceholderTraceMemo::complete(uint32_t first, std::vector<uint32_t>& open) {
-    const auto begin = std::ranges::find(open, first);
+    auto begin = open.end();   // from the back: `open` can hold the whole program in front of it
+    while (*--begin != first) {}
     PlaceholderRoots own;
     std::vector<SharedRoots> inputs;
     for (auto member = begin; member != open.end(); ++member) {

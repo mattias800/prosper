@@ -1435,6 +1435,7 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     }
 
     std::unique_lock lock(cache.mutex);
+    cache.compiling.wait(lock, key);
     auto double_check = cache.entries.find(key);
     if (double_check != cache.entries.end()) {
         cache.hits.fetch_add(1, std::memory_order_relaxed);
@@ -1448,13 +1449,18 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
         return double_check->second.spirv;
     }
 
+    CompilesInFlight<ShaderCompileKey, std::shared_mutex>::Turn turn(cache.compiling, cache.mutex,
+                                                                     key);
+    lock.unlock();
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<const FragmentCompileCase> producer;
     auto spirv = std::make_shared<const std::vector<uint32_t>>(
         compile_graphics_shader(stage, key, resources, program_address, &producer));
+    const auto end = std::chrono::steady_clock::now();
+    lock.lock();
+    turn.finish();
     if (stage == ShaderProgramStage::Fragment) maybe_dump_fragment_compile_case(producer, program_address, *spirv);
     maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
-    const auto end = std::chrono::steady_clock::now();
     note_shader_variant(program_address, key,
                         std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
@@ -2085,6 +2091,7 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
     }
 
     std::unique_lock lock(cache.mutex);
+    cache.compiling.wait(lock, key);
     auto double_check = cache.entries.find(key);
     if (double_check != cache.entries.end()) {
         cache.hits.fetch_add(1, std::memory_order_relaxed);
@@ -2097,16 +2104,21 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
         return double_check->second.compute_module;
     }
 
+    CompilesInFlight<ShaderCompileKey, std::shared_mutex>::Turn turn(cache.compiling, cache.mutex,
+                                                                     key);
+    lock.unlock();
     const auto start = std::chrono::steady_clock::now();
     const SpirvModule module(compile());
     const SharedShaderWords spirv = module.shared_words();
     // Retain the derived fact with its immutable module, including when this caller
     // did not request it. Later callers may request metadata on the same cache hit.
     const bool witness = analyze_witness(*spirv);
+    const auto end = std::chrono::steady_clock::now();
+    lock.lock();
+    turn.finish();
     if (writes_trip_witness) *writes_trip_witness = witness;
     maybe_dump_successful_shader(ShaderProgramStage::Compute, key, *spirv,
                                  diagnostic.program_address, 0);
-    const auto end = std::chrono::steady_clock::now();
     note_shader_variant(diagnostic.program_address, key,
                         std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
