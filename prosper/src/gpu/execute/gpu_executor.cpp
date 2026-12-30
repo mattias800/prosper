@@ -11127,17 +11127,17 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // that the earlier one then need not write to guest memory (result_handover.hpp).
     struct DispatchAhead {
         size_t position = 0;
-        ComputeItem item;    // the next one
+        ComputeItem item;   // the next one
         ComputeItem giver;   // the earlier one, in case the next one cannot take the images
     };
     std::optional<DispatchAhead> ahead;
     // Per program: how often it was looked ahead in vain, in a row. Most write another image each time.
     std::unordered_map<uint64_t, int> looked_in_vain;
-    const bool looks_ahead =
-        compute && !capture_trace && result_handover_enabled() &&
-        !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_TIMELINE_CAPTURE") &&
-        !env_gpu_capture_requires_portable_compute() && !interactive_gpu_capture_armed() &&
-        !interactive_capture_bundle_active();
+    const bool looks_ahead = compute && !capture_trace && result_handover_enabled() &&
+                             !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_TIMELINE_CAPTURE") &&
+                             !env_gpu_capture_requires_portable_compute() &&
+                             !interactive_gpu_capture_armed() &&
+                             !interactive_capture_bundle_active();
     const auto look_ahead = [&](size_t position, const ComputeItem& item,
                                 const GraphicsRawSnapshotContext& raw_context) {
         std::optional<DispatchAhead> found;
@@ -11936,8 +11936,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     auto next_ahead = look_ahead(position, item, raw_context);
                     if (next_ahead) item.gives = next_ahead->item.takes;
                     set_compute_decline_reason(nullptr);
-                    bool executed = capture_trace
-                        ? compute({item}) : compute({std::move(item)});
+                    bool executed = capture_trace ? compute({item}) : compute({std::move(item)});
                     if (taking && taking->outstanding()) {
                         // It did not come as far as the GPU. Guest memory gets what it lacks, then the
                         // dispatch gets its turn as if nothing had been left to it.

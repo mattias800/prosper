@@ -724,7 +724,7 @@ uint64_t compute_dispatch_code_addr(const GpuState& submit,
 struct ComputeProgramFacts;   // gpu/execute/compute_program_facts.hpp
 
 struct DispatchWriteProbe;   // producer_taint.hpp
-struct ResultHandover;       // result_handover.hpp
+struct ResultHandover;   // result_handover.hpp
 struct ComputeItem {
     SpirvModule spirv;
     std::vector<uint32_t> user_sgprs;

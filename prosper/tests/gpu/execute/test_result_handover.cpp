@@ -59,8 +59,8 @@ ComputeItem item(std::vector<ShaderResource> resources) {
 class ImagesTakenOver : public ::testing::Test {
 protected:
     // No mapping table here: the addresses are all there is to compare.
-    void SetUp() override { prosper::gpu::guest_addresses_name_memory() = true; }
-    void TearDown() override { prosper::gpu::guest_addresses_name_memory() = false; }
+    void SetUp() override { prosper::guest_addresses_name_memory() = true; }
+    void TearDown() override { prosper::guest_addresses_name_memory() = false; }
     const std::vector<uint64_t> taken_{kImage};
     const std::vector<uint64_t> none_;
 };
@@ -81,7 +81,7 @@ TEST_F(ImagesTakenOver, NotWhenTheNextOneWritesElsewhereOrSeesItDifferently) {
     other_program.code_addr = 0x8000u;
     EXPECT_EQ(images_taken_over(first, other_program, {}), none_);
     auto other_module = item({image(kImage)});
-    other_module.spirv.push_back(4);
+    other_module.spirv = {1, 2, 3, 4};
     EXPECT_EQ(images_taken_over(first, other_module, {}), none_);
 }
 
@@ -90,8 +90,9 @@ TEST_F(ImagesTakenOver, NotWhenAnotherResourceReadsThoseBytes) {
     const auto first = item({image(kImage)});
     EXPECT_EQ(images_taken_over(first, item({image(kImage), buffer(last_texel, 4)}), {}), none_)
         << "the next dispatch would read an old texel from guest memory";
-    EXPECT_EQ(images_taken_over(item({image(kImage), buffer(last_texel, 4)}), item({image(kImage)}), {}),
-              none_)
+    EXPECT_EQ(
+        images_taken_over(item({image(kImage), buffer(last_texel, 4)}), item({image(kImage)}), {}),
+        none_)
         << "two writers of one range";
 }
 
@@ -106,7 +107,8 @@ TEST_F(ImagesTakenOver, NotWhenThePreparationReadWhatTheFirstOneWrites) {
 TEST_F(ImagesTakenOver, NotWhenMemoryIsReachedThatTheTableDoesNotName) {
     auto everything = buffer(0, 64);
     everything.guest_table = 1;
-    EXPECT_EQ(images_taken_over(item({image(kImage)}), item({image(kImage), everything}), {}), none_);
+    EXPECT_EQ(images_taken_over(item({image(kImage)}), item({image(kImage), everything}), {}),
+              none_);
     auto compressed = image(kImage);
     compressed.compression_enabled = true;
     EXPECT_FALSE(may_leave_images(item({compressed})));
@@ -157,7 +159,8 @@ protected:
         state.sh[P::COMPUTE_PGM_RSRC2] = 8u << P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT;
         const uint64_t base = image >> 8;
         const uint32_t words[8] = {static_cast<uint32_t>(base),
-                                   static_cast<uint32_t>(base >> 32) | 56u << 20 | ((kSide - 1) & 3) << 30,
+                                   static_cast<uint32_t>(base >> 32) | 56u << 20 |
+                                       ((kSide - 1) & 3) << 30,
                                    (kSide - 1) >> 2 | (kSide - 1) << 14, 0xfacu | 9u << 28};
         for (uint32_t i = 0; i < 8; ++i) state.sh[P::COMPUTE_USER_DATA_0 + i] = words[i];
         GpuState::Dispatch d;
@@ -221,15 +224,13 @@ TEST_F(HandoverInASubmit, NothingIsTakenFromADispatchThatFailed) {
     dispatch(one_);
     dispatch(one_);
     const auto calls = run([](size_t n, const ComputeItem& i) { return n == 0 ? false : runs(i); });
-    EXPECT_EQ(calls,
-              (std::vector<Call>{{one_, 1, true, false}, {one_, 1, false, false}}));
+    EXPECT_EQ(calls, (std::vector<Call>{{one_, 1, true, false}, {one_, 1, false, false}}));
 }
 
 TEST_F(HandoverInASubmit, ABackendThatWritesEverythingAtOnceNeedsNothingMore) {
     dispatch(one_);
     dispatch(one_);
     const auto calls = run([](size_t, const ComputeItem&) { return true; });
-    EXPECT_EQ(calls,
-              (std::vector<Call>{{one_, 1, true, false}, {one_, 1, false, false}}));
+    EXPECT_EQ(calls, (std::vector<Call>{{one_, 1, true, false}, {one_, 1, false, false}}));
 }
 }   // namespace

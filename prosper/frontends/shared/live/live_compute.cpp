@@ -2979,14 +2979,6 @@ struct VulkanComputeContext : DispatchObjects {
         ++cached.pins;
         left_images.push_back(key);
     }
-    bool holds_left_images(const std::vector<BoundImage>& images) const {
-        return std::ranges::all_of(left_images, [&](const ComputeImageCacheKey& key) {
-            return std::ranges::any_of(images, [&](const BoundImage& image) {
-                return image.storage && image.persistent && image.alias_of == SIZE_MAX &&
-                       image.cache_key == key;
-            });
-        });
-    }
     void left_images_taken() {
         for (const ComputeImageCacheKey& key : left_images) {
             CachedComputeImage& cached = image_cache.at(key);
@@ -10174,7 +10166,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!renderer_owned) kept = kept_inputs.read(*r, guest_bytes);
                 const uint8_t* src = kept.data;
                 bi.input = kept.result;
-                if (prosper::frontend::alias_census_enabled() && compute_guest_range_is_real({r->gpu_addr, guest_bytes})) {
+                if (prosper::frontend::alias_census_enabled() &&
+                    compute_guest_range_is_real({r->gpu_addr, guest_bytes})) {
                     // A renderer-owned input reads no guest seed here. Other storage inputs retain
                     // their guest-read obligation even when the shader is write-only. The
                     // `r->gpu_addr` guard is the same rule the buffer loop applies -- address 0 is
@@ -11308,7 +11301,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         .count());
         }
         if (!images_ready) break;
-        if (!ctx.holds_left_images(images)) {
+        if (!prosper::frontend::holds_left_images(ctx.left_images, images)) {
             decline("image-of-previous-dispatch-not-taken");   // the executor has it written first
             break;
         }
@@ -13436,14 +13429,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);
         if (running && !ok) settle();
-        if (ok)
-            for (const BoundImage& image : images) {
-                if (!image.left_to_next) continue;
-                ctx.leave_image(image.cache_key);
-                item.gives->left = true;
-                prosper::frontend::LeftImageCensus::get().images.fetch_add(1);
-                prosper::frontend::LeftImageCensus::get().bytes.fetch_add(image.guest_bytes);
-            }
+        if (ok) prosper::frontend::leave_images(ctx, item, images);
         if (running) {
             ctx.chained.push_back({ctx.hand_over_objects(), std::move(owned), running,
                                    ledger_gpu_timing, item.code_addr, item.submit_no,

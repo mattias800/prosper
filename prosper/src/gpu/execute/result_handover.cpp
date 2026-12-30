@@ -55,11 +55,11 @@ bool same_image(const ShaderResource& a, const ShaderResource& b) {
 const ShaderResource* only_user(const ShaderResourceTable& table, const GuestByteRange& image) {
     const ShaderResource* user = nullptr;
     for (const ShaderResource& r : table.resources) {
-        const bool reaches =
-            may_overlap(range_of(r), image) || (r.metadata_addr && may_overlap({r.metadata_addr, 1}, image)) ||
-            std::ranges::any_of(r.table_entries, [&](const auto& entry) {
-                return may_overlap({entry.gpu_addr, entry.size}, image);
-            });
+        const bool reaches = may_overlap(range_of(r), image) ||
+                             (r.metadata_addr && may_overlap({r.metadata_addr, 1}, image)) ||
+                             std::ranges::any_of(r.table_entries, [&](const auto& entry) {
+                                 return may_overlap({entry.gpu_addr, entry.size}, image);
+                             });
         if (!reaches) continue;
         if (user) return nullptr;
         user = &r;

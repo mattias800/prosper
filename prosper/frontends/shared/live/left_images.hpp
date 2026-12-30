@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 namespace prosper::frontend {
 struct LeftImageCensus {
@@ -22,11 +23,12 @@ struct LeftImageCensus {
             prosper::diagnostics::register_census(nullptr, [made] {
                 const uint64_t n = made->images.load(std::memory_order_relaxed);
                 if (n)
-                    std::fprintf(stderr,
-                                 "[compute-left] %llu images (%.1f GiB) were left to the next dispatch "
-                                 "instead of being written to guest memory\n",
-                                 static_cast<unsigned long long>(n),
-                                 static_cast<double>(made->bytes.load()) / (1024.0 * 1024 * 1024));
+                    std::fprintf(
+                        stderr,
+                        "[compute-left] %llu images (%.1f GiB) were left to the next dispatch "
+                        "instead of being written to guest memory\n",
+                        static_cast<unsigned long long>(n),
+                        static_cast<double>(made->bytes.load()) / (1024.0 * 1024 * 1024));
                 return n != 0;
             });
             return made;
@@ -42,6 +44,31 @@ inline bool may_be_left(const prosper::gpu::ComputeItem& item, const BoundImage&
     return item.gives && image.storage_writeback && image.alias_of == SIZE_MAX && !image.imported &&
            image.cache_candidate && image.persistent && image.exact_storage_bytes() &&
            !image.storage_write_mask && !image.has_renderer_seed() && !image.dcc_metadata &&
-           !r.host_data && std::ranges::find(item.gives->images, r.gpu_addr) != item.gives->images.end();
+           !r.host_data &&
+           std::ranges::find(item.gives->images, r.gpu_addr) != item.gives->images.end();
+}
+
+// Whether a dispatch binds all images that wait for it, so that none is read from guest memory.
+inline bool holds_left_images(const std::vector<ComputeImageCacheKey>& left,
+                              const std::vector<BoundImage>& images) {
+    return std::ranges::all_of(left, [&](const ComputeImageCacheKey& key) {
+        return std::ranges::any_of(images, [&](const BoundImage& image) {
+            return image.storage && image.persistent && image.alias_of == SIZE_MAX &&
+                   image.cache_key == key;
+        });
+    });
+}
+
+// `item` succeeded.
+template <typename Context>
+void leave_images(Context& ctx, const prosper::gpu::ComputeItem& item,
+                  const std::vector<BoundImage>& images) {
+    for (const BoundImage& image : images) {
+        if (!image.left_to_next) continue;
+        ctx.leave_image(image.cache_key);
+        item.gives->left = true;
+        LeftImageCensus::get().images.fetch_add(1, std::memory_order_relaxed);
+        LeftImageCensus::get().bytes.fetch_add(image.guest_bytes, std::memory_order_relaxed);
+    }
 }
 }   // namespace prosper::frontend
