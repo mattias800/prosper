@@ -153,6 +153,18 @@ TEST_F(TextureTable, ATableWithoutTexturesIsANullTexture) {
     EXPECT_EQ(use.t8, (Descriptor{}));
 }
 
+// A texture of a kind that we cannot read is no empty slot: the program stays refused.
+TEST_F(TextureTable, ATableOfUnknownTexturesIsNoNullTexture) {
+    uses.clear();
+    table[1][3] = (table[1][3] & 0x0fffffffu) | 10u << 28u;   // 3D
+    table[1][4] = 1u << 16u | 1u;   // its slice 1
+    table[1][5] = 1u;   // as a view
+    table[3] = {};
+    (void)resolve_dynamic_fetch(program().data(), program().size(), config.user_sgprs.data(),
+                                static_cast<uint32_t>(config.user_sgprs.size()), 0, &uses);
+    EXPECT_EQ(std::ranges::count_if(uses, [](const SrtUse& use) { return use.kind == 0; }), 0);
+}
+
 // Uncharted's lights again, while it has none: the buffer of their records is empty.
 TEST_F(TextureTable, ATextureFromAnEmptyBufferIsANullTexture) {
     auto code = program();

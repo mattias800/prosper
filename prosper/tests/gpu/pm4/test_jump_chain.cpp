@@ -54,6 +54,7 @@ struct JumpChain : testing::Test {
     template <typename After>
     std::vector<std::unique_ptr<Buffer>> chain(uint32_t count, After after) {
         std::vector<std::unique_ptr<Buffer>> made;
+        made.reserve(count);
         for (uint32_t i = 0; i < count; ++i) made.push_back(std::make_unique<Buffer>());
         for (uint32_t i = count; i-- > 0;) {
             set(*made[i], kFirst, i + 1);

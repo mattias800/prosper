@@ -295,9 +295,8 @@ TEST_F(TextureHeapDraws, AStoreHoldsThousandsOfArrays) {
     TextureHeapImage image;
     image.texels = texel.data();
     image.bytes = texel.size();
-    std::vector<uint32_t> slots;
-    for (uint32_t count = 0; count < 3000; ++count)
-        slots.push_back(store.add(TextureHeapShape::Planes, image));
+    std::vector<uint32_t> slots(3000);
+    for (uint32_t& slot : slots) slot = store.add(TextureHeapShape::Planes, image);
     EXPECT_EQ(std::ranges::count(slots, 0u), 0);
     for (const uint32_t slot : slots) store.remove(TextureHeapShape::Planes, slot);
     EXPECT_TRUE(store.flush());

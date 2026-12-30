@@ -31,7 +31,7 @@ Fixture fixture(uint64_t spacing = 16) {
         f.module.relocs.push_back(
             {.offset = kSlots + 8ull * i, .type = R_X86_64_JUMP_SLOT, .sym = i});
         f.image.import_addr[i] = 0x900000000ull + 0x20ull * i;
-        uint8_t* stub = f.image.mem.data() + kPlt + spacing * i;
+        uint8_t* stub = f.image.mem.data() + kPlt + size_t{spacing} * i;
         const auto distance = static_cast<int32_t>(kSlots + 8 * i - (kPlt + spacing * i + 6));
         stub[0] = 0xff, stub[1] = 0x25;
         std::memcpy(stub + 2, &distance, 4);
@@ -53,7 +53,7 @@ TEST(PatchedImportStubs, TheJumpThroughTheSlotIsPutBack) {
         SCOPED_TRACE(i);
         EXPECT_EQ(std::memcmp(f.entry(i), f.original.data() + kPlt + size_t{16} * i, 6), 0);
         uint64_t target = 0;
-        std::memcpy(&target, f.image.mem.data() + kSlots + 8 * i, 8);
+        std::memcpy(&target, f.image.mem.data() + kSlots + size_t{8} * i, 8);
         EXPECT_EQ(target, 0x900000000ull + 0x20ull * i);
     }
 }

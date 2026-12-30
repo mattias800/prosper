@@ -258,7 +258,8 @@ private:
         std::optional<EdgeBound> bound;
         bool operator==(const Arrival&) const = default;
     };
-    std::optional<std::vector<Arrival>> arrivals(uint32_t inst, WordId word) const {
+    // Only the bounds that hold a counter in: a lower one when it counts `down`, else an upper one.
+    std::optional<std::vector<Arrival>> arrivals(uint32_t inst, WordId word, bool down) const {
         struct Walk {
             uint32_t block, end;
             std::optional<EdgeBound> bound;
@@ -283,7 +284,8 @@ private:
             for (const uint32_t pred : cfg_.preds[walk.block]) {
                 if (!cfg_.reachable[pred]) continue;
                 // The nearest branch is the last one passed, and the word has not changed since.
-                const auto bound = walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                auto bound = walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                if (bound && (bound->says == Says::AtLeast) != down) bound.reset();
                 if (std::ranges::find(seen, std::pair{pred, bound}) != seen.end()) continue;
                 seen.emplace_back(pred, bound);
                 work.push_back({pred, cfg_.blocks[pred].last + 1, bound});
@@ -315,15 +317,19 @@ private:
     // A counter that steps down is the same with a signed compare: it stays between that and its
     // start.
     IndexRange counted(uint32_t inst, WordId word, int depth) const {
-        const auto here = arrivals(inst, word);
+        const IndexRange up = counted(inst, word, depth, false);
+        return up.last <= kLargestCount ? up : counted(inst, word, depth, true);
+    }
+    IndexRange counted(uint32_t inst, WordId word, int depth, bool down) const {
+        const auto here = arrivals(inst, word, down);
         if (!here || here->size() != 2) return {};
         const bool first_steps = step_of(here->front().writer, word) != 0;
         const Arrival& again = first_steps ? here->front() : here->back();
         const Arrival& start = first_steps ? here->back() : here->front();
         const uint32_t step = again.writer;
         const int32_t by = step_of(step, word);
-        if (!by || start.writer == step || !again.bound) return {};
-        const auto before_step = arrivals(step, word);
+        if (!by || (by < 0) != down || start.writer == step || !again.bound) return {};
+        const auto before_step = arrivals(step, word, down);
         if (!before_step) return {};
         for (const Arrival& arrival : *before_step)
             if (arrival.writer != start.writer &&
@@ -332,7 +338,6 @@ private:
         const IndexRange first = result(start.writer, kNoLanes, depth);
         if (first.last > kLargestCount) return {};
         const auto [bound, says] = *again.bound;
-        if ((by < 0) != (says == Says::AtLeast)) return {};
         if (by < 0) return {std::min(first.first, bound), first.last};
         if (says == Says::Differs && (by != 1 || first.last > bound)) return {};
         return {first.first, std::max(first.last, bound)};

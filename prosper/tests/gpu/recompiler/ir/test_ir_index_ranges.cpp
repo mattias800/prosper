@@ -142,6 +142,13 @@ TEST(IrIndexRanges, ACounterCanStepDown) {
         << "steps up while it is above zero";
 }
 
+// for (s14 = 0; s14 < 4; ++s14) if (s14 > 0) v8 = v[0 + s14]
+TEST(IrIndexRanges, ALowerBoundInsideTheLoopHidesNoUpperOne) {
+    const std::vector<uint32_t> loop{0xBE8E0380u, 0xBF02800Eu, 0xBF840002u, kMovM0S14, kMovrelsV8V0,
+                                     0x800E810Eu, 0xBF04840Eu, 0xBF85FFF9u, kEndpgm};
+    EXPECT_EQ(range_at(loop, 4), (IndexRange{0, 3}));
+}
+
 // for (s14 = 3; a lane finds s14 >= 0; --s14) v8 = v[0 + s14], as Uncharted walks its bit masks.
 TEST(IrIndexRanges, ALoopEndsWhenNoLaneFindsTheCounterAboveZero) {
     const auto loop = [](uint32_t compare, uint32_t operands, uint32_t branch) {

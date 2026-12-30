@@ -5262,13 +5262,12 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             for (uint32_t k = 0; k < words.size(); ++k) words[k] = mem[k];
                             return words;
                         };
-                        std::string what;
                         const FoldTableSource& table = table_source[(size_t)tbase];
-                        const auto textures = read_texture_table(table, read, &what);
-                        for (const auto& [element, words] : textures)
+                        const TextureTableContents found = read_texture_table(table, read);
+                        for (const auto& [element, words] : found.textures)
                             publish_image(words, 0, UINT32_MAX,
                                           texture_table_element_pc(in.pc, element));
-                        note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
+                        note_texture_table(uint64_t(uintptr_t(code)), in.pc, found.what);
                         if (table.whole_records > kMaxTextureTableElements) {
                             // One stand-in for all elements, with the instruction's own sampler.
                             publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
@@ -5278,7 +5277,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             heap.table_base = table.base;
                             heap.table_entry_stride = table.stride;
                             heap.table_record_count = table.whole_records;
-                        } else if (textures.empty()) {
+                        } else if (found.none) {
                             // Every element reads as zeros, so the instruction's texture is a null one.
                             publish_image(TextureWords{}, 0, UINT32_MAX, in.pc);
                         }
@@ -8415,8 +8414,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
             add_texture_heaps(*table, srt_uses);
+            static const std::vector<uint32_t> no_words;
+            const std::vector<uint32_t>& source_words = raw_source ? raw_source->code : no_words;
             SkippableInstructionQuery skippable(
-                raw_source, raw_source->code, (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
+                raw_source, source_words, (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
             for (const auto& u : srt_uses) {
                 // Buffers were materialized by the shared helper.
                 if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
@@ -8440,7 +8441,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     // whose `[mimg-unresolved]` has no `[t8-dropped]` line was unreadable before.
                     if (reject) {   // garbage/degenerate T#
                         const TextureSlotAnswer slot = judge_rejected_texture(
-                            u, reject, raw_source->code.data(), raw_source->code.size(), skippable);
+                            u, reject, source_words.data(), source_words.size(), skippable);
                         // A comparison with zeros may answer one, where a null T# answers zero.
                         if (slot.slot != TextureSlot::Refused && !u.is_depth_compare) {
                             if (slot.reason)
