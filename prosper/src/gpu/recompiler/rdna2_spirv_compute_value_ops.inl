@@ -31,7 +31,14 @@
     uint32_t fconstf(float f) { uint32_t b = fbits(f); auto it = fconst_cache.find(b); if (it != fconst_cache.end()) return it->second;
         uint32_t c = id(); put(types, Op_Constant, {t_f32, c, b}); fconst_cache[b] = c; return c; }
     // Float binary op on bit-operands -> bit-result.
-    uint32_t fbin(uint32_t op, uint32_t a, uint32_t b) { uint32_t rf = id(); put(code, op, {t_f32, rf, bcf(a), bcf(b)}); return bcu(rf); }
+    // Two programs that place the same surface (a depth pass and its colour pass) must reach the same
+    // position, so a vertex stage never lets the host fuse a product into one and not the other.
+    uint32_t fbin(uint32_t op, uint32_t a, uint32_t b) {
+        if (is_vertex || ngg_workgroup_shell) return fbin_no_contraction(op, a, b);
+        const uint32_t rf = id();
+        put(code, op, {t_f32, rf, bcf(a), bcf(b)});
+        return bcu(rf);
+    }
     uint32_t fbin_no_contraction(uint32_t op, uint32_t a, uint32_t b);
     uint32_t fma(uint32_t a, uint32_t b, uint32_t c);
     // Integer binary op on bit-operands -> bit-result.
