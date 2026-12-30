@@ -28,7 +28,7 @@ A default launch gets a long way in a short time and then stops hard:
 The run bound is not the limit; the crash is. Every arm so far has ended the same way at the same
 point.
 
-## The blocker: `sceVideodec2GetPictureInfo` — FIXED as far as the false-success defect; one ownership question remains
+## The blocker: `sceVideodec2GetPictureInfo` — FIXED
 
 **2026-08-23: the structure is now filled from the title's own bitstream.** `sceVideodec2GetPictureInfo`
 (`NtXRa3dRzU0`) writes the SPS/VUI-derived field set (crop flag + quad, aspect-ratio idc +
@@ -146,31 +146,17 @@ forming a new one.
 | "The guest's own decode-error path can be used as a fallback." | **False.** Returning an error from `sceAudiodecDecode` (an earlier arm, when the AAC config was still wrong) sent the guest down a path that null-dereferenced at `eboot+0xec6394` — the same address the video blocker reaches. This title's media error paths are not survivable; the calls have to actually succeed. |
 | "VA-API decodes this title's H.264." | **False, and it is not the blocker.** `No support for codec h264 profile 77` — the stream is Main profile and the host VA-API driver declines it, so prosper falls back to software decode (`#2270`). The fallback *works*: `au#1 bytes=508 send=0 recv=0 \| pictures=1`. The crash is downstream of a successful decode. |
 
-## The remaining frontier: who owns the +0x20 record?
+## The +0x20 pointer: the title's own attached data (settled 2026-12-30)
 
-With the structure filled, Electra now walks the record at +0x20 (`P = *(void**)record`,
-C-string at `P+0x08`, ownership flag at `P+0x30`) — and then **frees the record through
-its own allocator**: prosper's calloc'd block came back as
-`FMallocBinned3 Attempt to free an unrecognized block <the same address>`, fatal. So the
-real decoder hands back a block the GUEST ALLOCATOR owns (or a value whose free path is
-guarded). Two readings were measured and both falsified:
-
-- A zeroed prosper-owned block with an empty string: guest walks it fine but the post-consumer
-  free fatals (above).
-- Echoing `out->frame` (the decoded NV12 buffer): the guest derefs `*record` as a pointer to
-  the payload, reads the frame data as a pointer, and faults at `image+0x105ed54`
-  (`PROSPER_VDEC2_PICINFO_ECHO_FRAME=1` boot). The field really is a pointer TO a payload,
-  not itself payload.
-
-The decisive question: where does Electra allocate (or register) that block so the real
-decoder can hand it back owned? Candidates: an echo of something passed in via
-`VdecInput`/`CreateDecoder` (Beast's identity arrays suggest a registered token), or an
-allocation from a shared pool MB3 recognizes. Beast (`PPSA29343`) live-traced at its three
-call sites would settle what the arrays at `this+0x150/0x170/0x178` hold.
+`VdecInput`'s last field is the caller's own value, and `pictureInfo+0x20` gives it back with the
+picture that the access unit was coded in. Electra attaches a block of its own allocator there, reads
+a string in it (`P = *(void**)block`, C-string at `P+0x08`, flag at `P+0x30`) and frees it. prosper had
+put a block of its own there: `FMallocBinned3 Attempt to free an unrecognized block`, fatal. The two
+time stamps go back the same way.
 
 ## What would move this to rung 1
 
-1. **Settle the +0x20 ownership contract** (above) so Electra's post-picture free succeeds.
+1. ~~Settle the +0x20 ownership contract~~: done, see above.
 2. Then whatever the movie pipeline wants next — every crash since the fix has moved
    further into Electra's own logic, which is exactly the shape of progress.
 3. Failing that, establish whether Unreal's Electra has a configuration under which `PPSA06367`

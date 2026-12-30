@@ -86,6 +86,7 @@ public:
         out.y_stride = kWidth; out.uv_stride = kWidth;
         const uint64_t y_bytes = static_cast<uint64_t>(kWidth) * kHeight;
         out.nv12_bytes = y_bytes + y_bytes / 2;
+        if (reorder) out.access_unit -= 1;
         if (!dst || dst_bytes < out.nv12_bytes) return AuResult::FrameTooSmall;
         // A synthetic picture whose bytes are a function of the SUBMITTED access unit, not a
         // constant: a handler that copied the wrong buffer, or copied nothing, still produces a
@@ -105,6 +106,7 @@ public:
     bool refuse_open = false;
     bool starve = false;
     bool zero_size = false;
+    bool reorder = false;   // each picture belongs to the unit before the one that completes it
     bool support_reset = true;
     int  next_id = 7;
     int  opens = 0, decodes = 0, closes = 0, resets = 0;
@@ -312,6 +314,33 @@ int main(int argc, char** argv) {
         for (size_t i = nv12_bytes; i < guest_frame.size(); ++i)
             if (guest_frame[i] != 0xCD) { tail_clean = false; break; }
         CHECK(tail_clean, "nothing is written past the NV12 picture the guest sized for");
+
+        // What the guest attached comes back with the picture it was coded in, not with the unit that
+        // made the decoder let go of it. Gollum frees that pointer.
+        {
+            const auto picture_info = Hle::lookup("NtXRa3dRzU0");
+            const auto address = [](const void* p) { return (uint64_t)(uintptr_t)p; };
+            VdecInput unit = input;
+            const auto submit = [&](uint64_t tag) {
+                unit.pts = tag + 1;
+                unit.dts = tag + 2;
+                unit.attached = tag;
+                return decode(handle, address(&unit), address(&frame), address(&out), 0, 0);
+            };
+            const auto comes_back = [&](uint64_t tag) {
+                uint64_t info[15] = {sizeof info};
+                return picture_info(address(&out), address(info), 0, 0, 0, 0) == 0 &&
+                       info[1] == 1 && info[2] == tag + 1 && info[3] == tag + 2 && info[4] == tag;
+            };
+            CHECK(submit(0x100) == 0 && comes_back(0x100), "one unit, one picture, its own data");
+            fake.starve = true;
+            CHECK(submit(0x200) == 0 && out.pictures == 0, "a unit whose picture waits");
+            fake.starve = false;
+            fake.reorder = true;
+            CHECK(submit(0x300) == 0 && comes_back(0x200), "the next unit brings the older data");
+            CHECK(submit(0x400) == 0 && comes_back(0x300), "and so on");
+            fake.reorder = false;
+        }
 
         // A frame buffer smaller than the picture must NOT be overrun. This is the hazard the
         // sizing query's own comment predicted when a real decoder landed.
