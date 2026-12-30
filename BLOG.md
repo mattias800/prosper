@@ -21,6 +21,14 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-30
 
+### Super Meat Boy 3D's first level, with a level in it
+
+*Super Meat Boy 3D* now draws the ground, the forest and Meat Boy himself, where there used to be only fog and a timer ([tracker](https://github.com/mattias800/prosper/issues/4791)).
+
+![Super Meat Boy 3D, level 1](assets/screenshots/super-meat-boy-3d-level1-20261230.webp)
+
+![Super Meat Boy 3D, level 1 half a minute later](assets/screenshots/super-meat-boy-3d-level1-later-20261230.webp)
+
 ### Gollum's title screen, in 3D
 
 *The Lord of the Rings: Gollum* used to end in a white frame; it now reaches its title screen ([tracker](https://github.com/mattias800/prosper/issues/2900)).
