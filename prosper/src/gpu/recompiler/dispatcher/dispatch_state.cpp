@@ -12,6 +12,7 @@
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
+#include "gpu/recompiler/unused_scalars.hpp"
 
 #include <map>
 #include <set>
@@ -478,6 +479,15 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         const std::string text = std::string(reason) + ' ' + kind + std::to_string(word);
         return reject_cfg(b, e.plan.blocks.starts[last], text.c_str());
     };
+    // The flow gives a pair a form at every join, also where no path reads it any more. Its variable
+    // then keeps what it has.
+    const auto dead = [&](int base) {
+        const uint32_t pc = e.request.ins[e.plan.blocks.cfg.blocks[last].last].pc;
+        return scalar_word_is_dead_after(e.request.code, e.request.dwords, b.wave_size, pc,
+                                         static_cast<uint32_t>(base)) &&
+               scalar_word_is_dead_after(e.request.code, e.request.dwords, b.wave_size, pc,
+                                         static_cast<uint32_t>(base) + 1);
+    };
     // A launch value stays outside `sreg` until something is written there.
     const auto dword = [&](int word) -> std::optional<uint32_t> {
         if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
@@ -506,12 +516,17 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         }
         if (!own) {
             const auto lo = dword(base), hi = dword(base + 1);
-            if (!lo || !hi) return refuse("mask-form-unavailable", 'm', base);
+            if (!lo || !hi) {
+                if (dead(base)) continue;
+                return refuse("mask-form-unavailable", 'm', base);
+            }
             // The mask of a pixel program is read without its origin, so a pattern that is no ballot
             // of this wave stops here (scalar_pair_lane_bit).
             if (b.is_fragment && (state.sreg_memory_pattern.contains(base) ||
-                                  state.sreg_memory_pattern.contains(base + 1)))
+                                  state.sreg_memory_pattern.contains(base + 1))) {
+                if (dead(base)) continue;
                 return refuse("mask-from-a-pattern", 'm', base);
+            }
             // Whether the two dwords have a value is judged where they are read (EntryValidity).
             own = lane_bit_of_words(b, *lo, *hi);
         }

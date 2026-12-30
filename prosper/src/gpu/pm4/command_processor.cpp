@@ -5156,8 +5156,7 @@ void GpuState::apply(const Pm4Command& c) {
             // The condition as the GPU would read it here: with every earlier write to it, also those
             // that have not landed in guest memory yet. When one of them cannot be known now, the
             // submission stops here until the work before the jump has run.
-            const bool has_condition =
-                c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7);
+            const bool has_condition = c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7);
             const JumpCondition condition =
                 has_condition ? read_jump_condition(ordered_memory_effects, pred_cond_addr)
                               : JumpCondition{};
@@ -5167,13 +5166,13 @@ void GpuState::apply(const Pm4Command& c) {
                 static std::atomic<int> warned{0};
                 const uint64_t ord = warned.fetch_add(1) + 1;
                 if (ord <= 24 || (ord & (ord - 1)) == 0)
-                    fprintf(stderr,
-                            "[agc] ordered DMA submit rejected #%llu: a retained memory-effect writes "
-                            "the %s of a Jump (target=0x%llx bytes=%llu cond=0x%llx order=%llu)\n",
-                            (unsigned long long)ord, target_awaits_effect ? "target" : "condition",
-                            (unsigned long long)c.jump_addr, (unsigned long long)jump_bytes,
-                            (unsigned long long)pred_cond_addr,
-                            (unsigned long long)command_order);
+                    fprintf(
+                        stderr,
+                        "[agc] ordered DMA submit rejected #%llu: a retained memory-effect writes "
+                        "the %s of a Jump (target=0x%llx bytes=%llu cond=0x%llx order=%llu)\n",
+                        (unsigned long long)ord, target_awaits_effect ? "target" : "condition",
+                        (unsigned long long)c.jump_addr, (unsigned long long)jump_bytes,
+                        (unsigned long long)pred_cond_addr, (unsigned long long)command_order);
                 break;
             }
             if (!c.jump_valid || !c.jump_addr || (c.jump_addr & 3) || !c.jump_dwords) break;

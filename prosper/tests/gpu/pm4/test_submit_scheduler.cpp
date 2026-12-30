@@ -45,8 +45,7 @@ struct Buffer {
     }
     Buffer& write_data(const uint64_t* to, const Words& values) {
         const auto count = static_cast<uint32_t>(values.size());
-        words.insert(words.end(),
-                     {header(5 + count, R_WRITE_DATA), 0u, low(to), high(to), count});
+        words.insert(words.end(), {header(5 + count, R_WRITE_DATA), 0u, low(to), high(to), count});
         words.insert(words.end(), values.begin(), values.end());
         return *this;
     }
@@ -313,9 +312,9 @@ TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
 
 struct JumpConditionCase {
     const char* name;
-    bool after_a_copy;      // the write then stays with the submission until the executor runs it
-    uint32_t before;        // in memory when the submission arrives
-    bool wide;              // the write covers more than the condition: only its execution tells
+    bool after_a_copy;   // the write then stays with the submission until the executor runs it
+    uint32_t before;   // in memory when the submission arrives
+    bool wide;   // the write covers more than the condition: only its execution tells
     uint32_t written;
     bool runs;
 };

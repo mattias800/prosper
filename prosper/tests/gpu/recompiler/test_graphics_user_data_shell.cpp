@@ -157,4 +157,32 @@ TEST(GraphicsUserDataShell, AUserWordIsNoLaneMaskInADispatchedPixelShader) {
     EXPECT_EQ(missing(program(mask, export_pixel()), &table), "refused");
 }
 
+// Requiem's menu: one lane at a time with s_ff1, and VCC is a mask on one way to the join and a number
+// from memory on the other. The number is no mask, which matters only where one is read.
+TEST(GraphicsUserDataShell, ANumberIsNotTakenForAMaskNothingReads) {
+    const auto table = user_data(16, 32);
+    const auto loop = [](uint32_t behind_the_join) {
+        return program({0xC8060002u,   // v_interp_mov_f32 v1, p0, attr0.x
+                        0x7E000280u,   // v_mov_b32 v0, 0
+                        0xBE9A047Eu,   // s_mov_b64 s[26:27], exec
+                        0x7E020F01u,   // v_cvt_u32_f32 v1, v1
+                        0xBEEA141Au,   // s_ff1_i32_b64 vcc_lo, s[26:27]
+                        0xD760000Cu, 0x0000D501u,   // v_readlane_b32 s12, v1, vcc_lo
+                        0xD4C2001Cu, 0x0002020Cu,   // v_cmp_eq_u32 s[28:29], s12, v1
+                        0xBE9E241Cu,   // s_and_saveexec_b64 s[30:31], s[28:29]
+                        0x7D820283u,   // v_cmp_lt_u32 vcc, 3, v1
+                        0xBF860002u,   // s_cbranch_vccz +2
+                        0xBEEA0402u,   // s_mov_b64 vcc, s[2:3]
+                        0x0600006Au,   // v_add_f32 v0, vcc_lo, v0
+                        behind_the_join,
+                        0x02000080u,   // v_cndmask_b32 v0, 0, v0, vcc
+                        0x8A9A1C1Au,   // s_andn2_b64 s[26:27], s[26:27], s[28:29]
+                        0xBEFE041Eu,   // s_mov_b64 exec, s[30:31]
+                        0xBF85FFF1u},   // s_cbranch_scc1 -15
+                       export_pixel());
+    };
+    EXPECT_EQ(missing(loop(0x7D820285u), &table), "") << "v_cmp_lt_u32 vcc, 5, v1";
+    EXPECT_EQ(missing(loop(0xBF800000u), &table), "refused") << "s_nop: v_cndmask reads the number";
+}
+
 }   // namespace

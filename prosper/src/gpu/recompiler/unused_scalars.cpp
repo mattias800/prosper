@@ -68,6 +68,19 @@ void translate_programs_as_written() noexcept {
     as_written.store(true, std::memory_order_relaxed);
 }
 
+bool scalar_word_is_dead_after(const uint32_t* code, size_t dwords, uint32_t wave_size, uint32_t pc,
+                               uint32_t word) {
+    std::vector<Rdna2Inst> ins;
+    if (code) rdna2_walk(code, dwords, ins);
+    if (ins.empty() || !ins.back().is_end || leaves_the_walk(ins, code, dwords) ||
+        std::ranges::any_of(ins, rdna2_escapes_decoded_effects))
+        return false;
+    const auto at = std::ranges::find(ins, pc, &Rdna2Inst::pc);
+    if (at == ins.end()) return false;
+    const ir::analysis::ValueUses uses(ins, {.wave_size = wave_size}, ir::analysis::Use::AnyRead);
+    return !uses.live_after(static_cast<uint32_t>(at - ins.begin())).test(word);
+}
+
 std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords,
                                              uint32_t wave_size) {
     if (as_written.load(std::memory_order_relaxed)) return {};

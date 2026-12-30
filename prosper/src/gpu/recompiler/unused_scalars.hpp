@@ -23,7 +23,13 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
 // The above on top of with_decided_branches (decided_branches.hpp). Empty when neither finds anything.
 std::vector<uint32_t> reduced_program(const uint32_t* code, size_t dwords, uint32_t wave_size);
 
-// Turns both off for this process. For tests that pin what a route refuses: their small programs
+// Whether nothing reads scalar word `word` behind the instruction at `pc` before it is written again.
+// False also when the program cannot answer that. Walks the whole program: for a last look before a
+// refusal.
+bool scalar_word_is_dead_after(const uint32_t* code, size_t dwords, uint32_t wave_size, uint32_t pc,
+                               uint32_t word);
+
+// Turns the reductions off for this process. For tests that pin what a route refuses: their small programs
 // often leave the refused result unused.
 void translate_programs_as_written() noexcept;
 
