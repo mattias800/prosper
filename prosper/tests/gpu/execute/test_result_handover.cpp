@@ -107,14 +107,28 @@ TEST_F(ImagesTakenOver, NotWhenThePreparationReadWhatTheFirstOneWrites) {
         << "a descriptor or constant that the first dispatch may replace";
 }
 
+TEST_F(ImagesTakenOver, ACompressedImageWhoseControlBytesNobodyElseUses) {
+    constexpr uint64_t kPlane = 0x30000000u;
+    auto compressed = image(kImage);
+    compressed.compression_enabled = true;
+    compressed.metadata_addr = kPlane;
+    const auto first = item({compressed});
+    EXPECT_EQ(images_taken_over(first, item({compressed}), {}), taken_);
+    EXPECT_EQ(images_taken_over(first, item({image(kImage)}), {}), none_) << "another description";
+    EXPECT_EQ(images_taken_over(first, item({compressed}), {{kPlane + 1, 1}}), none_);
+    EXPECT_EQ(images_taken_over(first, item({compressed, buffer(kPlane + 1, 4)}), {}), none_);
+    EXPECT_EQ(images_taken_over(item({compressed, buffer(kPlane + 1, 4)}), item({compressed}), {}),
+              none_);
+}
+
 TEST_F(ImagesTakenOver, NotWhenMemoryIsReachedThatTheTableDoesNotName) {
     auto everything = buffer(0, 64);
     everything.guest_table = 1;
     EXPECT_EQ(images_taken_over(item({image(kImage)}), item({image(kImage), everything}), {}),
               none_);
-    auto compressed = image(kImage);
-    compressed.compression_enabled = true;
-    EXPECT_FALSE(may_leave_images(item({compressed})));
+    auto compressed_somewhere = image(kImage);
+    compressed_somewhere.metadata_addr = 0x30000000u;   // and not said to be compressed
+    EXPECT_FALSE(may_leave_images(item({compressed_somewhere})));
     auto small = image(kImage);
     small.height = kSide / 2;
     small.size /= 2;

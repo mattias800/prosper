@@ -38,24 +38,25 @@ struct LeftImageCensus {
 };
 
 // `image` is written by `item`, and its cached copy was just acquired. Only a cached image can be left:
-// that is where the next dispatch finds it.
+// that is where the next dispatch finds it. A compressed one is cached only while its control bytes all
+// say "not compressed" (compute_storage_cache_gate_candidate), which is what a write would make them say.
 inline bool may_be_left(const prosper::gpu::ComputeItem& item, const BoundImage& image) {
     const prosper::gpu::ShaderResource& r = *image.resource;
     return item.gives && image.storage_writeback && image.alias_of == SIZE_MAX && !image.imported &&
            image.cache_candidate && image.persistent && image.exact_storage_bytes() &&
-           !image.storage_write_mask && !image.has_renderer_seed() && !image.dcc_metadata &&
-           !r.host_data &&
+           !image.storage_write_mask && !image.has_renderer_seed() && !r.host_data &&
            std::ranges::find(item.gives->images, r.gpu_addr) != item.gives->images.end();
 }
 
 // Whether a dispatch answers for all images that wait for it: it writes each to guest memory, or leaves
-// it in turn. One that only read an image would drop the result that guest memory lacks.
+// it in turn. One that only read an image would drop the result that guest memory lacks, and one that
+// fills it from guest memory (upload_skipped is false) would do so with the older contents.
 inline bool holds_left_images(const std::vector<ComputeImageCacheKey>& left,
                               const std::vector<BoundImage>& images) {
     return std::ranges::all_of(left, [&](const ComputeImageCacheKey& key) {
         return std::ranges::any_of(images, [&](const BoundImage& image) {
             return (image.storage_writeback || image.left_to_next) && image.persistent &&
-                   image.alias_of == SIZE_MAX && image.cache_key == key;
+                   image.upload_skipped && image.alias_of == SIZE_MAX && image.cache_key == key;
         });
     });
 }

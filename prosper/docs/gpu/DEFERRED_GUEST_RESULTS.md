@@ -183,7 +183,11 @@ compute image cache, and only the last one of the run writes it to guest memory.
   result is what guest memory holds already, and copy nothing.
 - Between two dispatches of a run guest memory holds the older image. The guest cannot tell: nothing
   has said that the first one is done.
-- Images from 1 MiB, without metadata and outside a mip tail. Not while a frame is being captured.
+- Images from 1 MiB, outside a mip tail. A compressed image (Kena's volume is one) is left only while its
+  control bytes all say "not compressed" already, because a write to guest memory sets them to that.
+  Not while a frame is being captured.
+- If that write fails too, the result is lost and reported like that of any dispatch that failed. The
+  image is dropped at the next dispatch, which starts from guest memory.
 - The exit line is `[compute-left]`. `PROSPER_WRITE_BACK_EVERY_DISPATCH=1` is the control arm.
 
 ## Lifetime and memory

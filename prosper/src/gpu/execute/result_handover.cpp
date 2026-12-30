@@ -3,6 +3,7 @@
 #include "diagnostics/env_submit.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/resources/image_identity.hpp"
 #include "host/memory/guest_memory_topology.hpp"
 #include <algorithm>
 #include <tuple>
@@ -20,6 +21,13 @@ GuestByteRange range_of(const ShaderResource& resource) {
     return {resource.gpu_addr, gpu_capture_resource_footprint(resource)};
 }
 
+// The DCC control bytes of an image, empty when it has none.
+GuestByteRange plane_of(const ShaderResource& resource) {
+    if (!resource.metadata_addr) return {};
+    return {resource.metadata_addr,
+            std::max<uint64_t>(gpu_capture_dcc_metadata_footprint(resource), 1)};
+}
+
 // Everything the dispatch can reach is a plain guest range that its table names.
 bool plain_resources(const ComputeItem& item) {
     if (!item.resources || item.indirect_args_addr ||
@@ -33,9 +41,16 @@ bool plain_resources(const ComputeItem& item) {
     });
 }
 
+// A write to a compressed image also marks its control bytes "not compressed". The backend leaves such
+// an image only where they say so already, so nothing about them is postponed.
 bool leavable(const ShaderResource& r) {
+    const bool plain = !r.compression_enabled && !r.metadata_addr;
+    const bool known_plane =
+        r.compression_enabled && !r.dcc_metadata_host_data &&
+        gpu_capture_dcc_metadata_footprint(r) &&
+        (r.img_dim != 5 || r.depth <= 1);   // the footprint is that of one layer
     return r.cls == ResourceClass::StorageImage && r.gpu_addr && r.table_entries.empty() &&
-           !r.in_mip_tail && !r.compression_enabled && !r.metadata_addr && r.sample_count <= 1 &&
+           !r.in_mip_tail && (plain || known_plane) && r.sample_count <= 1 &&
            range_of(r).bytes >= kSmallestHandedOverImage;
 }
 
@@ -48,15 +63,15 @@ bool same_image(const ShaderResource& a, const ShaderResource& b) {
                         r.mip_chain_max_level, r.mip_chain_base_level, r.layer_stride_bytes,
                         r.layer_mip_offset_bytes, r.srgb);
     };
-    return identity(a) == identity(b) && std::ranges::equal(a.swizzle, b.swizzle);
+    return identity(a) == identity(b) && std::ranges::equal(a.swizzle, b.swizzle) &&
+           shader_resource_same_dcc_identity(a, b);
 }
 
 // The one resource of `table` that reaches `image`, or null when there are several or none.
 const ShaderResource* only_user(const ShaderResourceTable& table, const GuestByteRange& image) {
     const ShaderResource* user = nullptr;
     for (const ShaderResource& r : table.resources) {
-        const bool reaches = may_overlap(range_of(r), image) ||
-                             (r.metadata_addr && may_overlap({r.metadata_addr, 1}, image)) ||
+        const bool reaches = may_overlap(range_of(r), image) || may_overlap(plane_of(r), image) ||
                              std::ranges::any_of(r.table_entries, [&](const auto& entry) {
                                  return may_overlap({entry.gpu_addr, entry.size}, image);
                              });
@@ -87,12 +102,22 @@ std::vector<uint64_t> images_taken_over(const ComputeItem& first, const ComputeI
     for (const GuestByteRange& read : read_early)
         if (std::ranges::any_of(writes.ranges, [&](const auto& w) { return may_overlap(read, w); }))
             return {};
+    // Nobody but the image itself may use its control bytes.
+    const auto plane_is_private = [&](const ShaderResource& image, const ShaderResource& taker) {
+        const GuestByteRange plane = plane_of(image);
+        return !plane.bytes ||
+               (std::ranges::none_of(read_early,
+                                     [&](const auto& read) { return may_overlap(read, plane); }) &&
+                only_user(*first.resources, plane) == &image &&
+                only_user(*next.resources, plane) == &taker);
+    };
     std::vector<uint64_t> images;
     for (const ShaderResource& image : first.resources->resources) {
         if (!leavable(image)) continue;
         const GuestByteRange range = range_of(image);
         const ShaderResource* const taker = only_user(*next.resources, range);
-        if (taker && same_image(*taker, image) && only_user(*first.resources, range) == &image)
+        if (taker && same_image(*taker, image) && only_user(*first.resources, range) == &image &&
+            plane_is_private(image, *taker))
             images.push_back(image.gpu_addr);
     }
     return images;

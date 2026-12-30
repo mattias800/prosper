@@ -2987,6 +2987,12 @@ struct VulkanComputeContext : DispatchObjects {
         }
         left_images.clear();
     }
+    // The write to guest memory failed as well, and the executor has said which result is lost.
+    void forget_left_images() {
+        const auto lost = left_images;
+        left_images_taken();
+        for (const ComputeImageCacheKey& key : lost) invalidate_cached_image_source(key);
+    }
 
     void release_cached_image(const ComputeImageCacheKey& key) {
         auto found = image_cache.find(key);
@@ -7363,6 +7369,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          item.launch.groups_z};
     // One that takes over images has to write them to guest memory all the same.
     const bool takes_images = item.takes && item.takes->outstanding();
+    if (!takes_images && !ctx.left_images.empty()) ctx.forget_left_images();
     if (!device_indirect && !takes_images &&
         !(dispatch_groups[0] && dispatch_groups[1] && dispatch_groups[2]))
         return true;   // zero groups on an axis launch no wave: a hardware no-op (#4131)
@@ -10265,7 +10272,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         !bi.storage_write_only || !adaptive_storage_result_validation_enabled());
                     // Diagnostic control: force a real current-input upload even when the retained
                     // image is valid. Keep allocation ownership and completed-result tracking.
-                    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_SKIP_SEED"))
+                    if (ctx.left_images.empty() &&
+                        PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_SKIP_SEED"))
                         bi.upload_skipped = false;
                     if (bi.persistent && bi.exact_result_bytes <= max_gpu_compare_image_bytes())
                         ctx.cached_image_result_buffer(

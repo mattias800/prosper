@@ -402,6 +402,41 @@ TEST_F(LiveComputeHandover, ADispatchThatCannotTakeTheImageDoesNotRunBeforeIt) {
     EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, expected.data(), kBytes), 0);
 }
 
+// The executor gave up on the image. Only that result may be lost.
+TEST_F(LiveComputeHandover, AnImageThatNobodyWritesBackDoesNotStopLaterDispatches) {
+    run(writer(mapping_.view(0), 0x100000u));
+    step(writer(mapping_.view(0), 0x200000u), true);
+    run(writer(mapping_.view(0) + kBytes, 0x300000u));
+    run(top_writer(mapping_.view(0), 0x400000u));
+    expect_guest(mixed(0x400000u, 0x100000u), "from what guest memory holds");
+}
+
+// Kena's volume is described as compressed, and its control bytes all say that it is not.
+TEST_F(LiveComputeHandover, ACompressedImageIsLeftOnlyWhileItsControlBytesSayUncompressed) {
+    std::vector<uint8_t> plane(0x10000 + 0x1000, 0xff);
+    const uint64_t at = (reinterpret_cast<uint64_t>(plane.data()) + 0xfff) & ~uint64_t{0xfff};
+    const auto compressed = [&](ComputeItem item) {
+        ShaderResourceTable table = *item.resources;
+        table.resources[0].compression_enabled = true;
+        table.resources[0].metadata_addr = at;
+        item.resources = std::make_shared<ShaderResourceTable>(std::move(table));
+        return item;
+    };
+    run(compressed(writer(mapping_.view(0), 0x100000u)));
+    step(compressed(writer(mapping_.view(0), 0x200000u)), true);
+    step(compressed(top_writer(mapping_.view(0), 0x300000u)), false);
+    expect_guest(mixed(0x300000u, 0x200000u), "after the run");
+
+    *reinterpret_cast<uint8_t*>(at) = 0x40;
+    ComputeItem item = compressed(writer(mapping_.view(0), 0x500000u));
+    item.gives = std::make_shared<ResultHandover>();
+    item.gives->images = {item.resources->resources[0].gpu_addr};
+    run(item);
+    EXPECT_FALSE(item.gives->left);
+    expect_guest(tiled(0x500000u), "written at once");
+    EXPECT_EQ(*reinterpret_cast<uint8_t*>(at), 0xff);
+}
+
 // Results are compared with the last one that went to guest memory. A run must not confuse that.
 TEST_F(LiveComputeHandover, ARepeatedResultIsStillRecognizedCorrectly) {
     const uint32_t a = 0x100000u, b = 0x200000u, c = 0x300000u;
