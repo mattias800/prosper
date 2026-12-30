@@ -814,7 +814,11 @@ TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
         SCOPED_TRACE(tile);
         fill_guest(0xee);
         const auto before = prosper::frontend::small_targets_written_by_gpu().load();
-        (void)render_submit_items({small_draw(9, 5, tile, {77, 88})}, 9, 5);
+        // The harness reads the last target back. The CPU has those texels and stores them itself.
+        DrawItem last = small_draw(kSize, kSize, tile, {1, 2});
+        last.color_targets[0].base += 0x100000;
+        const DrawItem small = small_draw(9, 5, tile, {77, 88});
+        (void)render_submit_items({small, last}, kSize, kSize);
         if (prosper::frontend::small_targets_written_by_gpu() == before)
             GTEST_SKIP() << "the GPU cannot write guest memory here";
         prosper::host::wait_for_submitted_gpu_work();

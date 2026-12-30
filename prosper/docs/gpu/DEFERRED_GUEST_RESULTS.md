@@ -97,7 +97,7 @@ from `ferror`, is not announced.
 ## Ordering
 
 - A result is registered before the submit thread goes on to labels or end-of-pipe writes, and those
-  wait until every earlier dispatch is complete. So when the guest sees "done", the bytes are either
+  land when all earlier GPU work is complete. So when the guest sees "done", the bytes are either
   home or one plain copy away. Only a guest that reads ahead of "done" can find a result that is
   still being made; see *Dispatches that nobody waits for*.
 - The fault handler takes one lock, and nothing under that lock allocates, prints, or touches guest
@@ -136,9 +136,9 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   for nobody and the CPU does not have to know what depends on what.
 - The CPU waits where it reads: a kept result (`GuestResultView::wait`), guest memory that is
   written in place (`guest_readable`, `await_pending_gpu_writes`), and everything outstanding ahead of
-  an operation whose effect the guest may see (`retire_submitted_work`: labels, end-of-pipe writes,
-  flips, DMA). A draw needs no such wait: the queue puts it behind the dispatches, and what the CPU
-  reads for it is waited for as above. `guest_mapped_readable` is the question without the wait, for
+  a DMA copy or a resource write that lands on the submit thread (`retire_submitted_work`). A draw
+  needs no such wait: the queue puts it behind the dispatches, and what the CPU reads for it is waited
+  for as above. `guest_mapped_readable` is the question without the wait, for
   a range that only the GPU will read.
 - **The GPU brings a kept result home** when a later dispatch works on those pages in place
   (`gpu_home_copies.hpp`). The copies are planned and recorded first. Then all pages are promised in
@@ -160,6 +160,39 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   (`COMPUTE_IN_CARD_MEMORY.md`), or when its workgroup counts come from the GPU.
 - The exit line `[compute-waits] N dispatches were not waited for. Waits later on: ...` names what was waited
   for after all, and `[kept-result-copied]` names the bindings whose kept bytes the CPU had to copy.
+
+## Labels and drawing that nobody waits for
+
+The guest learns that work is done from labels, end-of-pipe writes and flips. The submit thread used
+to wait for the GPU before it queued one. Now the write waits instead (#3948).
+
+- **A queued write remembers the number of the last work submitted before its submit ended**
+  (`PendingMemoryWrite::after`). The thread that lands writes sleeps until the GPU has reached it.
+  Writes still land one at a time and in order. A write that lands at once, on the submit thread
+  (`lands_at_once`), waits there as before.
+- **Drawing has numbers too.** The last command of a batch writes the next number, like a dispatch
+  does. Up to 4 batches run beside each other (`kMaxDeferredBackendSubmissions`). A batch that could
+  not get a number is waited for before anything else happens.
+- **What earlier batches use stays alive.** Their pipelines, targets, textures and layouts are thrown
+  out of a cache only when it is full, and the batches are finished first (`may_evict`).
+- **A small drawn target goes to guest memory on the GPU** (`small_target_written_by_gpu`), one copy
+  per texel, where guest memory is imported. The CPU does it, with a wait, elsewhere, and where it
+  has the texels already.
+- **Another thread that lands labels is no reason to finish the GPU's work.** Ahead of resource writes
+  the submit thread waits for a write that is landing, and for the GPU only when a resource write is
+  queued.
+- Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off, except for the next two),
+  `PROSPER_WAIT_AT_PARSER_STALLS=1`, `PROSPER_SMALL_TARGETS_BY_CPU=1`.
+
+Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), all three control arms
+against none, switched every 3 s within one run, flips per second on / off. The machine was busy and
+the number of pairs is small, so these are rough:
+
+| Step | Kena, menu and first scene | Dragon Quest VII, gameplay |
+| --- | --- | --- |
+| Labels land later, one drawing batch at a time | 1.00 | 1.03 |
+| Up to 4 drawing batches | 1.06, 1.06 | 1.05 |
+| Labels no longer finish the GPU's work | 1.13 (5 pairs) | 1.06 (7 pairs) |
 
 ## A run of dispatches that write one image
 
@@ -300,6 +333,9 @@ that was never read. 1.4 GiB went home on demand, nearly all of it for draws, in
   thread read 24,367 of 24,372 MiB home at once. The compute cache took a full private copy of every
   exportable result, a workaround from before Windows could track pages. It now does so only without
   the fault helper.
+
+- **"Taking the waits for labels away is enough"**: falsified for Kena (#3948). With one drawing batch at
+  a time the submit thread waited for that batch instead, and the frame rate stayed the same.
 
 - **"The guest needs the bytes back after a dispatch"**: falsified for Kena and GTA V by the census
   above; guest code read under 0.1 % of them.
