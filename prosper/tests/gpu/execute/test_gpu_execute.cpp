@@ -2420,9 +2420,10 @@ int main() {
         std::string trace;
         for (const std::string& event : events) trace += event + " ";
         if (numbered) {
-            CHECK(trace == "Rd- Rd- F Rdf " && label == label_value,
+            // X0: the third draw may read what WRITE_DATA wrote, so that lands before it.
+            CHECK(trace == "Rd- Rd- X0 F Rdf " && label == label_value,
                   "numbered batches are left running, before a label and at the end");
-            if (trace != "Rd- Rd- F Rdf ")
+            if (trace != "Rd- Rd- X0 F Rdf ")
                 std::fprintf(stderr, "  numbered trace: %s\n", trace.c_str());
             continue;
         }

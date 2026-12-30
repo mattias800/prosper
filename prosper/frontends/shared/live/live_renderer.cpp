@@ -1582,10 +1582,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // would overwrite it, so the reader treats a mismatch as "outside" rather than
             // asserting -- a wrong attribution is better than a crash in a diagnostic.
             prosper::frontend::ScopedRendererCallbackTid scoped_renderer_tid;
-            // #3948 stage 2: a previous span's graphics batch may still be pending (its wait was
-            // deferred past a dispatch). Everything below reads or mutates renderer state its
-            // completion publishes, so retire it first.
-            prosper::test::retire_deferred_backend_submission();
+            // #3948: earlier graphics batches may still run. The queue keeps their order with what is
+            // recorded below, and what they use stays until they are finished.
+            prosper::test::make_room_for_backend_submission();
             // Compute fast-clears update a target's DCC metadata between graphics spans. Associate
             // those ranges before draining the ordered guest-write notifications so a metadata write
             // cannot leave the previous frame's retained target authoritative.
