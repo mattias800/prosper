@@ -36,8 +36,10 @@ title screen ([tracker](https://github.com/mattias800/prosper/issues/3497)).
 
 ### Uncharted appears
 
-*Uncharted: Legacy of Thieves Collection* shows its first pictures: the logos, the key art in 3D and the first-run
-menus ([tracker](https://github.com/mattias800/prosper/issues/3616)).
+*Uncharted: Legacy of Thieves Collection* shows its first pictures: the logos, the key art in 3D, the first-run
+menus and the main menu with its two games ([tracker](https://github.com/mattias800/prosper/issues/3616)).
+
+![Uncharted: Legacy of Thieves Collection, the main menu](assets/screenshots/uncharted-main-menu-20261230.webp)
 
 ![Uncharted: Legacy of Thieves Collection, the Naughty Dog logo](assets/screenshots/uncharted-naughty-dog-logo-20261230.webp)
 

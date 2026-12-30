@@ -5,10 +5,10 @@ status: current
 
 # Uncharted: Legacy of Thieves Collection (PPSA05684) — status
 
-**Rung 1 as of 2026-12-30.** A default launch of `prosper-app` plays the logos, renders the 3D key art and
+**Rung 2 as of 2026-12-30.** A default launch of `prosper-app` plays the logos, renders the 3D key art and
 reaches the first-run menus (HUD area, display, brightness, audio), in the right colours at about 10 flips/s.
-What came after the "Continue" of that menu is not known yet: a route has to press Up for two frames at most,
-since the menu repeats quickly and skips the entry. One compute program was still refused
+Behind the "Continue" of those is the main menu, which offers the two games; neither has been started yet. A
+route has to press Up for one flip only to reach "Continue", since the menu repeats quickly and skips the entry. One compute program was still refused
 (`0x140005b400`, a V# picked from a table behind a raw pointer). The calls that the dump's altered import stubs
 had taken away now reach prosper (see [below](#this-dump-is-modified-seven-libsceplaygo-imports-are-patched-out-of-the-eboot)).
 **Everything under this paragraph describes 2026-09-14.**
