@@ -9,9 +9,13 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 
+#include "fixtures/savedata_test_env.h"
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <utility>
+#include <array>
 #include <cstring>
 
 using namespace prosper;
@@ -75,6 +79,60 @@ TEST(ImePanel, ParamInitZeroesAndInvalidatesUser) {
     for (size_t i = sizeof(user); i < sizeof(param); ++i) {
         EXPECT_EQ(param[i], 0u) << "ParamInit zeroes the block at byte " << i;
     }
+}
+
+// The Forgotten City asks for the size before it opens the keyboard its hero's name is typed on.
+TEST(ImePanel, ADialogSaysHowLargeItWillBe) {
+    register_builtin_hle();
+    std::array<uint8_t, 0x60> param{};
+    uint32_t w = 0, h = 0;
+    const auto put = [&](size_t at, uint32_t value) {
+        std::memcpy(param.data() + at, &value, sizeof(value));
+    };
+    const auto size = [&] {
+        return call_nid("sceImeDialogGetPanelSize", addr(param.data()), addr(&w), addr(&h));
+    };
+    using Size = std::pair<uint32_t, uint32_t>;
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(872, 556));
+    put(0x20, 1);   // several lines
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(872, 636));
+    put(0x20, 0x4000);   // for a 4K display
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(1744, 1112));
+    put(4, 4);   // digits
+    put(0x20, 0);
+    EXPECT_EQ(
+        call_nid("sceImeDialogGetPanelSizeExtended", addr(param.data()), 0, addr(&w), addr(&h)),
+        0u);
+    EXPECT_EQ(Size(w, h), Size(300, 548));
+    put(4, 5);
+    EXPECT_EQ(size(), 0x80BC0011u);
+    put(4, 0);
+    put(0x20, 0x400);
+    EXPECT_EQ(size(), 0x80BC0015u);
+    EXPECT_EQ(call_nid("sceImeDialogGetPanelSize", 0, addr(&w), addr(&h)), 0x80BC0031u);
+}
+
+TEST(ImePanel, AScriptAnswersADialogThatNobodyCanTypeInto) {
+    register_builtin_hle();
+    // Read once per process, so it has to be there before the first dialog.
+    prosper_test::set_env("PROSPER_IME_DIALOG_TEXT", "Karen");
+    std::array<char16_t, 5> text{u'?', u'?', u'?', u'?', u'?'};
+    std::array<uint8_t, 0x60> param{};
+    const uint32_t most = 3;   // and the end mark
+    const uint64_t buffer = addr(text.data());
+    std::memcpy(param.data() + 0x24, &most, sizeof(most));
+    std::memcpy(param.data() + 0x28, &buffer, sizeof(buffer));
+    EXPECT_EQ(call_nid("sceImeDialogInit", addr(param.data()), 0), 0u);
+    EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 2u) << "finished";
+    EXPECT_EQ(text, (std::array<char16_t, 5>{u'K', u'a', u'r', u'\0', u'?'}));
+    uint32_t end = 7;
+    EXPECT_EQ(call_nid("sceImeDialogGetResult", addr(&end)), 0u);
+    EXPECT_EQ(end, 0u);
+    EXPECT_EQ(call_nid("sceImeDialogTerm"), 0u);
+    EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 0u);
 }
 
 TEST(ImePanel, OpenCloseLifecycle) {

@@ -146,6 +146,7 @@ struct ImeRequest {
     uint32_t    max_text_length; // max UTF-16 code units (excluding NUL) the buffer holds
     std::string title;           // UTF-8 of the title (for the prompt); empty if none
     std::string initial;         // UTF-8 of any text already in the input buffer
+    bool digits = false;   // the game asks for a number (type 4)
 };
 // Parse a guest OrbisImeDialogParam* into an ImeRequest (title/initial converted UTF-16 -> UTF-8).
 ImeRequest read_ime_request(uint64_t param);

@@ -552,6 +552,9 @@ std::string u16_to_utf8(uint64_t u16ptr) {
 ImeRequest read_ime_request(uint64_t param) {
     ImeRequest r{0, 0, {}, {}};
     if (!param) return r;
+    uint32_t type = 0;
+    std::memcpy(&type, (const void*)(uintptr_t)(param + 4), 4);
+    r.digits = type == 4;
     std::memcpy(&r.max_text_length, (const void*)(uintptr_t)(param + 36), 4);
     std::memcpy(&r.input_buffer,    (const void*)(uintptr_t)(param + 40), 8);
     uint64_t titlep = 0;

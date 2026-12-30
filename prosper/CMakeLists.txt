@@ -2003,6 +2003,10 @@ if(TARGET prosper_core)
                                      frontends/dialog_sdl3/dialog_helpers.cpp)
   target_link_libraries(test_dialog_helpers PRIVATE prosper_core)
   add_test(NAME dialog_helpers COMMAND test_dialog_helpers)
+  # The keys of the on-screen keyboard; SDL-free as well.
+  prosper_add_gtest(test_text_entry_keys
+    SOURCES frontends/dialog_sdl3/test_text_entry_keys.cpp
+            frontends/dialog_sdl3/text_entry_keys.cpp)
 
   # libSceImeDialog lifecycle + libSceSaveData memory API round-trip (#191): auto-completing dialog
   # (no hang) + a real per-(user,slot) Set->Get memory block with verified shadPS4 struct layouts.
@@ -2145,6 +2149,7 @@ if(TARGET prosper_core)
   # Pure, no game dump.
   prosper_add_gtest(test_ime_panel
     SOURCES tests/hle/service/test_ime_panel.cpp
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/tests
     LIBRARIES prosper_core)
 
   # pthread scheduling getters fill their out-param (not a shadowing no-op): scePthreadGetprio/
@@ -9148,7 +9153,9 @@ if(PROSPER_APP AND TARGET SDL3::SDL3)
     # the PlatformUi hook. The layout parsing (dialog_helpers) is pure + unit-tested (see below); this
     # module adds the SDL glue and needs SDL3 video (already required by prosper-app).
     add_library(prosper_dialog_sdl3 STATIC
-                frontends/dialog_sdl3/platform_ui_sdl3.cpp frontends/dialog_sdl3/dialog_helpers.cpp)
+                frontends/dialog_sdl3/platform_ui_sdl3.cpp frontends/dialog_sdl3/dialog_helpers.cpp
+                frontends/dialog_sdl3/text_entry_window.cpp
+                frontends/dialog_sdl3/text_entry_keys.cpp)
     target_include_directories(prosper_dialog_sdl3 PUBLIC frontends/dialog_sdl3 src)
     target_link_libraries(prosper_dialog_sdl3 PUBLIC prosper_core SDL3::SDL3)
     target_link_libraries(prosper-app PRIVATE prosper_dialog_sdl3)
