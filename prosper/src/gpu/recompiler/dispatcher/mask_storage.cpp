@@ -213,8 +213,8 @@ void find_unwritten_slots(const std::vector<Rdna2Inst>& ins, const RegState& ini
             std::ranges::set_difference(*slots, reached[block].some,
                                         std::inserter(storage.unwritten_spills[block],
                                                       storage.unwritten_spills[block].end()));
-        if (block < plan.validity.in.size() && plan.validity.in[block])
-            for (const auto& slot : plan.validity.in[block]->defined_slots)
+        if (const EntryValidity* known = plan.validity.at(static_cast<uint32_t>(block)))
+            for (const auto& slot : known->defined_slots)
                 if (reached[block].some.contains(slot) && !reached[block].every.contains(slot))
                     storage.partly_written_spills[block].insert(slot);
     }
