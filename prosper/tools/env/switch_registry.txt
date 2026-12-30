@@ -874,6 +874,7 @@ PROSPER_RTT_RESIDENCY_TRACE  unclassified
 PROSPER_RTT_SINGLE_TARGET  unclassified
 PROSPER_RTT_TIMING  unclassified
 PROSPER_RTT_TIMING_MIN_DRAWS  unclassified
+PROSPER_RUN_REPEATED_DISPATCHES  diagnostic  # control arm: a compute dispatch that is known to change nothing is run all the same; guest-visible result identical
 PROSPER_RWLOCKLOG  unclassified
 PROSPER_RWLOCK_UNSAFE_UNLOCK  unclassified
 PROSPER_RX_PIPES  unclassified

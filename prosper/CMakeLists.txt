@@ -8531,11 +8531,18 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   add_test(NAME compute_retile_result_compare COMMAND test_compute_result_compare --retile)
   set_tests_properties(compute_result_compare compute_retile_result_compare PROPERTIES SKIP_RETURN_CODE 77)
 
+  prosper_add_gtest(test_repeated_dispatches
+    SOURCES tests/shared/compute/test_repeated_dispatches.cpp
+    INCLUDES src tests frontends
+    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
   # Discrete GPUs: compute shaders work on copies in device memory.
   prosper_add_gtest(test_dispatch_device_buffers
     SOURCES tests/gpu/execute/test_dispatch_device_buffers.cpp
     INCLUDES tests frontends
-    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+    # What a repeated result costs is measured here, so every dispatch has to run.
+    PROPERTIES ENVIRONMENT "PROSPER_RUN_REPEATED_DISPATCHES=1")
 
   if(CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")   # needs page faults; macOS writes back at once
     prosper_add_gtest(test_in_place_guest_buffers

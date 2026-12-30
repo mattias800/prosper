@@ -53,6 +53,7 @@ struct BoundBuffer {
     VkBuffer result_baseline = VK_NULL_HANDLE;
     size_t compare_flag_index = SIZE_MAX;
     bool gpu_result_unchanged = false;
+    uint64_t generation_before = 0, generation_written = 0;   // see dispatch_repeats.hpp
     uint32_t dirty_watch_chunks = 0;
     uint32_t total_watch_chunks = 0;
     ComputeBufferTiming timing;
