@@ -66,6 +66,30 @@ TEST(EnvSubmit, AValueIsAbsentForTheWholeSubmitAndLiveOnceSet) {
     set_test_env("PROSPER_TEST_ENV_SUBMIT_VALUE", nullptr);
 }
 
+// The announcement holds for the whole process, so this test takes it back at the end.
+TEST(EnvSubmit, AnnouncedSettingsAreReadOnceUntilOneChanges) {
+    const auto on = [] { return PROSPER_ENV_ON_PER_SUBMIT("PROSPER_TEST_ENV_SUBMIT_KEPT"); };
+    set_test_env("PROSPER_TEST_ENV_SUBMIT_KEPT", nullptr);
+    prosper::diag::announce_setting_changes();
+    EXPECT_FALSE(on());
+    set_test_env("PROSPER_TEST_ENV_SUBMIT_KEPT", "1");
+    EXPECT_FALSE(on()) << "read again outside a submit";
+    {
+        const prosper::diag::SubmitEnvScope scope;
+        EXPECT_FALSE(on()) << "read again in a new submit";
+    }
+    prosper::diag::settings_changed();
+    EXPECT_TRUE(on());
+    bool elsewhere = false;
+    std::thread([&] { elsewhere = on(); }).join();
+    EXPECT_TRUE(elsewhere);
+    prosper::diag::settings_changed();
+    set_test_env("PROSPER_TEST_ENV_SUBMIT_KEPT", nullptr);
+    std::thread([&] { elsewhere = on(); }).join();
+    EXPECT_FALSE(elsewhere);
+    prosper::diag::detail::settings_announced().store(false);
+}
+
 TEST(EnvSubmit, Contract) {
     printf("== test_env_submit ==\n");
     set_test_env("PROSPER_TEST_ENV_SUBMIT", nullptr);

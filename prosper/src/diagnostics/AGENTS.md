@@ -139,7 +139,9 @@ re-samples at each `SubmitEnvScope` and reads **live outside every scope**, whic
 makes it safe to adopt one site at a time: a path with no scope behaves exactly as it did before, so
 forgetting a scope costs speed and never correctness. Measured on a 240 s routed *Grand Theft Auto
 V* window with diagnostics in their default state, converting four names took the process from
-33.9 M `getenv` calls to 17.6 M (#3407).
+33.9 M `getenv` calls to 17.6 M (#3407). `prosper-app`
+goes further: it calls `announce_setting_changes()` before the guest starts, and then every switch is
+read once until `settings_changed()`. Code in the app that edits the environment must call that.
 
 Which of the three to reach for: **`PROSPER_ENV_ON`** when nothing arms the name at runtime —
 `check_cached_env.py` will tell you. **`PROSPER_ENV_ON_PER_SUBMIT`** when something does and the
