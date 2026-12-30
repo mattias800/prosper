@@ -1,5 +1,6 @@
 // A queued completion write lands when the GPU has done the work before it, also while a later submit
 // runs (#3948). The GPU is a word that the test counts up. No Vulkan.
+#include "gpu/execute/gpu_execute.hpp"
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/pending_memory_queue.hpp"
 #include "gpu/pm4/pending_write_snapshot.hpp"
@@ -105,6 +106,24 @@ TEST_F(LabelsAfterGpuWork, TheDrainWaitsForWorkWithoutAnyLabel) {
     word_ = 1;
     event.join();
     EXPECT_TRUE(drained);
+}
+
+TEST_F(LabelsAfterGpuWork, LabelsThatLandAreNoReasonToFinishAllGpuWork) {
+    static std::atomic<int> finished;
+    finished = 0;
+    set_deferred_graphics_retirer([] { ++finished; });
+    word_ = UINT32_MAX;   // every label may land at once, on the other thread
+    alignas(8) std::atomic<uint64_t> label{0};
+    for (uint64_t submit = 1; submit <= 300; ++submit) {
+        prosper_gpu_submit_scope_begin();
+        for (int i = 0; i < 20; ++i) release(label, submit);
+        prosper_gpu_submit_scope_end();
+        for (int i = 0; i < 50; ++i) prosper_gpu_drain_renderer_writes();   // there are none
+    }
+    EXPECT_EQ(finished, 0);
+    prosper_gpu_drain_completion_writes();
+    set_deferred_graphics_retirer(nullptr);
+    EXPECT_EQ(label, 300u);
 }
 
 PendingMemoryWrite queued(Pm4Command::Kind kind, uint64_t submit) {
