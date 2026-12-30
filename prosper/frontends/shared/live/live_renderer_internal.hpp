@@ -15,6 +15,7 @@
 #include "gpu/resources/metadata_kind_correlation.hpp"  // positive metadata-kind correlation (pure, tested)
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing
 #include "gpu/diagnostics/draw_program_skip.hpp"          // PROSPER_SKIP_DRAW_PROGRAM / census
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/diagnostics/pass_break_census.hpp"         // why a pass stopped accepting draws
 #include "gpu/diagnostics/link_list_census.hpp"          // PROSPER_DRAW_LINKSCAN
 #include "gpu/capture/writer_provenance.hpp"              // who last wrote a censused range
@@ -194,6 +195,7 @@ struct RttSurf {
     // For the writers that change the pixels and keep the format: a resolve, a clear by metadata.
     void pixels_replaced() {
         written_depth_generation = depth_write_generation();
+        written_after_guest_write = prosper::gpu::latest_guest_write_serial();
         written_back = false;
     }
     prosper::gpu::TargetGuestLayout guest_layout;
@@ -201,6 +203,8 @@ struct RttSurf {
     bool written_back = false;   // guest memory has the pixels as well, or something newer
     // The depth-write generation at the last write here: a depth target written later is newer.
     uint64_t written_depth_generation = 0;
+    // The newest guest-memory write at that time (recent_guest_writes.hpp): a later one is newer.
+    uint64_t written_after_guest_write = 0;
     bool gpu_valid = false;
     // A color target can be cleared by a compute write to its DCC metadata rather than by a
     // color-plane write. Remember the sampled descriptor's metadata range so that write can

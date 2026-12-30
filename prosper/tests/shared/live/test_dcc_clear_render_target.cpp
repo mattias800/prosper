@@ -16,10 +16,12 @@
 // is what a metadata write does to the entry, and materialize_dirty_dcc_clears itself. What these
 // cases cannot see is the renderer ceasing to call the first of them when it registers a
 // descriptor; that line is covered by the title, not by this file.
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/state/render_state.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "shared/live/live_renderer_internal.hpp"
 #include "shared/live/submit_renderer/callback_prelude.hpp"
+#include "shared/live/submit_renderer/metadata_clear.hpp"
 #include "shared/rtt/mrt_binding.hpp"
 #include "shared/rtt/retained_color_clear.hpp"
 
@@ -30,6 +32,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -400,4 +403,108 @@ TEST_F(DccClearRenderTarget, ATargetWithNoRegisteredMetadataIsLeftAlone) {
     EXPECT_EQ(span(draw_to(kTarget + 0x10000, 0xf)), 0u);
     EXPECT_FALSE(fresh.has_uniform_color);
 }
+
+// The colour registers bind the metadata address with the target, so a clear is found without any
+// descriptor. 64x64 texels of four bytes in 64 KiB blocks have one metadata block of 4 KiB.
+class BoundMetadata : public DccClearRenderTarget {
+protected:
+    static constexpr uint64_t kTexels = 0x10000;
+
+    // A draw to the target whose binding names its metadata, tiled as the metadata's layout asks.
+    [[nodiscard]] prosper::gpu::DrawItem bound_draw(uint32_t width = kWidth) const {
+        auto draw = draw_to(kTarget, 0xf, width);
+        auto& binding = draw.color_targets[0];
+        binding.base = kTarget;
+        binding.width = width;
+        binding.height = kHeight;
+        binding.tile_mode = 27;
+        binding.raw_snapshot_footprint_bytes = kTexels;
+        binding.dcc_base = plane();
+        draw.ps.color_targets[0].write_mask = 0xf;
+        return draw;
+    }
+    [[nodiscard]] uint64_t plane() const { return reinterpret_cast<uint64_t>(metadata_.data()); }
+    // A compute span fills the metadata, and nobody has told the renderer whose it is.
+    void clear_unseen(uint8_t code) {
+        std::fill(metadata_.begin(), metadata_.end(), code);
+        prosper::gpu::note_recent_guest_write(plane(), kMetadataBytes, "test", false);
+    }
+    [[nodiscard]] std::optional<std::array<float, 4>>
+    start(const prosper::gpu::DrawItem& draw, uint32_t samples = 1,
+          VkFormat format = VK_FORMAT_R8G8B8A8_UNORM) const {
+        return prosper::frontend::submit_renderer::unheld_target_clear(
+            cache_, draw.color_targets[0], samples, format);
+    }
+    void adopt(const prosper::gpu::DrawItem& draw) {
+        prosper::frontend::submit_renderer::adopt_bound_dcc_planes(cache_, {draw}, 1);
+    }
+    // The target was drawn to, and no descriptor has sampled it yet.
+    RttSurf& drawn() {
+        RttSurf& surface = cache_[kTarget];
+        surface = {};
+        surface.w = kWidth;
+        surface.h = kHeight;
+        surface.format = VK_FORMAT_R8G8B8A8_UNORM;
+        surface.written_as(VK_FORMAT_R8G8B8A8_UNORM);
+        surface.gpu_valid = true;
+        return surface;
+    }
+    static constexpr std::array<float, 4> kWhite{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+TEST_F(BoundMetadata, ATargetNotHeldStartsFromItsClear) {
+    cache_.clear();
+    EXPECT_FALSE(start(bound_draw()));   // 0xff, and nobody wrote it
+    clear_unseen(kClear1111);
+    EXPECT_EQ(start(bound_draw()), kWhite);
+    clear_unseen(kClear0001);
+    EXPECT_EQ(start(bound_draw()), (std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}));
+    EXPECT_FALSE(start(bound_draw(), 4));   // several samples: another layout
+    EXPECT_FALSE(start(bound_draw(), 1, VK_FORMAT_R16G16B16A16_UINT));
+    metadata_.back() = 0xff;   // one block is not clear
+    EXPECT_FALSE(start(bound_draw()));
+}
+
+TEST_F(BoundMetadata, ALaterWriteToTheTexelsEndsTheClear) {
+    cache_.clear();
+    clear_unseen(kClear1111);
+    prosper::gpu::note_recent_guest_write(kTarget + kTexels - 4, 4, "test", false);
+    EXPECT_FALSE(start(bound_draw()));
+    clear_unseen(kClear1111);
+    EXPECT_EQ(start(bound_draw()), kWhite);
+}
+
+TEST_F(BoundMetadata, AnotherTargetThatWasThereBeforeDoesNotKeepTheClearAway) {
+    clear_unseen(kClear1111);
+    RttSurf& before = drawn();
+    before.w = 2 * kWidth;   // drawn after that clear
+    EXPECT_FALSE(start(bound_draw()));
+    clear_unseen(kClear1111);
+    EXPECT_EQ(start(bound_draw()), kWhite);
+}
+
+TEST_F(BoundMetadata, AHeldTargetLearnsItsMetadataFromTheDraw) {
+    clear_unseen(kClear1111);
+    drawn();
+    adopt(bound_draw());   // the clear is older than the pixels
+    EXPECT_FALSE(surface().dcc_metadata_dirty);
+    EXPECT_EQ(surface().dcc_metadata_addr, plane());
+    EXPECT_EQ(surface().dcc_metadata_bytes, kMetadataBytes);
+    fast_clear(kClear1111);   // seen from here on
+    EXPECT_EQ(span(bound_draw()), 1u);
+    EXPECT_EQ(surface().uniform_color, kWhite);
+}
+
+TEST_F(BoundMetadata, AClearBeforeTheMetadataWasKnownIsAppliedWhenItIs) {
+    drawn();
+    clear_unseen(kClear1111);
+    adopt(bound_draw(2 * kWidth));   // not this target
+    EXPECT_EQ(surface().dcc_metadata_addr, 0u);
+    adopt(bound_draw());
+    EXPECT_TRUE(surface().dcc_metadata_dirty);
+    EXPECT_FALSE(surface().gpu_valid);
+    EXPECT_EQ(span(bound_draw()), 1u);
+    EXPECT_EQ(surface().uniform_color, kWhite);
+}
+
 }   // namespace

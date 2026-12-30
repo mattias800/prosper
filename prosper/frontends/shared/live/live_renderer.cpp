@@ -70,6 +70,7 @@
 #include "shared/live/submit_renderer/backend_timing.hpp" // record_backend_timing_stats, print_rtt_timing (#3892)
 #include "shared/live/submit_renderer/backend_draws.hpp"  // build_backend_draws, clear_for (#3892)
 #include "shared/live/submit_renderer/per_target_passes.hpp" // render_per_target_passes (#3892)
+#include "shared/live/submit_renderer/metadata_clear.hpp"
 #include "shared/live/submit_renderer/rtt_dcc_capture.hpp"
 #include "shared/live/output_write_content.hpp"
 #include "shared/live/submit_renderer/callback_prelude.hpp" // load_shader_overrides, materialize_dirty_dcc_clears (#3892)
@@ -1595,6 +1596,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // those ranges before draining the ordered guest-write notifications so a metadata write
             // cannot leave the previous frame's retained target authoritative.
             register_cpu_rtt_dcc_metadata(g_rtt, items);
+            adopt_bound_dcc_planes(g_rtt, items, configured_render_scale());
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             const prosper::gpu::LiveRenderPhase phase = prosper::gpu::live_render_phase();
             static const auto& write_watch_promotion_budget_bytes = callback_state->write_watch_promotion_budget_bytes();

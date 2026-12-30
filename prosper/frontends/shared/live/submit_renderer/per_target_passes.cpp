@@ -3,6 +3,7 @@
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/resolve_pass.hpp"     // resolve_pass (#3892)
+#include "shared/live/submit_renderer/metadata_clear.hpp"
 #include "shared/live/submit_renderer/volume_target_contents.hpp"
 #include "shared/live/submit_renderer/pass_diagnostics.hpp" // the pass-loop diagnostics (#3892)
 #include "shared/live/submit_renderer/mrt_slots.hpp"        // color_binding, active_format, active_color(_count) (#3892)
@@ -973,6 +974,28 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 sit == g_rtt.end() ? nullptr : &sit->second,
                 backend_target.load_existing_slots[slot], gw, gh, pass_formats[slot],
                 slot_volumes[slot].depth, uniform_clear_storage[slot]);
+        }
+        // A target the renderer holds no pixels of may have been cleared through its metadata.
+        const auto start_from_metadata = [&](uint32_t slot, const float*& clear, bool has_pixels) {
+            if (clear || has_pixels || slot_volumes[slot].depth || !seed_target(pass_bases[slot]))
+                return;
+            const auto& draw = *pass.front();
+            const auto cleared = unheld_target_clear(g_rtt, color_binding(draw, slot),
+                                                     1u << draw.ps.color_targets[slot].log2_samples,
+                                                     pass_formats[slot]);
+            if (!cleared) return;
+            uniform_clear_storage[slot] = *cleared;
+            clear = uniform_clear_storage[slot].data();
+        };
+        start_from_metadata(0, retained_uniform_clear, gpu_seed_available || seed);
+        if (use_color1)
+            start_from_metadata(1, retained_uniform_clear1, gpu_seed1_available || seed1);
+        for (uint32_t slot = 2; slot < mrt_count; ++slot) {
+            const auto held = g_rtt.find(pass_bases[slot]);
+            start_from_metadata(slot, backend_target.uniform_clear_slots[slot],
+                                held != g_rtt.end() && held->second.gpu_valid &&
+                                    held->second.w == gw && held->second.h == gh &&
+                                    held->second.format == pass_formats[slot]);
         }
         // A volume's own slices come first, then a clear its metadata records, then its memory.
         std::array<VolumeStart, prosper::gpu::kColorTargetCount> volume_contents{};

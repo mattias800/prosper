@@ -6099,6 +6099,7 @@ endif()
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/metadata_clear.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
@@ -6544,6 +6545,7 @@ endif()
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/metadata_clear.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
