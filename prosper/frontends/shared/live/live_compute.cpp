@@ -37,6 +37,7 @@
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/layered_image_sources.hpp"
 #include "shared/live/dispatch_repeats.hpp"
+#include "shared/live/left_images.hpp"
 #include "shared/live/gpu_home_copies.hpp"
 #include "shared/live/home_copy_census.hpp"
 #include "shared/live/idle_compute_memory.hpp"
@@ -735,6 +736,9 @@ struct CachedComputeImage {
     bool compute_transfer_valid = false;
     prosper::frontend::ImageLayerWatches layer_watches;
     bool equals_guest_memory = false;   // see VulkanComputeContext::equals_guest_memory
+    // A dispatch left its result here for the next one (left_images.hpp). What the other members say
+    // about the contents describes guest memory, which is older. Nobody but that dispatch looks.
+    bool newer_than_guest_memory = false;
     std::vector<uint8_t> source_snapshot;
     // Exact row-major bytes produced by the last storage dispatch. Full-overwrite post-processes
     // commonly reproduce the same large target on successive frames. Retaining the result lets a
@@ -2333,6 +2337,10 @@ struct VulkanComputeContext : DispatchObjects {
         cached.equals_guest_memory = false;
         image = cached.image;
         memory = cached.memory;
+        if (cached.newer_than_guest_memory) {
+            upload_skipped = true;
+            return true;
+        }
         if (!key.host_data && validation_epoch && cached.validation_epoch == validation_epoch) {
             upload_skipped = cached.validation_result;
             return true;
@@ -2993,6 +3001,34 @@ struct VulkanComputeContext : DispatchObjects {
         return true;
     }
 
+    // Images that wait for the dispatch that takes them over. Each has a pin of its own.
+    std::vector<ComputeImageCacheKey> left_images;
+    void leave_image(const ComputeImageCacheKey& key) {
+        CachedComputeImage& cached = image_cache.at(key);
+        cached.newer_than_guest_memory = true;
+        cached.graphics_export_valid = false;
+        cached.compute_transfer_valid = false;
+        cached.validation_epoch = 0;
+        ++cached.pins;
+        left_images.push_back(key);
+    }
+    bool holds_left_images(const std::vector<BoundImage>& images) const {
+        return std::ranges::all_of(left_images, [&](const ComputeImageCacheKey& key) {
+            return std::ranges::any_of(images, [&](const BoundImage& image) {
+                return image.storage && image.persistent && image.alias_of == SIZE_MAX &&
+                       image.cache_key == key;
+            });
+        });
+    }
+    void left_images_taken() {
+        for (const ComputeImageCacheKey& key : left_images) {
+            CachedComputeImage& cached = image_cache.at(key);
+            cached.newer_than_guest_memory = false;
+            --cached.pins;
+        }
+        left_images.clear();
+    }
+
     void release_cached_image(const ComputeImageCacheKey& key) {
         auto found = image_cache.find(key);
         if (found != image_cache.end() && found->second.pins) --found->second.pins;
@@ -3004,6 +3040,8 @@ struct VulkanComputeContext : DispatchObjects {
         const auto found = image_cache.find(key);
         if (found == image_cache.end()) return;
         CachedComputeImage& cached = found->second;
+        // The dispatch that was to take it failed before the GPU saw it. The image is still right.
+        if (cached.newer_than_guest_memory) return;
         const bool retain_watch = preserve_export_watch_registration &&
             cached.content_valid && cached.graphics_export_valid && !key.host_data;
         cached.content_valid = false;
@@ -7364,7 +7402,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     }
     const uint32_t dispatch_groups[3] = {item.launch.groups_x, item.launch.groups_y,
                                          item.launch.groups_z};
-    if (!device_indirect && !(dispatch_groups[0] && dispatch_groups[1] && dispatch_groups[2]))
+    // One that takes over images has to write them to guest memory all the same.
+    const bool takes_images = item.takes && item.takes->outstanding();
+    if (!device_indirect && !takes_images &&
+        !(dispatch_groups[0] && dispatch_groups[1] && dispatch_groups[2]))
         return true;   // zero groups on an axis launch no wave: a hardware no-op (#4131)
     for (uint32_t axis = 0; axis < 3 && !device_indirect; ++axis) {   // #3656: bounded on the device
         if (dispatch_groups[axis] <= ctx.max_compute_workgroup_count[axis]) continue;
@@ -10304,6 +10345,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !bi.input.version &&
                     !prosper::host::pending_gpu_write(reinterpret_cast<uint64_t>(src), guest_bytes))
                     bi.cache_source_snapshot.assign(src, src + guest_bytes);
+                if (prosper::frontend::may_be_left(item, bi) && !trace &&
+                    !g_image_readback_observer_for_test) {
+                    bi.left_to_next = true;   // to everything below, the dispatch only reads it
+                    bi.storage_writeback = false;
+                }
                 if (!prepare_staging()) { images_ready = false; break; }
                 upload = static_cast<uint8_t*>(upload_mapping.data);
                 const auto clear = prosper::frontend::record_storage_clear(
@@ -11295,6 +11341,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         .count());
         }
         if (!images_ready) break;
+        if (!ctx.holds_left_images(images)) {
+            decline("image-of-previous-dispatch-not-taken");   // the executor has it written first
+            break;
+        }
         if (image_timing) {
             for (size_t i = 0; i < images.size(); ++i) {
                 const auto& image = images[i];
@@ -13320,6 +13370,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             break;
         }
         if (!vk_ok(compute_submit_rc, "queue-submit")) break;
+        if (!ctx.left_images.empty()) {
+            ctx.left_images_taken();
+            if (item.takes) item.takes->taken = true;
+        }
         if (trace) std::fprintf(stderr, "[compute]   waiting for dispatch\n");
         const auto wait_for_dispatch = [&]() -> bool {
             const auto fence_wait_start = ComputeClock::now();
@@ -13432,6 +13486,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);
         if (running && !ok) settle();
+        if (ok)
+            for (const BoundImage& image : images) {
+                if (!image.left_to_next) continue;
+                ctx.leave_image(image.cache_key);
+                item.gives->left = true;
+                prosper::frontend::LeftImageCensus::get().images.fetch_add(1);
+                prosper::frontend::LeftImageCensus::get().bytes.fetch_add(image.guest_bytes);
+            }
         if (running) {
             ctx.chained.push_back({ctx.hand_over_objects(), std::move(owned), running,
                                    ledger_gpu_timing, item.code_addr, item.submit_no,

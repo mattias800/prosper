@@ -5,6 +5,7 @@
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/capture/gpu_capture_bundle.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/result_handover.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
@@ -94,6 +95,14 @@ ComputeItem writer(uint8_t* to, uint32_t key) {
                     0x3a0404ffu, key,    // v_xor_b32 v2, key, v2
                     0xf0200108u, 0x00020204u});   // image_store v2 at (v4, v5), s[8:15]
     return dispatch(code, {image(to, 5, 8)}, 0x5eed0001u + key);
+}
+
+// Texel (x, y) = (x | y << 8) ^ key in the first `kLocalY` rows; the others stay as they are.
+ComputeItem top_writer(uint8_t* to, uint32_t key) {
+    const std::vector<uint32_t> code{0x7e080300u, 0x7e0a0301u,   // v4 = x, v5 = y
+                                     0x34040a88u, 0x38040902u, 0x3a0404ffu, key,
+                                     0xf0200108u, 0x00020204u, 0xbf810000u};
+    return dispatch(code, {image(to, 5, 8)}, 0x5eed4001u + key);
 }
 
 ComputeItem copier(uint8_t* from, uint8_t* to) {
@@ -311,6 +320,105 @@ TEST_F(LiveComputeDeferredResult, ALaterDispatchReadsTheResult) {
     }
 }
 
+// A run of dispatches that write one image, as the executor hands it from one to the next (#5775).
+class LiveComputeHandover : public LiveComputeDeferredResult {
+protected:
+    // Runs `item`, which takes what the one before left and may leave its own result.
+    void step(ComputeItem item, bool leaves) {
+        item.takes = std::exchange(handover_, nullptr);
+        if (leaves) {
+            handover_ = std::make_shared<ResultHandover>();
+            handover_->images = {item.resources->resources[0].gpu_addr};
+            item.gives = handover_;
+        }
+        const auto taken = item.takes;
+        run(item);
+        if (leaves) EXPECT_TRUE(handover_->left) << "the image was written back all the same";
+        if (taken) EXPECT_TRUE(taken->taken);
+    }
+    // `whole` everywhere but in the first rows, which are `top`.
+    static std::vector<uint8_t> mixed(uint32_t top, uint32_t whole) {
+        std::vector<uint32_t> linear(size_t{kSide} * kSide);
+        for (uint32_t y = 0; y < kSide; ++y)
+            for (uint32_t x = 0; x < kSide; ++x)
+                linear[y * kSide + x] = texel(x, y, y < kLocalY ? top : whole);
+        std::vector<uint8_t> out(kBytes);
+        tile_surface(out.data(), reinterpret_cast<const uint8_t*>(linear.data()), kSide, kSide,
+                     static_cast<uint32_t>(TileMode::Sw64KbRX), 0, 4);
+        return out;
+    }
+    void expect_guest(const std::vector<uint8_t>& bytes, const char* when) const {
+        EXPECT_EQ(std::memcmp(mapping_.view(1), bytes.data(), kBytes), 0) << when;
+    }
+    std::shared_ptr<ResultHandover> handover_;
+};
+
+TEST_F(LiveComputeHandover, TheLastDispatchWritesWhatAllOfThemStored) {
+    run(writer(mapping_.view(0), 0x100000u));
+    const uint64_t results = since().deferred_results;
+    step(writer(mapping_.view(0), 0x200000u), true);
+    step(top_writer(mapping_.view(0), 0x300000u), true);
+    step(top_writer(mapping_.view(0), 0x400000u), true);
+    EXPECT_EQ(since().deferred_results, results) << "only the last result goes to guest memory";
+    step(top_writer(mapping_.view(0), 0x500000u), false);
+    expect_guest(mixed(0x500000u, 0x200000u), "after the run");
+}
+
+TEST_F(LiveComputeHandover, ARunStartsFromWhatTheGuestStored) {
+    run(writer(mapping_.view(0), 0x100000u));
+    const auto stored = tiled(0x700000u);
+    std::memcpy(mapping_.view(0), stored.data(), kBytes);
+    step(top_writer(mapping_.view(0), 0x300000u), true);
+    step(top_writer(mapping_.view(0), 0x400000u), false);
+    expect_guest(mixed(0x400000u, 0x700000u), "after the run");
+}
+
+TEST_F(LiveComputeHandover, AResultThatNobodyTakesIsWrittenOnItsOwn) {
+    run(writer(mapping_.view(0), 0x100000u));
+    const ComputeItem giver = writer(mapping_.view(0), 0x200000u);
+    step(giver, true);
+    ComputeItem only = write_back_only(giver);
+    only.takes = handover_;
+    run(only);
+    EXPECT_FALSE(handover_->outstanding());
+    expect_guest(tiled(0x200000u), "after the write-back alone");
+}
+
+TEST_F(LiveComputeHandover, ADispatchThatCannotTakeTheImageDoesNotRunBeforeIt) {
+    run(writer(mapping_.view(0), 0x100000u));
+    const ComputeItem giver = writer(mapping_.view(0), 0x200000u);
+    step(giver, true);
+    ComputeItem reader = copier(mapping_.view(0), mapping_.view(0) + kBytes);
+    reader.takes = handover_;
+    EXPECT_FALSE(prosper::frontend::execute_live_compute_items({reader}))
+        << "it would have read the image from guest memory, which is older";
+    EXPECT_TRUE(handover_->outstanding());
+    ComputeItem only = write_back_only(giver);
+    only.takes = handover_;
+    run(only);
+    reader.takes = nullptr;
+    run(reader);
+    const auto expected = tiled(0x200000u);
+    EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, expected.data(), kBytes), 0);
+}
+
+// Results are compared with the last one that went to guest memory. A run must not confuse that.
+TEST_F(LiveComputeHandover, ARepeatedResultIsStillRecognizedCorrectly) {
+    const uint32_t a = 0x100000u, b = 0x200000u, c = 0x300000u;
+    for (int round = 0; round < 2; ++round) {
+        run(writer(mapping_.view(0), a));
+        run(writer(mapping_.view(0), a));
+        step(writer(mapping_.view(0), b), true);
+        step(writer(mapping_.view(0), a), false);
+        expect_guest(tiled(a), "the run ended where it began");
+        step(writer(mapping_.view(0), b), true);
+        step(writer(mapping_.view(0), c), false);
+        expect_guest(tiled(c), "the run ended elsewhere");
+        run(writer(mapping_.view(0), a));
+        expect_guest(tiled(a), "a dispatch after the run");
+    }
+}
+
 class LiveComputeUnwaited : public LiveComputeDeferredResult {
 protected:
     LiveComputeUnwaited() : LiveComputeDeferredResult(16) {}
@@ -379,6 +487,34 @@ TEST_F(LiveComputeUnwaited, SmallTexelsWithMetadataAreRightForTheirReader) {
     }
     for (uint32_t i = 0; i < metadata.size(); ++i)
         expect_small_texels(mapping_.view(1) + i * kBytes, i * 29 + 1);
+}
+
+TEST_F(LiveComputeUnwaited, ARunOverOneImageIsNotWaitedFor) {
+    run(writer(mapping_.view(0), 0x100000u));
+    const uint64_t before = prosper::frontend::live_compute_chained_dispatches();
+    std::shared_ptr<ResultHandover> handover;
+    for (uint32_t i = 1; i <= 20; ++i) {
+        ComputeItem item =
+            i == 1 ? writer(mapping_.view(0), 1u << 20) : top_writer(mapping_.view(0), i << 20);
+        item.may_be_chained = true;
+        item.takes = std::exchange(handover, nullptr);
+        if (i < 20) {
+            handover = std::make_shared<ResultHandover>();
+            handover->images = {reinterpret_cast<uint64_t>(mapping_.view(0))};
+            item.gives = handover;
+        }
+        run(item);
+        if (item.gives) EXPECT_TRUE(item.gives->left) << i;
+    }
+    EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 20);
+    // A later dispatch and the guest see the same.
+    run(copier(mapping_.view(0), mapping_.view(0) + kBytes));
+    EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, mapping_.view(1), kBytes), 0);
+    std::vector<uint32_t> linear(size_t{kSide} * kSide);
+    detile_surface(reinterpret_cast<uint8_t*>(linear.data()), mapping_.view(1), kSide, kSide,
+                   static_cast<uint32_t>(TileMode::Sw64KbRX), 0, 4);
+    EXPECT_EQ(linear[5], texel(5, 0, 20u << 20)) << "the last dispatch's row";
+    EXPECT_EQ(linear[kSide * 100 + 5], texel(5, 100, 1u << 20)) << "the first dispatch's row";
 }
 
 // An input that is used again unchanged gets a lasting copy on a discrete GPU. It changes while

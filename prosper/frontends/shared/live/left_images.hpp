@@ -1,0 +1,47 @@
+// Images that a dispatch left in the image cache for the next one, newer than guest memory (#5775). The
+// executor decides which (gpu/execute/result_handover.hpp); this is the backend's side.
+#pragma once
+
+#include "diagnostics/exit_census.hpp"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/result_handover.hpp"
+#include "shared/live/live_compute_bound_resources.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+
+namespace prosper::frontend {
+struct LeftImageCensus {
+    std::atomic<uint64_t> images{0}, bytes{0};
+
+    static LeftImageCensus& get() {
+        // Never destroyed: the report runs after the destructors of statics.
+        static LeftImageCensus& census = *[] {
+            auto* made = new LeftImageCensus;
+            prosper::diagnostics::register_census(nullptr, [made] {
+                const uint64_t n = made->images.load(std::memory_order_relaxed);
+                if (n)
+                    std::fprintf(stderr,
+                                 "[compute-left] %llu images (%.1f GiB) were left to the next dispatch "
+                                 "instead of being written to guest memory\n",
+                                 static_cast<unsigned long long>(n),
+                                 static_cast<double>(made->bytes.load()) / (1024.0 * 1024 * 1024));
+                return n != 0;
+            });
+            return made;
+        }();
+        return census;
+    }
+};
+
+// `image` is written by `item`, and its cached copy was just acquired. Only a cached image can be left:
+// that is where the next dispatch finds it.
+inline bool may_be_left(const prosper::gpu::ComputeItem& item, const BoundImage& image) {
+    const prosper::gpu::ShaderResource& r = *image.resource;
+    return item.gives && image.storage_writeback && image.alias_of == SIZE_MAX && !image.imported &&
+           image.cache_candidate && image.persistent && image.exact_storage_bytes() &&
+           !image.storage_write_mask && !image.has_renderer_seed() && !image.dcc_metadata &&
+           !r.host_data && std::ranges::find(item.gives->images, r.gpu_addr) != item.gives->images.end();
+}
+}   // namespace prosper::frontend

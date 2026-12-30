@@ -3608,6 +3608,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_producer_taint
     SOURCES tests/gpu/execute/test_producer_taint.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_result_handover
+    SOURCES tests/gpu/execute/test_result_handover.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_dma_span_authority
     SOURCES tests/gpu/execute/test_dma_span_authority.cpp
     LIBRARIES prosper_core)

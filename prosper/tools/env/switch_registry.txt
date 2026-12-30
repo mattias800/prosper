@@ -1016,6 +1016,7 @@ PROSPER_WIN_BP_REPEAT  unclassified
 PROSPER_WIN_LEGACY_EXC  unclassified
 PROSPER_WORKER_PARK  unclassified
 PROSPER_WRITER_PROVENANCE  unclassified
+PROSPER_WRITE_BACK_EVERY_DISPATCH  diagnostic  # control arm: an image that the next dispatch of a run writes again is copied to guest memory all the same; guest-visible result identical
 PROSPER_WRITE_DRAIN_CENSUS  unclassified
 PROSPER_WRITE_TRAP  unclassified
 PROSPER_WRITE_WATCH_MAX_KB  unclassified
