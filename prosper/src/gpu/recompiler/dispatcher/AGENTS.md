@@ -28,6 +28,7 @@ keeps the switch.
 | entry: builds the plan, then emits the loop and hands back the terminal state | `emit_dispatcher.cpp` |
 | the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage`, `addtid_slots` |
 | where values are and whether they are genuine (`DispatchTags`, `DispatchValidity`, `EntryM0Tokens`) | `dispatch_facts`, `wave64_mask_facts`, `entry_m0_tokens` |
+| masks where a workgroup is not a whole number of waves | `partial_wave_masks` |
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |
 | which registers may have been written before a block (a read of the others is reported) | `written_words` |
@@ -98,7 +99,8 @@ a wave vote in the SCC variable, whatever its sources are.
 - In Wave32 only data slots are typed (`SpillWords`): a slot that also holds a mask, reloaded in
   another block, is refused. A lane slot that an ordinary write of its VGPR may have ended is gone at
   the block entry (`MaskStorage::ended_spills`) until that lane is written again, in every wave size;
-  a read of it is refused.
+  a read of it is refused. Until the first `v_writelane` on a path (`MaskStorage::unwritten_spills`) the
+  VGPR is an ordinary vector.
 - A phase hands its last state to the next as values, with no marks. What the analysis proved there
   goes along by id (`RegState::phase_end_proof`), so a later value in the same place has no proof.
 - A fragment packet supplies VCC and SCC at its first instruction. No other region's launch does.

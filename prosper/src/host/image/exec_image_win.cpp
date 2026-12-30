@@ -1368,6 +1368,14 @@ bool append_stubs(const std::vector<ImportSlot>& slots, size_t first_new, std::s
     return true;
 }
 
+bool redirect_stub(uint64_t slot, uint64_t target) {
+    if (slot >= g_nstubs || g_stub_size < 16 || g_stub_size % 8) return false;
+    detail::redirect_stub_bytes(
+        reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(g_stub_base + slot * g_stub_size)),
+        g_stub_size, target);
+    return true;
+}
+
 // --- import-DATA aperture (#3529) ------------------------------------------------------------
 //
 // One zero-filled READWRITE (never EXECUTE) slot per unresolved STT_OBJECT import, so a guest read
@@ -1615,6 +1623,11 @@ void register_thread_stack(uint64_t tid, void* base, uint64_t size) {
 }
 void unregister_thread_stack(uint64_t tid) {
     std::lock_guard<std::mutex> lk(*g_smx); g_stacks->erase(tid);
+}
+// Handles are objects of their own here, and one stops resolving once its thread is gone.
+void guest_thread_begins(uint64_t) {}
+bool guest_thread_ended(uint64_t) {
+    return false;
 }
 bool guest_stack_for_thread(uint64_t tid, void** base, size_t* size) {
     auto lookup = [&](uint64_t key) {

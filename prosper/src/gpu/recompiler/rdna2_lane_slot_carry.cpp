@@ -83,9 +83,12 @@ std::set<std::pair<int, int>> lane_slots_written(const std::vector<Rdna2Inst>& i
 }
 
 LaneSlotEdge LaneSlotEdge::of(const RegState& rs, uint32_t block) {
-    return LaneSlotEdge{
+    LaneSlotEdge edge{
         rs.vgpr_lane_slots, rs.vgpr_lane_mask_slots, rs.invalidated_vgpr_lane_slots, block,
-        rs.lds_addtid,      rs.lds_addtid_marks,     rs.lost_vgpr_lane_spills};
+        rs.lds_addtid,      rs.lds_addtid_marks,     rs.lost_vgpr_lane_spills,       {}};
+    for (const auto& [reg, value] : rs.vreg)
+        if (value) edge.vectors.insert(reg);
+    return edge;
 }
 
 namespace {
@@ -184,10 +187,22 @@ void join_lane_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,
                                          vgpr, lane, branch_pc);
                 continue;
             }
+            const auto vector_there = [&](const LaneSlotEdge& edge) {
+                return edge.vectors.contains(vgpr) && !edge.data.contains(vgpr) &&
+                       !edge.mask.contains(vgpr);
+            };
+            if ((!d1 && !m1 && vector_there(first)) || (!d2 && !m2 && vector_there(second))) {
+                // The lane of the vector is the guest's word there, and no slot has it.
+                log_recompile_diagnostic(b.diagnostic, "lane-slot-join", "consequent",
+                                         "lane slot v%d[%d] is a lane of a vector on one edge at "
+                                         "the merge of branch pc=%u: dropped",
+                                         vgpr, lane, branch_pc);
+                continue;
+            }
             const bool mask = m1 || m2;
             const uint32_t* v1 = mask ? m1 : d1;
             const uint32_t* v2 = mask ? m2 : d2;
-            // An edge that never wrote the lane leaves it undefined there: any value is correct.
+            // An edge that never wrote the lane has nothing there that the guest could know.
             const uint32_t placeholder = mask ? b.bfalse() : b.uconst(0);
             const uint32_t a = v1 ? *v1 : placeholder;
             const uint32_t c = v2 ? *v2 : placeholder;

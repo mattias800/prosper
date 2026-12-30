@@ -142,6 +142,11 @@ std::unordered_set<uint32_t> rdna2_proven_smem_pointer_loads(const std::vector<R
     return proven;
 }
 
+bool rdna2_x2_load_feeds_only_descriptors(const std::vector<Rdna2Inst>& ins, size_t load_index) {
+    const PairUses uses = x2_pair_uses(ins, load_index);
+    return uses.descriptor && !uses.data && !uses.pointer;
+}
+
 bool rdna2_x2_load_is_half_a_descriptor(const std::vector<Rdna2Inst>& ins, size_t load_index) {
     const Rdna2Inst& load = ins[load_index];
     const Operand& offset = load.src[1];
@@ -150,8 +155,7 @@ bool rdna2_x2_load_is_half_a_descriptor(const std::vector<Rdna2Inst>& ins, size_
     if (load.fmt != Rdna2Format::SMEM || load.opcode != kSmemOpcodeLoadDwordX2 ||
         load.dst.kind != OperandKind::SGPR || !register_offset)
         return false;
-    const PairUses uses = x2_pair_uses(ins, load_index);
-    return uses.descriptor && !uses.data && !uses.pointer;
+    return rdna2_x2_load_feeds_only_descriptors(ins, load_index);
 }
 
 // A raw x2 load often supplies pointer/descriptor provenance; merely having a known SBASE

@@ -388,6 +388,11 @@ JHLE(init_parameter2_set_file_buffer_size) {
     if (auto* parameter = ptr<InitParameter2>(a0)) parameter->file_buffer_size = a1;
     return 0;
 }
+JHLE(init_parameter2_set_float_format) {
+    if (auto* parameter = ptr<InitParameter2>(a0))
+        parameter->special_float_format_type = static_cast<uint32_t>(a1);
+    return 0;
+}
 JHLE(value_ctor) { if (auto* value = ptr<Value>(a0)) *value = Value{}; return a0; }
 // sce::Json::Value::Value(const char*) -- b9V6fmppLXY. NOT the same as setString: the argument is a
 // raw C string, not a Sony `String` object, and this constructs into caller-provided storage rather
@@ -461,7 +466,11 @@ JHLE(value_assign) {
     return a0;
 }
 JHLE(set_bool) {
-    if (auto* value = ptr<Value>(a0)) { clear(value); value->type = ValueType::Boolean; value->data.boolean = a1 != 0; }
+    if (auto* value = ptr<Value>(a0)) {
+        clear(value);
+        value->type = ValueType::Boolean;
+        value->data.boolean = (a1 & 0xffu) != 0;
+    }
     return 0;
 }
 JHLE(set_int) {
@@ -493,6 +502,30 @@ JHLE(set_type) {
     if (value->type == ValueType::String) value->data.string = new String{new std::string};
     if (value->type == ValueType::Array) value->data.array = new Array{new std::vector<Value*>};
     if (value->type == ValueType::Object) value->data.object = new Object{new std::map<std::string, Value*>};
+    return 0;
+}
+// The constructors that take a value: storage that holds nothing yet, then the matching setter.
+template <HleFn setter>
+PROSPER_SYSV_ABI uint64_t value_ctor_with(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                                          uint64_t a4, uint64_t a5) {
+    if (auto* value = ptr<Value>(a0)) {
+        *value = Value{};
+        setter(a0, a1, a2, a3, a4, a5);
+    }
+    return a0;
+}
+JHLE(set_array) {
+    auto* value = ptr<Value>(a0);
+    if (!value) return 0;
+    Value source;   // borrows the caller's array for the copy
+    source.type = ValueType::Array;
+    source.data.array = ptr<Array>(a1);
+    Value replacement;
+    clone(&replacement, &source);
+    source = Value{};
+    clear(value);
+    *value = replacement;
+    for (Value* child : *value->data.array->host) child->parent = value;
     return 0;
 }
 JHLE(string_cstring_ctor) {
@@ -715,6 +748,30 @@ void register_json2_hle() {
     // registered the older PS4 spellings only, leaving these constructors/accessors as generic
     // success stubs: caller-owned Object and Value storage then remained uninitialized. Names and
     // ABIs are verified against the local PS5 3.20 libSceJson2 stub corpus and Kyty's Json2 model.
+    // Both constructor spellings (complete and base object) of every Value constructor.
+    reg("CbrT3dwDILo", value_ctor_with<set_type>, "sceJsonValue::ctor(ValueType)");
+    reg("PWm9MyJJVqU", value_ctor_with<set_type>, "sceJsonValue::ctor(ValueType)");
+    reg("UeuWT+yNdCQ", value_ctor_with<set_bool>, "sceJsonValue::ctor(bool)");
+    reg("OK4Ot0ue7J0", value_ctor_with<set_bool>, "sceJsonValue::ctor(bool)");
+    reg("0lLK8+kDqmE", value_ctor_with<set_int>, "sceJsonValue::ctor(long)");
+    reg("EjxUpzR2Yx8", value_ctor_with<set_int>, "sceJsonValue::ctor(long)");
+    reg("x4AUdbhpRB0", value_ctor_with<set_uint>, "sceJsonValue::ctor(unsigned long)");
+    reg("cqucBPSeVDA", value_ctor_with<set_uint>, "sceJsonValue::ctor(unsigned long)");
+    reg("sOmU4vnx3s0", value_ctor_with<set_double>, "sceJsonValue::ctor(double)");
+    reg("23nm4oXHlfI", value_ctor_with<set_double>, "sceJsonValue::ctor(double)");
+    reg("fSb2oQTNrgA", value_ctor_with<value_assign>, "sceJsonValue::ctor(const Value&)");
+    reg("TZyuFeGuw9Y", value_ctor_with<value_assign>, "sceJsonValue::ctor(const Value&)");
+    reg("iZeYfOxtMRg", value_ctor_with<set_array>, "sceJsonValue::ctor(const Array&)");
+    reg("VH9dsKpQTmk", value_ctor_with<set_array>, "sceJsonValue::ctor(const Array&)");
+    reg("+hHa4QYtLY8", value_ctor_cstr, "sceJsonValue::ctor(const char*)");
+    reg("JXlrCLLCLmc", value_object_ctor, "sceJsonValue::objectCtor");
+    reg("veNviXt6wC0", value_string_ctor, "sceJsonValue::stringCtor");
+    reg("GvGvswb0v34", init_parameter2_ctor, "sceJsonInitParameter2::ctor");
+    reg("WVZBP4IyM+E", init_parameter2_set_float_format,
+        "sceJsonInitParameter2::setSpecialFloatFormatType");
+    // The Rtti variant derives from InitParameter2 and names the same two fields. CONFIDENCE: MED.
+    reg("W72B9ylU2JA", init_parameter2_set_allocator,
+        "sceJsonInitParameterRtti2::setAllocatorRtti");
     reg("WSOuge5IsCg", init_parameter2_ctor, "sceJsonInitParameter2::ctor");
     reg("I2QC8PYhJWY", init_parameter2_set_allocator, "sceJsonInitParameter2::setAllocator");
     reg("Eu95jmqn5Rw", init_parameter2_set_file_buffer_size,

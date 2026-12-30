@@ -145,6 +145,12 @@ completely different fixes:
 2. the guest submits PCM but it is all zero — the defect is in the title's own mixing/decode;
 3. the guest submits real PCM and prosper loses it — the defect is ours (routing, sink, volume).
 
+`ContextAdvance` ends the grain that the ports were given, and `ContextPush` plays the oldest ended one
+(`audio2_grain_queue.hpp`). `GetQueueLevel` counts a grain from its Advance: Wwise ends one for each free
+place and pushes from another thread. *Darksiders II* used to end 365 a second for the 94 that were played,
+and its films, which follow that sound, ran too fast. So `advance` well above `push`, with
+`replaced-pending` counting up, means lost sound and a wrong clock.
+
 `PROSPER_AUDIO_FLOW=1` reports **unconditionally**, once per second per AudioOut2 context, from both
 `ContextAdvance` and `ContextPush`, so each branch has its own signature:
 

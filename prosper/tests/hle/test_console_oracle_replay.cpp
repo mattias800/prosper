@@ -434,6 +434,7 @@ TEST_P(ConsoleOracleReplay, MatchesConsole) {
             const std::string sig = co::probe_signature(diff);
             // `[probe-row]` is the line to put in probe_baseline.tsv once the difference has been reviewed.
             std::printf("[probe-row] %s\t%s\t%s\n", GetParam().c_str(), c.id.c_str(), sig.c_str());
+            std::printf("[probe-diff] %s %s\n", c.id.c_str(), diff.c_str());
             const co::ProbeRow* row = row_for(c.id);
             if (!row)
                 ADD_FAILURE() << c.id << " (" << c.func << "): differs from the console on " << platform

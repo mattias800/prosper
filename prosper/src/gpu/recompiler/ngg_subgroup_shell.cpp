@@ -69,13 +69,16 @@ void atomic_increment(SpirvCompute& b, uint32_t index) {
           {b.t_u32, result, pointer, b.uconst(Scope_Device), b.uconst(0), b.uconst(1)});
 }
 
-// One attempt. `mask_words_by_ballot`: as recompile_compute's attempt of that name, in the dispatcher
-// for the whole body. `missing_mask_words` says a refusal was a read of a mask's dword.
-std::vector<uint32_t>
-recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceTable* resources,
-               const NggSubgroupShellConfig& config, NggExportRecordLayout* layout_out,
-               const RecompileDiagnosticContext& diagnostic, bool mask_words_by_ballot,
-               bool& missing_mask_words, std::string* refusal) {
+// As recompile_compute's attempts of these names; the last two put the whole body in the dispatcher.
+enum class BodyRoute : uint8_t { Chosen, Dispatcher, MaskWordsByBallot };
+
+// One attempt. `missing_mask_words` says a refusal was a read of a mask's dword.
+std::vector<uint32_t> recompile_once(const uint32_t* linked_code, size_t dwords,
+                                     const ShaderResourceTable* resources,
+                                     const NggSubgroupShellConfig& config,
+                                     NggExportRecordLayout* layout_out,
+                                     const RecompileDiagnosticContext& diagnostic, BodyRoute route,
+                                     bool& missing_mask_words, std::string* refusal) {
     if (refusal) refusal->clear();
     if (layout_out) *layout_out = {};
     const uint32_t push_words = config.user_sgprs + (config.user_data_address_known ? 2u : 0u);
@@ -149,8 +152,8 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
     b.vertex_float_mode = config.float_mode;
     b.diagnostic = diagnostic;
     b.ngg_workgroup_shell = true;
-    b.mask_words_by_ballot = mask_words_by_ballot;
-    b.whole_body_dispatcher = mask_words_by_ballot;
+    b.mask_words_by_ballot = route == BodyRoute::MaskWordsByBallot;
+    b.whole_body_dispatcher = route != BodyRoute::Chosen;
     b.shell_io_descriptor_set = kNggShellDescriptorSet;
     if (config.rsrc2_gs_lds_size) b.lds_dwords = config.rsrc2_gs_lds_size * kNggLdsGranuleDwords;
     b.native_subgroup_size = config.native_wave64 ? lanes : 0u;
@@ -194,6 +197,9 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
         rs.smem_raw_nested_wide_data_loads.insert(pc);
     for (uint32_t reg = 0; reg < 9u; ++reg) rs.vreg[static_cast<int>(reg)] = b.load_input(reg);
     rs.sreg[3] = b.load_input(kNggLaunchS3Word);
+    // s0..s7 of a merged stage are the launch's own words and the user data starts at s8, so a
+    // resource that names s[0:3] is one the program loads there itself.
+    b.launch_system_sgprs = {0, 8};
     // An untouched ABI index read by a vertex fetch is VertexID (v5) / InstanceID (v8).
     b.ngg_vertex_index_value = rs.vreg[5];
     b.ngg_instance_index_value = rs.vreg[8];
@@ -405,40 +411,45 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
 }   // namespace
 
 namespace {
-std::vector<uint32_t> recompile_with_mask_words(const uint32_t* linked_code, size_t dwords,
-                                                const ShaderResourceTable* resources,
-                                                const NggSubgroupShellConfig& config,
-                                                NggExportRecordLayout* layout_out,
-                                                RecompileDiagnosticContext diagnostic,
-                                                std::string* refusal) {
+std::vector<uint32_t> recompile_by_routes(const uint32_t* linked_code, size_t dwords,
+                                          const ShaderResourceTable* resources,
+                                          const NggSubgroupShellConfig& config,
+                                          NggExportRecordLayout* layout_out,
+                                          RecompileDiagnosticContext diagnostic,
+                                          std::string* refusal) {
     bool missing_mask_words = false;
-    const auto attempt = [&](bool mask_words_by_ballot, std::string* why) {
-        return recompile_once(linked_code, dwords, resources, config, layout_out, diagnostic,
-                              mask_words_by_ballot, missing_mask_words, why);
-    };
     RecompileDiagnosticAttempt first;
-    auto module = attempt(false, refusal);
-    if (!module.empty() || !missing_mask_words || !config.native_wave64 ||
-        config.wave_lanes != 64u) {
+    auto module = recompile_once(linked_code, dwords, resources, config, layout_out, diagnostic,
+                                 BodyRoute::Chosen, missing_mask_words, refusal);
+    if (!module.empty()) {
         first.commit();
         return module;
     }
-    // Every word a mask is asked for costs a ballot, so only a program refused for one gets them.
-    RecompileDiagnosticAttempt retry;
-    std::string why;
-    module = attempt(true, &why);
-    if (module.empty()) {
-        first.note_failed_retry("mask-words-by-ballot", retry);
+    // Only a refused program goes on, so no accepted module changes.
+    const auto retry_by = [&](BodyRoute route, const char* name, const char* found) {
+        RecompileDiagnosticAttempt retry;
+        std::string why;
+        module = recompile_once(linked_code, dwords, resources, config, layout_out, diagnostic,
+                                route, missing_mask_words, &why);
+        if (module.empty()) {
+            first.note_failed_retry(name, retry);
+            if (refusal) *refusal += std::string(" retry=") + name + "[" + why + "]";
+        }
         retry.discard();
-        first.commit();
-        if (refusal) *refusal += " retry=mask-words-by-ballot[" + why + "]";
-        return {};
-    }
-    retry.discard();
-    first.discard();
-    if (refusal) refusal->clear();
-    log_recompile_diagnostic(diagnostic, "ngg-subgroup", nullptr,
-                             "the dispatcher takes the dwords of its masks by ballot");
+        if (module.empty()) return;
+        first.discard();
+        if (refusal) refusal->clear();
+        log_recompile_diagnostic(diagnostic, "ngg-subgroup", nullptr, "%s", found);
+    };
+    const bool first_missed_words = missing_mask_words;
+    retry_by(BodyRoute::Dispatcher, "dispatcher",
+             "the dispatcher holds what the structured emitter refused");
+    const bool by_ballot = first_missed_words || missing_mask_words;
+    // Every word a mask is asked for costs a ballot, so only a program refused for one gets them.
+    if (module.empty() && by_ballot && config.native_wave64 && config.wave_lanes == 64u)
+        retry_by(BodyRoute::MaskWordsByBallot, "mask-words-by-ballot",
+                 "the dispatcher takes the dwords of its masks by ballot");
+    if (module.empty()) first.commit();
     return module;
 }
 }   // namespace
@@ -450,8 +461,8 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
                                              RecompileDiagnosticContext diagnostic,
                                              std::string* refusal) {
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
-        return recompile_with_mask_words(linked_code, dwords, resources, config, layout_out,
-                                         diagnostic, refusal);
+        return recompile_by_routes(linked_code, dwords, resources, config, layout_out, diagnostic,
+                                   refusal);
     });
 }
 }   // namespace prosper::gpu

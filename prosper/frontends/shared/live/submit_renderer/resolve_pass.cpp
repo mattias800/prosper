@@ -136,6 +136,9 @@ void resolve_pass(ResolvePassContext& ctx) {
         resolved.volume_superseded = old_destination != g_rtt.end()
                                          ? old_destination->second.volume_superseded
                                          : prosper::frontend::VolumeSupersededRanges{};
+        resolved.volume_memory = old_destination != g_rtt.end()
+                                     ? old_destination->second.volume_memory
+                                     : prosper::frontend::VolumeMemory{};
         resolved.volume_guest_pages =
             old_destination != g_rtt.end() ? old_destination->second.volume_guest_pages : nullptr;
         // The destination's volume image is not followed through a resolve.

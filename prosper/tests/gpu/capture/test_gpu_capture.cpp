@@ -975,6 +975,27 @@ int main(int argc, char** argv) {
               replay_array->table_entries[1].host_data[0] == memory[16],
           "replay preserves selector identity and maps each table entry to its captured bytes");
 
+    // The table of all guest memory: its bytes stay out of the capture, and the rest of it loads.
+    ComputeItem by_address = descriptor_array_compute;
+    by_address.resources =
+        std::make_shared<ShaderResourceTable>(*descriptor_array_compute.resources);
+    ShaderResource& guest_memory = by_address.resources->resources[0];
+    guest_memory.table_selector_mode = BufferTableSelectorMode::GuestAddress;
+    guest_memory.table_load_pc = UINT32_MAX;
+    guest_memory.guest_table = 1;
+    GpuCaptureFile by_address_capture, by_address_loaded;
+    std::vector<uint8_t> by_address_bytes;
+    CHECK(
+        capture_submit_items({}, {by_address}, descriptor_array_operations, meta, reader,
+                             by_address_capture, error) &&
+            serialize_gpu_capture(by_address_capture, by_address_bytes, error) &&
+            deserialize_gpu_capture(by_address_bytes, by_address_loaded, error) &&
+            by_address_loaded.computes[0].resources.resources[0].resource.table_selector_mode ==
+                BufferTableSelectorMode::GuestAddress &&
+            by_address_loaded.computes[0].resources.resources[0].table_entry_blobs[0].blob_index ==
+                UINT32_MAX,
+        "a program that reads guest memory by address loads, without that memory");
+
     ComputeItem short_descriptor_array = descriptor_array_compute;
     short_descriptor_array.resources = std::make_shared<ShaderResourceTable>(
         *descriptor_array_compute.resources);

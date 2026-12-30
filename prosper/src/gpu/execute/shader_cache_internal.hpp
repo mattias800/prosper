@@ -14,6 +14,7 @@
 // ONLY place the executor touches process-global state; execute_gpustate() itself (gpu_execute.hpp) stays
 // pure. No Vulkan here — the backend is a std::function injected by whoever owns a device (the runtime
 // binary at startup, or a test via render_runner.h), so prosper_core links this without Vulkan.
+#include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/resources/fold_control_plan.hpp"
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/capture/fragment_compile_case.hpp"
@@ -703,7 +704,7 @@ struct DecodedShader {
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     std::vector<ConstantSampler> constant_samplers;   // full stream, in program order
-    std::vector<uint32_t> address_loads;   // address_load_pcs of the full stream
+    std::vector<AddressLoad> address_loads;   // of the full stream
     std::vector<uint32_t> looped_descriptor_loads;   // likewise, ascending
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;

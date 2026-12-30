@@ -338,6 +338,7 @@ def run_fixture(binary, mode, directory, block_sync=True):
                    key not in {"PROSPER_NO_PERSISTENT_COMPUTE_BUFFERS",
                                "PROSPER_NO_PERSISTENT_COMPUTE_BUFFER_RESULTS",
                                BLOCK_SYNC_SWITCH}}
+    environment["PROSPER_RUN_REPEATED_DISPATCHES"] = "1"   # the fixture's are all the same
     if not block_sync:
         environment[BLOCK_SYNC_SWITCH] = "1"
     if mode != "selected":

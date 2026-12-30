@@ -242,8 +242,8 @@ struct RegState {
     // Only PCs certified by the whole-CFG descriptor-use proof may substitute placeholders.
     std::unordered_set<uint32_t> smem_x2_descriptor_fragment_loads;
     bool smem_x2_descriptor_fragment_analysis_done = false;
-    std::optional<std::vector<uint32_t>>
-        loaded_descriptor_reads;   // reads_through_loaded_descriptor
+    // Loads that take their address or descriptor from the registers (rdna2_address_loads.hpp).
+    std::optional<std::set<uint32_t>> loads_by_address;
     uint32_t vcc = 0;
     uint32_t scc =
         0;   // scalar condition code (bool); set by s_cmp_*/SCC-writing SOP2, read by s_cselect

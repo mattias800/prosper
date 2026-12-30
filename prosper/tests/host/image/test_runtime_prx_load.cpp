@@ -852,6 +852,19 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // (8) The console binds a function at its first call, so the import that nothing satisfied in (5)
+    // goes to the module that exports it, once that is loaded.
+    const auto imported = reinterpret_cast<uint32_t (*)()>(static_cast<uintptr_t>(got));
+    CHECK(imported() == 0, "an import that no module has yet returns 0");
+    const auto provider = build_module(import_nid, nid_hash("prosperRuntimeTestOther"));
+    if (FILE* f = fopen((prx_dir + "/provider.prx").c_str(), "wb")) {
+        fwrite(provider.data(), 1, provider.size(), f);
+        fclose(f);
+    }
+    CHECK(load(U("/app0/prx/provider.prx"), 0, 0, 0, 0, U(&res)) >= kSceModuleHandleBase,
+          "a module that exports it loads");
+    CHECK(imported() == 0x5eed, "the address that the first module holds now reaches the function");
+
     if (fails) { printf("== FAIL: %d ==\n", fails); return 1; }
     printf("== PASS ==\n");
     return 0;

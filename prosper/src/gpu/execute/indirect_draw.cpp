@@ -2,11 +2,14 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #include "diagnostics/env_cache.hpp"
+#include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 
@@ -58,10 +61,34 @@ void log_draw(const char* what, const GpuState& state, const GpuState::Draw& dra
         static_cast<unsigned long long>(draw.index_base), static_cast<unsigned long long>(program));
 }
 
+// What the culling passes of the guest left to draw, as a total per second: the lines of single draws
+// end after the first few hundred, long before a scene that comes later.
+void count_draw(const Arguments& args) {
+    using Clock = std::chrono::steady_clock;
+    static std::mutex mutex;
+    static uint64_t draws = 0, empty = 0, elements = 0;
+    static const Clock::time_point start = Clock::now();
+    static Clock::time_point printed = start;
+    const std::scoped_lock lock(mutex);
+    const uint64_t drawn = uint64_t{args.count} * args.instances;
+    ++draws;
+    empty += drawn == 0;
+    elements += drawn;
+    const auto now = Clock::now();
+    if (now - printed < std::chrono::seconds(1)) return;
+    std::fprintf(stderr, "[agc-indirect] t=%.1fs draws=%llu empty=%llu elements=%llu\n",
+                 std::chrono::duration<double>(now - start).count(),
+                 static_cast<unsigned long long>(draws), static_cast<unsigned long long>(empty),
+                 static_cast<unsigned long long>(elements));
+    printed = now;
+    draws = empty = elements = 0;
+}
+
 // The registers of one draw, with the start values where the shader looks for them.
 std::shared_ptr<const GpuState> state_with_start_values(const GpuState& state,
                                                         const IndirectDrawRegisters& registers,
-                                                        const Arguments& args) {
+                                                        const Arguments& args,
+                                                        uint32_t draw_number) {
     auto own = std::make_shared<GpuState>();
     own->cx = state.cx;
     own->sh = state.sh;
@@ -75,10 +102,28 @@ std::shared_ptr<const GpuState> state_with_start_values(const GpuState& state,
     if (registers.base_vertex) own->sh.set(registers.base_vertex, args.base_vertex);
     if (registers.start_index) own->sh.set(registers.start_index, args.start_index);
     if (registers.start_instance) own->sh.set(registers.start_instance, args.start_instance);
+    if (registers.draw_number) own->sh.set(registers.draw_number, draw_number);
     return own;
 }
 
 }   // namespace
+
+bool past_end_of_indirect_series(const GpuState::Draw& draw) {
+    if (draw.series_count_addr == 0) return false;
+    if (!guest_readable(draw.series_count_addr, sizeof(uint32_t))) {
+        static std::atomic<int> warned{0};
+        if (warned.fetch_add(1) < 24)
+            std::fprintf(stderr, "[agc] multi draw skipped: unreadable count at 0x%llx\n",
+                         static_cast<unsigned long long>(draw.series_count_addr));
+        if (draw.series_index == 0)
+            prosper::diagnostics::perf::drop_draw(
+                prosper::diagnostics::perf::DropReason::IndirectDrawArguments);
+        return true;
+    }
+    uint32_t count = 0;
+    std::memcpy(&count, reinterpret_cast<const void*>(draw.series_count_addr), sizeof(count));
+    return draw.series_index >= count;
+}
 
 IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
                                                    const GpuState::Draw& source,
@@ -87,6 +132,7 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
     if (!source.indirect) return IndirectDrawResult::Ready;
     static std::atomic<int> warned{0};
     constexpr int kWarnings = 24;
+    if (past_end_of_indirect_series(source)) return IndirectDrawResult::Nothing;
     Arguments args;
     if (!read_arguments(source, args)) {
         if (warned.fetch_add(1) < kWarnings)
@@ -94,6 +140,8 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
                          static_cast<unsigned long long>(source.indirect_args_addr));
         return IndirectDrawResult::Invalid;
     }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nobody edits the environment concurrently
+    if (PROSPER_ENV_ON("PROSPER_INDIRECTLOG")) count_draw(args);
     if (!args.count || !args.instances) return IndirectDrawResult::Nothing;
     constexpr uint32_t kMaxIndirectCount = 1u << 20;
     const uint64_t element_bytes = index_elem_bytes(draw_state.index_type);
@@ -119,7 +167,7 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
     resolved.has_vertex_offset_override = true;
     const IndirectDrawRegisters& registers = source.indirect_registers;
     if (registers.any()) {
-        resolved.state = state_with_start_values(draw_state, registers, args);
+        resolved.state = state_with_start_values(draw_state, registers, args, source.series_index);
         // The program adds the start vertex to its vertex number, so its buffers reach that far.
         if (registers.base_vertex) resolved.delivered_base_vertex = args.base_vertex;
     }

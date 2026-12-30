@@ -1,3 +1,4 @@
+#include "gpu/recompiler/dispatcher/partial_wave_masks.hpp"
 #include "gpu/recompiler/rdna2_unread_lane_spills.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
@@ -1180,6 +1181,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.begin(1, rt, local_x, local_y, local_z, wave_size,
             static_cast<uint32_t>(config.user_sgprs.size()));
     b.allow_b32_masks = wave_size == 32;
+    if (const uint32_t last_wave = b.local_count % 64u; wave_size == 64 && last_wave)
+        b.masks_name_launched_lanes = dispatcher::masks_name_launched_lanes_only(ins, last_wave);
     if (has_indirect_pointer_relocation &&
         indirect_pointer_proof.bound_kind ==
             IndirectPointerBoundKind::DescriptorRange)

@@ -745,8 +745,8 @@ int main() {
         split_t8[4], split_t8[5], split_t8[6],
     };
     const auto backedge_uses = split_uses(split_backedge, std::size(split_backedge));
-    CHECK(find_split(backedge_uses, 5u) == backedge_uses.end(),
-          "a backedge re-entering a descriptor producer stays unresolved");
+    CHECK(find_split(backedge_uses, 5u) != backedge_uses.end(),
+          "a load that runs again through the launch pointer reads the same words");
     const uint32_t split_pointer_write[] = {
         0xBE800300u,             // s_mov_b32 s0, s0: same value, lost entry-root identity
         split_t8[0], split_t8[1], split_t8[2], split_t8[3],
@@ -2880,8 +2880,8 @@ int main() {
     auto split_replayed_copy = split_image_code;
     split_replayed_copy.insert(split_replayed_copy.begin() + 10,
                                 0xbf84fff9u); // conditional backedge to the x8 source load
-    CHECK(!split_store(split_replayed_copy, 15, expected_atomic_t8),
-          "backedge that can replay descriptor construction remains unresolved");
+    CHECK(split_store(split_replayed_copy, 15, expected_atomic_t8),
+          "a loop that builds the descriptor again from the same words keeps its provenance");
 
     // Astro's title PS consumes a V# placed directly in s[24:27] with a scalar offset computed in
     // VCC_LO. No s_load gives that descriptor an SRT key, and AGC metadata need not publish a sharp
@@ -6586,11 +6586,11 @@ int main() {
 
     // Kernels 12x: tails that rdna2_append_closed_tail_blocks decodes straight through, because it
     // follows only direct branches. An indirect transfer (s_setpc_b64) or a debug branch
-    // (s_cbranch_cdbgsys) in the tail can re-enter the window unseen, so the tail must not count
+    // (s_cbranch_cdbguser) in the tail can re-enter the window unseen, so the tail must not count
     // as closed and the fold must decline. Mutation that turns both red: drop the
     // fold_uncounted_transfer scan of the tail in shader_decode_cache.cpp.
     for (const uint32_t transfer : {0xBE802000u,   // s_setpc_b64 s[0:1]
-                                    0xBF970000u}) {   // s_cbranch_cdbgsys 0
+                                    0xBF980000u}) {   // s_cbranch_cdbguser 0
         uint32_t k12x[] = {
             0xBF860003u,   // pc=0  s_cbranch_vccz 3     -> pc=4
             0xF4300404u, 0xFA000060u,   // pc=1  s_buffer_load_dwordx16 s[16:31], s[8:11], 0x60

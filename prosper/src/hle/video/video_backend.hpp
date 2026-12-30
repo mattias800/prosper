@@ -156,6 +156,10 @@ public:
         // tell a host that gave it both paths from a host that quietly gave it the same path twice,
         // which is the coverage claim the test exists to make.
         bool hardware = false;
+        // In: the caller's number for this access unit. Out, with a picture: the number of the unit
+        // that the picture was coded in, which is an earlier one when pictures are reordered.
+        // A backend that leaves it alone says that every unit gives its own picture.
+        int64_t access_unit = 0;
     };
 
     // Submit one access unit and, if it completes a picture, write the packed NV12 into `dst`.

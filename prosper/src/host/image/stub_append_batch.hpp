@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,6 +49,15 @@ void publish_stub_suffix(const std::vector<StagedStub<Capacity>>& staged, uint64
         memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(base + i * stride)),
                staged[j].bytes.data(), staged[j].length);
     }
+}
+
+// jmp [rip+disp32] to an address at the end of the stub. One aligned store switches it over, so a
+// call finds the old stub or the new one.
+inline void redirect_stub_bytes(uint8_t* stub, uint64_t stride, uint64_t target) {
+    const uint64_t at = (stride - sizeof target) & ~uint64_t{7};
+    std::memcpy(stub + at, &target, sizeof target);
+    const uint64_t jump = 0x9090'0000'0000'25ffu | ((at - 6) << 16u);
+    std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(stub)).store(jump);
 }
 
 } // namespace prosper::detail

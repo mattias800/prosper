@@ -11,11 +11,13 @@
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "hle/dispatch/nid.hpp"
 #include "hle/audio/audio.hpp"
+#include "hle/audio/audio2_grain_queue.hpp"
 #include "hle/audio/ajm_decoder.hpp"     // optional host codecs (MP3); core retains AJM ABI + guest copies
 #include "hle/audio/atrac9_decode.hpp"    // vendored LibAtrac9 glue — AJM ATRAC9 batch decode (Blasphemous 2)
 #include "hle/audio/ngs2_waveform.hpp"    // libSceNgs2 waveform parse/calc/reset-option contracts
 #include "hle/dispatch/callback_fs.hpp"      // recover the caller's guest %fs for firing guest callbacks
 #include <memory>
+#include <optional>
 #include "host/platform/posix_shim.hpp" // PROSPER_ASM_TRAMPOLINE (pass entry %rsp as 7th arg)
 #include <algorithm>
 #include <iterator>
@@ -445,6 +447,7 @@ struct A2Context {
     uint32_t queue_depth = 4;
     uint32_t grain = 256;         // samples per Advance/Push cycle (param +0x10, live: 0x100)
     uint32_t queued = 0;          // submitted grains not yet consumed by the 48 kHz device clock
+    prosper::Audio2EndedGrains ended;   // by Advance, and not yet pushed
     std::chrono::steady_clock::time_point last_queue_update{};
     // Real-time pacing state for ContextPush (blocking-when-full HW semantics).
     std::chrono::steady_clock::time_point next{};
@@ -485,8 +488,12 @@ struct A2PortState {
     uint64_t pcm_ptr = 0;      // source address, retained for diagnostics (attr id 0)
     // Normalize the guest's interleaved grain into independently owned channel buffers. Neither
     // another output's scratch reuse nor the final stereo mix can change these source channels.
-    std::array<std::vector<float>, kAudioMaxBedChannels> pcm_channels;
-    uint32_t pcm_frames = 0;
+    struct Grain {
+        std::array<std::vector<float>, kAudioMaxBedChannels> channels;
+        uint32_t frames = 0;
+    };
+    Grain pcm;
+    prosper::Audio2GrainQueue<Grain> ended;
     bool pcm_pending = false; // a submission is consumed once, never looped to fill a late grain
     uint16_t type = 0;         // portParam +0x00: 0 = MAIN (speaker output); others aux (personal/...)
     uint32_t data_format = 0;  // portParam +0x04: bits 8..15=channels, bits 0..6=0 F32 / 1 S16,
@@ -968,10 +975,17 @@ struct A2LifecyclePort {
     bool pending = false;
 };
 A2LifecyclePort audio_lifecycle_port(const A2PortState& port, uint32_t index, uint64_t event_ns) {
-    return {audio2_make_handle(kA2PortTag, port.generation, index + 1), port.context,
-            event_ns, port.lifecycle_last_attribute_ns, port.lifecycle_last_pcm_ns,
-            port.lifecycle_publications, port.lifecycle_valid_publications,
-            port.pcm_frames, port.type, port.data_format, port.pcm_pending};
+    return {audio2_make_handle(kA2PortTag, port.generation, index + 1),
+            port.context,
+            event_ns,
+            port.lifecycle_last_attribute_ns,
+            port.lifecycle_last_pcm_ns,
+            port.lifecycle_publications,
+            port.lifecycle_valid_publications,
+            port.pcm.frames,
+            port.type,
+            port.data_format,
+            port.pcm_pending};
 }
 void audio_lifecycle_emit(const A2LifecyclePort& p, const char* reason) {
     if (!p.port) return;
@@ -1708,6 +1722,8 @@ HLE(audio2_port_create) {
         port.used = true;
         port.context = a0;
         port.pcm_ptr = 0;
+        port.pcm_pending = false;
+        port.ended = {};
         port.type = ptype;
         port.data_format = data_format;
         port.flags = flags;
@@ -1794,7 +1810,7 @@ HLE(audio2_port_set_attr) {
                     }
                 }
                 port->pcm_ptr = pcm;
-                port->pcm_frames = 0;
+                port->pcm.frames = 0;
                 port->pcm_pending = pcm != 0;
                 const auto* context = audio2_context_locked(port->context);
                 const uint32_t frames = context && context->grain >= 64 && context->grain <= 4096
@@ -1807,11 +1823,11 @@ HLE(audio2_port_set_attr) {
                     static thread_local std::vector<uint8_t> source;
                     source.resize(static_cast<size_t>(frames) * channels * sample_bytes);
                     const size_t got = audio_read_bytes_partial(pcm, source.data(), source.size());
-                    port->pcm_frames = static_cast<uint32_t>(got / (channels * sample_bytes));
+                    port->pcm.frames = static_cast<uint32_t>(got / (channels * sample_bytes));
                     for (uint32_t channel = 0; channel < channels; ++channel) {
-                        auto& output = port->pcm_channels[channel];
-                        output.resize(port->pcm_frames);
-                        for (uint32_t frame = 0; frame < port->pcm_frames; ++frame) {
+                        auto& output = port->pcm.channels[channel];
+                        output.resize(port->pcm.frames);
+                        for (uint32_t frame = 0; frame < port->pcm.frames; ++frame) {
                             const auto* sample = source.data() +
                                 (static_cast<size_t>(frame) * channels + channel) * sample_bytes;
                             if (type == 0) {
@@ -1828,7 +1844,7 @@ HLE(audio2_port_set_attr) {
                     const uint64_t now_ns = audio_lifecycle_now_ns();
                     port->lifecycle_last_attribute_ns = now_ns; // includes explicit null publication
                     if (pcm) ++port->lifecycle_publications;
-                    if (pcm && port->pcm_frames) {
+                    if (pcm && port->pcm.frames) {
                         ++port->lifecycle_valid_publications;
                         port->lifecycle_last_pcm_ns = now_ns;
                     }
@@ -1872,7 +1888,7 @@ HLE(audio2_port_set_attr) {
     return 0;
 }
 
-// sceAudioOut2ContextAdvance(ctx) -> 0. Update the public queue clock; PCM submission lives in Push.
+// sceAudioOut2ContextAdvance(ctx) -> 0. Ends the grain that the ports were given; Push plays it.
 HLE(audio2_ctx_advance) {
     A2LOG("sceAudioOut2ContextAdvance");
     uint32_t advance_slot = 0;
@@ -1881,6 +1897,15 @@ HLE(audio2_ctx_advance) {
         A2Context* context = audio2_context_locked(a0, &advance_slot);
         if (!context) return kA2ErrInvalidParam;
         audio2_update_queue_locked(*context, std::chrono::steady_clock::now());
+        // Without room the ports keep their samples, for a Push that waits for the device.
+        if (context->ended.room(context->queued, context->queue_depth)) {
+            const uint64_t grain = context->ended.next_ended++;
+            for (auto& port : g_a2_port_state) {
+                if (!port.used || port.context != a0 || !port.pcm_pending) continue;
+                port.ended.end(grain, port.pcm);
+                port.pcm_pending = false;
+            }
+        }
         if (audio_flow()) {
             std::lock_guard<std::mutex> flk(g_flow_mx);
             ++g_flow_ctx[advance_slot].advances;
@@ -1902,6 +1927,7 @@ HLE(audio2_ctx_push) {
     A2LOG("sceAudioOut2ContextPush");
     uint32_t grain = 256;
     uint32_t context_slot = 0;
+    std::optional<uint64_t> ended_grain;
     // Reserve one hardware queue slot before mixing the submitted grains. A nonblocking push on a full
     // queue returns NOT_READY; a blocking push waits until the 48 kHz device clock drains a slot.
     for (;;) {
@@ -1916,6 +1942,7 @@ HLE(audio2_ctx_push) {
             if (audio2_reserve_queue_slot(context->queued, context->queue_depth)) {
                 if (was_empty) context->last_queue_update = now;
                 grain = context->grain;
+                if (context->ended.count()) ended_grain = context->ended.next_pushed++;
                 break;
             }
             wait_duration = std::chrono::nanoseconds(
@@ -1958,7 +1985,7 @@ HLE(audio2_ctx_push) {
             if (!ps.used || ps.context != a0) continue;
             // A port belonging to this context but carrying no published PCM pointer is a distinct
             // failure from one that was never created: count it rather than skipping invisibly.
-            if (!ps.pcm_ptr) {
+            if (!ps.pcm_ptr && ps.ended.empty()) {
                 if (flow) {
                     std::lock_guard<std::mutex> flk(g_flow_mx);
                     FlowPort& fp = g_flow_port[this_pidx];
@@ -2050,13 +2077,24 @@ HLE(audio2_ctx_push) {
                     flow_tag_port(fp, context_slot, ps.type, ps.data_format);
                     ++fp.skip_fmt;
                 }
+                static thread_local A2PortState::Grain unplayed;
+                if (ended_grain) ps.ended.take(*ended_grain, unplayed);
                 continue;
             }
             have_main_stream |= ps.type == 0;
             // The stamp probes writes to the guest source, independently of the owned submission
             // used by this mix. Opt-in, one port, bounded. See PROSPER_AUDIO_STAMP above.
             audio_stamp_step((uint32_t)this_pidx, ps.pcm_ptr, channels, data_type, grain);
-            if (!ps.pcm_pending) {
+            // A port that got its samples after the Advance, or a title that never advances, plays
+            // them now, unless it has an ended grain that comes first.
+            static thread_local A2PortState::Grain grain_samples;
+            bool supplied = ended_grain && ps.ended.take(*ended_grain, grain_samples);
+            if (!supplied && ps.pcm_pending && ps.ended.empty()) {
+                std::swap(grain_samples, ps.pcm);
+                ps.pcm_pending = false;
+                supplied = true;
+            }
+            if (!supplied) {
                 if (flow) {
                     std::lock_guard<std::mutex> flk(g_flow_mx);
                     FlowPort& fp = g_flow_port[this_pidx];
@@ -2065,10 +2103,9 @@ HLE(audio2_ctx_push) {
                 }
                 continue;
             }
-            ps.pcm_pending = false;
-            const size_t frames_got = std::min(ps.pcm_frames, grain);
+            const size_t frames_got = std::min(grain_samples.frames, grain);
             auto sample_at = [&](size_t frame, uint32_t channel) {
-                return ps.pcm_channels[channel][frame];
+                return grain_samples.channels[channel][frame];
             };
             // Per-channel layout measurement, before any routing decision, so the fold-down for a
             // wide bed rests on the guest's measured content rather than on an assumed enumeration.
@@ -2446,7 +2483,7 @@ HLE(audio2_ctx_get_queue_level) {
         A2Context* context = audio2_context_locked(a0);
         if (!context) return kA2ErrInvalidParam;
         audio2_update_queue_locked(*context, std::chrono::steady_clock::now());
-        queued = context->queued;
+        queued = context->queued + context->ended.count();
         available = queued < context->queue_depth ? context->queue_depth - queued : 0;
     }
     if (a1 && !a2_store_u32(a1, queued)) return kA2ErrInvalidParam;

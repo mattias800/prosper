@@ -93,7 +93,10 @@ int main(int argc, char** argv) {
           "a target whose only edge is backward gets no restore");
     // Branches the plan cannot count make it decline for the whole program.
     changed = stream;
-    changed[4] = inst(5, 0x17, 0);   // s_cbranch_cdbgsys
+    changed[4] = inst(5, 0x17, 100);   // s_cbranch_cdbgsys: never taken, wherever it points
+    CHECK(build_fold_control_plan(changed, kEnd).snapshot_count == plan.snapshot_count,
+          "a branch only a system debugger takes is no edge");
+    changed[4] = inst(5, 0x18, 0);   // s_cbranch_cdbguser
     auto debug = build_fold_control_plan(changed, kEnd);
     CHECK(!debug.cfg_known && debug.snapshot_count == 0, "a debug branch refuses the proof");
     changed = stream;

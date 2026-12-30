@@ -278,7 +278,9 @@ bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const
         const Operand& source = in.src[k];
         const bool pair = source.kind == OperandKind::SGPR ||
                           (source.kind == OperandKind::Special && source.value == 106);
-        if (pair && (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
+        // A source that is a lane mask already is used as one; its dwords do not matter.
+        if (pair && !rs.sreg_bool.contains(source.value) &&
+            (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
             return false;
     }
     return admit_arbitrary_placeholder_read(

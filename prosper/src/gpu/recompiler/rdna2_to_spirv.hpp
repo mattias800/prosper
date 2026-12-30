@@ -233,6 +233,9 @@ std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& in
 // data. When the address is known, such a load gets a buffer of its own at its PC; without one it is
 // refused. The loads whose words must come from one shared observation are left to their own lists.
 std::vector<uint32_t> rdna2_raw_data_loads(const std::vector<Rdna2Inst>& instructions);
+// An s_load_dwordx2 whose words are only ever read as part of a descriptor.
+bool rdna2_x2_load_feeds_only_descriptors(const std::vector<Rdna2Inst>& instructions,
+                                          size_t load_index);
 // An s_load_dwordx2 at a register offset whose words are only ever read as part of a descriptor. The
 // descriptor resolves where it is used, so the load itself needs no memory.
 bool rdna2_x2_load_is_half_a_descriptor(const std::vector<Rdna2Inst>& instructions,
@@ -1259,13 +1262,6 @@ struct FlatLoadAnalysis {
 // `user_sgpr_pair + offset`, leaves `all_resolved=false` and the caller keeps rejecting the shader.
 FlatLoadAnalysis analyze_flat_loads(const uint32_t* code, size_t dwords, uint32_t user_sgpr_count);
 FlatLoadAnalysis analyze_flat_loads(const std::vector<Rdna2Inst>& ins, uint32_t user_sgpr_count);
-// The pcs of everything that can go through the guest memory table (ADR 0042): FLAT and GLOBAL loads,
-// ray tests, and scalar reads of a buffer whose descriptor the program loaded.
-std::vector<uint32_t> address_load_pcs(const std::vector<Rdna2Inst>& program);
-// Whether one of them has no buffer of its own in the table.
-bool has_unresolved_address_load(const std::vector<uint32_t>& address_loads,
-                                 const ShaderResourceTable& resources);
-
 // Test hook (#1183): the set of forward s_cbranch_execz pcs the recompiler classifies as safe to
 // linearize (drop the branch, run the block under per-lane EXEC). A loop-EXIT execz — one enclosed by a
 // backward branch that jumps to at-or-before it — must NOT appear here, so detect_divergent_loops claims

@@ -13,6 +13,10 @@ enum class IndirectDrawResult : uint8_t {
     Invalid,   // the arguments cannot be read, or name a draw that cannot exist
 };
 
+// Whether `draw` belongs to a *_MULTI packet that turned out to have fewer draws. Like the arguments,
+// the count is read at the time of the call. A count that cannot be read ends the series too.
+bool past_end_of_indirect_series(const GpuState::Draw& draw);
+
 // Reads `source`'s arguments at the time of the call, so everything that writes them must be done.
 // `draw_state` holds the registers the draw runs with. When the draw names user registers for its
 // start values, `resolved.state` is a copy of them with the values in place; otherwise it stays

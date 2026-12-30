@@ -21,11 +21,6 @@ bool table_load_reaches_read(const std::vector<Rdna2Inst>& program, uint32_t loa
 std::map<uint32_t, uint32_t> loaded_buffer_keys(const std::vector<Rdna2Inst>& program,
                                                 const ShaderResourceTable& resources, bool wave32);
 
-// The scalar buffer loads and the buffer_load_dword* ones, by pc, whose descriptor words are real data on every path: each path last
-// wrote all four with one scalar buffer load. The words another load leaves may be placeholders,
-// which only the front half knows the meaning of.
-std::vector<uint32_t> reads_through_loaded_descriptor(const std::vector<Rdna2Inst>& program);
-
 // The same as table_load_reaches_read for every buffer that `resources` says a load of the program chooses at run time.
 bool chosen_buffers_have_one_load(const std::vector<Rdna2Inst>& program,
                                   const ShaderResourceTable* resources, bool wave32);

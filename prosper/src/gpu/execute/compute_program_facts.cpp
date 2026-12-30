@@ -55,7 +55,7 @@ FactsCache& facts_cache() {
 uint64_t facts_bytes(const ComputeProgramFacts& facts) {
     uint64_t bytes = sizeof(ComputeProgramFacts) + facts.code.size() * sizeof(uint32_t) +
                      facts.decoded.size() * sizeof(Rdna2Inst) +
-                     facts.address_loads.size() * sizeof(uint32_t) +
+                     facts.address_loads.size() * sizeof(AddressLoad) +
                      facts.decoded.size() * sizeof(ComputeCrossLaneOp) +   // wave_ops, worst case
                      facts.decoded.size() * 2 * sizeof(uint32_t);   // nested_wide_data, worst case
     for (const auto& [tag, payload] : facts.probe_reject_reasons)
@@ -69,7 +69,7 @@ std::shared_ptr<ComputeProgramFacts> analyze(const uint32_t* code, size_t dwords
     facts->address = diagnostic.program_address;
     facts->code.assign(code, code + dwords);
     rdna2_walk(code, dwords, facts->decoded);
-    facts->address_loads = address_load_pcs(facts->decoded);
+    facts->address_loads = address_loads(facts->decoded);
     {
         TerminalRejectCapture capture;
         facts->prefers_native_multiwave =
@@ -183,7 +183,7 @@ compute_program_facts_peek(const uint32_t* code, size_t dwords, uint64_t program
     facts->address = program_address;
     facts->code.assign(code, code + dwords);
     rdna2_walk(code, dwords, facts->decoded);
-    facts->address_loads = address_load_pcs(facts->decoded);
+    facts->address_loads = address_loads(facts->decoded);
     return facts;
 }
 

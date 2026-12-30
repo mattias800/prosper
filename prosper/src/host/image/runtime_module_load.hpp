@@ -11,10 +11,10 @@
 // same passes `link_program` runs at boot, applied to one module against the already-linked
 // program. What it deliberately does NOT do, and why:
 //
-//   * It never rebinds an ALREADY-RELOCATED module's imports. prosper binds eagerly at link time,
-//     so a module loaded later cannot retroactively satisfy an earlier module's import; that
-//     import already points at its stub slot. Sony's loader has the same property for a module
-//     that is already started.
+//   * It binds functions that earlier modules import, by sending their stubs to the new module: the
+//     console binds a function at its first call. Hades II, Nikoderiko and others are linked against
+//     FMOD and load it themselves. A VARIABLE that an earlier module imports keeps its own zeroed
+//     storage; the load says how many there are.
 //   * It does not model unload. sceKernelStopUnloadModule is out of scope here; a repeat load of
 //     the same path returns the cached handle rather than re-running module_start.
 //   * A module needing INITIAL-EXEC TLS (R_X86_64_TPOFF64) cannot be given static TLS space after

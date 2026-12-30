@@ -4,6 +4,8 @@
 // renderer produced claimed its 4 MiB of guest bytes for the rest of the run, so every draw that
 // sampled a depth buffer, colour target or compute result placed there later was dropped: 6,665 of
 // 34,700 draws in one Sonic Racing: CrossWorlds run. The claim now ends where a later write begins.
+#include "hle/dispatch/dispatch.hpp"
+#include "hle/dispatch/nid.hpp"
 #include "shared/live/live_renderer_internal.hpp"
 
 #include <cstdint>
@@ -190,4 +192,52 @@ TEST_F(VolumeMemoryReuse, TheDropLineNamesTheRenderersImages) {
     EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " depth-target=32x16/stale");
     EXPECT_NE(describe_renderer_images_at(cache_, kVolume, 5).find(" color-target=64x64/format"),
               std::string::npos);
+}
+
+// Gollum takes the mapping of its fog volume away while other textures stay. The mapping table cannot
+// place the volume then, and every texture of the game counted as one that may touch it.
+TEST_F(VolumeMemoryReuse, AnUnmappedVolumeKeepsOnlyItsOwnMemory) {
+    prosper::register_builtin_hle();
+    const auto call = [](const char* name) {
+        return prosper::Hle::lookup(prosper::nid_hash(name));
+    };
+    const auto allocate = call("sceKernelAllocateDirectMemory");
+    const auto map = call("sceKernelMapDirectMemory");
+    const auto unmap = call("sceKernelMunmap");
+    const auto release = call("sceKernelReleaseDirectMemory");
+    ASSERT_TRUE(allocate && map && unmap && release);
+    uint64_t physical = 0, base = 0, alias = 0, other = 0;
+    // One guest page past the last whole 64 KiB.
+    constexpr uint64_t kBytes = 0x80000, kMapped = kBytes + 0x4000, kAlign = 0x10000;
+    const auto address_of = [](uint64_t& word) { return reinterpret_cast<uint64_t>(&word); };
+    ASSERT_EQ(allocate(0, 0x200000000ull, 3 * kBytes, kAlign, 0, address_of(physical)), 0u);
+    ASSERT_EQ(map(address_of(base), kMapped, 2, 0, physical, kAlign), 0u);
+    ASSERT_EQ(map(address_of(alias), kMapped, 2, 0, physical, kAlign), 0u);
+    ASSERT_EQ(map(address_of(other), kBytes, 2, 0, physical + 2 * kBytes, kAlign), 0u);
+
+    RttSurf& volume = cache_[base];
+    volume.w = volume.h = volume.volume_depth = 32;
+    volume.gpu_valid = true;
+    // The footprint is an upper bound: it runs past what is mapped.
+    settle_volume_guest_footprint(base, volume, true, kBytes + 0x8000, true);
+    const auto blocked = [&](uint64_t address, uint64_t bytes) {
+        return unpublished_volume_blocks_read(base, volume, address, bytes);
+    };
+    EXPECT_FALSE(blocked(other, kBytes));
+    EXPECT_TRUE(blocked(alias, kBytes));
+    ASSERT_EQ(unmap(base, kMapped, 0, 0, 0, 0), 0u);
+    EXPECT_TRUE(blocked(alias + kBytes, 0x4000)) << "the last page";
+    EXPECT_FALSE(blocked(other, kBytes));
+    EXPECT_TRUE(blocked(alias, kBytes)) << "the same bytes at another address";
+
+    invalidate_cpu_rtt_guest_write(cache_, other, kBytes);
+    EXPECT_TRUE(volume.gpu_valid) << "a write to other memory costs the volume nothing";
+    invalidate_cpu_rtt_guest_write(cache_, alias + 0x10000, 0x10000);
+    EXPECT_FALSE(volume.gpu_valid);
+    EXPECT_FALSE(blocked(alias + 0x10000, 0x10000)) << "the write is newer than the volume";
+    EXPECT_TRUE(blocked(alias + 0x20000, 0x10000));
+
+    unmap(alias, kMapped, 0, 0, 0, 0);
+    unmap(other, kBytes, 0, 0, 0, 0);
+    release(physical, 3 * kBytes, 0, 0, 0, 0);
 }

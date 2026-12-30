@@ -1,5 +1,6 @@
 // The guest memory table (ADR 0042): its directory names the right page of the right element, and a
 // shader that finds an address in a buffer reads what the guest has there, or is reported.
+#include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "fixtures/deferred_result_mapping.hpp"
 #include "gpu/execute/gpu_execute.hpp"
@@ -152,7 +153,7 @@ struct GuestMemoryLoads : testing::Test {
              const std::vector<uint32_t>& user_sgprs) {
         std::vector<gpu::Rdna2Inst> program;
         gpu::rdna2_walk(code.data(), code.size(), program);
-        EXPECT_TRUE(gpu::has_unresolved_address_load(gpu::address_load_pcs(program), table));
+        EXPECT_TRUE(gpu::has_unresolved_address_load(gpu::address_loads(program), table));
         const auto all = gpu::current_guest_memory_table();
         EXPECT_TRUE(all);
         if (!all) return;
@@ -431,6 +432,58 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
         EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both
         EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::SwizzledBuffer);
     }
+}
+
+// The program follows two pointers from its user registers, moves the last one and builds a buffer
+// descriptor from it:
+//   s_load_dwordx2 s[12:13], s[4:5], 0x10
+//   s_load_dwordx2 s[14:15], s[12:13], 0x8
+//   s_add_u32 s14, s14, s6
+//   s_addc_u32 s15, s15, 0
+//   s_load_dwordx8 s[16:23], s[14:15], -0x10
+//   s_or_b32 s25, s15, 0x40000   (stride 4)
+//   s_mov_b32 s24, s14
+//   s_mov_b32 s26, 48   (records)
+//   s_mov_b32 s27, 0
+//   s_load_dword s28, s[14:15], s7 offset:0x4
+//   v_mov_b32_e32 v4, s16
+//   v_mov_b32_e32 v5, s23
+//   buffer_load_dword v6, v0, s[24:27], 0 idxen
+//   v_mov_b32_e32 v7, s28
+//   buffer_store_dwordx4 v[4:7], v0, s[8:11], 0 idxen
+TEST_F(GuestMemoryLoads, FollowPointersThatTheProgramComputes) {
+    constexpr uint32_t kCode[] = {
+        0xf4040302u, 0xfa000010u, 0xbf8c0000u, 0xf4040386u, 0xfa000008u, 0xbf8c0000u, 0x800e060eu,
+        0x820f800fu, 0xf40c0407u, 0xfa1ffff0u, 0x8819ff0fu, 0x00040000u, 0xbe98030eu, 0xbe9a03b0u,
+        0xbe9b0380u, 0xf4000707u, 0x0e000004u, 0xbf8c0000u, 0x7e080210u, 0x7e0a0217u, 0xe0302000u,
+        0x80060600u, 0x7e0e021cu, 0xbf8c0000u, 0xe0782000u, 0x80020400u, 0xbf810000u};
+    // The eight words lie around a page boundary of the guest. The other view has other pages.
+    constexpr uint64_t kFirst = 0x1000, kSecond = 0x2000, kMove = 0x40, kOffset = 0x100;
+    const uint64_t second = address(kSecond), target = address(kPage, 1) - kMove;
+    std::memcpy(memory.view(0) + kFirst + 0x10, &second, sizeof second);
+    std::memcpy(memory.view(0) + kSecond + 8, &target, sizeof target);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(8, memory.view(0) + kResults, 16)};
+    std::vector<uint32_t> user(16);
+    user[4] = static_cast<uint32_t>(address(kFirst));
+    user[5] = static_cast<uint32_t>(address(kFirst) >> 32);
+    user[6] = kMove;
+    user[7] = kOffset;
+    run(kCode, table, user);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    const auto word = [&](uint64_t offset) {
+        uint32_t value = 0;
+        std::memcpy(&value, memory.view(1) + offset, sizeof value);
+        return value;
+    };
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        const uint64_t result = kResults + i * 16ull;
+        EXPECT_EQ(word(result), word(kPage - 0x10)) << i;
+        EXPECT_EQ(word(result + 4), word(kPage + 0xc)) << i;
+        EXPECT_EQ(word(result + 8), i < 48 ? word(kPage + i * 4ull) : 0) << i;
+        EXPECT_EQ(word(result + 12), word(kPage + kOffset + 4)) << i;
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
 }
 
 // The shader might load what it stored, and a copy would not show it.

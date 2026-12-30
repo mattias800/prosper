@@ -775,7 +775,8 @@ HLE(s_param_string)   { if (a1 && a2) ((char*)PW(a1))[0] = '\0'; return 0; }
 // API reports NONE/INITIALIZED — so a guest polling GetStatus as a guard saw "dialog already done"
 // at the wrong stage and skipped/duplicated its dialog logic. We track the real transitions:
 // Initialize -> INITIALIZED, Open -> auto-dismiss to FINISHED (headless: no interactive UI, so the
-// game's "wait until dismissed" loop still exits immediately), Close/Terminate -> back to NONE.
+// game's "wait until dismissed" loop still exits immediately), Close -> FINISHED, Terminate -> NONE.
+// A progress bar stays RUNNING until Close, as in the save-data dialog (see savedata.cpp).
 // GetResult -> zeroed struct = OK/no button pressed.
 // A registered PlatformUi gets first refusal at Open; if it takes the dialog, status/result/close
 // route there (real message box). Otherwise the core auto-dismisses headlessly. `g_msgdialog_backed`
@@ -785,10 +786,19 @@ HLE(s_dialog_initialize) { g_msgdialog_backed.store(0); g_msgdialog_status.store
 HLE(s_dialog_open) {
     if (auto* ui = platform_ui(); ui && ui->msgDialogOpen(a0)) { g_msgdialog_backed.store(1); return 0; }
     g_msgdialog_backed.store(0);
-    g_msgdialog_status.store(3 /*FINISHED (auto-dismiss)*/);
+    constexpr uint32_t kProgressBar = 2;
+    uint32_t mode = 0;
+    if (a0) (void)svc_copy_bytes(a0 + 0x38, &mode, sizeof mode);
+    g_msgdialog_status.store(mode == kProgressBar ? 2 /*RUNNING*/ : 3 /*FINISHED (auto-dismiss)*/);
     return 0;
 }
-HLE(s_dialog_close)      { if (g_msgdialog_backed.exchange(0)) { if (auto* ui = platform_ui()) ui->msgDialogClose(); } g_msgdialog_status.store(0 /*NONE*/); return 0; }
+HLE(s_dialog_close) {
+    const bool backed = g_msgdialog_backed.exchange(0) != 0;
+    if (auto* ui = platform_ui(); ui && backed) ui->msgDialogClose();
+    if (backed || g_msgdialog_status.load() == 2 /*RUNNING*/)
+        g_msgdialog_status.store(3 /*FINISHED*/);
+    return 0;
+}
 HLE(s_dialog_terminate)  { if (g_msgdialog_backed.exchange(0)) { if (auto* ui = platform_ui()) ui->msgDialogClose(); } g_msgdialog_status.store(0 /*NONE*/); return 0; }
 HLE(s_dialog_status) {
     if (g_msgdialog_backed.load()) { if (auto* ui = platform_ui()) return (uint64_t)(unsigned)ui->msgDialogStatus(); }

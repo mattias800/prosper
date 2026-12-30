@@ -1,3 +1,5 @@
+#include "gpu/recompiler/rdna2_address_loads.hpp"
+#include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -390,7 +392,7 @@ void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceT
                               bool draw) {
     std::vector<Rdna2Inst> program;
     rdna2_walk(code.data(), code.size(), program);
-    if (!has_unresolved_address_load(address_load_pcs(program), resources)) return;
+    if (!has_unresolved_address_load(address_loads(program), resources)) return;
     const std::array<host::DirectMemoryRun, 1> page{{{0x4000000000ull, 0x4000, 0}}};
     uint32_t binding = 4;
     for (const ShaderResource& r : resources.resources) binding = std::max(binding, r.binding + 1);
@@ -398,6 +400,10 @@ void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceT
     add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000), !draw);
     for (size_t i = first; i < resources.resources.size(); ++i)
         resources.resources[i].binding = binding++;
+    // A draw with the table also gets its user registers as numbers; which ones does not matter here.
+    constexpr std::array<uint32_t, kMaxGraphicsUserWords> kWords{};
+    if (draw && !graphics_user_data(&resources))
+        append_graphics_user_data(resources, kWords, /*pixel*/ false);
 }
 
 RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& code,

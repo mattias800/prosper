@@ -138,15 +138,16 @@ TEST(AgcDcb, Contract) {
           "TYPE-2 filler writes its one-dword native PM4 packet");
     CHECK(dcb.cursor_up == type2_before + 1, "TYPE-2 filler advances the cursor by one dword");
 
-    // SetCxRegistersIndirect(dcb, regs=0x1122334455667788, num_regs=3) -> 4-dw packet.
+    // SetCxRegistersIndirect(dcb, regs=0x1122334455667788, num_regs=3) -> 5-dw packet, as the console's.
     uint64_t regs = 0x1122334455667788ull;
     uint64_t rc = setcx(D, regs, 3, 0, 0, 0);
     auto* cmd = (uint32_t*)(uintptr_t)rc;
     CHECK(cmd == buffer + 3, "SetCx returns the next packet ptr");
-    CHECK(cmd[0] == PM4(4, IT_NOP, R_CX_REGS_INDIRECT), "SetCx wrote R_CX_REGS_INDIRECT PM4 header");
+    CHECK(cmd[0] == PM4(5, IT_NOP, R_CX_REGS_INDIRECT),
+          "SetCx wrote R_CX_REGS_INDIRECT PM4 header");
     CHECK(cmd[1] == 3, "SetCx wrote num_regs=3");
     CHECK(cmd[2] == 0x55667788u && cmd[3] == 0x11223344u, "SetCx wrote regs vaddr lo/hi");
-    CHECK(dcb.cursor_up == buffer + 7, "SetCx advanced the cursor by 4 dwords");
+    CHECK(dcb.cursor_up == buffer + 8 && cmd[4] == 0, "SetCx advanced the cursor by 5 dwords");
 
     // Patch helpers modify the returned packet (the old stub returned 0 -> these wrote through null).
     p_add(rc, 5, 0, 0, 0, 0);
@@ -183,7 +184,7 @@ TEST(AgcDcb, Contract) {
         // The record-with-a-placeholder-count sequence the defect turned into a dropped bind.
         uint64_t sh_rc = setsh_ind(D, 0, 0, 0, 0, 0);
         auto* sh_cmd = (uint32_t*)(uintptr_t)sh_rc;
-        CHECK(sh_cmd && sh_cmd[0] == PM4(4, IT_NOP, R_SH_REGS_INDIRECT) && sh_cmd[1] == 0,
+        CHECK(sh_cmd && sh_cmd[0] == PM4(5, IT_NOP, R_SH_REGS_INDIRECT) && sh_cmd[1] == 0,
               "SetShRegistersIndirect reserves a packet with the placeholder count 0");
         p_addr_sh(sh_rc, 0x0000000340000000ull, 0, 0, 0, 0);
         p_num_sh(sh_rc, 12, 0, 0, 0, 0);
@@ -231,7 +232,7 @@ TEST(AgcDcb, Contract) {
         const uint64_t RD = (uint64_t)(uintptr_t)&rd;
         const uint64_t pkt_addr = setcx(RD, 0, 4, 0, 0, 0);
         auto* pkt = (uint32_t*)(uintptr_t)pkt_addr;
-        CHECK(pkt == ring && pkt[0] == PM4(4, IT_NOP, R_CX_REGS_INDIRECT) && pkt[1] == 4,
+        CHECK(pkt == ring && pkt[0] == PM4(5, IT_NOP, R_CX_REGS_INDIRECT) && pkt[1] == 4,
               "#1650 arm1: the builder reserved a Cx packet in a fresh ring");
 
         const uint64_t probes_before_ok = prosper_agc_patch_probe_count();
@@ -555,8 +556,8 @@ TEST(AgcDcb, Contract) {
         CHECK(getpayload((uint64_t)(uintptr_t)&out, 0, 1, 0, 0, 0) != 0, "null cmd -> invalid-arg");
     }
 
-    // sceAgcCbSetShRegistersDirect (#574): group adjacent offsets, but preserve caller order and
-    // split gaps into separate packets so every {offset,value} pair reaches the SH register file.
+    // sceAgcCbSetShRegistersDirect (#574): one packet for each {offset,value} pair, in the
+    // caller's order. The console reserves three dwords for each, neighbours or not.
     auto setshdirect = Hle::lookup("UZbQjYAwwXM");
     CHECK(setshdirect != nullptr, "SetShRegistersDirect registered");
     if (setshdirect) {
@@ -568,17 +569,13 @@ TEST(AgcDcb, Contract) {
         uint64_t first_addr = setshdirect(D, (uint64_t)(uintptr_t)sh, 5, 0, 0, 0);
         auto* first = (uint32_t*)(uintptr_t)first_addr;
         CHECK(first == before, "SetShRegistersDirect returns the first emitted packet");
-        CHECK(first[0] == PM4(4, IT_SET_SH_REG, 0) && first[1] == 0x20c &&
-              first[2] == 0x11111111u && first[3] == 0x22222222u,
-              "first consecutive SH-register run emitted as one packet");
-        auto* second = first + 4;
-        CHECK(second[0] == PM4(3, IT_SET_SH_REG, 0) && second[1] == 0x212 &&
-              second[2] == 0x33333333u, "register gap starts a new SH packet");
-        auto* third = second + 3;
-        CHECK(third[0] == PM4(4, IT_SET_SH_REG, 0) && third[1] == 0x100 &&
-              third[2] == 0x44444444u && third[3] == 0x55555555u,
-              "out-of-order consecutive run preserves caller order");
-        CHECK(dcb.cursor_up == before + 11, "SetShRegistersDirect advances by all packet dwords");
+        for (size_t k = 0; k < 5; ++k) {
+            const uint32_t* one = first + 3 * k;
+            CHECK(one[0] == PM4(3, IT_SET_SH_REG, 0) && one[1] == sh[k].offset &&
+                      one[2] == sh[k].value,
+                  "every register gets its own packet, in the caller's order");
+        }
+        CHECK(dcb.cursor_up == before + 15, "SetShRegistersDirect advances by all packet dwords");
 
         before = dcb.cursor_up;
         CHECK(setshdirect(D, 0, 5, 0, 0, 0) == 0 && dcb.cursor_up == before,
@@ -618,11 +615,12 @@ TEST(AgcDcb, Contract) {
               "SetMarker appends the same native marker packet as PushMarker");
 
         auto* pop = (uint32_t*)(uintptr_t)popmarker(D, 0, 0, 0, 0, 0);
-        CHECK(pop == set + 1 + set_payload_dw && pop[0] == PM4(2, IT_NOP, R_POP_MARKER),
+        CHECK(pop == set + 1 + set_payload_dw && pop[0] == PM4(3, IT_NOP, R_POP_MARKER),
               "PopMarker appends R_POP_MARKER after the label packet");
 
         auto* instances = (uint32_t*)(uintptr_t)setinstances(D, 3, 0, 0, 0, 0);
-        CHECK(instances == pop + 2 && instances[0] == PM4(2, IT_NUM_INSTANCES, 0) && instances[1] == 3,
+        CHECK(instances == pop + 3 && instances[0] == PM4(2, IT_NUM_INSTANCES, 0) &&
+                  instances[1] == 3,
               "SetNumInstances appends the native IT_NUM_INSTANCES packet");
     }
 
@@ -802,7 +800,7 @@ TEST(AgcDcb, Contract) {
     // version also did.
     //
     // The dword count is an ABI contract with the guest's own reservation (docs/gpu/AGC_PACKET_SIZES.md):
-    // the packet is 4 dwords, and sceAgcDcbDrawIndirectGetSize must answer 16 bytes for the same
+    // the packet is 5 dwords, and sceAgcDcbDrawIndirectGetSize must answer 20 bytes for the same
     // reason -- a guest that asks reserves exactly this.
     {
         auto draw_ind = Hle::lookup("1q1titRBL6o");       // sceAgcDcbDrawIndirect
@@ -820,14 +818,15 @@ TEST(AgcDcb, Contract) {
             const uint64_t pkt = draw_ind(RD, /*byte offset*/ 0x140,
                                           /*ShaderDrawModifier*/ 0x0123456789ABCDEFull, 0, 0, 0);
             CHECK(pkt == (uint64_t)(uintptr_t)ring, "#2929: the builder returned the packet it wrote");
-            CHECK(rd.cursor_up - ring == 4, "#2929: the packet is exactly 4 dwords (the reservation)");
-            CHECK(ring[0] == PM4(4, IT_NOP, R_DRAW_INDIRECT),
-                  "#2929: header is a 4-dword IT_NOP carrying the DrawIndirect sub-op");
+            CHECK(rd.cursor_up - ring == 5 && ring[4] == 0,
+                  "#2929: the packet is exactly 5 dwords (the reservation)");
+            CHECK(ring[0] == PM4(5, IT_NOP, R_DRAW_INDIRECT),
+                  "#2929: header is a 5-dword IT_NOP carrying the DrawIndirect sub-op");
             CHECK(ring[1] == 0x140u, "#2929: cmd[1] = the byte offset into the graphics argument base");
             CHECK(ring[2] == 0x89ABCDEFu && ring[3] == 0x01234567u,
                   "#2929: cmd[2..3] = the 64-bit ShaderDrawModifier, low dword first");
-            CHECK(draw_ind_size(0, 0, 0, 0, 0, 0) == 4u * 4u,
-                  "#2929: GetSize answers the 16 bytes the builder writes");
+            CHECK(draw_ind_size(0, 0, 0, 0, 0, 0) == 20u,
+                  "#2929: GetSize answers the 20 bytes the builder writes");
 
             // The sub-op must DIFFER from the indexed sibling's. They carry identical payloads, so a
             // shared sub-op would decode and build identically and every assertion above would still
@@ -838,7 +837,7 @@ TEST(AgcDcb, Contract) {
             Dcb id{};
             id.bottom = iring; id.top = iring + 16; id.cursor_up = iring; id.cursor_down = iring + 16;
             draw_idx_ind((uint64_t)(uintptr_t)&id, 0x140, 0x0123456789ABCDEFull, 0, 0, 0);
-            CHECK(iring[0] == PM4(4, IT_NOP, R_DRAW_INDEX_INDIRECT) && iring[0] != ring[0],
+            CHECK(iring[0] == PM4(5, IT_NOP, R_DRAW_INDEX_INDIRECT) && iring[0] != ring[0],
                   "#2929: the indexed and non-indexed indirect draws are distinct sub-ops");
             CHECK(memcmp(&iring[1], &ring[1], 3 * sizeof(uint32_t)) == 0,
                   "#2929: ... with identical (offset, modifier) payloads");

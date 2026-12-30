@@ -74,44 +74,47 @@ TEST(AgcGetsize, Contract) {
     struct Case { const char* name; const char* gs_nid; const char* build_nid; uint64_t exp_dw;
                   uint64_t a1,a2,a3,a4,a5; };
     const Case cases[] = {
-        { "Jump",           "VEGu4dixjUg", "xSAR0LTcRKM", 4, 0, 0, 0x1000, 0, 0 },  // sceAgcDcbJump -> 4 dw (#3676)
-        { "AcquireMem/Dcb", "-vnlTPPXPrw", "57labkp+rSQ", 8, 0, 0, 0,      0, 0 },  // sceAgcDcbAcquireMem -> 8 dw
-        { "AcquireMem/Acb", "ewobAQeMo5k", "KT-hTp-Ch14", 8, 0, 0, 0,      0, 0 },  // sceAgcAcbAcquireMem -> 8 dw
-        { "ReleaseMem/EOP", "hL7C0IRpWZI", "wr23dPKyWc0", 8, 0, 0, 0,      0, 0 },  // sceAgcCbReleaseMem -> 8 dw
+        {"Jump", "VEGu4dixjUg", "xSAR0LTcRKM", 4, 0, 0, 0x1000, 0,
+         0},   // sceAgcDcbJump -> 4 dw (#3676)
+        {"AcquireMem/Dcb", "-vnlTPPXPrw", "57labkp+rSQ", 8, 0, 0, 0, 0,
+         0},   // sceAgcDcbAcquireMem -> 8 dw
+        {"AcquireMem/Acb", "ewobAQeMo5k", "KT-hTp-Ch14", 8, 0, 0, 0, 0,
+         0},   // sceAgcAcbAcquireMem -> 8 dw
+        {"ReleaseMem/EOP", "hL7C0IRpWZI", "wr23dPKyWc0", 8, 0, 0, 0, 0,
+         0},   // sceAgcCbReleaseMem -> 8 dw
         // #1756: the rest of the family. libSceAgc 3.20 exports 65 GetSize functions and prosper
         // answered 6; the other 59 fell through to the unimplemented path and returned 0, which
         // makes a guest that sizes its buffer from GetSize reserve NOTHING. Every pair below is
         // asserted the same way — the GetSize must equal what the builder actually writes — so the
-        // fix cannot drift back apart. (The three size-carrying builders are excluded: their
-        // GetSize argument position is unknown. See #1756.)
-        { "DrawIndex",          "6ee9Hd3EWXQ", "q88lQ+GP5Yk", 7, 0, 0, 0, 0, 0 },
-        { "DrawIndexAuto",      "WrdP9Zxx3lQ", "Yw0jKSqop+E", 7, 0, 0, 0, 0, 0 },
-        { "DrawIndexOffset",    "qMlfB1ZhMDc", "B+aG9DUnTKA", 3, 0, 0, 0, 0, 0 },
-        { "DrawIndexIndirect",  "mStuvI0zOtc", "t1vNu082-jM", 4, 0, 0, 0, 0, 0 },
+        // fix cannot drift back apart. The size-carrying builders are below.
+        {"DrawIndex", "6ee9Hd3EWXQ", "q88lQ+GP5Yk", 7, 0, 0, 0, 0, 0},
+        {"DrawIndexAuto", "WrdP9Zxx3lQ", "Yw0jKSqop+E", 7, 0, 0, 0, 0, 0},
+        {"DrawIndexOffset", "qMlfB1ZhMDc", "B+aG9DUnTKA", 5, 0, 0, 0, 0, 0},
+        {"DrawIndexIndirect", "mStuvI0zOtc", "t1vNu082-jM", 5, 0, 0, 0, 0, 0},
         // #2929: the NON-indexed sibling. Registered late, so this row is also the guard that the
         // pair exists at all — Hle::lookup of either NID returning null fails the first CHECK.
-        { "DrawIndirect",       "cxPZ4Wgvdj8", "1q1titRBL6o", 4, 0, 0, 0, 0, 0 },
-        { "Dispatch",           "Abendgtz+3o", "k3GhuSNmBLU", 6, 0, 0, 0, 0, 0 },
-        { "DispatchIndirect/D", "w8HVkEeXPv8", "CtB+A9-VxO0", 4, 0, 0, 0, 0, 0 },
+        {"DrawIndirect", "cxPZ4Wgvdj8", "1q1titRBL6o", 5, 0, 0, 0, 0, 0},
+        {"Dispatch", "Abendgtz+3o", "k3GhuSNmBLU", 6, 0, 0, 0, 0, 0},
+        {"DispatchIndirect/D", "w8HVkEeXPv8", "CtB+A9-VxO0", 4, 0, 0, 0, 0, 0},
         // The ACB form is 5, not 4: it carries a whole 64-bit argument address where the DCB form
         // carries a 32-bit offset, because no sceAgcAcb* export sets an indirect-argument base
         // (#3218). Sharing the DCB builder truncated that address to 32 bits.
-        { "DispatchIndirect/A", "PxKWV2fVAps", "j3EtxFkSIhQ", 5, 0, 0, 0, 0, 0 },
-        { "DmaData/Dcb",        "2ccJz9LQI+w", "WmAc2MEj6Io", 7, 0, 0, 0, 0, 0 },
-        { "DmaData/Acb",        "M0ttm8h7SKA", "-RnpfpxIhec", 7, 0, 0, 0, 0, 0 },
-        { "EventWrite/Dcb",     "C4l9fB17t8w", "aJf+j5yntiU", 4, 0, 0, 0, 0, 0 },
-        { "EventWrite/Acb",     "Y-5vneiBtzk", "cFazmnXpJOE", 4, 0, 0, 0, 0, 0 },
-        { "SetIndexBuffer",     "j4emHHndCPY", "l4fM9K-Lyks", 3, 0, 0, 0, 0, 0 },
-        { "SetIndexCount",      "mljzuGDZRQ4", "8N2tmT3jmC8", 2, 0, 0, 0, 0, 0 },
-        { "SetIndexSize",       "ca4KPvp0qLQ", "GIIW2J37e70", 2, 0, 0, 0, 0, 0 },
-        { "SetNumInstances",    "6DFuRKT4C9w", "tSBxhAPyytQ", 2, 0, 0, 0, 0, 0 },
-        { "StallCbParser",      "+u6dKSLWM2o", "u2T2DiA5hRI", 2, 0, 0, 0, 0, 0 },
-        { "SetShRegDirect",     "QhPDD513V0w", "pFLArOT53+w", 3, 0, 0, 0, 0, 0 },
-        { "SetCxRegDirect",     "1DeUNpRIDDA", "LHFXRrlTPD8", 3, 0, 0, 0, 0, 0 },
-        { "SetUcRegDirect",     "aP1Ki9G3++4", "w4-d0n60hdo", 3, 0, 0, 0, 0, 0 },
-        { "SetShRegsIndirect",  "nNlUtdDDvZ0", "-HOOCn0JY48", 4, 0, 0, 0, 0, 0 },
-        { "SetCxRegsIndirect",  "GBCh3zCihoU", "ZvwO9euwYzc", 4, 0, 0, 0, 0, 0 },
-        { "SetUcRegsIndirect",  "UQGTw4xRlcM", "hvUfkUIQcOE", 4, 0, 0, 0, 0, 0 },
+        {"DispatchIndirect/A", "PxKWV2fVAps", "j3EtxFkSIhQ", 5, 0, 0, 0, 0, 0},
+        {"DmaData/Dcb", "2ccJz9LQI+w", "WmAc2MEj6Io", 7, 0, 0, 0, 0, 0},
+        {"DmaData/Acb", "M0ttm8h7SKA", "-RnpfpxIhec", 7, 0, 0, 0, 0, 0},
+        {"EventWrite/Dcb", "C4l9fB17t8w", "aJf+j5yntiU", 4, 0, 0, 0, 0, 0},
+        {"EventWrite/Acb", "Y-5vneiBtzk", "cFazmnXpJOE", 4, 0, 0, 0, 0, 0},
+        {"SetIndexBuffer", "j4emHHndCPY", "l4fM9K-Lyks", 3, 0, 0, 0, 0, 0},
+        {"SetIndexCount", "mljzuGDZRQ4", "8N2tmT3jmC8", 2, 0, 0, 0, 0, 0},
+        {"SetIndexSize", "ca4KPvp0qLQ", "GIIW2J37e70", 3, 0, 0, 0, 0, 0},
+        {"SetNumInstances", "6DFuRKT4C9w", "tSBxhAPyytQ", 2, 0, 0, 0, 0, 0},
+        {"StallCbParser", "+u6dKSLWM2o", "u2T2DiA5hRI", 2, 0, 0, 0, 0, 0},
+        {"SetShRegDirect", "QhPDD513V0w", "pFLArOT53+w", 3, 0, 0, 0, 0, 0},
+        {"SetCxRegDirect", "1DeUNpRIDDA", "LHFXRrlTPD8", 3, 0, 0, 0, 0, 0},
+        {"SetUcRegDirect", "aP1Ki9G3++4", "w4-d0n60hdo", 3, 0, 0, 0, 0, 0},
+        {"SetShRegsIndirect", "nNlUtdDDvZ0", "-HOOCn0JY48", 5, 0, 0, 0, 0, 0},
+        {"SetCxRegsIndirect", "GBCh3zCihoU", "ZvwO9euwYzc", 5, 0, 0, 0, 0, 0},
+        {"SetUcRegsIndirect", "UQGTw4xRlcM", "hvUfkUIQcOE", 5, 0, 0, 0, 0, 0},
     };
     for (const auto& c : cases) {
         HleFn gs = Hle::lookup(c.gs_nid), build = Hle::lookup(c.build_nid);
@@ -122,6 +125,33 @@ TEST(AgcGetsize, Contract) {
         CHECK(dw == c.exp_dw && sz == c.exp_dw * 4,
               "%s: builder emits %llu dwords and GetSize says %llu bytes; both must be the pinned %llu",
               c.name, (unsigned long long)dw, (unsigned long long)sz, (unsigned long long)c.exp_dw);
+    }
+
+    // The ones whose size depends on a count: the console's formulas (#4757), and the builder fills them.
+    // Registers with neighbouring offsets are still three dwords each.
+    {
+        const uint32_t regs[8] = {0x10, 1, 0x11, 2, 0x12, 3, 0x40, 4};
+        const auto at = (uint64_t)(uintptr_t)regs;
+        struct Counted {
+            const char* name;
+            const char* gs;
+            const char* build;
+            uint64_t a1, a2, a3, bytes;
+        };
+        const Counted counted[] = {
+            {"ShRange", "bxGoVxpdSPQ", "n2fD4A+pb+g", 0x10, at, 4, 24},
+            {"UcRange", "JOWmDrl+j20", "MDLD5Ly94Xk", 0x10, at, 4, 24},
+            {"ShRegisters", "yUBESvCCJ4I", "UZbQjYAwwXM", at, 4, 0, 48},
+            {"UcRegisters", "TGEZzUWLbrc", "03RZmELWWzw", at, 4, 0, 48},
+        };
+        for (const auto& c : counted) {
+            HleFn gs = Hle::lookup(c.gs), build = Hle::lookup(c.build);
+            CHECK(gs && build, "%s: GetSize + builder registered", c.name);
+            if (!gs || !build) continue;
+            CHECK(gs(4, 0, 0, 0, 0, 0) == c.bytes, "%s: the console's size for 4", c.name);
+            CHECK(emitted(build, c.a1, c.a2, c.a3, 0, 0) * 4 == c.bytes, "%s: the builder fills it",
+                  c.name);
+        }
     }
 
     // Nop: GetSize(n) must equal the builder's n-dword emission for several counts (the builder floors at 1).

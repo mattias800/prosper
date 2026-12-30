@@ -105,8 +105,8 @@ constexpr uint32_t R_NUM = 0x40;
 // Emitting MORE is the fatal direction, and is what #1748 was.
 constexpr uint32_t kDwDrawIndex          = 7;
 constexpr uint32_t kDwDrawIndexAuto      = 7;
-constexpr uint32_t kDwDrawIndexOffset    = 3;
-constexpr uint32_t kDwDrawIndexIndirect  = 4;
+constexpr uint32_t kDwDrawIndexOffset = 5;
+constexpr uint32_t kDwDrawIndexIndirect = 5;
 // sceAgcDcbDrawIndirect (#2929) — the non-indexed sibling, and deliberately the SAME 4 dwords as the
 // indexed one rather than a count copied from it by assumption. Two independent arguments, both for
 // the safe direction:
@@ -124,7 +124,8 @@ constexpr uint32_t kDwDrawIndexIndirect  = 4;
 // CONFIDENCE: MED — no local dump was observed inlining the real size, so the equality with the real
 // AGC packet is inferred from the published PM4 layout rather than measured from a guest reservation.
 // CONFIDENCE: HIGH that 4 is not an overrun, which is the property #1748 makes load-bearing.
-constexpr uint32_t kDwDrawIndirect       = 4;
+constexpr uint32_t kDwDrawIndirect = 5;
+constexpr uint32_t kDwCopyData = 6;   // the hardware packet, as the console builds it
 constexpr uint32_t kDwDispatch           = 6;
 constexpr uint32_t kDwDispatchIndirect   = 4;
 // The ACB form is one dword larger because it carries a whole 64-bit address where the DCB form
@@ -148,11 +149,11 @@ constexpr uint32_t kDwDmaData            = 7;
 constexpr uint32_t kDwEventWrite         = 4;
 constexpr uint32_t kDwSetIndexBuffer     = 3;
 constexpr uint32_t kDwSetIndexCount      = 2;
-constexpr uint32_t kDwSetIndexSize       = 2;
+constexpr uint32_t kDwSetIndexSize = 3;
 constexpr uint32_t kDwSetNumInstances    = 2;
 constexpr uint32_t kDwStallCbParser      = 2;
 constexpr uint32_t kDwSetRegisterDirect  = 3;
-constexpr uint32_t kDwSetRegsIndirect    = 4;
+constexpr uint32_t kDwSetRegsIndirect = 5;
 constexpr uint32_t kDwAcquireMem         = 8;
 constexpr uint32_t kDwReleaseMem         = 8;
 // 4, matching the hardware INDIRECT_BUFFER this packet stands for. It was 5 until #3676: the extra
@@ -525,6 +526,14 @@ inline uint32_t* begin_packet(uint64_t buf, uint32_t n, uint32_t op, uint32_t r,
     *out = cmd;
     return cmd;
 }
+// A packet of which prosper needs `used` dwords and the console writes `console`. The guest may have
+// the console's size compiled in, and submits everything it reserved, so the rest belongs to this
+// packet: words that no packet covers stop the decoder (Super Meat Boy 3D's waits).
+inline uint32_t* begin_console_sized(uint64_t buf, uint32_t used, uint32_t console, uint32_t op,
+                                     uint32_t r, uint32_t** out) {
+    if (begin_packet(buf, console, op, r, out)) std::fill(*out + used, *out + console, 0u);
+    return *out;
+}
 
 // Diagnostic budget for a refused patch, keyed by CALL SITE (#1650).
 //
@@ -589,6 +598,8 @@ extern "C" uint64_t prosper_agc_patch_probe_count() {
 
 // --- Dcb append functions (a0 = Dcb*, return = the allocated packet pointer). ------------------
 HLE(agc_dcb_reset_queue) {  // (buf, op=0x3ff, state=0)
+    // The console writes more (13 dwords, 7 for a compute queue), but op decides how much and only
+    // op 1 is measured. Games size this one by building it, so the length is not compiled in.
     uint32_t* cmd; if (!begin_packet(a0, 2, IT_NOP, R_DRAW_RESET, &cmd)) return 0;
     cmd[1] = 0; return (uint64_t)(uintptr_t)cmd;
 }
@@ -610,7 +621,8 @@ HLE(agc_dcb_push_marker) {  // (buf, const char* marker)
     return (uint64_t)(uintptr_t)cmd;
 }
 HLE(agc_dcb_pop_marker) {  // (buf)
-    uint32_t* cmd; if (!begin_packet(a0, 2, IT_NOP, R_POP_MARKER, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(a0, 2, 3, IT_NOP, R_POP_MARKER, &cmd)) return 0;
     cmd[1] = 0;
     return (uint64_t)(uintptr_t)cmd;
 }
@@ -682,7 +694,8 @@ HLE(agc_dcb_set_cx_register_direct) { return set_register_direct(a0, a1, IT_SET_
 HLE(agc_dcb_set_sh_register_direct) { return set_register_direct(a0, a1, IT_SET_SH_REG); }
 HLE(agc_dcb_set_uc_register_direct) { return set_register_direct(a0, a1, IT_SET_UCONFIG_REG); }
 static uint64_t set_regs_indirect(uint64_t buf, uint64_t regs, uint64_t num_regs, uint32_t r) {
-    uint32_t* cmd; if (!begin_packet(buf, kDwSetRegsIndirect, IT_NOP, r, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(buf, 4, kDwSetRegsIndirect, IT_NOP, r, &cmd)) return 0;
     // Remember which ring this packet lives in, so the matching patchers can validate the pointer
     // the guest hands back to them by range compare instead of a per-draw /proc/self/maps parse
     // (#1650). Recorded after begin_packet succeeded, so the extent is one we really allocated from.
@@ -704,7 +717,8 @@ HLE(agc_dcb_set_cx_regs_indirect) { return set_regs_indirect(a0, a1, a2, R_CX_RE
 HLE(agc_dcb_set_sh_regs_indirect) { return set_regs_indirect(a0, a1, a2, R_SH_REGS_INDIRECT); }
 HLE(agc_dcb_set_uc_regs_indirect) { return set_regs_indirect(a0, a1, a2, R_UC_REGS_INDIRECT); }
 HLE(agc_dcb_set_index_size) {  // (buf, index_size, cache_policy)
-    uint32_t* cmd; if (!begin_packet(a0, kDwSetIndexSize, IT_INDEX_TYPE, 0, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(a0, 2, kDwSetIndexSize, IT_INDEX_TYPE, 0, &cmd)) return 0;
     cmd[1] = (uint32_t)a1; return (uint64_t)(uintptr_t)cmd;
 }
 HLE(agc_dcb_draw_index_auto) {  // (buf, index_count, modifier)
@@ -771,7 +785,9 @@ HLE(agc_dcb_draw_index_offset) {  // (dcb, startIndex[, indexCount])
         fprintf(stderr, "[agc] DrawIndexOffset dcb=0x%llx off=0x%llx a2=0x%llx a3=0x%llx\n",
                 (unsigned long long)a0, (unsigned long long)a1,
                 (unsigned long long)a2, (unsigned long long)a3);
-    uint32_t* cmd; if (!begin_packet(a0, kDwDrawIndexOffset, IT_NOP, R_DRAW_INDEX_OFFSET, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(a0, 3, kDwDrawIndexOffset, IT_NOP, R_DRAW_INDEX_OFFSET, &cmd))
+        return 0;
     cmd[1] = (uint32_t)a1;
     cmd[2] = (uint32_t)a2;   // explicit draw count if the builder passes one; 0 => use SetIndexCount
     return (uint64_t)(uintptr_t)cmd;
@@ -817,6 +833,11 @@ HLE(agc_dcb_jump) {  // sceAgcDcbJump(dcb, ?, ?, target_addr, num_dw)
     // Unpredicated until sceAgcSetPacketPredication says otherwise: PM4() writes a fresh header with
     // bit 0 clear, which IS that initial state, so there is nothing to zero here.
     return (uint64_t)(uintptr_t)cmd;
+}
+// The compute queue's jump has one flag argument, so the target is the third
+// (agcbuild_AcbJump_* against agcbuild_DcbJump_*).
+HLE(agc_acb_jump) {   // sceAgcAcbJump(acb, ?, target_addr, num_dw)
+    return agc_dcb_jump(a0, a1, 0, a2, a3, 0);
 }
 HLE(agc_dcb_set_predication) {  // sceAgcDcbSetPredication(dcb, 1, op, 1, cond_addr) / (dcb, 1, 0, 1, 0)=end
     if (getenv("PROSPER_PREDLOG")) {
@@ -1195,12 +1216,21 @@ HLE(agc_dcb_write_data) {  // sceAgcDcbWriteData(buf, dst, cache_policy, address
     if (num <= 4) prosper_fence_journal_record((uint64_t)(uintptr_t)cmd, a3);   // #312 discriminator
     return (uint64_t)(uintptr_t)cmd;
 }
-static uint64_t build_wait_reg_mem(uint64_t cb, uint64_t address, uint64_t reference, uint64_t mask,
-                                   uint32_t function, uint32_t poll_cycles) {
-    // Both builders retain the same nine-dword 64-bit wait packet. Their calling conventions
-    // differ; normalize operands here after each entry point has read its own argument positions.
+static uint32_t agc_wait_reg_mem_bytes(uint64_t size) {
+    return size == 1u ? 64u : 56u;
+}
+static uint64_t build_wait_reg_mem(uint64_t cb, uint64_t size, uint64_t address, uint64_t reference,
+                                   uint64_t mask, uint32_t function, uint32_t poll_cycles) {
+    // Both builders write the same 64-bit wait. Their calling conventions differ; normalize operands
+    // here after each entry point has read its own argument positions.
+    // The packet is as long as the console's: a wait between two register writes, 14 dwords, or 16
+    // for a 64-bit wait (agcbuild.golden.tsv). A guest reserves that much and submits all of it, so
+    // a shorter packet leaves words behind that no packet covers.
+    const uint32_t length = agc_wait_reg_mem_bytes(size) / 4u;
+    if (size == 0u) reference &= 0xffffffffu, mask &= 0xffffffffu;   // compares one 32-bit word
     uint32_t* cmd;
-    if (!begin_packet(cb, 9, IT_NOP, R_WAIT_MEM_64, &cmd)) return 0;
+    if (!begin_packet(cb, length, IT_NOP, R_WAIT_MEM_64, &cmd)) return 0;
+    std::fill(cmd + 9, cmd + length, 0u);
     cmd[1] = (uint32_t)(address & 0xffffffffu);
     cmd[2] = (uint32_t)(address >> 32u);
     cmd[3] = (uint32_t)(mask & 0xffffffffu);
@@ -1222,7 +1252,7 @@ HLE9(agc_dcb_wait_reg_mem) {  // sceAgcDcbWaitRegMem(buf, size, compare_func, op
                 "[agc] WaitRegMem size=%llu func=%llu op=%llu addr=0x%llx ref=0x%llx mask=0x%llx\n",
                 (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)a3,
                 (unsigned long long)a5, (unsigned long long)a6, (unsigned long long)a7);
-    return build_wait_reg_mem(a0, a5, a6, a7, (uint32_t)a2, (uint32_t)a8);
+    return build_wait_reg_mem(a0, a1, a5, a6, a7, (uint32_t)a2, (uint32_t)a8);
 }
 static PROSPER_SYSV_ABI uint64_t agc_acb_wait_reg_mem(uint64_t cb, uint64_t size, uint64_t function,
                                                       uint64_t cache_policy, uint64_t address,
@@ -1239,7 +1269,7 @@ static PROSPER_SYSV_ABI uint64_t agc_acb_wait_reg_mem(uint64_t cb, uint64_t size
                 (unsigned long long)size, (unsigned long long)function,
                 (unsigned long long)cache_policy, (unsigned long long)address,
                 (unsigned long long)reference, (unsigned long long)mask);
-    return build_wait_reg_mem(cb, address, reference, mask, (uint32_t)function,
+    return build_wait_reg_mem(cb, size, address, reference, mask, (uint32_t)function,
                               (uint32_t)poll_cycles);
 }
 HLE(agc_dcb_set_flip) {  // (buf, video_out_handle, display_buffer_index, flip_mode, flip_arg) — 6 dw
@@ -1924,38 +1954,45 @@ HLE(agc_get_data_packet_payload) {  // (uint32_t** addr, uint32_t* cmd, int type
     return kAgcErrInvalidArg;
 }
 
-// sceAgcCbSetShRegisterRangeDirect (n2fD4A+pb+g) — append an IT_SET_SH_REG packet covering
-// [offset, offset+num) with the given values (zeros if values==null); returns the packet pointer
-// (the game patches/fills it afterwards). Kyty also emits a 2-dword NOP marker (payload 0x6875000d)
-// first, mirroring the real library's output; we keep it for stream fidelity (NOP = inert).
-HLE(agc_cb_set_sh_register_range_direct) {  // (buf, offset, values, num_values)
-    uint32_t num = (uint32_t)a3;
-    if (!a0 || !num) return 0;
-    uint32_t* marker; if (begin_packet(a0, 2, IT_NOP, 0, &marker)) marker[1] = 0x6875000du;
-    uint32_t* cmd;    if (!begin_packet(a0, num + 2, IT_SET_SH_REG, 0, &cmd)) return 0;
-    cmd[1] = (uint32_t)a1;
-    auto* values = (const uint32_t*)(uintptr_t)a2;
-    if (values) memcpy(cmd + 2, values, (size_t)num * 4);
-    else        memset(cmd + 2, 0, (size_t)num * 4);
+// sceAgcCbSetShRegisterRangeDirect (n2fD4A+pb+g) and its user-config sibling (MDLD5Ly94Xk): one packet
+// covering [offset, offset+num) with the given values (zeros if values==null); returns the packet
+// pointer (the game patches/fills it afterwards). The console writes 2 + num dwords, also for num 0.
+static uint64_t set_register_range(uint64_t buf, uint64_t offset, uint64_t values, uint32_t num,
+                                   uint32_t op) {
+    if (!buf) return 0;
+    uint32_t* cmd;
+    if (!begin_packet(buf, num + 2, op, 0, &cmd)) return 0;
+    cmd[1] = (uint32_t)offset;
+    if (values && num)
+        memcpy(cmd + 2, (const void*)(uintptr_t)values, (size_t)num * 4);
+    else
+        std::fill(cmd + 2, cmd + 2 + num, 0u);
     return (uint64_t)(uintptr_t)cmd;
+}
+HLE(agc_cb_set_sh_register_range_direct) {   // (buf, offset, values, num_values)
+    return set_register_range(a0, a1, a2, (uint32_t)a3, IT_SET_SH_REG);
+}
+HLE(agc_cb_set_uc_register_range_direct) {
+    return set_register_range(a0, a1, a2, (uint32_t)a3, IT_SET_UCONFIG_REG);
 }
 
 // sceAgcCbSetShRegistersDirect (UZbQjYAwwXM) -- append a set of non-contiguous SH registers.
 // Live Dead Cells imports this immediately before its compute dispatch stream; dropping the call
 // leaves COMPUTE_PGM_* and compute user-data at zero. The ABI is (Dcb*, ShaderRegister*, count),
-// where each entry is {offset,value}. Preserve caller order and combine only adjacent consecutive
-// offsets, so duplicate/out-of-order writes retain their original semantics.
-HLE(agc_cb_set_sh_registers_direct) {
+// where each entry is {offset,value}. One packet of three dwords per register, in the caller's order:
+// the console's size query answers 12 bytes for each register whatever the offsets are, so
+// neighbours are not combined (agc_size_CbSetShRegistersDirect_n4).
+static uint64_t set_registers(uint64_t a0, uint64_t a1, uint32_t count, uint32_t op) {
     auto* regs = (const AgcShaderRegister*)(uintptr_t)a1;
-    const uint32_t count = (uint32_t)a2;
     if (!a0 || !regs || !count || count > 4096) return 0;
 
     if (getenv("PROSPER_GFXLOG")) {
         static std::atomic<uint32_t> logged{0};
         const uint32_t n = logged.fetch_add(1, std::memory_order_relaxed);
         if (n < 16) {
-            fprintf(stderr, "[agc] SetShRegistersDirect dcb=0x%llx regs=%p count=%u:",
-                    (unsigned long long)a0, (const void*)regs, count);
+            fprintf(stderr,
+                    "[agc] SetRegistersDirect dcb=0x%llx regs=%p count=%u:", (unsigned long long)a0,
+                    (const void*)regs, count);
             for (uint32_t i = 0; i < count && i < 24; ++i)
                 fprintf(stderr, " (off=0x%x val=0x%x)", regs[i].offset, regs[i].value);
             if (count > 24) fprintf(stderr, " ...");
@@ -1964,20 +2001,20 @@ HLE(agc_cb_set_sh_registers_direct) {
     }
 
     uint32_t* first = nullptr;
-    uint32_t start = 0;
-    while (start < count) {
-        uint32_t end = start + 1;
-        while (end < count && regs[end].offset == regs[end - 1].offset + 1) ++end;
-
-        const uint32_t run_count = end - start;
+    for (uint32_t i = 0; i < count; ++i) {
         uint32_t* cmd = nullptr;
-        if (!begin_packet(a0, run_count + 2, IT_SET_SH_REG, 0, &cmd)) return 0;
+        if (!begin_packet(a0, kDwSetRegisterDirect, op, 0, &cmd)) return 0;
         if (!first) first = cmd;
-        cmd[1] = regs[start].offset;
-        for (uint32_t i = 0; i < run_count; ++i) cmd[2 + i] = regs[start + i].value;
-        start = end;
+        cmd[1] = regs[i].offset;
+        cmd[2] = regs[i].value;
     }
     return (uint64_t)(uintptr_t)first;
+}
+HLE(agc_cb_set_sh_registers_direct) {
+    return set_registers(a0, a1, (uint32_t)a2, IT_SET_SH_REG);
+}
+HLE(agc_cb_set_uc_registers_direct) {
+    return set_registers(a0, a1, (uint32_t)a2, IT_SET_UCONFIG_REG);
 }
 
 // sceAgcCreatePrimState (D9sr1xGUriE) — derive the primitive-pipeline registers from the bound
@@ -2804,6 +2841,14 @@ static bool is_async_compute_submit(const char* who) {
             reason, count, index);
     std::abort();
 }
+// The words at the packet the decoder stopped at, so that the abort names what is missing.
+static void report_undecoded_packet(const gpu::CommandBuffer& buffer, size_t at) {
+    fprintf(stderr, "[agc] undecoded packet at dword %zu of %zu:", at, (size_t)buffer.dwords);
+    const size_t from = at >= 8 ? at - 8 : 0;
+    for (size_t i = from; i < std::min<size_t>(at + 10, buffer.dwords); ++i)
+        fprintf(stderr, "%s%08x", i == at ? " | " : " ", buffer.data[i]);
+    fprintf(stderr, "\n");
+}
 // Folds and executes one submission up to its end or to a wait that does not hold yet.
 static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
                              const std::optional<SubmitCallStamp>& call_stamp) {
@@ -2932,14 +2977,20 @@ static uint64_t submit_dcb_buffers_here(const gpu::CommandBuffer* buffers, size_
         // decoder also owns diagnostic counters). This does not establish partial acceptance.
         for (size_t i = 0; i < buffer_count; ++i) {
             std::vector<gpu::Pm4Command> commands;
-            if (gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands) != buffers[i].dwords)
+            const size_t decoded = gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands);
+            if (decoded != buffers[i].dwords) {
+                report_undecoded_packet(buffers[i], decoded);
                 unsupported_multi_dcb("incomplete PM4 decode", buffer_count, i);
+            }
             for (const auto& command : commands)
                 // CbNop emits IT_NOP/r=0 data padding. The legacy decoder labels it Unknown,
                 // but skipping its payload is the builder's established no-op behavior.
                 if (command.kind == gpu::Pm4Command::Kind::Unknown &&
-                    !(command.op == gpu::IT_NOP && command.r == 0))
+                    !(command.op == gpu::IT_NOP && command.r == 0)) {
+                    report_undecoded_packet(
+                        buffers[i], static_cast<size_t>(command.payload - 1 - buffers[i].data));
                     unsupported_multi_dcb("unknown PM4 packet", buffer_count, i);
+                }
         }
     }
     const bool async_compute = is_async_compute_submit(who);
@@ -3708,7 +3759,9 @@ HLE(agc_dcb_stall_command_buffer_parser) {
     return reinterpret_cast<uint64_t>(cmd);
 }
 HLE(agc_dcb_draw_index_indirect) {
-    uint32_t* cmd; if (!begin_packet(a0, kDwDrawIndexIndirect, IT_NOP, R_DRAW_INDEX_INDIRECT, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(a0, 4, kDwDrawIndexIndirect, IT_NOP, R_DRAW_INDEX_INDIRECT, &cmd))
+        return 0;
     cmd[1] = static_cast<uint32_t>(a1);
     cmd[2] = static_cast<uint32_t>(a2);
     cmd[3] = static_cast<uint32_t>(a2 >> 32u);
@@ -3732,11 +3785,83 @@ HLE(agc_dcb_draw_index_indirect) {
 // Bot's live callsites pin) and on the argument-buffer layout (the published non-indexed indirect
 // argument structure, identical across GCN/RDNA and every graphics API that exposes it).
 HLE(agc_dcb_draw_indirect) {
-    uint32_t* cmd; if (!begin_packet(a0, kDwDrawIndirect, IT_NOP, R_DRAW_INDIRECT, &cmd)) return 0;
+    uint32_t* cmd;
+    if (!begin_console_sized(a0, 4, kDwDrawIndirect, IT_NOP, R_DRAW_INDIRECT, &cmd)) return 0;
     cmd[1] = static_cast<uint32_t>(a1);
     cmd[2] = static_cast<uint32_t>(a2);
     cmd[3] = static_cast<uint32_t>(a2 >> 32u);
     return reinterpret_cast<uint64_t>(cmd);
+}
+// sceAgcDcbDrawIndexIndirectMulti / sceAgcDcbDrawIndirectMulti: (dcb, byte offset from the argument
+// base, count is in memory, count, count address, stride, ShaderDrawModifier). The first six are where
+// the console's own packets put its marker arguments (console_oracle, agcbuild_Dcb*IndirectMulti_*);
+// Resident Evil Requiem's two callers show the seventh, and set the third exactly when they pass an
+// address. Four RE Engine and Team Ninja titles draw with these, and every such draw was lost while
+// the calls were unregistered. The packet is the hardware's. The console wraps it in two writes of a
+// register that the CPU side never reads back; a NOP stands in for those six dwords.
+uint64_t build_indirect_series(uint64_t dcb, uint32_t offset, bool count_in_memory, uint32_t count,
+                               uint64_t count_addr, uint32_t stride, uint64_t modifier,
+                               bool indexed) {
+    auto registers = gpu::IndirectDrawRegisters::from_modifier(modifier);
+    if (!indexed) registers.start_index = 0;
+    // Bits 3-8 and 24-28 have been zero so far. One of them must ask for the number of the draw,
+    // which a game that sets it needs. CONFIDENCE: LOW on where, so say so instead of guessing.
+    constexpr uint64_t kUnread = (0x3full << 3) | (0x1full << 24);
+    if ((modifier & kUnread) != 0) {
+        static std::atomic<int> reported{0};
+        if (reported.fetch_add(1) < 8)
+            fprintf(stderr, "[agc] multi draw: modifier 0x%llx asks for something nobody reads\n",
+                    (unsigned long long)modifier);
+    }
+    const auto words = gpu::encode_indirect_series(
+        offset, registers,
+        {.max_draws = count, .stride = stride, .count_addr = count_in_memory ? count_addr : 0},
+        indexed);
+    uint32_t* cmd;
+    const uint32_t op = indexed ? gpu::IT_DRAW_INDEX_INDIRECT_MULTI : gpu::IT_DRAW_INDIRECT_MULTI;
+    const uint32_t draw = 1u + (uint32_t)words.size();
+    if (!begin_console_sized(dcb, draw, 16, op, 0, &cmd)) return 0;
+    cmd[0] = PM4(draw, op, 0);
+    std::copy(words.begin(), words.end(), cmd + 1);
+    cmd[draw] = PM4(16 - draw, IT_NOP, 0);
+    return reinterpret_cast<uint64_t>(cmd);
+}
+HLE9(agc_dcb_draw_index_indirect_multi) {
+    (void)a7, (void)a8;
+    return build_indirect_series(a0, (uint32_t)a1, (a2 & 1u) != 0, (uint32_t)a3, a4, (uint32_t)a5,
+                                 a6, true);
+}
+HLE9(agc_dcb_draw_indirect_multi) {
+    (void)a7, (void)a8;
+    return build_indirect_series(a0, (uint32_t)a1, (a2 & 1u) != 0, (uint32_t)a3, a4, (uint32_t)a5,
+                                 a6, false);
+}
+// sceAgcDcbCopyData / sceAgcAcbCopyData: (cb, destination, its cache policy, destination address,
+// source, its cache policy, source address or value, copy 64 bits, confirm the write). The fields are
+// where the console puts its marker arguments (console_oracle, agcbuild_*CopyData_*); on the graphics
+// ring both selectors come doubled, with a low bit the console's packet does not show. The three that
+// follow the sixth are read from the callers of two games, which all ask for the GPU clock.
+// CONFIDENCE: HIGH for that use, MED for the last argument.
+uint64_t build_copy_data(uint64_t cb, uint32_t to, uint32_t to_policy, uint64_t to_addr,
+                         uint32_t from, uint32_t from_policy, uint64_t from_value, uint32_t wide,
+                         uint32_t confirm) {
+    uint32_t* cmd;
+    if (!begin_packet(cb, kDwCopyData, gpu::IT_COPY_DATA, 0, &cmd)) return 0;
+    cmd[1] = (from & 0xfu) | ((to & 0xfu) << 8) | ((from_policy & 3u) << 13) | ((wide & 1u) << 16) |
+             ((confirm & 1u) << 20) | ((to_policy & 3u) << 25);
+    cmd[2] = (uint32_t)from_value;
+    cmd[3] = (uint32_t)(from_value >> 32u);
+    cmd[4] = (uint32_t)to_addr;
+    cmd[5] = (uint32_t)(to_addr >> 32u);
+    return reinterpret_cast<uint64_t>(cmd);
+}
+HLE9(agc_dcb_copy_data) {
+    return build_copy_data(a0, (uint32_t)a1 >> 1, (uint32_t)a2, a3, (uint32_t)a4 >> 1, (uint32_t)a5,
+                           a6, (uint32_t)a7, (uint32_t)a8);
+}
+HLE9(agc_acb_copy_data) {
+    return build_copy_data(a0, (uint32_t)a1, (uint32_t)a2, a3, (uint32_t)a4, (uint32_t)a5, a6,
+                           (uint32_t)a7, (uint32_t)a8);
 }
 HLE(agc_dcb_dispatch_indirect) {
     uint32_t* cmd; if (!begin_packet(a0, kDwDispatchIndirect, IT_NOP, R_DISPATCH_INDIRECT, &cmd)) return 0;
@@ -3798,13 +3923,24 @@ HLE(agc_cb_eop_action_get_size)   { (void)a0; return kDwReleaseMem * 4u; }
 // also why this is the safe half of the audit — the unsafe half (a guest with the sizes INLINED,
 // which cannot be told anything) is what PROSPER_DCBFULL exists to detect.
 //
-// Deliberately NOT here: the size-carrying builders whose GetSize argument position is unknown
-// (WriteData, SetShRegisterRangeDirect, SetShRegistersDirect; the argument is the count, measured on a
-// console, see #4757). The GetSize functions whose builder prosper does not implement are answered in
+// The argument of the size-carrying ones is the count, measured on a console (#4757). The GetSize functions whose builder prosper does not implement are answered in
 // hle_agc_getsize.cpp, with the size the console's own library returns for each.
 // CONFIDENCE: HIGH on the contract (GetSize == builder emission) and on each NID (3.20 firmware
 // export table); the dword counts are prosper's own and are asserted against the builders by
 // test_agc_getsize.
+HLE(agc_set_register_range_get_size) {
+    return 8u + 4u * (uint64_t)(uint32_t)a0;
+}
+HLE(agc_set_registers_get_size) {
+    return 12u * (uint64_t)(uint32_t)a0;
+}
+HLE(agc_write_data_get_size) {
+    return 4u * (5u + (uint64_t)(uint32_t)a0);
+}
+// The size of a wait: 0 = 32 bits, 1 = 64 bits, as the wait builders take it.
+HLE(agc_wait_get_size) {
+    return agc_wait_reg_mem_bytes(a0);
+}
 HLE(agc_draw_index_get_size)          { (void)a0; return kDwDrawIndex * 4u; }
 HLE(agc_draw_index_auto_get_size)     { (void)a0; return kDwDrawIndexAuto * 4u; }
 HLE(agc_draw_index_offset_get_size)   { (void)a0; return kDwDrawIndexOffset * 4u; }
@@ -4035,6 +4171,13 @@ void register_agc_hle() {
     RN("ewobAQeMo5k", agc_dcb_acquire_mem_get_size); // sceAgcAcbAcquireMemGetSize (same size)
     RN("QIXCsbipds0", agc_dcb_rewind_get_size);      // sceAgcDcbRewindGetSize
     RN("hL7C0IRpWZI", agc_cb_eop_action_get_size);   // sceAgcCbQueueEndOfPipeActionGetSize
+    RN("bxGoVxpdSPQ", agc_set_register_range_get_size);   // sceAgcCbSetShRegisterRangeDirectGetSize
+    RN("JOWmDrl+j20", agc_set_register_range_get_size);   // sceAgcCbSetUcRegisterRangeDirectGetSize
+    RN("yUBESvCCJ4I", agc_set_registers_get_size);   // sceAgcCbSetShRegistersDirectGetSize
+    RN("TGEZzUWLbrc", agc_set_registers_get_size);   // sceAgcCbSetUcRegistersDirectGetSize
+    RN("p9tI+yTvx68", agc_write_data_get_size);   // sceAgcDcbWriteDataGetSize
+    RN("idlaArvdXEs", agc_wait_get_size);   // sceAgcAcbWaitOnAddressGetSize
+    RN("43WJ08sSugE", agc_wait_get_size);   // sceAgcDcbWaitOnAddressGetSize
     // #1756: GetSize for every builder prosper has. NIDs from the PS5 3.20 libSceAgc export table.
     RN("6ee9Hd3EWXQ", agc_draw_index_get_size);          // sceAgcDcbDrawIndexGetSize
     RN("WrdP9Zxx3lQ", agc_draw_index_auto_get_size);     // sceAgcDcbDrawIndexAutoGetSize
@@ -4075,6 +4218,8 @@ void register_agc_hle() {
     RN("V++UgBtQhn0", agc_get_data_packet_payload);          // data packet -> register-bank payload
     RN("n2fD4A+pb+g", agc_cb_set_sh_register_range_direct);  // SET_SH_REG range packet
     RN("UZbQjYAwwXM", agc_cb_set_sh_registers_direct);       // non-contiguous SET_SH_REG packets
+    RN("MDLD5Ly94Xk", agc_cb_set_uc_register_range_direct);   // sceAgcCbSetUcRegisterRangeDirect
+    RN("03RZmELWWzw", agc_cb_set_uc_registers_direct);   // sceAgcCbSetUcRegistersDirect
     RN("D9sr1xGUriE", agc_create_prim_state);                // prim registers from gs specials
     // CreateInterpolantMapping changed NID across SDK revisions. PS5 3.20 names pdEV7bI6COI;
     // Cobra imports dbOlWdppb4o, and its eboot wrapper at +0x3b2780 proves the same
@@ -4107,6 +4252,7 @@ void register_agc_hle() {
     RN("h9z6+0hEydk", agc_suspend_point);       // sceAgcSuspendPoint — no-op OK
     // Command-buffer call + GPU predication (#319 — the DOLL backbuffer-composite path).
     RN("xSAR0LTcRKM", agc_dcb_jump);               // sceAgcDcbJump (call-with-length)
+    RN("e1DFTg+Sd8U", agc_acb_jump);   // sceAgcAcbJump
     RN("bbFueFP+J4k", agc_dcb_set_predication);    // sceAgcDcbSetPredication (window begin/end)
     RN("w6Dj1VJt5qY", agc_set_packet_predication); // sceAgcSetPacketPredication (mark jump packet)
     RN("aJf+j5yntiU", agc_dcb_event_write);
@@ -4153,6 +4299,10 @@ void register_agc_hle() {
     RN("k3GhuSNmBLU", agc_cb_dispatch);              // sceAgcCbDispatch (dimensions x/y/z, modifier)
     RN("RmaJwLtc8rY", agc_dcb_set_base_indirect_args);       // graphics/compute indirect base
     RN("u2T2DiA5hRI", agc_dcb_stall_command_buffer_parser); // parser visibility barrier
+    RN("ypVBz4uPKcQ", agc_dcb_draw_index_indirect_multi);
+    RN("kUlvghKs-mA", agc_dcb_draw_indirect_multi);
+    RN("1rZSWUv1IRc", agc_dcb_copy_data);
+    RN("qzMN2XKGA4k", agc_acb_copy_data);
     RN("t1vNu082-jM", agc_dcb_draw_index_indirect);         // indexed indirect draw
     RN("1q1titRBL6o", agc_dcb_draw_indirect);               // sceAgcDcbDrawIndirect (#2929)
     RN("CtB+A9-VxO0", agc_dcb_dispatch_indirect);           // sceAgcDcbDispatchIndirect (offset)

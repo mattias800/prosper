@@ -388,6 +388,36 @@ TEST(IrWordFactsTransfer, AComparesMaskIsNotAWordFromMemory) {
     }
 }
 
+// SCC is one bit for the whole wave: a mask it chooses names no lanes from memory. The number it chooses
+// may still be one from memory.
+TEST(IrWordFactsTransfer, AChoiceByAConditionFromMemoryIsNotAWordFromMemory) {
+    // The load; s_cmp_eq_u32 s20, 0; s_cselect_b64 s[22:23], exec, 0 or s_cselect_b32 s22, s20, 0.
+    const Words condition = {0xF4240504u, 0xFA000000u, 0xBF068014u};
+    const auto with = [&](uint32_t choice) {
+        Words all = condition;
+        all.push_back(choice);
+        return run(all);
+    };
+    const auto mask = with(0x8596807Eu), number = with(0x85168014u);
+    EXPECT_FALSE(mask.fact(22).loaded);
+    EXPECT_FALSE(mask.fact(23).loaded);
+    EXPECT_TRUE(number.fact(22).loaded);
+}
+
+// A lane that was spilled to knows for itself whether its word is from memory, whatever the VGPR held.
+TEST(IrWordFactsTransfer, ASpilledLaneOfALoadedVectorIsNotAWordFromMemory) {
+    const Words spill = {0xD7610003u, 0x0001020Au};   // v_writelane_b32 v3, s10, 1
+    const auto lane = [&](uint32_t selector) {
+        Words all = kBufferLoad;   // of v3
+        all.insert(all.end(), spill.begin(), spill.end());
+        all.insert(all.end(),
+                   {0xD7600016u, 0x103u | selector << 9u});   // v_readlane_b32 s22, v3, lane
+        return run(all).fact(22).loaded;
+    };
+    EXPECT_FALSE(lane(129));
+    EXPECT_TRUE(lane(130));
+}
+
 TEST(IrWordFactsTransfer, AScalarAddressMustBeDefined) {
     for (Validity bad : {A, H}) {
         EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);   // SOFFSET

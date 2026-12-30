@@ -70,8 +70,9 @@ protected:
     uint64_t cb_address() { return reinterpret_cast<uint64_t>(&cb); }
     uint64_t label_address() { return reinterpret_cast<uint64_t>(&label); }
 
-    std::array<uint32_t, 10> words{};
-    CommandBuffer cb{words.data(), words.data() + 9, words.data(), words.data() + 9};
+    // A 64-bit wait is 16 dwords on the console, a 32-bit one 14 (agcbuild.golden.tsv).
+    std::array<uint32_t, 17> words{};
+    CommandBuffer cb{words.data(), words.data() + 16, words.data(), words.data() + 16};
     alignas(8) uint64_t label = 0;
     HostHle8 acb = nullptr;
     HostHle9 dcb = nullptr;
@@ -83,10 +84,11 @@ TEST_F(AcbWaitRegMem, EightArgumentLayoutPreservesFullOperandsAndPacketSize) {
     constexpr uint32_t poll = 0x2468u;
     EXPECT_EQ(acb(cb_address(), 1, 3, 0, label_address(), reference, mask, poll),
               reinterpret_cast<uint64_t>(words.data()));
-    ASSERT_EQ(cb.cursor_up, words.data() + 9);
-    EXPECT_EQ(words[9], 0xdeadbeefu) << "the guest reserves exactly nine dwords";
+    ASSERT_EQ(cb.cursor_up, words.data() + 16);
+    EXPECT_EQ(words[9], 0u) << "the packet covers everything the guest reserves";
+    EXPECT_EQ(words[16], 0xdeadbeefu);
     std::vector<Pm4Command> commands;
-    EXPECT_EQ(decode_pm4(words.data(), 9, commands), 9u);
+    EXPECT_EQ(decode_pm4(words.data(), 16, commands), 16u);
     ASSERT_EQ(commands.size(), 1u);
     const auto& wait = commands.front();
     EXPECT_EQ(wait.kind, Pm4Command::Kind::WaitRegMem);
@@ -104,16 +106,16 @@ TEST_F(AcbWaitRegMem, DcbLayoutStillReadsThreeStackWords) {
     constexpr uint32_t poll = 0x2468u;
     EXPECT_EQ(dcb(cb_address(), 1, 3, 1, 0, label_address(), reference, mask, poll),
               reinterpret_cast<uint64_t>(words.data()));
-    ASSERT_EQ(cb.cursor_up, words.data() + 9);
+    ASSERT_EQ(cb.cursor_up, words.data() + 16);
     std::vector<Pm4Command> commands;
-    EXPECT_EQ(decode_pm4(words.data(), 9, commands), 9u);
+    EXPECT_EQ(decode_pm4(words.data(), 16, commands), 16u);
     ASSERT_EQ(commands.size(), 1u);
     EXPECT_EQ(commands.front().wm_addr, label_address());
     EXPECT_EQ(commands.front().wm_ref, reference);
     EXPECT_EQ(commands.front().wm_mask, mask);
     EXPECT_EQ(commands.front().wm_func, 3u);
     EXPECT_EQ(words[8], poll);
-    EXPECT_EQ(words[9], 0xdeadbeefu);
+    EXPECT_EQ(words[16], 0xdeadbeefu);
 }
 
 TEST_F(AcbWaitRegMem, EqualMatchingLabelIsSatisfiedThroughTheRealFold) {
@@ -121,7 +123,7 @@ TEST_F(AcbWaitRegMem, EqualMatchingLabelIsSatisfiedThroughTheRealFold) {
     ASSERT_NE(acb(cb_address(), 1, 3, 0, label_address(), label, UINT64_MAX, 400), 0u);
     testing::internal::CaptureStderr();
     GpuState state;
-    const auto count = run_command_buffer(words.data(), 9, state);
+    const auto count = run_command_buffer(words.data(), 16, state);
     const auto output = testing::internal::GetCapturedStderr();
     EXPECT_EQ(count, 1u);
     EXPECT_EQ(output.find("NOT satisfied at fold time"), std::string::npos)
@@ -136,7 +138,7 @@ TEST_F(AcbWaitRegMem, EqualDifferentHighWordRemainsUnsatisfied) {
               0u);
     testing::internal::CaptureStderr();
     GpuState state;
-    const auto count = run_command_buffer(words.data(), 9, state);
+    const auto count = run_command_buffer(words.data(), 16, state);
     const auto output = testing::internal::GetCapturedStderr();
     EXPECT_EQ(count, 1u);
     EXPECT_NE(output.find("NOT satisfied at fold time"), std::string::npos);
@@ -146,9 +148,27 @@ TEST_F(AcbWaitRegMem, EqualDifferentHighWordRemainsUnsatisfied) {
     EXPECT_EQ(label, 0x123400009abcde10ull);
 }
 
+// Super Meat Boy 3D reserves the size query's answer for each wait and submits all of it.
+TEST_F(AcbWaitRegMem, AWaitFillsWhatTheSizeQueryReservesAndA32BitOneComparesOneWord) {
+    const auto size_of = Hle::lookup("idlaArvdXEs");
+    ASSERT_NE(size_of, nullptr);
+    for (const uint64_t size : {0u, 1u}) {
+        words.fill(0xdeadbeefu);
+        cb.cursor_up = words.data();
+        ASSERT_NE(acb(cb_address(), size, 3, 0, label_address(), UINT64_MAX, UINT64_MAX, 400), 0u);
+        EXPECT_EQ((cb.cursor_up - words.data()) * 4u, size_of(size, 0, 0, 0, 0, 0));
+        std::vector<Pm4Command> commands;
+        const size_t written = cb.cursor_up - words.data();
+        EXPECT_EQ(decode_pm4(words.data(), written, commands), written);
+        ASSERT_EQ(commands.size(), 1u);
+        EXPECT_EQ(commands[0].wm_mask, size == 0 ? 0xffffffffull : UINT64_MAX);
+        EXPECT_EQ(commands[0].wm_ref, size == 0 ? 0xffffffffull : UINT64_MAX);
+    }
+}
+
 TEST_F(AcbWaitRegMem, MissingBufferOrInsufficientReservationDoesNotEmit) {
     EXPECT_EQ(acb(0, 1, 3, 0, label_address(), 1, UINT64_MAX, 400), 0u);
-    cb.top = cb.cursor_down = words.data() + 8;
+    cb.top = cb.cursor_down = words.data() + 15;
     EXPECT_EQ(acb(cb_address(), 1, 3, 0, label_address(), 1, UINT64_MAX, 400), 0u);
     EXPECT_EQ(cb.cursor_up, words.data());
     for (const auto word : words) EXPECT_EQ(word, 0xdeadbeefu);

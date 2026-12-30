@@ -44,9 +44,6 @@ HLE(size_36) {
 HLE(size_44) {
     return 44;
 }
-HLE(size_56) {
-    return 56;
-}
 HLE(size_60) {
     return 60;
 }
@@ -63,7 +60,6 @@ void register_agc_getsize_hle() {
     Hle::register_fn("eCjKaqeeQ5s", (HleFn)size_20, "sceAgcAcbPrimeUtcl2GetSize");
     Hle::register_fn("F8NLhWvFemI", (HleFn)size_32, "sceAgcAcbQueueEndOfShaderActionGetSize");
     Hle::register_fn("0ZOG0jc9nRg", (HleFn)size_8, "sceAgcAcbRewindGetSize");
-    Hle::register_fn("idlaArvdXEs", (HleFn)size_56, "sceAgcAcbWaitOnAddressGetSize");
     Hle::register_fn("FuVbkyKlf+s", (HleFn)size_36, "sceAgcCbCondWriteGetSize");
     Hle::register_fn("1tB0xkLNjcw", (HleFn)size_44, "sceAgcDcbAtomicGdsGetSize");
     Hle::register_fn("oz6zQq1JwCE", (HleFn)size_36, "sceAgcDcbAtomicMemGetSize");
@@ -84,7 +80,6 @@ void register_agc_getsize_hle() {
     Hle::register_fn("AFIh8SQkYlQ", (HleFn)size_16, "sceAgcDcbSetIndexIndirectArgsGetSize");
     Hle::register_fn("vLrBL8DQiz8", (HleFn)size_16, "sceAgcDcbSetPredicationDisableGetSize");
     Hle::register_fn("XN+Iuu7XsM8", (HleFn)size_16, "sceAgcDcbSetZPassPredicationEnableGetSize");
-    Hle::register_fn("43WJ08sSugE", (HleFn)size_56, "sceAgcDcbWaitOnAddressGetSize");
 }
 
 }   // namespace prosper

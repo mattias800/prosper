@@ -25,7 +25,9 @@ WordFact read_word_fact(const StepProgram& program, const FactState& state, cons
         return state[program.words.index(read.half)];
     WordFact fact = state[program.words.index(read.word)];
     if (read.whole == kNoWord) return fact;
-    const WordFact& whole = state[program.words.index(read.whole)];
+    // Another lane of the VGPR may be from memory where this one is not: the slot knows its own.
+    WordFact whole = state[program.words.index(read.whole)];
+    whole.loaded = fact.loaded;
     if (whole.defined_in == kAllLanes) return whole;
     if (whole.no_hard_in == kAllLanes && fact.no_hard_in != kAllLanes) {
         fact = whole;
@@ -245,7 +247,8 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
     if (into.unproven_resource) into.no_hard_in = into.defined_in;
     into.mask |= !holds_dword(low) || !holds_dword(upper.domain);
     if (read.pair_hi != kNoWord) into.every_pair_has_bool &= low != Domain::Data;
-    into.loaded |= fact.loaded;
+    // SCC is one bit for the whole wave. A mask it selects, or a carry, names no lanes from memory.
+    into.loaded |= fact.loaded && read.word != kSccWord;
 }
 
 void apply_step(const StepProgram& program, const Step& step, const LaneSets& lanes, LaneSet exec,

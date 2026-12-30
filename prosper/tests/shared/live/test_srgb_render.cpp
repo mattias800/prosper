@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "shared/live/live_renderer.hpp"
 
+#include <array>
 #include <gtest/gtest.h>
 
 #include <bit>
@@ -161,6 +162,23 @@ TEST(SrgbSampler, TheSamplerCanForceOrSkipTheDecode) {
     r.format = DataFormat::Float16;
     apply_sampler_descriptor(r, force);
     EXPECT_FALSE(r.srgb) << "only 8-bit and block-compressed colours have an sRGB form";
+}
+
+// The planes of a film: one channel, which the descriptor puts in alpha alone.
+TEST(SrgbSampler, ForcingTheDecodeLeavesAlphaAsItIs) {
+    const uint32_t force[4] = {1u << 20};
+    const auto forced = [&](std::array<uint32_t, 4> swizzle) {
+        ShaderResource r;
+        r.format = DataFormat::Unorm8;
+        std::copy(swizzle.begin(), swizzle.end(), r.swizzle);
+        apply_sampler_descriptor(r, force);
+        return r.srgb;
+    };
+    EXPECT_FALSE(forced({0, 0, 0, 4}));
+    EXPECT_FALSE(forced({1, 1, 1, 4}));
+    EXPECT_FALSE(forced({7, 7, 7, 7}));
+    EXPECT_TRUE(forced({4, 0, 0, 1}));
+    EXPECT_TRUE(forced({4, 5, 6, 7}));
 }
 
 TEST(SrgbSampler, AUseStartsFromItsOwnTexture) {
