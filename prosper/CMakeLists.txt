@@ -1618,6 +1618,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_ngg_lane_slots.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_ngg_dispatcher_retry
+    SOURCES tests/gpu/recompiler/test_ngg_dispatcher_retry.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
 
   # #5608: which draws get the resource with their user SGPR words, and its shape.
   prosper_add_gtest(test_graphics_user_data
@@ -5414,6 +5418,10 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_unread_lane_spills
     SOURCES tests/gpu/recompiler/test_unread_lane_spills.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_lane_slots_by_path
+    SOURCES tests/gpu/recompiler/test_lane_slots_by_path.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_shader_fuzz

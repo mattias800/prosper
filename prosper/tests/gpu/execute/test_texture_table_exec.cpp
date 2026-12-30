@@ -162,6 +162,25 @@ TEST_F(TextureTable, EachWorkgroupReadsTheTextureItPicks) {
                 << "group " << group << " lane " << lane;
 }
 
+// A table holds the textures of many instructions. A volume in it is never this one's choice, so it does
+// not keep the program from running.
+TEST_F(TextureTable, ATextureOfAnotherShapeIsNoReasonToRefuse) {
+    ShaderResourceTable table_resources = resources();
+    auto code = program();
+    code[kImagePc] = 0xf0001100u;   // the load as a 1D one, which reads a texture of one row
+    const auto compiles = [&] {
+        return !recompile_compute(code.data(), code.size(), &table_resources, config).empty();
+    };
+    ASSERT_TRUE(compiles());
+    for (ShaderResource& image : table_resources.resources)
+        if (image.fetch_pc == texture_table_element_pc(kImagePc, 2)) {
+            image.img_dim = 3;
+            image.depth = 6;
+            image.height = kWidth;
+        }
+    EXPECT_TRUE(compiles());
+}
+
 // Another write of the descriptor registers between the load and the image: no table, no guess.
 TEST_F(TextureTable, ADescriptorChangedAfterTheLoadIsRefused) {
     auto code = program();

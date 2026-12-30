@@ -22,6 +22,21 @@ void SpirvCompute::keep_texture_table_offset(const RegState& rs, const Rdna2Inst
 }
 
 namespace ir {
+namespace {
+// A table holds the textures of many instructions. One of another shape than this instruction's is
+// never its choice: the ISA (8.2.4) has the instruction name the shape of its T#.
+bool shape_is_the_instructions(const Rdna2Inst& in, const ShaderResource& texture) {
+    switch (in.mimg_dim) {
+        case kDim1d:
+        case kDim1dArray:
+            return texture.img_dim != 2u && texture.img_dim != 3u && texture.height == 1u;
+        case 2u:
+        case 3u: return texture.img_dim == in.mimg_dim;
+        default: return texture.img_dim != 2u && texture.img_dim != 3u;
+    }
+}
+}   // namespace
+
 bool ImageCaseRoutes::choose_from_heap() {
     // The other pipelines do not have the set of the heaps' images.
     const bool dispatch = b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane;
@@ -95,13 +110,13 @@ std::optional<bool> ImageCaseRoutes::chosen_texture(ImageResourceRequirement req
         b.put(b.code, Op_Branch, {merge});
     };
     const ShaderResource* any = nullptr;
-    // An element without a texture reads zero, as a null T# does.
+    // An element without a texture reads zero, as a null T# does. So does one of another shape.
     for (size_t i = 0; i < table.elements.size() && ok; ++i) {
         const ShaderResource* texture =
             rt->image_by_fetch_pc(texture_table_element_pc(in.pc, table.elements[i]), requirement);
         if (!texture) return refuse_here();
         any = texture;
-        run(labels[i], *texture, false);
+        run(labels[i], *texture, !shape_is_the_instructions(in, *texture));
     }
     if (ok && any) run(operands[1], *any, true);
     if (!ok) return true;

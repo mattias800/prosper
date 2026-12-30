@@ -247,10 +247,11 @@ void CaseReload::load_lane_slots() {
         lanes->second.erase(slot.second);
         if (lanes->second.empty()) slots.erase(lanes);
     };
-    for (const auto& slot : ended[block_]) {
-        end_slot(state.vgpr_lane_slots, slot);
-        end_slot(state.vgpr_lane_mask_slots, slot);
-    }
+    for (const auto* gone : {&ended[block_], &e.plan.storage.unwritten_spills[block_]})
+        for (const auto& slot : *gone) {
+            end_slot(state.vgpr_lane_slots, slot);
+            end_slot(state.vgpr_lane_mask_slots, slot);
+        }
     // Without a slot left the register is a vector again.
     for (const auto& [vgpr, lane] : ended[block_])
         if (!state.vgpr_lane_slots.contains(vgpr) && !state.vgpr_lane_mask_slots.contains(vgpr))

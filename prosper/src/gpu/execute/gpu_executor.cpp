@@ -3340,8 +3340,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     //     is the real fall-through #2202 B1 guarded against. A single forward edge landing inside
     //     the gap still fires. A gap no edge reaches is dead code.
     //   * Edges the plan cannot count make it decline for the whole program: the debug branches
-    //     (s_cbranch_cdbg*), s_subvector_loop_begin/end, and any branch into code past the first
-    //     s_endpgm unless that tail is proven closed (FoldStreamTail). The first version demanded a retained instruction AT
+    //     (s_cbranch_cdbguser and the two with it), s_subvector_loop_begin/end, and any branch into
+    //     code past the first s_endpgm unless that tail is proven closed (FoldStreamTail). The first version demanded a retained instruction AT
     //     the target (`prev.pc + prev.len_dwords == ins[k].pc`), which missed every block opening
     //     with VALU: UE4's depth-of-field gather then bound its own output as its input (Kena).
     //     "Decoded stream" rather than "program" is deliberate: the decode stops at the first

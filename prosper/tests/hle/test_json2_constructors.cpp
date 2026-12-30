@@ -36,7 +36,9 @@ protected:
         ASSERT_NE(fn, nullptr) << nid;
         EXPECT_EQ(fn(at(&value), argument, 0, 0, 0, 0), at(&value)) << nid;
     }
-    uint64_t count(const JsonValue& of) { return Hle::lookup("RBw+4NukeGQ")(at(&of), 0, 0, 0, 0, 0); }
+    uint64_t count(const JsonValue& of) {
+        return Hle::lookup("RBw+4NukeGQ")(at(&of), 0, 0, 0, 0, 0);
+    }
     void destroy(JsonValue& of) { Hle::lookup("WTtYf+cNnXI")(at(&of), 0, 0, 0, 0, 0); }
     JsonValue value;
 };
@@ -57,7 +59,8 @@ TEST_F(JsonConstructors, AValueOfEachTypeStartsEmpty) {
 }
 
 TEST_F(JsonConstructors, AScalarKeepsItsValue) {
-    construct("UeuWT+yNdCQ", 0xffffff00u);   // a bool is one byte; the rest of the register is residue
+    construct("UeuWT+yNdCQ",
+              0xffffff00u);   // a bool is one byte; the rest of the register is residue
     EXPECT_EQ(value.type, kBoolean);
     EXPECT_EQ(value.payload & 0xffu, 0u);
     construct("0lLK8+kDqmE", static_cast<uint64_t>(-7));

@@ -265,7 +265,11 @@ void GuestValidity::add_slots(const FactState& state, uint32_t block, const Bloc
         if (!is_lane_slot(word)) continue;
         const std::pair slot((word - kLaneSlots) / 64, (word - kLaneSlots) % 64);
         const auto tag = tags.slot_domains.find(slot);
-        const bool typed = tag != tags.slot_domains.end() && tag->second != SpillSlotDomain::Other;
+        // Where masks give their words, half of a mask and a number are both a dword of the slot.
+        const bool two_forms = tag != tags.slot_domains.end() && mask_words_ &&
+                               tag->second == SpillSlotDomain::Conflict;
+        const bool typed =
+            tag != tags.slot_domains.end() && !two_forms && tag->second != SpillSlotDomain::Other;
         if ((!typed || tag->second != SpillSlotDomain::Conflict) &&
             scalar_defined(state[i], block)) {
             result.defined_slots.insert(slot);

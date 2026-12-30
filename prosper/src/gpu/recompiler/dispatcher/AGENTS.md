@@ -99,7 +99,8 @@ a wave vote in the SCC variable, whatever its sources are.
 - In Wave32 only data slots are typed (`SpillWords`): a slot that also holds a mask, reloaded in
   another block, is refused. A lane slot that an ordinary write of its VGPR may have ended is gone at
   the block entry (`MaskStorage::ended_spills`) until that lane is written again, in every wave size;
-  a read of it is refused.
+  a read of it is refused. Until the first `v_writelane` on a path (`MaskStorage::unwritten_spills`) the
+  VGPR is an ordinary vector.
 - A phase hands its last state to the next as values, with no marks. What the analysis proved there
   goes along by id (`RegState::phase_end_proof`), so a later value in the same place has no proof.
 - A fragment packet supplies VCC and SCC at its first instruction. No other region's launch does.

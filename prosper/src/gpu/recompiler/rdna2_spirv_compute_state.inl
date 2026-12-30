@@ -386,7 +386,7 @@
     bool dispatcher_holds_whole_wave = false;
     std::set<int> saved_mask_word_roots;
     std::set<int> native_logical_word_roots;
-    // The registers [first, end) that a compute launch fills after the user data.
+    // The registers [first, end) that the launch fills itself, beside the user data.
     std::pair<int, int> launch_system_sgprs;
     std::set<uint32_t> native_logical_data_demand_pcs;
     // The subset of native_logical_data_demand_pcs whose DATA is read by something other than a

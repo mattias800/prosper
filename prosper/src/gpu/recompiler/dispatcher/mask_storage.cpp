@@ -7,7 +7,9 @@
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <algorithm>
 #include <climits>
+#include <iterator>
 
 namespace prosper::gpu::dispatcher {
 namespace {
@@ -136,6 +138,47 @@ bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2
     return true;
 }
 
+// Which slots may a V_WRITELANE have reached at each block's entry? The others are no slots yet.
+void find_unwritten_slots(const std::vector<Rdna2Inst>& ins, const RegState& initial,
+                          const DispatchPlan& plan, MaskStorage& storage) {
+    using Slot = std::pair<int, int>;   // (VGPR, lane)
+    const auto& blocks = plan.blocks;
+    const size_t count = blocks.starts.size();
+    std::vector<std::set<Slot>> writes(count), reached(count);
+    for (const auto& in : ins) {
+        if (in.is_end) break;
+        if (in.fmt != Rdna2Format::VOP3 || in.opcode != 0x361 ||
+            in.src[1].kind != OperandKind::InlineInt)
+            continue;
+        const auto next = std::ranges::upper_bound(blocks.starts, in.pc);
+        if (next != blocks.starts.begin())
+            writes[static_cast<size_t>(next - blocks.starts.begin()) - 1].insert(
+                {in.dst.value, in.src[1].value});
+    }
+    for (const auto* slots : {&initial.vgpr_lane_slots, &initial.vgpr_lane_mask_slots})
+        for (const auto& [vgpr, lanes] : *slots)
+            for (const auto& lane : lanes) reached.front().emplace(vgpr, lane.first);
+    std::vector<uint32_t> pending(count);
+    for (uint32_t block = 0; block < count; ++block) pending[block] = block;
+    while (!pending.empty()) {
+        const uint32_t block = pending.back();
+        pending.pop_back();
+        std::set<Slot> out = reached[block];
+        out.insert(writes[block].begin(), writes[block].end());
+        for (const uint32_t successor : blocks.successors[block]) {
+            const size_t before = reached[successor].size();
+            reached[successor].insert(out.begin(), out.end());
+            if (reached[successor].size() != before) pending.push_back(successor);
+        }
+    }
+    storage.unwritten_spills.assign(count, {});
+    for (size_t block = 0; block < count; ++block)
+        for (const auto* slots : {&storage.lane_slots, &storage.mask_lane_slots})
+            std::ranges::set_difference(*slots, reached[block],
+                                        std::inserter(storage.unwritten_spills[block],
+                                                      storage.unwritten_spills[block].end()));
+}
+
 }   // namespace
 
 bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
@@ -153,8 +196,9 @@ bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
     for (const auto& slot : storage.lane_slots) storage.spill_vgprs.insert(slot.first);
     for (const auto& slot : storage.mask_lane_slots) storage.spill_vgprs.insert(slot.first);
     storage.terminal_invalidated_vgpr_lane_slots = initial.invalidated_vgpr_lane_slots;
-    return storage.spill_vgprs.empty() ||
-           solve_lane_slot_invalidation(b, ins, initial, plan, storage);
+    if (storage.spill_vgprs.empty()) return true;
+    find_unwritten_slots(ins, initial, plan, storage);
+    return solve_lane_slot_invalidation(b, ins, initial, plan, storage);
 }
 
 }   // namespace prosper::gpu::dispatcher

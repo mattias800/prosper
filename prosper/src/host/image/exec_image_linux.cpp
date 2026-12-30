@@ -117,6 +117,7 @@ namespace {
     // handlers — after a plain namespace-scope container's destructor would have run.
     // See host/immortal.hpp.
     Immortal<std::map<uint64_t, std::pair<uint64_t, uint64_t>>> g_stacks;   // tid -> (base, size)
+    // NOLINTNEXTLINE(bugprone-throwing-static-initialization): as g_stacks above.
     Immortal<std::set<uint64_t>> g_ended;   // ids that had a stack and gave it back
     Immortal<std::mutex> g_smx;
     static_assert(std::is_trivially_destructible_v<decltype(g_stacks)> &&

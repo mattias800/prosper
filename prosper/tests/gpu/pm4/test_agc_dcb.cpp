@@ -825,7 +825,7 @@ TEST(AgcDcb, Contract) {
             CHECK(ring[1] == 0x140u, "#2929: cmd[1] = the byte offset into the graphics argument base");
             CHECK(ring[2] == 0x89ABCDEFu && ring[3] == 0x01234567u,
                   "#2929: cmd[2..3] = the 64-bit ShaderDrawModifier, low dword first");
-            CHECK(draw_ind_size(0, 0, 0, 0, 0, 0) == 5u * 4u,
+            CHECK(draw_ind_size(0, 0, 0, 0, 0, 0) == 20u,
                   "#2929: GetSize answers the 20 bytes the builder writes");
 
             // The sub-op must DIFFER from the indexed sibling's. They carry identical payloads, so a
