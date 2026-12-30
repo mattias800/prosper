@@ -15,17 +15,20 @@
 namespace prosper::frontend::submit_renderer {
 
 namespace {
-// The extent the depth surface of a depth-only pass is already kept at, if the viewport fits in it.
+// What is known of the extent of a depth-only pass's surface; nothing if the guess is all there is.
 prosper::test::PersistentDsExtent
-known_depth_extent(const std::vector<const prosper::gpu::DrawItem*>& pass, uint32_t width,
-                   uint32_t height) {
+known_depth_extent(const std::vector<const prosper::gpu::DrawItem*>& pass,
+                   prosper::test::PersistentDsExtent viewport,
+                   prosper::test::PersistentDsExtent guess) {
     const auto user = std::ranges::find_if(pass, [](const auto* draw) {
         return prosper::gpu::uses_depth_stencil_attachment(draw->ps);
     });
     if (user == pass.end()) return {};
     const auto& ps = (*user)->ps;
-    return prosper::test::persistent_ds_extent_around(prosper::test::persistent_ds_key_for(
-        ps, ps.htile_data_base, width, height, VK_FORMAT_UNDEFINED));
+    return prosper::test::known_persistent_ds_extent(
+        prosper::test::persistent_ds_key_for(ps, ps.htile_data_base, viewport.width,
+                                             viewport.height, VK_FORMAT_UNDEFINED),
+        guess);
 }
 }   // namespace
 
@@ -480,10 +483,13 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 const uint32_t color_w = native_w, color_h = native_h;
                 native_w = std::max(native_w, static_cast<uint32_t>(viewport_native_w));
                 native_h = std::max(native_h, static_cast<uint32_t>(viewport_native_h));
-                // Under dynamic resolution the viewport covers part of the surface. If this surface
-                // is known by a larger extent, that is the one its readers ask for.
+                // That is a guess, and the larger of two unrelated extents at that.
                 if (max_native_w == w && max_native_h == h)
-                    if (const auto known = known_depth_extent(pass, native_w, native_h)) {
+                    if (const auto known =
+                            known_depth_extent(pass,
+                                               {static_cast<uint32_t>(viewport_native_w),
+                                                static_cast<uint32_t>(viewport_native_h)},
+                                               {native_w, native_h})) {
                         native_w = known.width;
                         native_h = known.height;
                     }

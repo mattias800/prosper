@@ -17,7 +17,7 @@ namespace {
 using prosper::gpu::DrawItem;
 using prosper::test::persistent_ds_cache;
 
-constexpr uint32_t kViewport = 32, kSurface = 64;
+constexpr uint32_t kViewport = 32, kReader = 48, kSurface = 64;
 
 const prosper::test::PersistentDsImage* kept_at(uint64_t base, uint32_t extent) {
     for (const auto& [key, image] : persistent_ds_cache())
@@ -68,13 +68,13 @@ protected:
         item.ps.min_depth = item.ps.max_depth = z;
         return item;
     }
-    void lay_down_depth(float z) {
+    void lay_down_depth(float z, uint32_t leftover_color = 16) {
         DrawItem item = draw(z);
         item.ps.depth_write_enable = true;
         item.ps.color_write_mask = 0;
         // A leftover colour target, as small as the one Unreal leaves bound.
         item.color0_base = guest_ + 0x180000;
-        item.color0_width = item.color0_height = 16;
+        item.color0_width = item.color0_height = leftover_color;
         (void)prosper::gpu::render_submit_items({item}, kSurface, kSurface);
     }
     // Shades into the whole-size colour target and says whether the pixel at (4, 4) came out red.
@@ -143,4 +143,16 @@ TEST_F(DepthSurfaceTwoExtents, ASurfaceReadAtTheViewportsExtentKeepsIt) {
     lay_down_depth(0.875f);
     EXPECT_GT(small->last_depth_write, before);
     EXPECT_FALSE(shade(0.8125f)) << "and the larger image still takes it over";
+}
+
+// A shadow atlas: the colour target left bound is larger than the viewport and has nothing to do
+// with the surface, which a shader then reads at its own extent.
+TEST_F(DepthSurfaceTwoExtents, AReadersExtentBeatsALeftoverColourTargets) {
+    lay_down_depth(0.75f, kSurface);
+    ASSERT_TRUE(kept_at(depth_, kSurface)) << "with nothing else to go by";
+    EXPECT_FALSE(prosper::test::find_persistent_ds_sampled(depth_, kReader, kReader).image);
+    lay_down_depth(0.875f, kSurface);
+    const auto read = prosper::test::find_persistent_ds_sampled(depth_, kReader, kReader);
+    ASSERT_TRUE(read.image);
+    EXPECT_EQ(depth_at(kReader)[4 * kReader + 4], 0.875f);
 }

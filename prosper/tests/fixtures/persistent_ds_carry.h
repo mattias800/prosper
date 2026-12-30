@@ -40,8 +40,8 @@ inline PersistentDsCarry find_persistent_ds_carry(const PersistentDsKey& key) {
         if (!image.image || !image.layout_initialized) continue;
         const bool depth = image.depth_valid && image.last_depth_write > own_depth;
         const bool stencil = image.stencil_valid && image.last_stencil_write > own_stencil;
-        const uint64_t age = std::max(depth ? image.last_depth_write : 0,
-                                      stencil ? image.last_stencil_write : 0);
+        const uint64_t age =
+            std::max(depth ? image.last_depth_write : 0, stencil ? image.last_stencil_write : 0);
         if (age <= newest) continue;
         newest = age;
         carry = {.from = &image,
@@ -59,10 +59,10 @@ inline void record_persistent_ds_carry(VkCommandBuffer cmd, const PersistentDsCa
                                        VkImage to, bool to_initialized, bool to_depth_valid,
                                        bool to_stencil_valid, VkImageAspectFlags aspects,
                                        VkClearDepthStencilValue clear) {
-    constexpr VkAccessFlags kAttachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    constexpr VkPipelineStageFlags kTests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags kAttachment =
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    constexpr VkPipelineStageFlags kTests =
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     const auto barrier = [&](VkImage image, VkImageLayout before, VkImageLayout after,
                              VkAccessFlags source, VkAccessFlags destination) {
         VkImageMemoryBarrier change{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -114,23 +114,33 @@ struct PersistentDsExtent {
     explicit operator bool() const { return width && height; }
 };
 
-// The extent this surface is already known by, for a depth-only pass that only has a viewport of
-// `width` x `height` to go by. A descriptor that reads the surface at exactly the viewport's extent
-// says the viewport was the surface, so nothing larger is offered then.
-inline PersistentDsExtent persistent_ds_extent_around(const PersistentDsKey& viewport) {
-    PersistentDsExtent known;
+// The extent of the surface a depth-only pass draws into, as far as anything has shown it. The pass
+// has only its viewport to go by (`viewport.w` x `viewport.h`), and may draw into part of a surface:
+// one cascade of a shadow atlas, or a frame under dynamic resolution.
+//
+// A descriptor that reads the surface states its extent, so the smallest one the viewport fits in
+// decides. Failing that it is an extent the surface is already kept at that contains `guess`, the
+// extent the pass would take on its own. Super Meat Boy 3D's 4096x2048 shadow atlas had been kept at
+// 4096x2160, half of it the size of an unrelated colour target, and its readers found nothing.
+inline PersistentDsExtent known_persistent_ds_extent(const PersistentDsKey& viewport,
+                                                     PersistentDsExtent guess) {
+    PersistentDsExtent read, kept;
     uint64_t newest = 0;
     for (const auto& [key, image] : persistent_ds_cache()) {
         // The host format follows from what the passes use; the caller has not decided it yet.
         PersistentDsKey asked = viewport;
         asked.fmt = key.fmt;
         if (!same_ds_surface(key, asked) || !image.image) continue;
-        if (image.was_read_at(viewport.w, viewport.h)) return {};
-        if (key.w < viewport.w || key.h < viewport.h) continue;
+        for (const auto& [width, height] : image.read_extents) {
+            if (width < viewport.w || height < viewport.h) continue;
+            if (!read || uint64_t{width} * height < uint64_t{read.width} * read.height)
+                read = {width, height};
+        }
+        if (key.w < guess.width || key.h < guess.height) continue;
         const uint64_t age = std::max(image.last_depth_write, image.last_stencil_write);
-        if (known && age <= newest) continue;
+        if (kept && age <= newest) continue;
         newest = age;
-        known = {key.w, key.h};
+        kept = {key.w, key.h};
     }
-    return known;
+    return read ? read : kept;
 }
