@@ -198,6 +198,8 @@ TEST(GraphicsPipelineBatch, EveryDrawGetsThePipelineItAskedFor) {
         EXPECT_EQ(first.misses, 3u);
         EXPECT_EQ(first.hits, 3u);
     }
+    // Were a description refused, everything would still be right, and slow again.
+    EXPECT_EQ(first.batched, std::getenv("PROSPER_ONE_PIPELINE_AT_A_TIME") ? 0u : first.misses);
     // With room for one pipeline (a second ctest entry) the others belong to their first draw.
     EXPECT_EQ(first.entries, std::min<size_t>(limit, 3));
     check(prosper::test::render_draws_rgba(draws, kWidth, kHeight));

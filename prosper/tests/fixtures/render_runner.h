@@ -492,6 +492,7 @@ struct BackendPipelineCacheStats {
     uint64_t references = 0;
     uint64_t hits = 0;
     uint64_t misses = 0;
+    uint64_t batched = 0;   // of the misses, those compiled side by side
     uint64_t bypasses = 0;
     uint64_t entries = 0;
     uint64_t evictions = 0;
@@ -13090,6 +13091,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 }
             }
         }
+        pipeline_stats.batched = missing_pipelines.size();
         pipeline_stats.entries = pipeline_cache.size();
         if (timing_enabled) setup_pipeline_ms += setup_elapsed_ms(create_begin, TimingClock::now());
     }
