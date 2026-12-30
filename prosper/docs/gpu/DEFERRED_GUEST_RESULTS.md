@@ -189,14 +189,18 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   and `PROSPER_WAIT_AT_PARSER_STALLS=1` for the dispatches ahead of a parser stall.
 
 Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), `PROSPER_WAIT_AT_SUBMIT_END`
-off against on, switched every 3 s within one run, flips per second on / off. The machine was busy and
-the number of pairs is small, so these are rough:
+off against on, switched every 3 s within one run, flips per second new / old, median of the pairs:
 
-| Step | Kena, menu and first scene | Dragon Quest VII, gameplay |
+| Run | New / old | New faster in |
 | --- | --- | --- |
-| Labels land later, one drawing batch at a time | 1.00 | 1.03 |
-| Up to 4 drawing batches | 1.06, 1.06 | 1.05 |
-| Labels no longer finish the GPU's work | 1.13 (5 pairs) | 1.06 (7 pairs) |
+| Kena, menu and first scene | 1.03, 1.07 | 5 of 5, 5 of 7 pairs |
+| The same, prosper held to 8 of the 24 processor threads | 1.11, 1.04 | 6 of 6, 4 of 7 pairs |
+| Dragon Quest VII, gameplay | 1.00 | 10 of 21 pairs |
+
+Every flip still shows a picture (0.99 to 1.00 per flip in both arms). The waits in
+`finish_submitted_drawing` came to less than 1 ms per run. What remains in Kena is about 4 s of 90 s
+ahead of `WRITE_DATA` packets, which the CPU stores (`[submitted-work]`, "renderer results made guest
+bytes").
 
 ## A run of dispatches that write one image
 
