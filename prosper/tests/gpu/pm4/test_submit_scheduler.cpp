@@ -237,6 +237,18 @@ TEST(SubmitScheduler, ASubmissionKeepsItsDecisionsAcrossAWait) {
     EXPECT_EQ(seen, (std::vector<std::optional<bool>>{std::nullopt, false, std::nullopt}));
 }
 
+// A submission that stopped only for its earlier work goes on, also in front of an address without memory.
+TEST(SubmitScheduler, AWaitForNothingNeedsNoMemory) {
+    prosper::gpu::Pm4Command wait{};
+    wait.kind = prosper::gpu::Pm4Command::Kind::WaitRegMem;
+    wait.wm_valid = true;
+    wait.wm_addr = 0x40;
+    wait.wm_func = 0;
+    EXPECT_TRUE(prosper::gpu::parked_wait_satisfied(wait));
+    wait.wm_func = 3;
+    EXPECT_FALSE(prosper::gpu::parked_wait_satisfied(wait));
+}
+
 // The worker takes a write out of the queue before it lands. It must not be missed in between.
 TEST(SubmitScheduler, AQueuedLabelIsSeenWhileTheWorkerWritesIt) {
     alignas(8) static uint64_t label = 0;

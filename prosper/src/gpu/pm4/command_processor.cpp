@@ -3672,6 +3672,7 @@ bool wait_defer_model_enabled() {
 }
 
 bool parked_wait_satisfied(const Pm4Command& wait) {
+    if (wait.wm_func == 0) return true;   // always, whatever the address holds (pause_before)
     // The predicate reads queued completion writes too, so nothing is drained: a drain waits for the
     // submit calls in progress, and those wait for the lock the caller holds.
     return evaluate_wait_regmem_predicate(wait).satisfied;
