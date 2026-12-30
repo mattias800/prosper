@@ -43,7 +43,7 @@ public:
     bool at(uint32_t value, uint32_t block, uint32_t assumed = kNone) const {
         if (value == kNone) return false;
         const uint32_t mask = values_.representative(value);
-        if (mask == assumed) return true;
+        if (mask == assumed || launched(mask)) return true;
         // CONFIDENCE: HIGH -- a branch on every way to `block` that has tested this value. The value
         // cannot be made anew after the last test: a way from there to `block` past the test would
         // be a way from the entry past it too.
@@ -71,6 +71,18 @@ public:
 private:
     bool is(uint32_t value, uint32_t mask) const {
         return value != kNone && values_.representative(value) == mask;
+    }
+
+    // CONFIDENCE: HIGH -- a wave starts with a lane, and s_wqm takes none away (ISA 70648 12.3).
+    // Code that does not start the program may be entered with EXEC empty, as may its start by a jump.
+    bool launched(uint32_t mask) const {
+        if (ins_.empty() || ins_.front().pc != 0 || cfg_.blocks.empty() || !cfg_.preds[0].empty())
+            return false;
+        const uint32_t launch = values_.exec_before[cfg_.blocks.front().first];
+        return is(launch, mask) ||
+               (launch != kNone &&
+                std::ranges::any_of(values_.whole_quads_of[values_.representative(launch)],
+                                    [&](uint32_t quads) { return is(quads, mask); }));
     }
 
     // The branch from `from` to `to` is taken only with a lane in `mask`.

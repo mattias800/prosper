@@ -16,8 +16,8 @@
 
 namespace prosper::gpu::ir::analysis {
 
-// Whether the mask `value` has a lane on whenever `block` runs: every way there passes a branch that
-// tested it, or it is a loop's mask and each way into the loop does.
+// Whether the mask `value` has a lane on whenever `block` runs: it is the launch's EXEC, every way there
+// passes a branch that tested it, or it is a loop's mask and each way into the loop does.
 bool mask_has_lane(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                    const cfg::ExecValues& values, uint32_t value, uint32_t block,
                    uint32_t wave_size);

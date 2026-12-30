@@ -13,6 +13,7 @@
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <utility>
@@ -478,6 +479,20 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         const std::string text = std::string(reason) + ' ' + kind + std::to_string(word);
         return reject_cfg(b, e.plan.blocks.starts[last], text.c_str());
     };
+    // The flow gives a pair a form at every join, also where no path reads it any more. Its variable
+    // then keeps what it has. The other successor may read the pair as two dwords.
+    const auto unread = [&](std::set<int> BlockTags::* form, int first_word, int count) {
+        if (!e.unread) e.unread.emplace(e.request.code, e.request.dwords, b.wave_size);
+        return std::ranges::all_of(e.plan.blocks.successors[last], [&](uint32_t next) {
+            const BlockTags* tags = e.plan.tags.at(next);
+            if (!tags || !(tags->*form).contains(first_word)) return true;
+            for (int word = first_word; word < first_word + count; ++word)
+                if (!e.unread->unread_from(e.plan.blocks.starts[next], static_cast<uint32_t>(word)))
+                    return false;
+            return true;
+        });
+    };
+    const auto unread_mask = [&](int base) { return unread(&BlockTags::mask_pairs, base, 2); };
     // A launch value stays outside `sreg` until something is written there.
     const auto dword = [&](int word) -> std::optional<uint32_t> {
         if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
@@ -506,12 +521,17 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         }
         if (!own) {
             const auto lo = dword(base), hi = dword(base + 1);
-            if (!lo || !hi) return refuse("mask-form-unavailable", 'm', base);
+            if (!lo || !hi) {
+                if (unread_mask(base)) continue;
+                return refuse("mask-form-unavailable", 'm', base);
+            }
             // The mask of a pixel program is read without its origin, so a pattern that is no ballot
             // of this wave stops here (scalar_pair_lane_bit).
             if (b.is_fragment && (state.sreg_memory_pattern.contains(base) ||
-                                  state.sreg_memory_pattern.contains(base + 1)))
+                                  state.sreg_memory_pattern.contains(base + 1))) {
+                if (unread_mask(base)) continue;
                 return refuse("mask-from-a-pattern", 'm', base);
+            }
             // Whether the two dwords have a value is judged where they are read (EntryValidity).
             own = lane_bit_of_words(b, *lo, *hi);
         }
@@ -530,7 +550,7 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (value) b.store_function(e.vars.sgprs.at(word), value);
         // save_state marked a word whose value is lost, and nothing changed one the case never had.
         else if (!stored.came_in(word) && !stored.writes.contains(word) &&
-                 !scalar_word_lost(state, word)) {
+                 !scalar_word_lost(state, word) && !unread(&BlockTags::scalar_words, word, 1)) {
             if (state.sreg_merge_placeholder.contains(word)) doubt_unwritten_word();
             return refuse("mask-form-unavailable", 's', word);
         }

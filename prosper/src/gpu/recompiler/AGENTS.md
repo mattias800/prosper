@@ -34,7 +34,8 @@ bounded terminal-tail inventory. It adds no mask/entry fact or numerical M0 bind
 retained instruction still passes the original closed-service checks.
 Memory addresses and descriptor spans use legacy memory widths, separately from ALU widths.
 
-A refused program gets a second compile of `reduced_program` (`unused_scalars`): branches that an earlier
+A refused program gets a second compile of `reduced_program` (`unused_scalars`): loops that go round by a
+flag in a VGPR branch on SCC instead (`direct_loops`), branches that an earlier
 branch settles are taken at their word (`decided_branches`) and scalar instructions whose result nobody
 reads are left out. Accepted modules never see it.
 

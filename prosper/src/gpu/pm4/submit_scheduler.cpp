@@ -43,6 +43,17 @@ bool GpuState::pause_at_wait(const Pm4Command& wait) {
     return true;
 }
 
+bool GpuState::pause_before(uint64_t address) {
+    Pm4Command earlier_work;
+    earlier_work.kind = Pm4Command::Kind::WaitRegMem;
+    earlier_work.wm_valid = true;
+    earlier_work.wm_addr = address;
+    earlier_work.wm_func = 0;   // always: the work before it is all there is to wait for
+    if (!wait_pause) return false;
+    wait_pause->pass_all = false;   // that is for waits that run out, and this one does not
+    return pause_at_wait(earlier_work);
+}
+
 bool SubmitScheduler::parked() const {
     return std::ranges::any_of(queues_, [](const auto& q) { return !q.second.streams.empty(); });
 }

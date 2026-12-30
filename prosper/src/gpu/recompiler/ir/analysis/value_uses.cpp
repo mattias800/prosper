@@ -200,16 +200,19 @@ void ValueUses::solve(std::span<const Rdna2Inst> ins) {
             ScalarWords words = live_out(block);
             for (uint32_t i = block.last + 1; i-- > block.first;) {
                 after_[i] = words;
-                const Effect& effect = effects_[i];
-                const bool uses = used(effect, words);
-                words &= ~effect.kills;
-                if (uses) words |= needed(effect, after_[i]);
+                words = live_before(i);
             }
             changed |= words != live[at];
             live[at] = words;
         }
     }
     entry_ = live.front();
+}
+
+ScalarWords ValueUses::live_before(uint32_t inst) const {
+    const Effect& effect = effects_[inst];
+    const ScalarWords words = after_[inst] & ~effect.kills;
+    return used(effect, after_[inst]) ? words | needed(effect, after_[inst]) : words;
 }
 
 bool ValueUses::reads_value(uint32_t inst, WordId word) const {

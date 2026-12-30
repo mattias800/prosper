@@ -4,15 +4,19 @@
 
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/pm4/command_processor.hpp"
+#include "gpu/pm4/cond_indirect_buffer.hpp"
 #include "gpu/pm4/pm4_decode.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "host/memory/guest_memory_topology.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
@@ -39,6 +43,12 @@ struct Buffer {
                      {header(7, R_RELEASE_MEM), low(label), high(label), 1u, value, 0u, 0x2du});
         return *this;
     }
+    Buffer& write_data(const uint64_t* to, const Words& values) {
+        const auto count = static_cast<uint32_t>(values.size());
+        words.insert(words.end(), {header(5 + count, R_WRITE_DATA), 0u, low(to), high(to), count});
+        words.insert(words.end(), values.begin(), values.end());
+        return *this;
+    }
     Buffer& wait(const uint64_t* label, uint32_t value) {
         words.insert(words.end(), {header(8, R_WAIT_MEM_64), low(label), high(label), 0xffffffffu,
                                    0u, value, 0u, 3u});
@@ -63,6 +73,31 @@ Buffer& jump(Buffer& from, const Buffer& target) {
     from.words.insert(from.words.end(), {header(4, R_JUMP), low(words), high(words),
                                          static_cast<uint32_t>(target.words.size())});
     return from;
+}
+
+// The same jump, run only when the qword at `condition` is not zero.
+Buffer& jump_if(Buffer& from, const uint64_t* condition, const Buffer& target) {
+    from.words.insert(from.words.end(), {header(4, R_SET_PRED), low(condition), high(condition),
+                                         pack_set_predication_control(3, 1, 1)});
+    const size_t at = from.words.size();
+    jump(from, target);
+    from.words[at] |= 1u;   // the packet's PREDICATE bit
+    return from;
+}
+
+void submit_through_the_driver(const Buffer& buffer) {
+    prosper::register_builtin_hle();
+    const auto submit =
+        reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(
+            prosper::Hle::lookup("UglJIZjGssM"));   // sceAgcDriverSubmitDcb
+    ASSERT_NE(submit, nullptr);
+    struct {
+        const uint32_t* address;
+        uint32_t dwords, pad;
+    } const packet{buffer.words.data(), static_cast<uint32_t>(buffer.words.size()), 0};
+    submit(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0);
+    prosper::Hle::return_hook_of("UglJIZjGssM")();   // the import's return: its writes may come out
+    prosper_gpu_drain_completion_writes();
 }
 
 class SubmitSchedulerTest : public testing::Test {
@@ -202,6 +237,18 @@ TEST(SubmitScheduler, ASubmissionKeepsItsDecisionsAcrossAWait) {
     EXPECT_EQ(seen, (std::vector<std::optional<bool>>{std::nullopt, false, std::nullopt}));
 }
 
+// A submission that stopped only for its earlier work goes on, also in front of an address without memory.
+TEST(SubmitScheduler, AWaitForNothingNeedsNoMemory) {
+    prosper::gpu::Pm4Command wait{};
+    wait.kind = prosper::gpu::Pm4Command::Kind::WaitRegMem;
+    wait.wm_valid = true;
+    wait.wm_addr = 0x40;
+    wait.wm_func = 0;
+    EXPECT_TRUE(prosper::gpu::parked_wait_satisfied(wait));
+    wait.wm_func = 3;
+    EXPECT_FALSE(prosper::gpu::parked_wait_satisfied(wait));
+}
+
 // The worker takes a write out of the queue before it lands. It must not be missed in between.
 TEST(SubmitScheduler, AQueuedLabelIsSeenWhileTheWorkerWritesIt) {
     alignas(8) static uint64_t label = 0;
@@ -273,6 +320,110 @@ TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
     prosper_gpu_drain_completion_writes();
     EXPECT_EQ(to, 1u);
     EXPECT_EQ(after, 1u) << "the submission stood at a wait its own copy satisfies";
+}
+
+struct JumpConditionCase {
+    const char* name;
+    bool after_a_copy;   // the write then stays with the submission until the executor runs it
+    uint32_t before;   // in memory when the submission arrives
+    bool wide;   // the write covers more than the condition: only its execution tells
+    uint32_t written;
+    bool runs;
+};
+
+class JumpConditionTest : public testing::TestWithParam<JumpConditionCase> {
+protected:
+    // The buffers here are not guest mappings: only their addresses can tell them apart.
+    void SetUp() override { prosper::guest_addresses_name_memory() = true; }
+    void TearDown() override { prosper::guest_addresses_name_memory() = false; }
+};
+
+// The jump reads its condition after the write in front of it, and the rest of the submission is
+// not lost (Dawnwalker's opening stopped for good on that).
+TEST_P(JumpConditionTest, IsWhatTheSubmissionWroteBeforeIt) {
+    const JumpConditionCase& test = GetParam();
+    alignas(8) static uint64_t from = 1, to = 0, inside = 0, after = 0;
+    alignas(8) static std::array<uint64_t, 2> block{};   // the condition and what follows it
+    const uint64_t* const condition = block.data();
+    to = inside = after = 0;
+    block = {test.before, 0};
+    const auto target = Buffer{}.write(&inside, 1);
+    Buffer buffer;
+    if (test.after_a_copy) buffer.copy(&to, &from);
+    if (test.wide)
+        buffer.write_data(condition, {test.written, 0, 7, 0});
+    else
+        buffer.write(condition, test.written);
+    jump_if(buffer, condition, target).write(&after, 1);
+    submit_through_the_driver(buffer);
+    EXPECT_EQ(inside, test.runs ? 1u : 0u);
+    EXPECT_EQ(after, 1u) << "the submission was thrown away";
+    EXPECT_EQ(to, test.after_a_copy ? 1u : 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Writes, JumpConditionTest,
+    testing::Values(JumpConditionCase{"SetByAQueuedWrite", false, 0, false, 1, true},
+                    JumpConditionCase{"ClearedByAQueuedWrite", false, 1, false, 0, false},
+                    JumpConditionCase{"SetBehindACopy", true, 0, false, 1, true},
+                    JumpConditionCase{"ClearedBehindACopy", true, 1, false, 0, false},
+                    JumpConditionCase{"SetByAWideWriteBehindACopy", true, 0, true, 1, true},
+                    JumpConditionCase{"ClearedByAWideWriteBehindACopy", true, 1, true, 0, false}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+// Copies and other writes to one condition: the last one in the stream decides, and stays in memory.
+class JumpBehindACopyOfItsCondition : public testing::Test {
+protected:
+    void SetUp() override {
+        prosper::guest_addresses_name_memory() = true;
+        block = {0, 0};
+        other = inside = after = 0;
+    }
+    void TearDown() override { prosper::guest_addresses_name_memory() = false; }
+    void expect(Buffer& before, bool runs) {
+        const auto target = Buffer{}.write(&inside, 1);
+        jump_if(before, block.data(), target).write(&after, 1);
+        submit_through_the_driver(before);
+        EXPECT_EQ(inside, runs ? 1u : 0u);
+        EXPECT_EQ(after, 1u) << "the submission was thrown away";
+        EXPECT_EQ(static_cast<uint32_t>(block[0]), runs ? 1u : 0u);
+    }
+
+    alignas(8) static inline std::array<uint64_t, 2> block;   // the condition and what follows it
+    alignas(8) static inline uint64_t zero = 0, one = 1, other = 0, inside = 0, after = 0;
+};
+
+TEST_F(JumpBehindACopyOfItsCondition, TheCopyIsLast) {
+    auto buffer = Buffer{}.copy(&other, &one).write(block.data(), 1).copy(block.data(), &zero);
+    expect(buffer, false);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, TheCopyIsLastBehindAWideWrite) {
+    auto buffer = Buffer{}
+                      .copy(&other, &one)
+                      .write_data(block.data(), {1, 0, 7, 0})
+                      .copy(block.data(), &zero);
+    expect(buffer, false);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, TheWriteIsLast) {
+    auto buffer = Buffer{}.copy(block.data(), &zero).write(block.data(), 1);
+    expect(buffer, true);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, OnlyTheCopyWritesIt) {
+    auto buffer = Buffer{}.copy(block.data(), &one);
+    expect(buffer, true);
+}
+
+// The register block is read in between, and is itself what the copy wrote.
+TEST_F(JumpBehindACopyOfItsCondition, ARegisterBlockIsReadBetweenTheWrites) {
+    alignas(8) static uint64_t registers = 0;
+    auto buffer = Buffer{}.copy(&registers, &zero).write(block.data(), 1);
+    buffer.words.insert(buffer.words.end(),
+                        {header(4, R_CX_REGS_INDIRECT), 1u, low(&registers), high(&registers)});
+    buffer.write(block.data(), 0);
+    expect(buffer, false);
 }
 
 TEST_F(SubmitSchedulerTest, AWaitNothingSatisfiesIsPassedAfterAWhile) {

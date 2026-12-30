@@ -40,7 +40,8 @@ void note_arbitrary_placeholder_check() {
 }
 
 void note_arbitrary_placeholder_admission(uint64_t program, uint64_t fresh, uint64_t loop) {
-    if (!enabled() || (!fresh && !loop)) return;
+    // With no compare or loop to name, the program still reads such a word: as data, or as a mask.
+    if (!enabled()) return;
     add(Counter::ArbitraryPlaceholderPrograms);
     add(Counter::ArbitraryPlaceholderReads, fresh + loop);
     bool first;

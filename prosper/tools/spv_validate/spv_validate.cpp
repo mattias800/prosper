@@ -334,8 +334,11 @@ static const NotAnEmitter kNotEmitters[] = {
      "the recompile_* entries translate"},
     {"with_decided_branches",
      "a rewrite of guest words (gpu/recompiler/decided_branches.hpp); it returns RDNA2 code"},
-    {"reduced_program", "with_decided_branches and without_unused_scalars together "
-                        "(gpu/recompiler/unused_scalars.hpp)"},
+    {"with_direct_loops",
+     "a rewrite of guest words (gpu/recompiler/direct_loops.hpp); it returns RDNA2 code"},
+    {"reduced_program",
+     "with_direct_loops, with_decided_branches and without_unused_scalars together "
+     "(gpu/recompiler/unused_scalars.hpp)"},
     {"address_load_pcs", "a list of instruction addresses (gpu/recompiler/rdna2_to_spirv.hpp)"},
     {"reads_through_loaded_descriptor",
      "a list of instruction addresses (gpu/recompiler/rdna2_table_load_reach.hpp)"},
