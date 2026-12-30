@@ -5849,172 +5849,26 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
                     (unsigned long long)learned, (unsigned long long)slice_depth_bytes,
                     (unsigned long long)stencil_size, (unsigned long long)htile_size,
                     (long long)((key.sr ? key.sr : key.sw) - (key.dr ? key.dr : key.dw)));
-        // ============================================================================================
-        // CURRENT RULE, stated first because everything below it is stratified history and the last
-        // layer used to contradict the code it annotates (#3580).
+        // Rendered depth lives in a Vulkan image, and prosper never writes the metadata (HTILE) of
+        // what it renders back to guest memory. So a guest write to that metadata is one of two things:
         //
-        // An HTILE write invalidates the retained depth/stencil UNLESS the write is
-        // `gpu-preserving` AND the retained depth was written by the renderer during the CURRENT
-        // presented frame. That is the `(!byte_preserving || !current_frame_depth)` term at the
-        // bottom of this block, and the discriminator that makes it sound is the PRESENTATION EPOCH
-        // (#3281) -- not byte equality and not uniformity, both of which are dead (see below).
+        //   a clear      The tiles are the clear value now: the image no longer holds the surface.
+        //   an update    The program read the metadata, reworked it and stored it. The depth it
+        //                describes is what it was, and so are the bytes prosper sees ("gpu-preserving").
         //
-        //   between frames -- prior-frame depth is stale        -> invalidate  (Blue Prince, #3264)
-        //   within a frame -- geometry just rendered this frame -> preserve    (GTA V, #3121)
+        // The bytes cannot tell them apart: both are zeros over zeros, whole planes of them, in Grand
+        // Theft Auto V (which updates between drawing its depth and lighting with it) and in Blue
+        // Prince (which clears) alike (#3121). What the program looked at can. A dispatch that never
+        // read the plane clears it and says so with another origin (stated_output.hpp).
         //
-        // Two ways this block has misled readers, both worth knowing before editing it:
-        //
-        //   * The #3264 layer below opens by saying the `!byte_preserving` term is "REMOVED, not
-        //     weakened" and argues that keying on that origin is unsound. That was true when written
-        //     on 2026-09-03 and was SUPERSEDED THE SAME DAY by #3281, which reinstated the term
-        //     NARROWED by the epoch test above. The sentence is kept as the record of why the
-        //     UNCONDITIONAL form was wrong; it no longer describes the code beneath it.
-        //   * The invalidation is therefore NOT unconditional, though #3580 summarised it as such
-        //     while quoting the conditional line -- which is what a stale leading comment does to a
-        //     reader who trusts it.
-        //
-        // Still open: decoding HTILE to tell a fast CLEAR from a HiZ REFRESH. Uniformity was
-        // hypothesised as that discriminator and MEASURED FALSE before it shipped -- see the layer
-        // below and GTA5_STATUS.md's Ruled out table. Do not re-derive it.
-        // ============================================================================================
-        //
-        // PROSPER_DS_HTILE_INVALIDATE=0 -- experiment arm, default ON (historical behaviour).
-        //
-        // The retained depth image is a Vulkan image; guest memory does not back it. So a guest
-        // write can only invalidate it by making guest memory authoritative for content the image
-        // claims to hold. For the DEPTH and STENCIL planes that is exactly what a write means. For
-        // HTILE it is true of a fast CLEAR (the metadata says "this tile is value X" and the plane
-        // bytes are then ignored) and false of every other HTILE update -- a compute HiZ refresh
-        // rewrites the metadata while the depth values it describes are unchanged.
-        //
-        // GTA V takes the second path 730 times per 200 s route against 135 real stencil writes,
-        // and each one discards a fully rendered 4K depth buffer that the deferred lighting pass
-        // samples on the very next pass. The arm exists to measure that split before any behaviour
-        // is changed; decoding HTILE to tell a clear from a refresh is the actual fix.
+        // What is left as "gpu-preserving" has read the plane or cannot be proven not to. That keeps
+        // depth drawn since the last presented frame, and drops older depth (#3264, #3281). A clear
+        // must not come here: a game may start its next frame before the last one is presented, and
+        // the frame whose clear is lost is drawn against the depth of the one before.
         static const bool htile_invalidates = []() {
-            const char* v = getenv("PROSPER_DS_HTILE_INVALIDATE");
+            const char* v = getenv("PROSPER_DS_HTILE_INVALIDATE");   // 0: an experiment's arm
             return !(v && v[0] == '0');
         }();
-        // A "gpu-preserving" origin must NOT suppress this invalidation (#3089).
-        //
-        // The rule this replaces read "a byte-preserving HTILE write cannot change the logical
-        // depth/stencil surface". That premise is false here, and the reason is structural rather
-        // than a mistuned threshold: prosper never writes rendered HiZ back into the guest HTILE
-        // plane, so the guest copy is a constant that the guest's own writes keep reproducing. The
-        // comparator therefore reports changed=0 for a fast CLEAR exactly as readily as for the
-        // decompress it was meant to recognise, and byte equality cannot separate the two.
-        //
-        // Measured on Blue Prince (PPSA25009): the compute kernel rewrites each of the three
-        // 196,608-byte HTILE planes with all-zero words -- 49,152 of 49,152 words equal, zero
-        // transitions -- so every write after the first compares equal and every DS invalidation is
-        // suppressed (tally agree=1, suppressed=59,999). The retained depth is then never
-        // discarded, stale depth rejects the scene, and the title renders a pure black frame: 0.00%
-        // non-black across 16,500+ colour readbacks, against a fade-in to ~21% before the change.
-        //
-        // `notify_guest_gpu_write_preserving_bytes` already draws this line, and its contract is
-        // the authority for it: byte-preservation licenses skipping guest-memory watches and the
-        // submit journal, because those bytes provably did not move. It does not license skipping
-        // the alias invalidation -- notifying the owners of renderer-resident aliases is the one
-        // thing that path exists to still do, "which may differ from the exact guest bytes even
-        // when a compute result does not". live_compute.cpp states the same invariant at the site
-        // that produces the classification: "Renderer-alias invalidation and writer provenance
-        // remain unconditional."
-        //
-        // GTA V keeps its picture without the shortcut, so this is not a trade of one title for
-        // another: on the 540 s reach-story-mode route the suppression fires 3,177 times, and
-        // disabling it changes neither the peak colour coverage (99.78% both arms) nor the targets
-        // reaching it. Recovering that pass's retained depth needs the fix the comment above still
-        // names -- decoding HTILE to tell a clear from a refresh -- not an equality test on a plane
-        // prosper does not maintain.
-        // PROSPER_HTILE_UNIFORMLOG (#3121) -- MEASUREMENT ONLY, no behaviour change.
-        //
-        // The comment above says the actual fix is "decoding HTILE to tell a clear from a refresh",
-        // and #3093 removed the byte-preserving exception without one: every HTILE write now
-        // invalidates. That fixed Blue Prince and regressed GTA V's deferred lighting, because
-        // GTA's HiZ refresh loses the 4K depth its next pass samples.
-        //
-        // The candidate discriminator is UNIFORMITY of the written range, not byte equality:
-        // a fast CLEAR states "every tile is value X" and writes one value everywhere, while a HiZ
-        // refresh writes per-tile min/max Z and therefore varies. Blue Prince's measured clear is
-        // uniform (49,152 of 49,152 words equal, ZERO transitions). Whether GTA's refresh is
-        // non-uniform is the open question this logs, and nothing depends on the answer yet.
-        if (htile_overlap) {
-            static const bool uniformlog = getenv("PROSPER_HTILE_UNIFORMLOG") != nullptr;
-            if (uniformlog && size >= 4) {
-                const uint32_t* w = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(addr));
-                const size_t n = static_cast<size_t>(size / 4);
-                const uint32_t first = w[0];
-                size_t equal = 0, transitions = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (w[i] == first) ++equal;
-                    if (i && w[i] != w[i - 1]) ++transitions;
-                }
-                // Tally rather than print per write: this fires thousands of times per route, and a
-                // per-write line would itself perturb the run it is measuring.
-                static size_t calls = 0, uniform_calls = 0;
-                ++calls;
-                const bool uniform = (equal == n);
-                if (uniform) ++uniform_calls;
-                if (calls <= 8 || (calls % 500) == 0)
-                    fprintf(stderr,
-                            "[htile-uniform] call=%zu origin=%s words=%zu equal_to_first=%zu "
-                            "transitions=%zu first=0x%08x uniform=%d  tally uniform=%zu/%zu\n",
-                            calls, prosper::gpu::guest_gpu_write_origin(), n, equal, transitions,
-                            first, (int)uniform, uniform_calls, calls);
-            }
-        }
-        // A byte-preserving HTILE write does NOT discard retained depth (#3121, restoring the
-        // exception that #3093 removed).
-        //
-        // #3093 removed this to fix Blue Prince's black frame, and stated that GTA V was unharmed
-        // because "peak colour coverage (99.78% both arms)" was unchanged. That check could not see
-        // the defect it caused: GTA's world still covered the frame, drawn with no lighting and a
-        // grid artifact where depth-dependent sampling had gone wrong. Bisected to that commit from
-        // a user report, 2026-08-29.
-        //
-        // MEASURED ON CURRENT MASTER, one binary, one environment variable, both titles:
-        //
-        //   suppression OFF (as #3093 left it)  GTA broken      Blue Prince max-nonblack 0.2085
-        //   suppression ON  (this line)         GTA CORRECT     Blue Prince max-nonblack 0.2085
-        //
-        // So there is no trade here. Blue Prince is byte-for-byte as healthy either way -- 0.2085 is
-        // the very "~21%" #3093 called its restored value -- while GTA V's deferred lighting only
-        // survives with the exception. Whatever now carries Blue Prince, it is not this.
-        //
-        // WHAT IS STILL NOT KNOWN, stated so nobody mistakes this for an explanation. The two titles
-        // are INDISTINGUISHABLE at this site. Both arrive as origin=gpu-preserving writing a fully
-        // uniform all-zero plane with zero transitions -- GTA 6,500/6,500 uniform, Blue Prince
-        // 62,000/62,000, first word 0x00000000 in both, differing only in plane size (73,728 vs
-        // 49,152 words, i.e. resolution). A "uniform plane means a fast clear" discriminator was
-        // hypothesised and MEASURED FALSE before it was written; PROSPER_HTILE_UNIFORMLOG below is
-        // the instrument that killed it.
-        // #3264 (SUPERSEDED SAME-DAY BY #3281 -- read the CURRENT RULE at the top of this block).
-        // This layer records why the UNCONDITIONAL byte-preserving suppression was wrong; the term it
-        // says is "REMOVED" was reinstated hours later, narrowed by the presentation-epoch test, and
-        // that narrowed form is what the code below actually does.
-        //
-        // #3264: the `!byte_preserving` term is REMOVED, not weakened. It suppressed the
-        // invalidation whenever the write carried the `gpu-preserving` origin, and that is unsound
-        // for the reason GTA5_STATUS.md's own Ruled out section recorded on 2026-08-28 (#3089), one
-        // day before it was reinstated: prosper never writes rendered HiZ back into the guest HTILE
-        // plane, so the guest copy is a constant the guest's own writes keep reproducing, and the
-        // byte comparator reports `changed=0` for a fast CLEAR exactly as readily as for the
-        // decompress the rule was written for.
-        //
-        // There was never a trade-off between the two titles. Suppressing the invalidation leaves
-        // STALE DEPTH, and the two titles present the same defect differently -- Blue Prince fails
-        // the depth test against it and draws nothing, GTA V samples it and hangs the GPU. Measured
-        // on one binary pair, same session, same routes:
-        //
-        //   Blue Prince title    4/5 frames render (256 distinct)  vs  0/5 (2 distinct)
-        //   GTA V routed world   8/8 render, 0 device losses       vs  3/8 then black, 122 losses
-        //
-        // Dead Cells #611 is the prior counterexample where sparing the invalidation makes gameplay
-        // geometry disappear, so this rule has now cost three titles. Restoring it again needs the
-        // discriminator its own author named and did not build: decode HTILE to tell a clear from a
-        // refresh. A byte comparison cannot, and the `gpu-preserving` origin is a process-global set
-        // by whichever write ran last (gpu_executor.cpp, `g_guest_write_origin`), so keying on it is
-        // order-dependent by construction.
         const bool byte_preserving =
             std::strcmp(prosper::gpu::guest_gpu_write_origin(), "gpu-preserving") == 0;
         const uint64_t current_present = prosper::gpu::present_count();

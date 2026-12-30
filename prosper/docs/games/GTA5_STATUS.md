@@ -728,10 +728,13 @@ conclusion; it sharpens what "essentially all black" looks like.
 | Restoring the suppression re-breaks Blue Prince, so the two titles are in tension | **False.** One binary, one environment variable, measured the same day: Blue Prince reaches `max_nonblack` **0.2085 in BOTH arms** — the same "~21%" #3093 called its restored healthy value — while GTA is broken in one and correct in the other. There is no trade. | #3121 |
 | The HTILE write path invalidates depth and stencil *unconditionally*, so the fix is to build a discriminator from scratch | **False on current `main`, and the source comment is why the reading is easy to reach.** `htile_kill` is gated on `(!byte_preserving \|\| !current_frame_depth)`: #3281 reinstated the byte-preserving term the same day #3264 removed it, narrowed by a PRESENTATION-EPOCH test (`last_depth_present == present_count()`). Prior-frame depth is invalidated, in-flight geometry depth is preserved. The #3264 comment layer still opened "the `!byte_preserving` term is REMOVED, not weakened" directly above the line that keys on it, so the last comment before the code contradicted the code — which is how #3580 came to summarise the behaviour as unconditional *while quoting the conditional line*. The block now states the current rule first and marks the superseded layers. | #3580 |
 
-**Still open, and not to be mistaken for solved:** *why* two byte-identical, uniform, all-zero HTILE
-writes need opposite handling in the two titles. The restored exception is behaviour measured
-correct for both, not an explanation. Decoding HTILE to tell a clear from a refresh — named in the
-code comment since long before this — remains the actual fix.
+**Solved 2026-12-30: what the program reads tells them apart.** GTA's mid-frame write
+(`0x413cdf900`, 4,500 of 4,500) reads the plane it stores to: an update, so the depth it describes
+stands. A clear never reads the plane: GTA's own fills, and Nikoderiko's `0x50077e0000` (266 of 266).
+A dispatch that writes metadata it never read now drops the retained depth whatever the frame counter
+says (`frontends/shared/compute/stated_output.hpp`). Before, a clear was lost whenever the game started
+its next frame before the last one was presented, and that frame drew its colours against old depth:
+22 lost clears and 14 one-frame flashes in one 60 s run of Nikoderiko's title screen.
 
 ## Ruled out (2026-08-19)
 

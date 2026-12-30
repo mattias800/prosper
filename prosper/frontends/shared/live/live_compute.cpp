@@ -18,6 +18,7 @@
 #include "shared/compute/native_bc_compute.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/compute/stated_output.hpp"
 #include "shared/compute/declined_mip_chain.hpp"
 #include "shared/compute/mapped_buffer_run.hpp"
 #include "shared/compute/null_texture.hpp"
@@ -5564,6 +5565,8 @@ static void notify_unchanged_buffer_for(const KnownFillProof* known_fill, const 
         notify_output_write(buffer.resource, destination, buffer.resource->size, true);
     if (clear)
         prosper::gpu::set_guest_gpu_write_origin("compute-writeback(known-fill)");
+    else if (buffer.stated_anew)
+        prosper::gpu::set_guest_gpu_write_origin("compute-writeback(stated)");
     notify_output_write(buffer.resource, destination,
                         clear ? known_fill->written_bytes : buffer.resource->size, true);
     prosper::gpu::set_guest_gpu_write_origin(previous);
@@ -7879,6 +7882,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             };
             prosper::frontend::take_windows_worth_copying(in_place, ctx.result_history, awaited,
                                                           window);
+        }
+        if (!reads_all_memory) {
+            std::vector<prosper::frontend::BufferAccess> accesses(buffers.size());
+            for (size_t k = 0; k < buffers.size(); ++k) {
+                const SpirvDescriptorBinding& used = descriptors[buffers[k].descriptor_index];
+                accesses[k] = {buffer_resources[k].gpu_addr, buffer_resources[k].size,
+                               used.readable || used.atomic_access, used.writable};
+            }
+            for (size_t k = 0; k < buffers.size(); ++k)
+                buffers[k].stated_anew =
+                    prosper::frontend::states_output_anew(accesses, k, !image_descriptors.empty());
         }
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere =
