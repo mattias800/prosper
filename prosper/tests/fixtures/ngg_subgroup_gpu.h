@@ -80,6 +80,7 @@ inline prosper::gpu::NggHostCapabilities ngg_host_capabilities(const RenderVkCtx
     host.vertex_pipeline_stores = ctx.vertex_pipeline_stores;
     host.shader_output_layer = ctx.shader_output_layer_enabled;
     host.geometry_shader = ctx.geometry_shader_enabled;
+    host.clip_distance = ctx.clip_distance_enabled;
     host.native_wave64 = ctx.subgroup_size_control && ctx.compute_full_subgroups &&
                          (ctx.required_subgroup_size_stages & VK_SHADER_STAGE_COMPUTE_BIT) &&
                          ctx.min_subgroup_size <= 64u && ctx.max_subgroup_size >= 64u;

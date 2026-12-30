@@ -22,21 +22,25 @@
 // means "not exported".
 //
 // The record of one thread, in words:
-//   0                flags: bit0 PRIM written, bit1 POS0 written, bit2 POS1 written,
-//                    bit(3+k) param_targets[k] written. A bit is set only for lanes whose EXEC
+//   0                flags: bit0 PRIM written, bit(1+n) POSn written for n 0..3,
+//                    bit(5+k) param_targets[k] written. A bit is set only for lanes whose EXEC
 //                    bit was on when the EXP executed.
 //   1                PRIM: the raw export word (vertex indices at [8:0], [18:10], [28:20], null at
 //                    bit 31). Indices name subgroup THREADS (records), not input vertices.
 //   2..5             POS0.xyzw raw bits
-//   6..9             POS1.xyzw raw bits, present only when the program exports POS1
-//                    (pos1_word != kNggRecordAbsent). The layer is POS1.z.
+//   then             one vec4 of raw bits per POS1..POS3 the program exports, ascending
+//                    (pos_word(n) != kNggRecordAbsent). What such a vector means is not a property
+//                    of the program: PA_CL_VS_OUT_CNTL packs the enabled ones after POS0 in the
+//                    order misc (point size, edge flag, layer, viewport index), distances 0..3,
+//                    distances 4..7. The reader of the record is told which is which.
 //   then             one vec4 per PARAM target the program exports, ascending target order.
 //
 // Channels a target's EXP did not enable stay 0; `*_channels` says which ones are meaningful.
-// The record carries no POS2..4, MRT, or compressed exports: the shell refuses programs that
+// The record carries no POS4, MRT, or compressed exports: the shell refuses programs that
 // export them.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -56,13 +60,17 @@ inline constexpr uint32_t kNggRecordPos0Word = 2;
 inline constexpr uint32_t kNggFlagPrim = 1u << 0;
 inline constexpr uint32_t kNggFlagPos0 = 1u << 1;
 inline constexpr uint32_t kNggFlagPos1 = 1u << 2;
-inline constexpr uint32_t kNggFlagParamShift = 3;
-// 29 PARAM targets fit the 32-bit flags word; a program exporting more is refused.
+constexpr uint32_t ngg_flag_pos(uint32_t n) {
+    return 1u << (1u + n);
+}   // POSn, n 0..3
+inline constexpr uint32_t kNggFlagParamShift = 5;
+// 27 PARAM targets fit the 32-bit flags word; a program exporting more is refused.
 inline constexpr uint32_t kNggMaxParamTargets = 32 - kNggFlagParamShift;
 
 // EXP target numbers (RDNA2 ISA, EXP TARGET field).
 inline constexpr uint32_t kExpTargetPos0 = 12;
 inline constexpr uint32_t kExpTargetPos1 = 13;
+inline constexpr uint32_t kExpTargetPos3 = 15;
 inline constexpr uint32_t kExpTargetPrim = 20;
 inline constexpr uint32_t kExpTargetParam0 = 32;
 
@@ -76,6 +84,14 @@ struct NggExportRecordLayout {
     uint32_t pos0_channels = 0;
     uint32_t pos1_channels = 0;
     std::vector<uint32_t> param_channels;   // parallel to param_targets
+    std::array<uint32_t, 2> pos23_word{kNggRecordAbsent, kNggRecordAbsent};   // POS2, POS3
+    std::array<uint32_t, 2> pos23_channels{};
+
+    // The first word and the enable mask of POSn, n 1..3.
+    uint32_t pos_word(uint32_t n) const { return n == 1u ? pos1_word : pos23_word.at(n - 2u); }
+    uint32_t pos_channels(uint32_t n) const {
+        return n == 1u ? pos1_channels : pos23_channels.at(n - 2u);
+    }
 
     uint32_t param_word(uint32_t index) const { return first_param_word + 4u * index; }
     // Words in one workgroup's block for a subgroup of `waves` waves of `wave_lanes` lanes.

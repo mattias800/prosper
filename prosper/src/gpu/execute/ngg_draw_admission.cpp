@@ -121,9 +121,29 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
     const uint32_t vs_out = registers.pa_cl_vs_out_cntl;
     if (vs_out & kVsOutUseVtxViewportIndx) return refuse("ngg-viewport-index");
     if (vs_out & kVsOutUseVtxPointSize) return refuse("ngg-point-size");
-    if (vs_out & (kVsOutClipDistanceMask | kVsOutCullDistanceMask | kVsOutCcDist0VecEna |
-                  kVsOutCcDist1VecEna))
-        return refuse("ngg-clip-cull-distance");
+    // The enabled vectors follow POS0 without gaps: misc, distances 0..3, distances 4..7.
+    // CONFIDENCE: HIGH on the packing (Mesa's si_llvm_build_vs_exports and radv's export_vs number
+    // them so), and two titles agree: Resident Evil Requiem and Onimusha write the
+    // layer to POS1.z and four distances to POS2, Nikoderiko's 0x00400001 writes one to POS1.x.
+    NggVertexDistances& distances = admission.distances;
+    distances.clip = static_cast<uint8_t>(vs_out & kVsOutClipDistanceMask);
+    distances.cull = static_cast<uint8_t>((vs_out & kVsOutCullDistanceMask) >> 8u);
+    uint8_t next = (vs_out & kVsOutMiscVecEna) ? 2u : 1u;
+    if (vs_out & kVsOutCcDist0VecEna) distances.vector[0] = next++;
+    if (vs_out & kVsOutCcDist1VecEna) distances.vector[1] = next++;
+    const uint32_t used = distances.clip | distances.cull;
+    if (((used & 0x0fu) && !distances.vector[0]) || ((used & 0xf0u) && !distances.vector[1]) ||
+        (used && (vs_out & kVsOutUseVtxRenderTargetIndx) && !(vs_out & kVsOutMiscVecEna)))
+        return refuse("ngg-distance-vector-missing");
+    if (distances.clip) {
+        if (registers.pa_cl_clip_cntl & (1u << 16))
+            return refuse("ngg-clip-distance-clip-disabled");
+        if (facts.interpolation_geometry_required || admission.rect_list)
+            return refuse("ngg-clip-distance-geometry");
+        if (!host.clip_distance) return refuse("ngg-host-clip-distance");
+    }
+    // The edge flag is POS1.y; a program that does not write it is unaffected (the raster stage).
+    admission.edge_flag_from_pos1 = (vs_out & kVsOutUseVtxEdgeFlag) && (vs_out & kVsOutMiscVecEna);
     if (registers.pa_cl_clip_cntl & 0x3fu) return refuse("ngg-user-clip-plane");   // UCP_ENA [5:0]
     if (vs_out & kVsOutUseVtxKillFlag) return refuse("ngg-vertex-kill-flag");
     if (vs_out & kVsOutUndecodedMask) return refuse("ngg-vs-out-undecoded");
@@ -252,6 +272,7 @@ const char* ngg_device_refusal(const NggSubgroupDraw& draw, const NggHostCapabil
     if ((draw.route == NggLayerRoute::ShaderOutputLayer && !host.shader_output_layer) ||
         (any_geometry && !host.geometry_shader))
         return "ngg-backend-layer-route-unavailable";
+    if (draw.clip_distances && !host.clip_distance) return "ngg-backend-clip-distance-unavailable";
     if (draw.native_wave64 && !(draw.wave_lanes == 32u ? host.native_wave32 : host.native_wave64))
         return "ngg-backend-wave64-unavailable";
     if (draw.lds_bytes > host.max_compute_shared_memory) return "ngg-backend-lds-limit";

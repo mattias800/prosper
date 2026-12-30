@@ -28,6 +28,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <cstdio>
 #include <map>
 #include <optional>
@@ -452,6 +453,118 @@ void quad(HandBlocks& h, uint32_t block, uint32_t layer) {
 NggLayerRoute first_route() {
     const auto routes = available_routes();
     return routes.empty() ? NggLayerRoute::None : routes.front();
+}
+
+// Clip and cull distances: one full-screen quad on layer 3 with POS1.z the layer and POS2 four
+// distances, given per corner in the order bottom-left, bottom-right, top-left, top-right.
+NggExportRecordLayout distance_layout() {
+    NggExportRecordLayout layout = hand_layout();
+    layout.pos23_word[0] = layout.words_per_lane;
+    layout.pos23_channels[0] = 0xf;
+    layout.words_per_lane += 4u;
+    return layout;
+}
+
+struct DistanceCase {
+    NggVertexDistances distances;
+    std::array<std::array<float, 4>, 4> corners;
+    bool pos2_written = true;
+};
+
+Rendered draw_distances(const DistanceCase& c, NggLayerRoute route) {
+    HandBlocks h;
+    h.layout = distance_layout();
+    h.add_block(4, 2);
+    quad(h, 0, 3);
+    for (uint32_t v = 0; v < 4; ++v) {
+        uint32_t* r = h.record(0, v);
+        if (c.pos2_written) r[kNggRecordFlagsWord] |= ngg_flag_pos(2);
+        for (uint32_t i = 0; i < 4; ++i)
+            r[h.layout.pos_word(2) + i] = std::bit_cast<uint32_t>(c.corners[v][i]);
+    }
+    NggRasterCommitConfig config = base_config(route);
+    config.layout = h.layout;
+    config.distances = c.distances;
+    return render(config, h.words, 1);
+}
+
+TEST(NggRasterCommit, AClipDistanceCutsWhereItIsNegative) {
+    const auto device = prosper::test::ngg_raster_device();
+    if (!device.shader_output_layer || !device.vertex_stores || !device.clip_distance)
+        GTEST_SKIP() << "no vertex-stage layer, stores or clip distances on this device";
+    // Distance 1 grows left to right and distance 2 bottom to top; distances 0 and 3 are negative
+    // everywhere and not enabled.
+    DistanceCase c;
+    c.distances = {.clip = 0b0010, .cull = 0, .vector = {2, 0}};
+    c.corners = {{{-1, -1, -1, -1}, {-1, 1, -1, -1}, {-1, -1, 1, -1}, {-1, 1, 1, -1}}};
+    const auto half = draw_distances(c, NggLayerRoute::ShaderOutputLayer);
+    ASSERT_TRUE(half.ok) << half.refusal;
+    EXPECT_EQ(covered_pixels(half.result, 3), kSize * kSize / 2);
+    EXPECT_FALSE(covered(half.result, 3, 2, 8));
+    EXPECT_TRUE(covered(half.result, 3, 13, 8));
+    EXPECT_EQ(half.result.counters, (std::array<uint32_t, 3>{}));
+
+    c.distances.clip = 0b0110;   // both: the top right quarter (the viewport is flipped)
+    const auto quarter = draw_distances(c, NggLayerRoute::ShaderOutputLayer);
+    ASSERT_TRUE(quarter.ok) << quarter.refusal;
+    EXPECT_EQ(covered_pixels(quarter.result, 3), kSize * kSize / 4);
+    EXPECT_TRUE(covered(quarter.result, 3, 13, 2));
+
+    // A corner that never wrote the vector makes its primitives malformed, not unclipped.
+    c.pos2_written = false;
+    const auto missing = draw_distances(c, NggLayerRoute::ShaderOutputLayer);
+    ASSERT_TRUE(missing.ok) << missing.refusal;
+    EXPECT_EQ(covered_pixels(missing.result, 3), 0u);
+    EXPECT_EQ(missing.result.counters[kNggViolationConnectivity], 2u);
+}
+
+TEST(NggRasterCommit, ACullDistanceDropsAPrimitiveWhollyOutside) {
+    const auto routes = available_routes();
+    if (routes.empty()) GTEST_SKIP() << "no layer route with vertex-stage stores on this device";
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // Triangles (0, 1, 2) and (2, 1, 3): the first is wholly negative, the second has one corner in.
+    DistanceCase c;
+    c.distances = {.clip = 0, .cull = 1, .vector = {2, 0}};
+    c.corners = {{{-1}, {-1}, {-1}, {1}}};
+    for (NggLayerRoute route : routes) {
+        SCOPED_TRACE(static_cast<int>(route));
+        const auto one = draw_distances(c, route);
+        ASSERT_TRUE(one.ok) << one.refusal;
+        EXPECT_FALSE(covered(one.result, 3, 2, 13)) << "bottom left is the first triangle";
+        EXPECT_TRUE(covered(one.result, 3, 13, 2)) << "a primitive partly inside is kept whole";
+        EXPECT_EQ(one.result.counters, (std::array<uint32_t, 3>{})) << "culling is no violation";
+    }
+    for (const float inside : {0.0f, -0.0f, nan}) {
+        c.corners = {{{-1}, {inside}, {-1}, {-1}}};
+        const auto kept = draw_distances(c, routes.front());
+        ASSERT_TRUE(kept.ok) << kept.refusal;
+        EXPECT_EQ(covered_pixels(kept.result, 3), kSize * kSize) << inside << " is not negative";
+    }
+}
+
+TEST(NggRasterCommit, ADistanceTheStageCannotReadIsRefused) {
+    const auto why = [](auto change) {
+        NggRasterCommitConfig config = base_config(NggLayerRoute::ShaderOutputLayer);
+        config.layout = distance_layout();
+        config.distances = {.clip = 1, .cull = 0, .vector = {2, 0}};
+        change(config);
+        std::string refusal;
+        return build_ngg_raster_commit_vertex(config, nullptr, &refusal).empty() ? refusal : "ok";
+    };
+    EXPECT_EQ(why([](auto&) {}), "ok");
+    const std::string missing = "reason=ngg-distance-not-exported distance=";
+    EXPECT_EQ(why([](auto& c) { c.distances.vector[0] = 0; }), missing + "0");
+    EXPECT_EQ(why([](auto& c) { c.distances.vector[0] = 3; }), missing + "0");
+    EXPECT_EQ(why([](auto& c) { c.distances.clip = 0x10; }), missing + "4");
+    EXPECT_EQ(why([](auto& c) { c.layout.pos23_channels[0] = 0xe; }), missing + "0");
+    EXPECT_EQ(why([](auto& c) { c.route = NggLayerRoute::ForwardingGeometry; }),
+              "reason=ngg-clip-distance-geometry");
+    EXPECT_EQ(why([](auto& c) { c.edge_flag_from_pos1 = true; }), "ok") << "none is exported";
+    EXPECT_EQ(why([](auto& c) {
+                  c.edge_flag_from_pos1 = true;
+                  c.layout.pos1_channels = 6;
+              }),
+              "reason=ngg-edge-flag");
 }
 
 // One triangle whose corners carry layers 3, 4 and 5. The layer is the provoking vertex's: corner

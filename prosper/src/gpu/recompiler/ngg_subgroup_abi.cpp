@@ -784,7 +784,7 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
         }
         const uint32_t target = in.exp_target;
         const bool param = target >= kExpTargetParam0 && target < kExpTargetParam0 + 32u;
-        if (target != kExpTargetPrim && target != kExpTargetPos0 && target != kExpTargetPos1 &&
+        if (target != kExpTargetPrim && (target < kExpTargetPos0 || target > kExpTargetPos3) &&
             !param) {
             refuse(facts, "ngg-export-target-unsupported", in.pc, "target=%d",
                    static_cast<int>(target));
@@ -792,13 +792,6 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
         }
         if (target == kExpTargetPrim && in.exp_en != 1u) {
             refuse(facts, "ngg-export-prim-channels", in.pc, "en=0x%x",
-                   static_cast<int>(in.exp_en));
-            return facts;
-        }
-        // POS1 carries point size (x), edge flag (y), the layer (z) and the viewport index (w);
-        // only the layer is modelled downstream, so any other channel is refused here.
-        if (target == kExpTargetPos1 && (in.exp_en & ~0x4u) != 0) {
-            refuse(facts, "ngg-export-pos1-channels", in.pc, "en=0x%x",
                    static_cast<int>(in.exp_en));
             return facts;
         }
@@ -974,14 +967,17 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
         }
     }
 
-    // The record layout: flags, PRIM, POS0, [POS1], PARAM targets ascending.
+    // The record layout: flags, PRIM, POS0, [POS1..POS3], PARAM targets ascending.
     NggExportRecordLayout& layout = facts.layout;
     uint32_t word = kNggRecordPos0Word + 4u;
     layout.prim_channels = exports.at(kExpTargetPrim)->exp_en;
     layout.pos0_channels = exports.at(kExpTargetPos0)->exp_en;
-    if (const auto pos1 = exports.find(kExpTargetPos1); pos1 != exports.end()) {
-        layout.pos1_word = word;
-        layout.pos1_channels = pos1->second->exp_en;
+    for (uint32_t n = 1; n <= 3; ++n) {
+        const auto position = exports.find(kExpTargetPos0 + n);
+        if (position == exports.end()) continue;
+        (n == 1u ? layout.pos1_word : layout.pos23_word.at(n - 2u)) = word;
+        (n == 1u ? layout.pos1_channels : layout.pos23_channels.at(n - 2u)) =
+            position->second->exp_en;
         word += 4u;
     }
     for (const auto& [target, exp] : exports) {

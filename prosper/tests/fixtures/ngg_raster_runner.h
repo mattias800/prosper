@@ -48,6 +48,7 @@ struct NggRasterDevice {
     bool geometry = false;
     bool vertex_stores = false;
     bool shader_output_layer = false;
+    bool clip_distance = false;
 };
 
 inline bool ngg_raster_has_extension(VkPhysicalDevice phys, const char* name) {
@@ -78,6 +79,7 @@ inline NggRasterDevice ngg_raster_device() {
         vkGetPhysicalDeviceFeatures(devices[0], &features);
         device.present = true;
         device.geometry = features.geometryShader;
+        device.clip_distance = features.shaderClipDistance;
         device.vertex_stores = features.vertexPipelineStoresAndAtomics;
         // As production gates it (render_runner.h): the extension AND Vulkan 1.2 shaderOutputLayer.
         VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -209,6 +211,7 @@ inline std::optional<NggRasterResult> run_ngg_raster(const NggRasterRun& run) {
     qci.pQueuePriorities = &priority;
     VkPhysicalDeviceFeatures features{};
     features.robustBufferAccess = VK_TRUE;
+    features.shaderClipDistance = supported.shaderClipDistance;
     features.geometryShader = run.geometry.empty() ? VK_FALSE : VK_TRUE;
     features.vertexPipelineStoresAndAtomics = run.counters ? VK_TRUE : VK_FALSE;
     const char* extension = VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME;

@@ -307,9 +307,10 @@ std::vector<uint32_t> recompile_once(const uint32_t* linked_code, size_t dwords,
         } else if (in.exp_target == kExpTargetPos0) {
             base = kNggRecordPos0Word;
             flag = kNggFlagPos0;
-        } else if (in.exp_target == kExpTargetPos1 && layout.pos1_word != kNggRecordAbsent) {
-            base = layout.pos1_word;
-            flag = kNggFlagPos1;
+        } else if (in.exp_target >= kExpTargetPos1 && in.exp_target <= kExpTargetPos3 &&
+                   layout.pos_word(in.exp_target - kExpTargetPos0) != kNggRecordAbsent) {
+            base = layout.pos_word(in.exp_target - kExpTargetPos0);
+            flag = ngg_flag_pos(in.exp_target - kExpTargetPos0);
         } else {
             const auto it =
                 std::find(layout.param_targets.begin(), layout.param_targets.end(), in.exp_target);

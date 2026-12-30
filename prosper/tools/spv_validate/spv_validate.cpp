@@ -678,6 +678,12 @@ static void dump_ngg_raster_commit(const std::string& dir) {
     config.count_violations = false;
     dump(dir, "ngg_raster_vertex_mapped_no_counters", build_ngg_raster_commit_vertex(config),
          "build_ngg_raster_commit_vertex");
+    config.layout.pos23_word[0] = 14;
+    config.layout.pos23_channels[0] = 0xfu;
+    config.layout.words_per_lane = 18;
+    config.distances = {.clip = 0b0101, .cull = 0b1010, .vector = {2, 0}};
+    dump(dir, "ngg_raster_vertex_clip_and_cull_distances", build_ngg_raster_commit_vertex(config),
+         "build_ngg_raster_commit_vertex");
 }
 
 static void dump_numeric_mbcnt(const std::string& dir) {

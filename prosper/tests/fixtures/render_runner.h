@@ -1209,6 +1209,10 @@ inline const RenderVkCtx& render_vk_ctx() {
         // A pixel program that reads its PERSP_SAMPLE or LINEAR_SAMPLE launch words (#5519).
         feats.sampleRateShading = supported.sampleRateShading;
         r.geometry_shader_enabled = supported.geometryShader;
+        // The clip distances a merged-NGG vertex program exports.
+        feats.shaderClipDistance = supported.shaderClipDistance;
+        r.clip_distance_enabled =
+            supported.shaderClipDistance && phys_props.limits.maxClipDistances >= 8u;
         // Storage-image shaders declare the format-free read/write capabilities. Enable every
         // corresponding core feature advertised by the device; fragment/vertex stores additionally
         // need their pipeline-stage store features.

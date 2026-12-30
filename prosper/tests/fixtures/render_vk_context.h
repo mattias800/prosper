@@ -61,6 +61,7 @@ struct RenderVkCtx {
     bool depth_bounds_enabled = false;
     bool ok = false;
     bool geometry_shader_enabled = false;
+    bool clip_distance_enabled = false;   // shaderClipDistance
     // VK_EXT_shader_viewport_index_layer enabled: a vertex stage may write gl_Layer (#3135 P3's
     // ShaderOutputLayer route in gpu/recompiler/ngg_raster_commit.hpp). Nothing consumes it yet.
     bool shader_output_layer_enabled = false;

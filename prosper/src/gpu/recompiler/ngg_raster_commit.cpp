@@ -29,6 +29,8 @@ constexpr uint32_t kPrimNullBit = 31;
 
 // SPIR-V enumerants the shared builder does not name.
 constexpr uint32_t kCapShaderViewportIndexLayerExt = 5254;
+constexpr uint32_t kCapClipDistance = 32;
+constexpr uint32_t kBuiltInClipDistance = 3;
 constexpr uint32_t kExecutionModeInputLines = 20;
 constexpr uint32_t kExecutionModeOutputLineStrip = 28;
 constexpr uint32_t kDecorationNonWritable = 24;
@@ -143,13 +145,15 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
         if (target < kExpTargetParam0 || target >= kExpTargetParam0 + 32u ||
             layout.first_param_word == kNggRecordAbsent)
             return fail(refusal, "ngg-raster-config", "cause=param-target");
-    // Every word the stage reads must lie inside one record: POS0, POS1 when present, each PARAM.
+    // Every word the stage reads must lie inside one record: POS0, POS1.. when present, each PARAM.
     // 64-bit arithmetic, so an absurd offset cannot wrap into range.
     const auto fits = [&](uint32_t first_word) {
         return uint64_t{first_word} + 4u <= layout.words_per_lane;
     };
-    bool layout_fits = fits(kNggRecordPos0Word) &&
-                       (layout.pos1_word == kNggRecordAbsent || fits(layout.pos1_word));
+    bool layout_fits = fits(kNggRecordPos0Word);
+    for (uint32_t n = 1; n <= 3; ++n)
+        layout_fits =
+            layout_fits && (layout.pos_word(n) == kNggRecordAbsent || fits(layout.pos_word(n)));
     for (uint32_t k = 0; k < layout.param_targets.size(); ++k)
         layout_fits =
             layout_fits && fits(layout.first_param_word) &&
@@ -158,6 +162,22 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
     const bool read_layer = config.layer_from_pos1;
     if (read_layer && (layout.pos1_word == kNggRecordAbsent || !(layout.pos1_channels & 4u)))
         return fail(refusal, "ngg-layer-without-pos1");
+    if (config.edge_flag_from_pos1 && (layout.pos1_channels & 2u))
+        return fail(refusal, "ngg-edge-flag");
+    // Where each enabled distance is in a record, ascending.
+    std::vector<uint32_t> clip_words, cull_words;
+    uint32_t distance_flags = 0;
+    for (uint32_t i = 0; i < 8; ++i) {
+        const uint32_t used = config.distances.clip | config.distances.cull;
+        if (!(used >> i & 1u)) continue;
+        const uint32_t n = config.distances.vector.at(i / 4u);
+        if (n < 1u || n > 3u || layout.pos_word(n) == kNggRecordAbsent ||
+            !(layout.pos_channels(n) >> (i % 4u) & 1u))
+            return fail(refusal, "ngg-distance-not-exported", "distance=" + std::to_string(i));
+        distance_flags |= ngg_flag_pos(n);
+        if (config.distances.clip >> i & 1u) clip_words.push_back(layout.pos_word(n) + i % 4u);
+        if (config.distances.cull >> i & 1u) cull_words.push_back(layout.pos_word(n) + i % 4u);
+    }
     // A one-slice target needs no route: the layer is read only to cull (and count) a primitive
     // that names another slice, and nothing writes gl_Layer, which a one-layer framebuffer leaves
     // undefined (Undefined-Value-Layer-Written). More slices need a route (#3135 P7).
@@ -176,6 +196,7 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
     const bool geometry_route =
         read_layer && (config.route == NggLayerRoute::ForwardingGeometry ||
                        config.route == NggLayerRoute::InterpolationGeometry);
+    if (geometry_route && !clip_words.empty()) return fail(refusal, "ngg-clip-distance-geometry");
     if (geometry_route) {
         const uint32_t taken = published.output_mask | config.reserved_locations;
         if (taken == UINT32_MAX) return fail(refusal, "ngg-raster-layer-location-exhausted");
@@ -209,6 +230,22 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
         }
         b.put(b.types, Op_Variable, {pointer, layer_output, SC_Output});
         b.iface.push_back(layer_output);
+    }
+
+    // gl_ClipDistance, one element per enabled clip distance.
+    uint32_t clip_output = 0;
+    const uint32_t t_clip_element = b.id();
+    if (!clip_words.empty()) {
+        const uint32_t count = b.uconst(static_cast<uint32_t>(clip_words.size()));
+        const uint32_t array = b.id(), pointer = b.id();
+        clip_output = b.id();
+        b.put(b.caps, Op_Capability, {kCapClipDistance});
+        b.put(b.types, Op_TypeArray, {array, b.t_f32, count});
+        b.put(b.types, Op_TypePointer, {pointer, SC_Output, array});
+        b.put(b.types, Op_TypePointer, {t_clip_element, SC_Output, b.t_f32});
+        b.put(b.deco, Op_Decorate, {clip_output, Dec_BuiltIn, kBuiltInClipDistance});
+        b.put(b.types, Op_Variable, {pointer, clip_output, SC_Output});
+        b.iface.push_back(clip_output);
     }
 
     const uint32_t lanes = config.wave_lanes * config.waves;
@@ -253,7 +290,7 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
         Op_INotEqual, b.ibin(Op_BitwiseAnd, prim_flags, b.uconst(kNggFlagPrim)), b.uconst(0));
     const uint32_t not_null = b.ucmp(
         Op_IEqual, b.ibin(Op_ShiftRightLogical, prim_word, b.uconst(kPrimNullBit)), b.uconst(0));
-    const uint32_t needed = kNggFlagPos0 | (read_layer ? kNggFlagPos1 : 0u);
+    const uint32_t needed = kNggFlagPos0 | (read_layer ? kNggFlagPos1 : 0u) | distance_flags;
     std::array<uint32_t, 3> index{}, index_ok{};
     for (uint32_t k = 0; k < corners; ++k) {
         index[k] = b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, prim_word, b.uconst(10u * k)),
@@ -296,6 +333,19 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
             draw = b.land(draw, b.ucmp(Op_IEqual, layer, selected));
     }
 
+    // A primitive every corner of which has a negative cull distance is dropped. Compared as bits: a
+    // sign, and neither -0 nor a NaN.
+    for (uint32_t word : cull_words) {
+        uint32_t outside_all = b.btrue();
+        for (uint32_t k = 0; k < corners; ++k) {
+            const uint32_t bits = word_at(record(index[k]), word);
+            outside_all =
+                b.land(outside_all, b.land(b.ucmp(Op_UGreaterThan, bits, b.uconst(0x80000000u)),
+                                           b.ucmp(Op_ULessThanEqual, bits, b.uconst(0xff800000u))));
+        }
+        draw = b.land(draw, b.logical_not(outside_all));
+    }
+
     if (config.count_violations) {
         const uint32_t first_corner =
             b.land(counting_replay, b.ucmp(Op_IEqual, corner, b.uconst(0)));
@@ -320,6 +370,11 @@ std::vector<uint32_t> build_ngg_raster_commit_vertex(const NggRasterCommitConfig
     const uint32_t outside = std::bit_cast<uint32_t>(2.0f), one = std::bit_cast<uint32_t>(1.0f);
     b.export_position(chosen(kNggRecordPos0Word, outside), chosen(kNggRecordPos0Word + 1, outside),
                       chosen(kNggRecordPos0Word + 2, 0u), chosen(kNggRecordPos0Word + 3, one));
+    for (uint32_t i = 0; i < clip_words.size(); ++i) {
+        const uint32_t pointer = b.id();
+        b.put(b.code, Op_AccessChain, {t_clip_element, pointer, clip_output, b.uconst(i)});
+        b.put(b.code, Op_Store, {pointer, b.bcf(chosen(clip_words[i], one))});
+    }
     for (uint32_t ordinal = 0; ordinal < layout.param_targets.size(); ++ordinal) {
         const uint32_t first = layout.param_word(ordinal);
         for_each_param_ps_location(layout.param_targets[ordinal] - kExpTargetParam0,

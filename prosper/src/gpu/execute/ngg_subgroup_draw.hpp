@@ -75,6 +75,7 @@ struct NggSubgroupDraw {
     uint32_t vertices_per_primitive = 3;   // K
     bool count_violations = true;   // the vertex stage writes set 2 binding 2
     bool native_wave64 = false;   // every shell requires a native subgroup of wave_lanes lanes
+    bool clip_distances = false;   // the vertex stage writes gl_ClipDistance
     uint32_t wave_lanes = 64;   // L: 64, or 32 for a Wave32 program (GS_W32_EN)
     uint32_t lds_bytes = 0;   // the shell's workgroup LDS (RSRC2_GS.LDS_SIZE), for device admission
     std::vector<NggSubgroupWaveGroup> groups;   // ascending W: the dispatch order

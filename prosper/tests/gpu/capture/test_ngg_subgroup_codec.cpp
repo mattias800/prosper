@@ -92,6 +92,26 @@ TEST(NggSubgroupCodec, KenaRoundTripsFieldForField) {
     }
 }
 
+TEST(NggSubgroupCodec, ClipDistancesAndTheirVectorsRoundTrip) {
+    const auto plain = kena(4, 1);
+    ASSERT_TRUE(plain);
+    EXPECT_FALSE(plain->clip_distances);
+    auto draw = std::make_shared<NggSubgroupDraw>(*plain);
+    draw->clip_distances = true;
+    std::shared_ptr<const NggSubgroupDraw> back;
+    ASSERT_TRUE(decode(encode(draw), back));
+    EXPECT_TRUE(back->clip_distances);
+    EXPECT_EQ(back->layout.pos_word(2), kNggRecordAbsent);
+    EXPECT_EQ(encode(draw).size(), encode(plain).size());
+
+    draw->layout.pos23_word = {kNggRecordAbsent, 10};
+    draw->layout.pos23_channels = {0, 3};
+    ASSERT_TRUE(decode(encode(draw), back));
+    EXPECT_EQ(back->layout.pos23_word, draw->layout.pos23_word);
+    EXPECT_EQ(back->layout.pos23_channels, draw->layout.pos23_channels);
+    EXPECT_EQ(back->lds_bytes, draw->lds_bytes);
+}
+
 TEST(NggSubgroupCodec, AbsentIsOneZeroByte) {
     const auto bytes = encode(nullptr);
     EXPECT_EQ(bytes, std::vector<uint8_t>{0});

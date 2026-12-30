@@ -6,7 +6,9 @@
 // record layout; topology, route, K, violation counting, native Wave64, LDS size; the shell's
 // guest bindings and the push-constant words. The flags byte's bit 2 marks a Wave32 description
 // (#4808: NggSubgroupDraw::wave_lanes 32, up to 8 waves); a reader from before it refuses the value
-// (flags > 3) rather than misreading the records, and every Wave64 description keeps its bytes. Not written: the planner's subgroups (the launch
+// (flags > 3) rather than misreading the records, and every Wave64 description keeps its bytes. Bit 3
+// says that POS2 or POS3 is in the record and their places follow the flags; bit 4 that the vertex
+// stage writes clip distances. Not written: the planner's subgroups (the launch
 // records already encode them, and nothing downstream of the builder reads the plan). The shell
 // hash is recomputed on read rather than trusted.
 //
@@ -67,8 +69,17 @@ inline bool write_ngg_subgroup_draw(Writer& w, const std::shared_ptr<const NggSu
     w.u8(static_cast<uint8_t>(draw->route));
     w.u32(draw->vertices_per_primitive);
     if (draw->wave_lanes != 32u && draw->wave_lanes != 64u) return false;
+    const NggExportRecordLayout& layout = draw->layout;
+    const bool pos23 =
+        layout.pos_word(2) != kNggRecordAbsent || layout.pos_word(3) != kNggRecordAbsent;
     w.u8(static_cast<uint8_t>((draw->count_violations ? 1u : 0u) | (draw->native_wave64 ? 2u : 0u) |
-                              (draw->wave_lanes == 32u ? 4u : 0u)));
+                              (draw->wave_lanes == 32u ? 4u : 0u) | (pos23 ? 8u : 0u) |
+                              (draw->clip_distances ? 16u : 0u)));
+    if (pos23)
+        for (uint32_t n = 2; n <= 3; ++n) {
+            w.u32(layout.pos_word(n));
+            w.u32(layout.pos_channels(n));
+        }
     w.u32(draw->lds_bytes);
     w.words(draw->guest_bindings);
     w.words(draw->push_constants);
@@ -102,7 +113,13 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
     uint8_t topology = 0, route = 0, flags = 0;
     uint32_t groups = 0, runs = 0;
     if (!read_ngg_layout(r, draw->layout) || !r.u8(topology) || !r.u8(route) ||
-        !r.u32(draw->vertices_per_primitive) || !r.u8(flags) || !r.u32(draw->lds_bytes) ||
+        !r.u32(draw->vertices_per_primitive) || !r.u8(flags))
+        return false;
+    if (flags & 8u)
+        for (uint32_t n = 0; n < 2; ++n)
+            if (!r.u32(draw->layout.pos23_word.at(n)) || !r.u32(draw->layout.pos23_channels.at(n)))
+                return false;
+    if (!r.u32(draw->lds_bytes) ||
         !r.words_bounded(draw->guest_bindings, kNggCodecMaxBindings, "invalid NGG bindings") ||
         !r.words_bounded(draw->push_constants, kNggCodecMaxSmall, "invalid NGG push words") ||
         !r.u32(groups) || !groups || groups > kNggCodecMaxGroups)
@@ -110,7 +127,7 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
     if (topology != static_cast<uint8_t>(NggOutputTopology::LineList) &&
         topology != static_cast<uint8_t>(NggOutputTopology::TriangleList))
         return false;
-    if (route > static_cast<uint8_t>(NggLayerRoute::ForwardingGeometry) || flags > 7u ||
+    if (route > static_cast<uint8_t>(NggLayerRoute::ForwardingGeometry) || flags > 31u ||
         (draw->vertices_per_primitive != 2u && draw->vertices_per_primitive != 3u))
         return false;
     draw->topology = static_cast<NggOutputTopology>(topology);
@@ -118,6 +135,7 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
     draw->count_violations = flags & 1u;
     draw->native_wave64 = flags & 2u;
     draw->wave_lanes = (flags & 4u) ? 32u : 64u;
+    draw->clip_distances = flags & 16u;
     const uint32_t max_waves = draw->wave_lanes == 32u ? 8u : 4u;
     for (uint32_t g = 0; g < groups; ++g) {
         NggSubgroupWaveGroup group;

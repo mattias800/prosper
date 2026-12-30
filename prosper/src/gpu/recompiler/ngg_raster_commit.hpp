@@ -39,6 +39,12 @@
 //                         (build_ngg_layer_forward_geometry, or the interpolation geometry stage
 //                         built with that location) writes BuiltIn Layer.
 //
+// CLIP AND CULL DISTANCES (`distances`). Distance i is channel i % 4 of the position vector that
+// PA_CL_VS_OUT_CNTL puts distances 4 * (i / 4).. in. A clip distance is Vulkan's: the part of the
+// primitive where it is negative is cut away. A cull distance drops a primitive whose corners are
+// all negative, which this stage decides itself: it reads every corner anyway, and the device then
+// needs no shaderCullDistance.
+//
 // ATTRIBUTES. Each PARAM the program exported is published to every fragment-input location the
 // ordinary vertex compiler would publish it to (param_ps_routing.hpp).
 //
@@ -53,6 +59,7 @@
 #include "gpu/recompiler/ngg_export_record.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -99,6 +106,12 @@ struct NggLayerRouteQuery {
 // (the ordinary draw path refuses the same case, gpu_execute.hpp's triangle_topology).
 NggLayerRoute select_ngg_layer_route(const NggLayerRouteQuery& query, std::string* refusal);
 
+struct NggVertexDistances {
+    uint8_t clip = 0, cull = 0;   // CLIP_DIST_ENA, CULL_DIST_ENA: bit i is distance i
+    std::array<uint8_t, 2> vector{};   // the POSn holding distances 0..3 and 4..7; 0: none
+    bool operator==(const NggVertexDistances&) const = default;
+};
+
 struct NggRasterCommitConfig {
     NggExportRecordLayout layout;   // what the shell wrote
     uint32_t waves = 1;   // the shell's W
@@ -107,6 +120,8 @@ struct NggRasterCommitConfig {
     bool provoking_vertex_last = false;   // PA_SU_SC_MODE_CNTL.PROVOKING_VTX_LAST
     bool layer_from_pos1 = false;   // PA_CL_VS_OUT_CNTL.USE_VTX_RENDER_TARGET_INDX
     uint32_t layer_slices = 1;   // the bound target's layer count
+    NggVertexDistances distances;
+    bool edge_flag_from_pos1 = false;   // PA_CL_VS_OUT_CNTL.USE_VTX_EDGE_FLAG
     NggLayerRoute route = NggLayerRoute::None;
     // Locations the geometry-route layer output must not take besides the routed PARAMs: for the
     // interpolation route, the interpolation layout's attribute_mask (its inputs).
@@ -146,7 +161,9 @@ uint32_t ngg_raster_commit_vertex_count(const NggRasterCommitConfig& config, uin
 // configuration cannot be committed: ngg-raster-topology-unsupported, ngg-raster-config (waves,
 // layout or slices out of range), ngg-layer-without-pos1 (the layer is read but the program exports
 // no POS1.z), ngg-raster-layer-location-exhausted (no free location for the layer output),
-// ngg-layer-route-unavailable (the layer is read with route None).
+// ngg-layer-route-unavailable (the layer is read with route None), ngg-edge-flag (the program exports
+// one and it applies), ngg-distance-not-exported (an enabled distance the program does not write),
+// ngg-clip-distance-geometry (a geometry route, which would lose the distances).
 std::vector<uint32_t>
 build_ngg_raster_commit_vertex(const NggRasterCommitConfig& config,
                                NggRasterCommitInterface* out_interface = nullptr,

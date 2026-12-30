@@ -72,6 +72,7 @@ NggHostCapabilities radv() {
     h.vertex_pipeline_stores = true;
     h.shader_output_layer = true;
     h.geometry_shader = true;
+    h.clip_distance = true;
     h.native_wave64 = true;
     h.max_compute_workgroup_subgroups = 16;
     h.max_compute_shared_memory = 65536;
@@ -90,6 +91,34 @@ const char* refusal(const NggDrawRegisters& r, const NggDrawFacts& f,
     const NggDrawAdmission a = admit_ngg_draw(r, f, h);
     EXPECT_TRUE(a.applies);
     return a.refusal ? a.refusal : "admitted";
+}
+
+// ---- Clip and cull distances ----
+TEST(NggDrawAdmission, DistanceVectorsFollowTheEnabledPositionVectors) {
+    const auto distances = [](uint32_t vs_out) {
+        auto r = kena_registers();
+        r.pa_cl_vs_out_cntl = vs_out;
+        const NggDrawAdmission a = admit_ngg_draw(r, kena_facts(), radv());
+        EXPECT_TRUE(a.ok()) << a.refusal << " for " << std::hex << vs_out;
+        return a.distances;
+    };
+    using Vectors = std::array<uint8_t, 2>;
+    // Nikoderiko's register: no misc vector, so the one distance is POS1.x.
+    const NggVertexDistances alone = distances(0x00400001u);
+    EXPECT_EQ(alone.clip, 1u);
+    EXPECT_EQ(alone.cull, 0u);
+    EXPECT_EQ(alone.vector, (Vectors{1, 0}));
+    const uint32_t layered = kVsOutMiscVecEna | kVsOutUseVtxRenderTargetIndx;
+    EXPECT_EQ(distances(layered).vector, (Vectors{0, 0}));
+    const NggVertexDistances after_layer = distances(layered | kVsOutCcDist0VecEna | 0x0fu);
+    EXPECT_EQ(after_layer.clip, 0x0fu);
+    EXPECT_EQ(after_layer.vector, (Vectors{2, 0}));
+    const NggVertexDistances both =
+        distances(layered | kVsOutCcDist0VecEna | kVsOutCcDist1VecEna | 0x8001u);
+    EXPECT_EQ(both.clip, 1u);
+    EXPECT_EQ(both.cull, 0x80u);
+    EXPECT_EQ(both.vector, (Vectors{2, 3}));
+    EXPECT_EQ(distances(kVsOutCcDist1VecEna | 0x10u).vector, (Vectors{0, 1}));
 }
 
 // ---- The register table ----------------------------------------------------------------------------
@@ -193,10 +222,31 @@ TEST(NggDrawAdmission, EveryRefusalIsNamed) {
          [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutUseVtxViewportIndx; }},
         {"ngg-point-size",
          [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutUseVtxPointSize; }},
-        {"ngg-clip-cull-distance", [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= 1u; }},
-        {"ngg-clip-cull-distance", [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= 1u << 8; }},
-        {"ngg-clip-cull-distance",
-         [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna; }},
+        {"ngg-distance-vector-missing", [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= 1u; }},
+        {"ngg-distance-vector-missing",
+         [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= 1u << 8; }},
+        {"ngg-distance-vector-missing",
+         [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna | 0x10u; }},
+        {"ngg-distance-vector-missing",
+         [](auto& r, auto&, auto&) {   // a layer whose vector is off, with distances in its place
+             r.pa_cl_vs_out_cntl &= ~kVsOutMiscVecEna;
+             r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna | 1u;
+         }},
+        {"ngg-clip-distance-clip-disabled",
+         [](auto& r, auto&, auto&) {
+             r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna | 1u;
+             r.pa_cl_clip_cntl |= 1u << 16;
+         }},
+        {"ngg-clip-distance-geometry",
+         [](auto& r, auto& f, auto&) {
+             r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna | 1u;
+             f.interpolation_geometry_required = true;
+         }},
+        {"ngg-host-clip-distance",
+         [](auto& r, auto&, auto& h) {
+             r.pa_cl_vs_out_cntl |= kVsOutCcDist0VecEna | 1u;
+             h.clip_distance = false;
+         }},
         {"ngg-user-clip-plane", [](auto& r, auto&, auto&) { r.pa_cl_clip_cntl |= 1u; }},
         {"ngg-vertex-kill-flag",
          [](auto& r, auto&, auto&) { r.pa_cl_vs_out_cntl |= kVsOutUseVtxKillFlag; }},
