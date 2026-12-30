@@ -163,7 +163,7 @@ TEST(Pm4Decode, Contract) {
           ops[15].indirect_base == 0xFEDCBA9876540000ull,
           "op15 = compute indirect argument base");
     CHECK(ops[16].kind == K::DispatchIndirect && ops[16].indirect_offset == 0x80 &&
-          ops[16].dispatch_modifier == 1,
+              ops[16].dispatch_modifier == 0x41,   // the initiator that a console builds of 1
           "op16 = indirect dispatch offset/modifier");
     CHECK(ops[17].kind == K::PopMarker, "op17 = PopMarker");
 

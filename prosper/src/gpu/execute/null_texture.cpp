@@ -38,11 +38,11 @@ TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject,
     TextureSlotAnswer answer;
     // A store or an atomic to a null T# is a write to nowhere, and stays refused rather than being
     // made to look handled.
-    if (!reject || use.is_storage_image || use.use_pc >= dwords) return answer;
+    if (use.is_storage_image || use.use_pc >= dwords) return answer;
     const Rdna2Inst in = rdna2_decode_one(code + use.use_pc, dwords - use.use_pc);
     if (in.fmt != Rdna2Format::MIMG) return answer;
     answer.pure_read = !rdna2_instruction_may_write_memory(in);
-    if (std::string_view(reject) == "base-zero" &&
+    if (reject && std::string_view(reject) == "base-zero" &&
         t8_is_null_for_op(use.t8, mimg_op_returns_selected_texels(in.opcode))) {
         answer.slot = TextureSlot::Null;
         return answer;

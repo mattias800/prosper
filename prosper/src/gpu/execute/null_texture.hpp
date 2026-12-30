@@ -26,7 +26,7 @@ struct TextureSlotAnswer {
     const char* reason = nullptr;   // of Unwritten
     bool pure_read = false;   // the instruction reads, and writes no memory
 };
-// Judges a T# that image_descriptor_reject_reason() named `reject`. `code` is the program.
+// Judges a T# of which image_descriptor_reject_reason() said `reject`, null for a well-formed one. `code` is the program.
 TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject,
                                          const uint32_t* code, size_t dwords,
                                          SkippableInstructionQuery& skippable);
