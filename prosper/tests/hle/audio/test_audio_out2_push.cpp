@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -21,8 +22,15 @@ constexpr uint32_t kDepth = 4;      // the default queue
 constexpr int32_t kNotReady = static_cast<int32_t>(0x80268008);
 
 struct CountingSink : AudioSink {
-    void output(int, const void*, int) override { ++paced; }
-    void queue(int, const void*, int) override { ++queued; }
+    void output(int, const void* pcm, int) override {
+        ++paced;
+        played.push_back(*static_cast<const float*>(pcm));
+    }
+    void queue(int, const void* pcm, int) override {
+        ++queued;
+        played.push_back(*static_cast<const float*>(pcm));
+    }
+    std::vector<float> played;   // the first sample of each grain
     int paced = 0;
     int queued = 0;
 };
@@ -65,18 +73,35 @@ protected:
             uint64_t user = 0;
             uint32_t reserved[10]{};
         } parameters;
-        uint64_t port = 0;
-        ASSERT_EQ(call("sceAudioOut2PortCreate", context_, address(&parameters), address(&port)),
+        ASSERT_EQ(call("sceAudioOut2PortCreate", context_, address(&parameters), address(&port_)),
                   0u);
+        publish(0.25f);
+    }
+    // The next grain of the port.
+    void publish(float value) {
+        std::fill(samples_.begin(), samples_.end(), value);
         struct {
             uint32_t id = 0, reserved = 0;
             uint64_t value = 0, size = sizeof(uint64_t);
         } attribute;
         attribute.value = address(&samples_address_);
-        ASSERT_EQ(call("sceAudioOut2PortSetAttributes", port, address(&attribute), 1), 0u);
+        ASSERT_EQ(call("sceAudioOut2PortSetAttributes", port_, address(&attribute), 1), 0u);
     }
 
-    uint64_t context_ = 0;
+    void advance() { EXPECT_EQ(call("sceAudioOut2ContextAdvance", context_), 0u); }
+    struct Level {
+        uint32_t queued = ~0u, free = ~0u;
+        bool operator==(const Level&) const = default;
+    };
+    Level level() {
+        Level result;
+        EXPECT_EQ(call("sceAudioOut2ContextGetQueueLevel", context_, address(&result.queued),
+                       address(&result.free)),
+                  0u);
+        return result;
+    }
+
+    uint64_t context_ = 0, port_ = 0;
     std::vector<float> samples_ = std::vector<float>(size_t{kGrain} * 2, 0.25f);
     uint64_t samples_address_ = address(samples_.data());
 };
@@ -113,6 +138,54 @@ TEST_F(AudioOut2Push, OnlyABlockingPushIsPacedByTheDevice) {
     EXPECT_EQ(push(true), 0);
     EXPECT_EQ(sink.queued, 1);
     EXPECT_EQ(sink.paced, 1);
+    audio_set_sink(nullptr);
+}
+
+// Wwise ends a grain for each free place, and another thread pushes them. A grain that did not count
+// until its push would be asked for again and again: a title would run its sound, and the film that
+// follows it, several times too fast, and most of the sound would be lost.
+TEST_F(AudioOut2Push, AnAdvancedGrainCountsAndWaitsForItsPush) {
+    CountingSink sink;
+    audio_set_sink(&sink);
+    add_sound();
+    EXPECT_EQ(level(), (Level{0, kDepth}));
+    std::vector<float> made;
+    for (uint32_t grain = 0; level().free; ++grain) {
+        ASSERT_LT(grain, kDepth);
+        made.push_back(0.125f * static_cast<float>(grain + 1));
+        publish(made.back());
+        advance();
+        EXPECT_EQ(level(), (Level{grain + 1, kDepth - grain - 1}));
+    }
+    for (uint32_t grain = 0; grain < kDepth; ++grain) EXPECT_EQ(push(false), 0) << grain;
+    EXPECT_EQ(sink.played, made);
+    EXPECT_EQ(level(), (Level{kDepth, 0}));
+    EXPECT_EQ(push(false), kNotReady);
+    audio_set_sink(nullptr);
+}
+
+// One thread that makes a grain and then waits in its push never looks at the level.
+TEST_F(AudioOut2Push, AGrainThatFindsNoRoomIsPlayedByThePushThatWaits) {
+    CountingSink sink;
+    audio_set_sink(&sink);
+    add_sound();
+    std::vector<float> made;
+    for (uint32_t grain = 0; grain < kDepth + 2; ++grain) {
+        made.push_back(0.125f * static_cast<float>(grain + 1));
+        publish(made.back());
+        advance();
+        EXPECT_EQ(push(true), 0);
+    }
+    EXPECT_EQ(sink.played, made);
+    // Nothing new: the port is silent and does not repeat itself.
+    advance();
+    EXPECT_EQ(push(true), 0);
+    EXPECT_EQ(sink.played.back(), 0.0f);
+    // A grain that arrives between the two calls is not lost.
+    advance();
+    publish(0.5f);
+    EXPECT_EQ(push(true), 0);
+    EXPECT_EQ(sink.played.back(), 0.5f);
     audio_set_sink(nullptr);
 }
 
