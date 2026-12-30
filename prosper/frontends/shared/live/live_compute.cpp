@@ -7,6 +7,7 @@
 #include "shared/live/storage_dcc_plane.hpp"
 #include "shared/live/storage_load_census.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: shader-compile alarm
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "shared/compute/storage_write_mask_spirv.hpp"
 #include "shared/diagnostics/trip_bound_witness.hpp"
@@ -5565,7 +5566,8 @@ static void notify_unchanged_buffer_for(const KnownFillProof* known_fill, const 
         notify_output_write(buffer.resource, destination, buffer.resource->size, true);
     if (clear)
         prosper::gpu::set_guest_gpu_write_origin("compute-writeback(known-fill)");
-    else if (buffer.stated_anew)
+    else if (buffer.stated_anew &&
+             prosper::frontend::states_cleared_tiles(destination, buffer.resource->size))
         prosper::gpu::set_guest_gpu_write_origin("compute-writeback(stated)");
     notify_output_write(buffer.resource, destination,
                         clear ? known_fill->written_bytes : buffer.resource->size, true);
@@ -7093,6 +7095,8 @@ bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
         if (result == VK_NOT_READY) {
             if (!wait || chained.size() <= leave) break;
             const auto start = std::chrono::steady_clock::now();
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::GpuWait);
             result = vkWaitForFences(device, 1, &oldest.objects.dispatch_fence, VK_TRUE,
                                      30ull * 1000 * 1000 * 1000);
             prosper::host::note_gpu_completion_wait(
@@ -13340,6 +13344,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
         if (trace) std::fprintf(stderr, "[compute]   waiting for dispatch\n");
         const auto wait_for_dispatch = [&]() -> bool {
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::GpuWait);
             const auto fence_wait_start = ComputeClock::now();
             const VkResult wait_result = vkWaitForFences(ctx.device, 1, &ctx.dispatch_fence,
                                                          VK_TRUE, 30ull * 1000 * 1000 * 1000);
@@ -14338,6 +14344,8 @@ struct ComputeItemsScope {
 
 bool execute_live_compute_items(const std::vector<prosper::gpu::ComputeItem>& items) {
     const prosper::gpu::GraphicsExecutionActivity execution;
+    const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::Dispatch);
     const ComputeItemsScope compute_items_scope(items.size());
     const prosper::host::GpuResultReaderScope result_reader(
         prosper::host::GpuResultReader::Compute);

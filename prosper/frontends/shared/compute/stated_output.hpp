@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 namespace prosper::frontend {
@@ -22,7 +23,8 @@ struct BufferAccess {
 // A program that updates metadata reads it first. Grand Theft Auto V does that between drawing its
 // depth and sampling it, and unchanged bytes then mean an unchanged surface. A program that builds
 // metadata from a depth image is not a clear either, hence no images.
-inline bool states_output_anew(std::span<const BufferAccess> buffers, size_t output, bool uses_images) {
+inline bool states_output_anew(std::span<const BufferAccess> buffers, size_t output,
+                               bool uses_images) {
     const BufferAccess& out = buffers[output];
     if (!out.writes || !out.address || uses_images) return false;
     for (const BufferAccess& other : buffers)
@@ -31,6 +33,20 @@ inline bool states_output_anew(std::span<const BufferAccess> buffers, size_t out
                                                       other.bytes))
             return false;
     return true;
+}
+
+// The words a dispatch stated name cleared tiles only. The low four bits of an HTILE word are its ZMASK:
+// 0 for a cleared tile, 15 for one whose depth is in the plane, which is the opposite of a clear.
+inline bool states_cleared_tiles(const void* bytes, size_t size) {
+    const auto* from = static_cast<const uint8_t*>(bytes);
+    for (; size >= sizeof(uint64_t); from += sizeof(uint64_t), size -= sizeof(uint64_t)) {
+        uint64_t words = 0;
+        std::memcpy(&words, from, sizeof words);
+        if (words & 0x0000000f'0000000full) return false;
+    }
+    uint32_t last = 0;
+    if (size >= sizeof last) std::memcpy(&last, from, sizeof last);
+    return !(last & 0xfu);
 }
 
 }   // namespace prosper::frontend

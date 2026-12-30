@@ -507,4 +507,13 @@ TEST_F(BoundMetadata, AClearBeforeTheMetadataWasKnownIsAppliedWhenItIs) {
     EXPECT_EQ(surface().uniform_color, kWhite);
 }
 
+TEST_F(BoundMetadata, AWriteThatIsNoClearLeavesThePictureDrawnBeforeIt) {
+    drawn();
+    clear_unseen(0xff);   // the texels are plain
+    adopt(bound_draw());
+    EXPECT_EQ(surface().dcc_metadata_addr, plane());
+    EXPECT_FALSE(surface().dcc_metadata_dirty);
+    EXPECT_TRUE(surface().gpu_valid);
+}
+
 }   // namespace

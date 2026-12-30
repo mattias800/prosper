@@ -86,6 +86,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "fixtures/render_runner.h"              // offscreen Vulkan backend (render_draws_rgba) + dump_bmp
 #include "diagnostics/perf/perf_ledger.hpp"       // #3891: always-on alarm ledger
+#include "diagnostics/perf/submit_stages.hpp"
 #include "fixtures/retained_depth_array_gpu.h"   // GPU-resident retained depth-array snapshots
 #include "fixtures/retained_depth_cube_gpu.h"    // GPU-resident retained depth-cube snapshots
 
@@ -1588,6 +1589,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // would overwrite it, so the reader treats a mismatch as "outside" rather than
             // asserting -- a wrong attribution is better than a crash in a diagnostic.
             prosper::frontend::ScopedRendererCallbackTid scoped_renderer_tid;
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::Resources);
             // #3948 stage 2: a previous span's graphics batch may still be pending (its wait was
             // deferred past a dispatch). Everything below reads or mutates renderer state its
             // completion publishes, so retire it first.

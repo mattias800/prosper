@@ -32,6 +32,7 @@
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: skipped-dispatches, shader-compile alarms
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing (shared with the RTT watch)
 #include "diagnostics/diag_ratelimit.hpp"   // first-N-then-powers-of-two report throttling
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not silently drop an operator-set cap
@@ -11039,6 +11040,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             if (!needs.any() && !st.draws[index].indirect) draws.push_back(index);
         }
         draw_run_end = end;
+        const auto stage =
+            diagnostics::perf::SubmitStageScope::within(diagnostics::perf::SubmitStage::Realize);
         draw_run.prepare(st, std::move(draws), scale_x, scale_y);
     };
 
@@ -11401,6 +11404,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // every draw of this submit out of a prepared run.
                     static const bool want_reason = PROSPER_ENV_ON("PROSPER_PRESENT_WHY");
                     const bool collect = capture_trace != nullptr || want_reason;
+                    const auto stage = diagnostics::perf::SubmitStageScope::within(
+                        diagnostics::perf::SubmitStage::Realize);
                     const std::optional<bool> prepared =
                         owned_waves ? std::nullopt : draw_run.take(operation.index, item);
                     realized = prepared

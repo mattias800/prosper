@@ -40,6 +40,7 @@
 #include "diagnostics/readback_refusal.hpp"        // selected early refusals, without changing authority
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"         // #3891: always-on alarm ledger
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "render_reconvergence_device.hpp"
 #include "render_reconvergence_shader.hpp"
@@ -2441,6 +2442,8 @@ private:
                          BackendSubmissionBatchResult& result, VkFence fence) {
         const BackendBatchWork work = std::exchange(work_, {});
         if (result.submit_result == VK_SUCCESS) {
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::GpuWait);
             const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
             result.wait_result = vkWaitForFences(
                 dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
@@ -15489,6 +15492,8 @@ inline std::vector<uint8_t> render_draws_rgba(const std::vector<BackendDraw>& dr
                                               bool flush_submission_batch = true,
                                               BackendMrtOutputs* mrt_outputs = nullptr,
                                               bool want_color_readback = true) {   // #2283
+    const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::Record);
     std::vector<BackendDraw> ngg_kept;   // #3135 P5: NGG draws this call cannot run are dropped
     const std::span<const BackendDraw> all = ngg_admit_backend_draws(
         draws, persist_depth_stencil, color_target, mrt_outputs, out_rgba1, ngg_kept);

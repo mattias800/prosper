@@ -371,3 +371,17 @@ TEST(BroadcastHtileClear, WhatADispatchStatesWithoutLooking) {
         << "read through another binding";
     unmap(base, 0x20000, 0, 0, 0, 0);
 }
+
+TEST(BroadcastHtileClear, OnlyWordsOfClearedTilesAreAClear) {
+    using prosper::frontend::states_cleared_tiles;
+    std::array<uint32_t, 5> words{};
+    EXPECT_TRUE(states_cleared_tiles(words.data(), sizeof words));
+    words.fill(0xfffffff0u);   // cleared to the far end of the range
+    EXPECT_TRUE(states_cleared_tiles(words.data(), sizeof words));
+    for (uint32_t& word : words) {
+        const uint32_t cleared =
+            std::exchange(word, 0xffffffffu);   // expanded: depth is in the plane
+        EXPECT_FALSE(states_cleared_tiles(words.data(), sizeof words));
+        word = cleared;
+    }
+}

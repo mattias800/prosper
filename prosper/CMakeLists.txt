@@ -2891,6 +2891,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_frame_breakdown
     SOURCES tests/diagnostics/test_frame_breakdown.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_submit_stages
+    SOURCES tests/diagnostics/test_submit_stages.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
     LIBRARIES prosper_core)

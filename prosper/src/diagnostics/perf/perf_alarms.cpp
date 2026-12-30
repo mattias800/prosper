@@ -1,4 +1,5 @@
 #include "diagnostics/perf/perf_alarms.hpp"
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 
 #include "diagnostics/env_numeric.hpp"
@@ -704,6 +705,10 @@ bool AlarmEngine::write_summary(FILE* out) const {
     {
         const std::string breakdown = format_frame_breakdown(frame_breakdown_);
         if (!breakdown.empty()) std::fprintf(out, "%s\n", breakdown.c_str());
+        const std::string stages = format_submit_stages(
+            submit_stage_totals(), frame_breakdown_.flips, frame_breakdown_.seconds);
+        if (!stages.empty())
+            std::fprintf(out, "[perf-alarm] summary observer=submit-stages %s\n", stages.c_str());
     }
     // Observation, not an alarm. This narrow scope neither detects hardware timeouts nor proves
     // completion order; independent relaxed inputs do not certify counter balance/quiescence.

@@ -48,6 +48,27 @@ bool cleared_since(const Binding& binding, const Plane& plane, uint64_t since) {
            !prosper::gpu::recent_guest_write_serial(binding.base, colour, cleared);
 }
 
+// The colour a metadata plane names when all of it is one clear code.
+struct NamedClear {
+    std::array<uint8_t, 4> rgba{};
+    uint8_t code = 0;
+};
+std::optional<NamedClear> named_clear(const Binding& binding, const Plane& plane,
+                                      VkFormat guest_format) {
+    prosper::host::bring_guest_bytes_home(binding.dcc_base, plane.bytes,
+                                          prosper::host::GuestResultReader::Graphics);
+    std::vector<uint8_t> codes(plane.bytes);
+    if (safe_copy(codes.data(), binding.dcc_base, codes.size()) != codes.size())
+        return std::nullopt;
+    NamedClear named;
+    if (!uniform_clear_texel(prosper::test::backend_color_format(guest_format), {}).size ||
+        !prosper::gpu::gfx10_dcc_fast_clear_rgba8(named.rgba.data(), 1, codes.data(), codes.size(),
+                                                  plane.components, true))
+        return std::nullopt;
+    named.code = codes[0];
+    return named;
+}
+
 bool same_extent(const Binding& binding, const RttSurf& surface, uint32_t render_scale) {
     return (binding.width == surface.w && binding.height == surface.h) ||
            rtt_scaled_extent_compatible(binding.width, binding.height, surface.w, surface.h,
@@ -87,7 +108,9 @@ void adopt_bound_dcc_planes(RttCache& cache, const std::vector<prosper::gpu::Dra
             surface.dcc_uniform_write_byte.reset();
             surface.dcc_guest_origins.observe(binding.dcc_base, plane.bytes);
             track_rtt_dcc_write_plane(binding.base, surface);
-            if (cleared_since(binding, plane, surface.written_after_guest_write))
+            // A write that only marks the texels as plain leaves the picture that was drawn.
+            if (cleared_since(binding, plane, surface.written_after_guest_write) &&
+                named_clear(binding, plane, surface.guest_format))
                 invalidate_cpu_rtt_entry(cache, found, LiveRttGuestWriteEffect::dcc_metadata,
                                          nullptr);
         }
@@ -103,25 +126,17 @@ std::optional<std::array<float, 4>> unheld_target_clear(const RttCache& cache,
     if (!cleared_since(binding, plane,
                        before == cache.end() ? 0 : before->second.written_after_guest_write))
         return std::nullopt;
-    prosper::host::bring_guest_bytes_home(binding.dcc_base, plane.bytes,
-                                          prosper::host::GuestResultReader::Graphics);
-    std::vector<uint8_t> codes(plane.bytes);
-    if (safe_copy(codes.data(), binding.dcc_base, codes.size()) != codes.size())
-        return std::nullopt;
-    std::array<uint8_t, 4> rgba{};
-    if (!uniform_clear_texel(prosper::test::backend_color_format(guest_format), {}).size ||
-        !prosper::gpu::gfx10_dcc_fast_clear_rgba8(rgba.data(), 1, codes.data(), codes.size(),
-                                                  plane.components, true))
-        return std::nullopt;
+    const auto named = named_clear(binding, plane, guest_format);
+    if (!named) return std::nullopt;
     std::array<float, 4> color{};
-    std::ranges::transform(rgba, color.begin(), [](uint8_t v) { return v ? 1.0f : 0.0f; });
+    std::ranges::transform(named->rgba, color.begin(), [](uint8_t v) { return v ? 1.0f : 0.0f; });
     static std::set<uint8_t> reported;   // called on the render thread only
-    if (reported.insert(codes[0]).second)
+    if (reported.insert(named->code).second)
         std::fprintf(stderr,
                      "[render] target 0x%llx %ux%u, not held yet, starts from the clear 0x%02x in "
                      "its metadata 0x%llx (each code is reported once)\n",
                      static_cast<unsigned long long>(binding.base), binding.width, binding.height,
-                     codes[0], static_cast<unsigned long long>(binding.dcc_base));
+                     named->code, static_cast<unsigned long long>(binding.dcc_base));
     return color;
 }
 
