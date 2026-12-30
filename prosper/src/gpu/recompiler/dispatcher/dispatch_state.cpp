@@ -488,18 +488,18 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
     };
     // The flow gives a pair a form at every join, also where no path reads it any more. Its variable
     // then keeps what it has. The other successor may read the pair as two dwords.
-    const auto unread = [&](std::set<int> BlockTags::* form, int first_word, int count) {
+    const auto unread = [&](std::set<int> BlockTags::* form, int named, int first_word, int count) {
         if (!e.unread) e.unread.emplace(e.request.code, e.request.dwords, b.wave_size);
         return std::ranges::all_of(e.plan.blocks.successors[last], [&](uint32_t next) {
             const BlockTags* tags = e.plan.tags.at(next);
-            if (!tags || !(tags->*form).contains(first_word)) return true;
+            if (!tags || !(tags->*form).contains(named)) return true;
             for (int word = first_word; word < first_word + count; ++word)
                 if (!e.unread->unread_from(e.plan.blocks.starts[next], static_cast<uint32_t>(word)))
                     return false;
             return true;
         });
     };
-    const auto unread_mask = [&](int base) { return unread(&BlockTags::mask_pairs, base, 2); };
+    const auto unread_mask = [&](int base) { return unread(&BlockTags::mask_pairs, base, base, 2); };
     // A launch value stays outside `sreg` until something is written there.
     const auto dword = [&](int word) -> std::optional<uint32_t> {
         if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
@@ -534,9 +534,12 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
             }
             // The mask of a pixel program is read without its origin, so a pattern that is no ballot
             // of this wave stops here (scalar_pair_lane_bit).
-            if (b.is_fragment && (state.sreg_memory_pattern.contains(base) ||
-                                  state.sreg_memory_pattern.contains(base + 1))) {
-                if (unread_mask(base)) continue;
+            // Half a pair may hold a number while the other half keeps its part of a saved mask.
+            const auto read_pattern = [&](int word) {
+                return state.sreg_memory_pattern.contains(word) &&
+                       !unread(&BlockTags::mask_pairs, base, word, 1);
+            };
+            if (b.is_fragment && (read_pattern(base) || read_pattern(base + 1))) {
                 return refuse("mask-from-a-pattern", 'm', base);
             }
             // Whether the two dwords have a value is judged where they are read (EntryValidity).
@@ -557,7 +560,7 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (value) b.store_function(e.vars.sgprs.at(word), value);
         // save_state marked a word whose value is lost, and nothing changed one the case never had.
         else if (!stored.came_in(word) && !stored.writes.contains(word) &&
-                 !scalar_word_lost(state, word) && !unread(&BlockTags::scalar_words, word, 1)) {
+                 !scalar_word_lost(state, word) && !unread(&BlockTags::scalar_words, word, word, 1)) {
             if (state.sreg_merge_placeholder.contains(word)) doubt_unwritten_word();
             return refuse("mask-form-unavailable", 's', word);
         }

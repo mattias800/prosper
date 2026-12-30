@@ -1,6 +1,7 @@
 // Shared CFG branch helpers moved from rdna2_cfg_support.hpp.
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_set>
@@ -23,6 +24,14 @@ bool sopp_is_noop(const Rdna2Inst& in) {
     }
 }
 
+// Whether [first, last) reads a register of a lane that the program computed.
+static bool reads_a_computed_lane(const std::vector<Rdna2Inst>& ins, uint32_t first, uint32_t last) {
+    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        return in.pc >= first && in.pc < last && in.fmt == Rdna2Format::VOP3 &&
+               in.opcode == kVop3OpcodeReadlaneB32 && in.src[1].kind != OperandKind::InlineInt;
+    });
+}
+
 // WATERFALL loops (#273 — DOLL's skinned scene VS): the readfirstlane-uniformize idiom
 //   L: v_readfirstlane s4, vIDX ; v_cmpx_eq_u32 s4, vIDX ; s_mov m0, s4 ; v_movrels …
 //      s_andn2_b64 REMAIN, REMAIN, exec ; s_mov_b64 exec, REMAIN ; s_cbranch_scc1 L
@@ -34,6 +43,8 @@ bool sopp_is_noop(const Rdna2Inst& in) {
 // wave-mask op is therefore safe to DROP (linearize), exactly like the forward kill-mask branches.
 // The SCC producer may sit a few instructions back (the shape interposes `s_mov_b64 exec, REMAIN`,
 // which does not write SCC) — walk back over non-SCC-writing instructions to find it.
+// Not so where the loop takes its value from the lane that s_ff1_i32_b64 finds in REMAIN: that is
+// one lane's value for the whole wave, and only the passes give every lane its own.
 // CONFIDENCE: MED — exec-diff kernel T19 locks the once-through semantics.
 std::unordered_set<uint32_t> waterfall_branches(const std::vector<Rdna2Inst>& ins) {
     std::unordered_set<uint32_t> out;
@@ -58,7 +69,8 @@ std::unordered_set<uint32_t> waterfall_branches(const std::vector<Rdna2Inst>& in
             // The SCC producer: a 64-bit wave-mask logical op (s_and/or/xor/andn2_b64, SCC = result!=0).
             if (p.fmt == Rdna2Format::SOP2 &&
                 (p.opcode == 0x0f || p.opcode == 0x11 || p.opcode == 0x13 || p.opcode == 0x15) &&
-                p.dst.kind == OperandKind::SGPR && p.dst.value <= 106)
+                p.dst.kind == OperandKind::SGPR && p.dst.value <= 106 &&
+                !reads_a_computed_lane(ins, branch_target(in), in.pc))
                 out.insert(in.pc);
             break;   // any other SCC producer (s_cmp etc.): a REAL loop condition — not a waterfall
         }
