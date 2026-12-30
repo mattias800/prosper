@@ -153,6 +153,22 @@ TEST_F(TextureTable, ATableWithoutTexturesIsANullTexture) {
     EXPECT_EQ(use.t8, (Descriptor{}));
 }
 
+// Uncharted's lights again, while it has none: the buffer of their records is empty.
+TEST_F(TextureTable, ATextureFromAnEmptyBufferIsANullTexture) {
+    auto code = program();
+    code[1] = 0xf42c0400u;   // s_buffer_load_dwordx8 s[16:23], s[0:3], s14 offset:32
+    config.user_sgprs[1] |= 0x18cu << 16u;
+    config.user_sgprs[2] = 0;   // records
+    config.user_sgprs[3] = 0x00004facu;
+    uses.clear();
+    (void)resolve_dynamic_fetch(code.data(), code.size(), config.user_sgprs.data(),
+                                static_cast<uint32_t>(config.user_sgprs.size()), 0, &uses);
+    const auto use = std::ranges::find_if(
+        uses, [](const SrtUse& found) { return found.kind == 0 && found.use_pc == kImagePc; });
+    ASSERT_NE(use, uses.end());
+    EXPECT_EQ(use->t8, (Descriptor{}));
+}
+
 // What a dispatch whose T# is all zeros gets, and what it reads there: zeros, for each shape.
 TEST_F(TextureTable, ANullTextureReadsAsZeros) {
     live::execute_live_compute_items({});

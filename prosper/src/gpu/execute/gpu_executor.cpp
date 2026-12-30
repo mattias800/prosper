@@ -4410,6 +4410,25 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                  "soff_field=%u soff_val=0x%x soff_ok=%d imm=0x%x n=%u\n", in.opcode,
                                  is_buffer ? "bufload" : "load", sdst, sbase, (unsigned long long)base, base_ok,
                                  soff_field, soff_val, soff_ok, in.literal, n);
+                // A load from behind the end of a buffer gives zeros, which may be a V# or a T# too.
+                const auto load_zeros = [&] {
+                    for (uint32_t k = 0; k < n; ++k) set_value(sdst + static_cast<int>(k), 0u);
+                    if (!valid_reg(sdst) || !valid_reg(sdst + static_cast<int>(n) - 1)) return;
+                    const auto at = static_cast<size_t>(sdst);
+                    if (n == 4 || n == 8) {
+                        descr[at] = {};
+                        descr_known.set(at);
+                        descr_key[at] = UINT32_MAX;
+                        descr_key_known.set(at);
+                    }
+                    if (n == 8) {
+                        descr8[at] = {};
+                        descr8_known.set(at);
+                        descr8_from_x16.reset(at);
+                        descr8_key[at] = UINT32_MAX;
+                        descr8_key_known.set(at);
+                    }
+                };
                 if (n != 0 && live_sbase_vsharp_known) {
                     if (sbuffer_access_is_fully_oob(in, live_sbase_descriptor)) {
                         // This exact scalar access begins beyond the descriptor's effective M_SIZE,
@@ -4422,14 +4441,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             pending_srt_use.required_size = 0;
                             srt_uses->push_back(pending_srt_use);
                         }
-                        for (uint32_t k = 0; k < n; ++k)
-                            set_value(sdst + static_cast<int>(k), 0u);
-                        if (n == 4 && valid_reg(sdst) && valid_reg(sdst + 3)) {
-                            descr[(size_t)sdst] = {0u, 0u, 0u, 0u};
-                            descr_known.set((size_t)sdst);
-                            descr_key[(size_t)sdst] = 0xFFFFFFFFu;
-                            descr_key_known.set((size_t)sdst);
-                        }
+                        load_zeros();
                         break;
                     }
                 }
@@ -4530,14 +4542,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         pending_srt_use.required_size = 0u;
                         srt_uses->push_back(pending_srt_use);
                     }
-                    for (uint32_t k = 0; k < n; ++k)
-                        set_value(sdst + static_cast<int>(k), 0u);
-                    if (n == 4 && valid_reg(sdst) && valid_reg(sdst + 3)) {
-                        descr[(size_t)sdst] = {0u, 0u, 0u, 0u};
-                        descr_known.set((size_t)sdst);
-                        descr_key[(size_t)sdst] = 0xFFFFFFFFu;
-                        descr_key_known.set((size_t)sdst);
-                    }
+                    load_zeros();
                     break;
                 }
                 // AGC scalar-pointer user data can carry aperture/tag bits above the title's usable
