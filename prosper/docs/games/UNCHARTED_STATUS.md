@@ -5,8 +5,15 @@ status: current
 
 # Uncharted: Legacy of Thieves Collection (PPSA05684) — status
 
-**Rung 0 as of 2026-09-14, and the frontier moved a long way inside one session.** Nothing is
-published yet, so the rung is unchanged — but the title has gone from *no decoded draws at all* to
+**Rung 1 as of 2026-12-30.** A default launch of `prosper-app` plays the logos, renders the 3D key art and
+reaches the first-run menus (HUD area, display, brightness, audio), in the right colours at about 10 flips/s.
+What came after the "Continue" of that menu is not known yet: a route has to press Up for two frames at most,
+since the menu repeats quickly and skips the entry. One compute program was still refused
+(`0x140005b400`, a V# picked from a table behind a raw pointer). The calls that the dump's altered import stubs
+had taken away now reach prosper (see [below](#this-dump-is-modified-seven-libsceplaygo-imports-are-patched-out-of-the-eboot)).
+**Everything under this paragraph describes 2026-09-14.**
+
+**Then:** nothing was published, so the title was at rung 0 — but it had gone from *no decoded draws at all* to
 *every graphics draw recompiling, executing, and producing real pixels*. Tracker: #3616.
 
 **The flip-event layout this title needs is now the default (#3668).** Figures on this page dated
@@ -516,6 +523,12 @@ loading, and therefore never issues a graphics draw. That error value is fully e
 patched stub rather than by anything prosper does: it treats its second argument as a chunk **index**
 (`cmp esi,0x45`) where the caller passes a **pointer**, so it takes its early `ja` and returns without
 setting `eax` — and at that call site `eax` is left holding the chunk count, `1`.
+
+**Since 2026-12-30 the loader undoes this.** The stubs' own bytes are lost, but the relocation tables still name
+every import, so `src/self/module.cpp` binds an overwritten stub to the import it belonged to, as if the file
+had never been altered; the title's calls then reach prosper's PlayGo, which answers from the local chunks. The
+log names every restored stub. Nothing in the replacement code runs, and no answer is shaped to it. What follows
+is the older position, which holds for everything but the binding.
 
 prosper must not work around this. Patching guest code, or shaping an HLE answer to match what a
 repack's broken stub intended, is not compatibility work — and it would not help here in any case,
