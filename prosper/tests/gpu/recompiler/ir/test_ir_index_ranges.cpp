@@ -125,6 +125,41 @@ TEST(IrIndexRanges, AScalarCounterStaysBelowItsCount) {
               (IndexRange{18, 18}));
 }
 
+TEST(IrIndexRanges, ACounterCanStepDown) {
+    constexpr uint32_t kThree = 0xBE8E0383u, kDecS14 = 0x810EC10Eu, kGe0 = 0xBF03800Eu;
+    EXPECT_EQ(range_at(counted_loop(kGe0, kBackIfScc1, kThree, kDecS14), 3), (IndexRange{0, 6}));
+    EXPECT_EQ(range_at(counted_loop(0xBF02800Eu, kBackIfScc1, kThree, 0x808E810Eu), 3),
+              (IndexRange{2, 6}))
+        << "s_sub_u32, while it is above zero";
+    EXPECT_EQ(range_at(counted_loop(0xBF04800Eu, kBackIfScc0, kThree, kDecS14), 3),
+              (IndexRange{0, 6}))
+        << "until it is below zero";
+    EXPECT_EQ(range_at(counted_loop(0xBF09800Eu, kBackIfScc1, kThree, kDecS14), 3), std::nullopt)
+        << "every unsigned number is at least zero";
+    EXPECT_EQ(range_at(counted_loop(kGe0, kBackIfScc1, kNop, kDecS14), 3), std::nullopt)
+        << "starts anywhere";
+    EXPECT_EQ(range_at(counted_loop(kGe0, kBackIfScc1, kThree), 3), std::nullopt)
+        << "steps up while it is above zero";
+}
+
+// for (s14 = 3; a lane finds s14 >= 0; --s14) v8 = v[0 + s14], as Uncharted walks its bit masks.
+TEST(IrIndexRanges, ALoopEndsWhenNoLaneFindsTheCounterAboveZero) {
+    const auto loop = [](uint32_t compare, uint32_t operands, uint32_t branch) {
+        return std::vector<uint32_t>{0xBE8E0383u, compare,       operands, branch, kMovM0S14,
+                                     kMovrelsV8V0, 0x810EC10Eu,   kBranch | 0xfff9u, kEndpgm};
+    };
+    EXPECT_EQ(range_at(loop(0x7D2D00F9u, 0x8686000Eu, kExeczForward | 4u), 5), (IndexRange{0, 3}))
+        << "v_cmpx_ge_i32_sdwa s14, 0";
+    EXPECT_EQ(range_at(loop(0xD494007Eu, 0x0001820Eu, kExeczForward | 4u), 5), (IndexRange{0, 3}))
+        << "v_cmpx_gt_i32 s14, -1";
+    EXPECT_EQ(range_at(loop(0xD493007Eu, 0x00001C80u, kExeczForward | 4u), 5), (IndexRange{0, 3}))
+        << "v_cmpx_le_i32 0, s14";
+    EXPECT_EQ(range_at(loop(0xD493007Eu, 0x0001000Eu, kExeczForward | 4u), 5), std::nullopt)
+        << "v_cmpx_le_i32 s14, 0";
+    EXPECT_EQ(range_at(loop(0x7D2D00F9u, 0x8686000Eu, kNop), 5), std::nullopt)
+        << "goes on below zero";
+}
+
 TEST(IrIndexRanges, AScalarCounterNeedsAStartAStepAndACompare) {
     const auto unbounded = [](const std::vector<uint32_t>& words) {
         return range_at(words, 3) == std::nullopt;
