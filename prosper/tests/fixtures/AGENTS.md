@@ -147,6 +147,8 @@ effects and helper/input/resource recipes must remain named refusals before atta
 `fragment_draw_source.hpp` is separately CPU-test-only optional SOURCE retention, controlled by
 `PROSPER_FRAGMENT_DRAW_SPV_DIRECTORY`; unset writes nothing and changes no lowering/admission.
 
+`render_copy.h` copies guest memory into mapped memory, on several threads when that pays.
+
 `submit_buffer_copies.h` (one copy of a large guest buffer per submit) and `depth_array_guest_scan.h`
 (what a scan of a shadow array's guest layers found) are same-TU companions that keep guest-derived
 data only while the submit's write journal proves its bytes unchanged.
