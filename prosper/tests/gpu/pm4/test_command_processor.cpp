@@ -555,8 +555,8 @@ int main() {
                   indirect_state.dispatches[0].indirect &&
                   indirect_state.dispatches[0].indirect_args_addr ==
                       reinterpret_cast<uint64_t>(compute_args) + 8 &&
-                  indirect_state.dispatches[0].modifier == 1,
-                  "indirect dispatch retains compute base+offset and modifier");
+                  indirect_state.dispatches[0].modifier == 0x41,
+                  "indirect dispatch retains compute base+offset and enables the shader");
             CHECK(indirect_state.dispatches.size() == 2 &&
                   indirect_state.dispatches[1].indirect_args_addr ==
                       reinterpret_cast<uint64_t>(compute_args) + 12,
@@ -639,7 +639,7 @@ int main() {
             acb.cursor_up = acb_buffer; acb.cursor_down = acb_buffer + 64;
             const uint64_t AID = reinterpret_cast<uint64_t>(&acb);
             // No SetBase: the ACB has none, and the packet must not need one.
-            acb_dispatch_indirect(AID, args_addr, /*modifier*/ 0x21ull, 0, 0, 0);
+            acb_dispatch_indirect(AID, args_addr, /*modifier*/ 0x22222222ull, 0, 0, 0);
             const size_t acb_dwords = static_cast<size_t>(acb.cursor_up - acb_buffer);
             GpuState acb_state;
             run_cb(acb_buffer, acb_dwords, acb_state);
@@ -650,8 +650,8 @@ int main() {
             CHECK(acb_state.dispatches.size() == 1 && acb_state.dispatches[0].indirect &&
                   acb_state.dispatches[0].indirect_args_addr == args_addr,
                   "ACB indirect dispatch resolves to the whole address with no base");
-            CHECK(acb_state.dispatches.size() == 1 && acb_state.dispatches[0].modifier == 0x21ull,
-                  "ACB indirect dispatch retains its 64-bit dispatch modifier");
+            CHECK(acb_state.dispatches.size() == 1 && acb_state.dispatches[0].modifier == 0x2061ull,
+                  "ACB indirect dispatch writes the initiator a console writes");
             CHECK(acb_state.indirect_compute_base == 0,
                   "an ACB indirect dispatch sets no indirect-argument base");
             // The DCB form is unchanged and still base-relative, so the split cannot have been made
@@ -692,7 +692,7 @@ int main() {
         setsh(CD, (uint64_t)(uintptr_t)thread_regs, 3, 0, 0, 0);
         dispatch(CD, 130, 5, 3, 0x21, 0); // USE_THREAD_DIMENSIONS
         setsh(CD, (uint64_t)(uintptr_t)cregs1, 1, 0, 0, 0);
-        dispatch(CD, 8, 2, 3, 0x1, 0); // native workgroup dimensions
+        dispatch(CD, 8, 2, 3, 0, 0); // native workgroup dimensions, no field of the modifier set
         GpuState cs;
         run_cb(cbuf, 128, cs);
         CHECK(cs.dispatch_count == 2 && cs.dispatches.size() == 2,
@@ -700,8 +700,8 @@ int main() {
         if (cs.dispatches.size() == 2) {
             CHECK(cs.dispatches[0].threads_x == 130 && cs.dispatches[0].threads_y == 5 &&
                   cs.dispatches[0].threads_z == 3, "dispatch 0 retains raw API dimensions");
-            CHECK(cs.dispatches[0].modifier == 0x21,
-                  "dispatch 0 modifier retained");
+            CHECK(cs.dispatches[0].modifier == 0x61 && cs.dispatches[1].modifier == 0x41,
+                  "a dispatch keeps the modifier's own fields and always enables the shader");
             auto launch = resolve_compute_launch(cs.dispatches[0]);
             CHECK(launch.local_x == 64 && launch.local_y == 2 && launch.local_z == 1,
                   "dispatch launch resolves local size from retained registers");

@@ -270,6 +270,30 @@ TEST(NativeComputeLaunch, AnIndirectLaunchHasCompleteLocalGroups) {
             compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(other_size)));
     }
 }
+// A dispatch sized in threads runs the threads that are left in its last group, and the shell runs no
+// other invocation: EXEC at entry is known, though not whole.
+TEST(NativeComputeLaunch, ALaunchSizedInThreadsKnowsItsEntryExec) {
+    Emitter e;
+    EXPECT_TRUE(native_compute_knows_entry_exec(e.b));
+    e.config.threads_x = 2891;
+    e.config.exact_thread_extent = true;
+    e.config.dispatch_launch.initiator = 0x61;
+    e.config.dispatch_launch.dimensions = {2891, 1, 1};
+    e.bind();
+    EXPECT_FALSE(native_compute_launches_full_waves(e.b));
+    EXPECT_TRUE(native_compute_knows_entry_exec(e.b));
+    e.config.threads_x = 0;   // an extent the executor has not read
+    e.bind();
+    EXPECT_FALSE(native_compute_knows_entry_exec(e.b));
+    e.config.threads_x = 2891;
+    e.config.dispatch_launch.initiator = 0x41;   // sized in groups, so the extent is not the guest's
+    e.bind();
+    EXPECT_FALSE(native_compute_knows_entry_exec(e.b));
+    e.config.dispatch_launch.initiator = 0x61;
+    e.bind();
+    e.b.native_subgroup_size = 32;
+    EXPECT_FALSE(native_compute_knows_entry_exec(e.b));
+}
 TEST(NativeComputeLaunch, MatchingThreeDimensionalCompleteWaveKeepsAuthority) {
     Emitter e;
     e.config.local_x = 2;

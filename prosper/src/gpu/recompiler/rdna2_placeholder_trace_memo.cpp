@@ -138,6 +138,14 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
         if (lanes != Lanes::Active && !full_exec) before(word);
         return step;
     }
+    // DS_SWIZZLE_B32 has no memory in it: each lane gets the word of another lane of the wave.
+    if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeSwizzleB32 && !in.ds_gds &&
+        word.file == PlaceholderFile::Vector && in.src[0].kind == OperandKind::VGPR) {
+        search(trace, step, shape.block_of[index], index,
+               {PlaceholderFile::Vector, in.src[0].value}, Lanes::All);
+        if (lanes != Lanes::Active && !full_exec) before(word);
+        return step;
+    }
     const Told& known = told_.try_emplace(in.pc, told(program, in.pc)).first->second;
     const auto inputs = trace.sources(in, word);
     const bool supplied_scalar_load = in.fmt == Rdna2Format::SMEM && known.native_input;

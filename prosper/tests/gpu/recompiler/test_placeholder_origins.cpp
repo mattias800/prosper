@@ -1,6 +1,7 @@
 // Diagnostic slices distinguish missing hardware inputs from unloaded words and spills.
 // Hard public compiler fixtures remain refused; unloaded-only roots now have a separate policy.
 #include "fixtures/checked_compute_launch.hpp"
+#include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_memory.hpp"
@@ -460,6 +461,45 @@ TEST(PlaceholderOrigins, ALaneSlotReadOwesOnlyM0) {
               std::string::npos);
     EXPECT_NE(roots(p, 2, {PlaceholderFile::Vector, 6}).find("word=s124 at=entry"),
               std::string::npos);
+}
+
+// image_atomic_add v6, v[0:1], s[8:15] glc returns the texel it found, as the buffer atomic does.
+TEST(PlaceholderOrigins, AReturningImageAtomicHasALoadsContract) {
+    const auto contract = [](uint32_t word, bool descriptor) {
+        auto p = std::make_shared<PlaceholderOriginProgram>(program({word, 0x00020600u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        for (int reg = 8; reg < 16; ++reg) {
+            rs.sreg[reg] = 1;
+            if (!descriptor) rs.sreg_merge_placeholder.insert(reg);
+        }
+        note_placeholder_memory_contract(SpirvCompute{}, rs, p->instructions.front(), {});
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(0xf0442108u, true));
+    EXPECT_FALSE(contract(0xf0442108u, false));
+    EXPECT_FALSE(contract(0xf0440108u, true));   // without glc it returns nothing
+}
+
+// v9 = 0 in lane 0 alone; ds_swizzle_b32 v6, v9 (rotate) hands each lane the word of another one.
+TEST(PlaceholderOrigins, ASwizzleTakesTheWordOfAnyLane) {
+    const auto p = program({0xbefe0481u, 0x7e120280u, 0xd8d4c080u, 0x06000009u, 0xbf810000u});
+    ASSERT_EQ(p.instructions[2].opcode, kDsOpcodeSwizzleB32);
+    EXPECT_EQ(roots(p, 4, {PlaceholderFile::Vector, 6}),
+              "origin=unloaded word=v6 at=entry;origin=unloaded word=v9 at=entry");
+}
+
+// s_ff1_i32_b64 s2, s[4:5]: a saved EXEC has no numbers for its halves, and the scan needs none.
+TEST(PlaceholderOrigins, AScanOfAWholeLaneMaskOwesNoHalf) {
+    const auto scan = program({0xbe821404u, 0xbf810000u}).instructions.front();
+    RegState rs;
+    rs.vector_wave_size = 64;
+    rs.absent_sgpr_reads_fabricated_zero = true;
+    EXPECT_TRUE(scalar_source_marks(rs, scan).placeholder);
+    rs.sreg_bool[4] = 7;
+    EXPECT_FALSE(scalar_source_marks(rs, scan).placeholder);
+    rs.sreg_merge_placeholder.insert(5);   // a path that had something else there
+    EXPECT_TRUE(scalar_source_marks(rs, scan).placeholder);
 }
 
 // The parts of a trace that do not change are kept with the program, for as long as they describe it.

@@ -92,6 +92,9 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
         contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 &&
                    arbitrary_read_resource_genuine(rs, in);
+    // An image atomic the same.
+    if (in.fmt == Rdna2Format::MIMG && rdna2_instruction_may_write_memory(in))
+        contract = in.glc && arbitrary_read_resource_genuine(rs, in);
     // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
     const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
     if (lds_atomic)
