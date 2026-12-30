@@ -14,6 +14,21 @@
 
 namespace prosper::frontend::submit_renderer {
 
+namespace {
+// The extent the depth surface of a depth-only pass is already kept at, if the viewport fits in it.
+prosper::test::PersistentDsExtent
+known_depth_extent(const std::vector<const prosper::gpu::DrawItem*>& pass, uint32_t width,
+                   uint32_t height) {
+    const auto user = std::ranges::find_if(pass, [](const auto* draw) {
+        return prosper::gpu::uses_depth_stencil_attachment(draw->ps);
+    });
+    if (user == pass.end()) return {};
+    const auto& ps = (*user)->ps;
+    return prosper::test::persistent_ds_extent_around(prosper::test::persistent_ds_key_for(
+        ps, ps.htile_data_base, width, height, VK_FORMAT_UNDEFINED));
+}
+}   // namespace
+
 void render_per_target_passes(PerTargetPassContext& ctx) {
     // Every name the moved body used from the callback, bound once to the same object.
     auto& g_pass_log_submit = ctx.g_pass_log_submit;
@@ -465,6 +480,13 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 const uint32_t color_w = native_w, color_h = native_h;
                 native_w = std::max(native_w, static_cast<uint32_t>(viewport_native_w));
                 native_h = std::max(native_h, static_cast<uint32_t>(viewport_native_h));
+                // Under dynamic resolution the viewport covers part of the surface. If this surface
+                // is known by a larger extent, that is the one its readers ask for.
+                if (max_native_w == w && max_native_h == h)
+                    if (const auto known = known_depth_extent(pass, native_w, native_h)) {
+                        native_w = known.width;
+                        native_h = known.height;
+                    }
                 if (native_w != color_w || native_h != color_h) {
                     // The pass no longer has the size of the color target it names, and it writes
                     // no color. Published under that address it would replace the picture there

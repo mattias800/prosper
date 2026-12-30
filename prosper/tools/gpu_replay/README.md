@@ -454,7 +454,7 @@ render-state resolve, executor ordering, detile) — it is the right guard for c
   extract it with `--bundle-extract-submit N PATH`, confirm its `DS-seeds` and `operation[N]`
   lines with `--inspect-only`, then run `PROSPER_DEPTH_DUMP=PREFIX gpu_replay
   --through-operation N PATH output.bmp` in a fresh process for each prefix. The dump is a
-  quantized grayscale view; its log also reports the guest depth read/write bases, numeric
+  quantized grayscale view with the plane's 32-bit floats beside it (`.bmp.f32`); its log also reports the guest depth read/write bases, numeric
   min/max and nonzero counts. The printed depth bases and extent are correlation hints, not a
   persistent-DS identity: the key also includes stencil read/write bases, HTILE base, format and
   depth-view slice. When aliases or slices coexist, confirm the full key from `PROSPER_DSLOG`

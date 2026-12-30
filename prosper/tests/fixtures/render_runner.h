@@ -5284,6 +5284,17 @@ struct PersistentDsImage {
     uint64_t last_depth_write = 0;   // sampled-bridge recency (#1275)
     uint64_t last_depth_command_order = 0;
     uint64_t last_depth_present = UINT64_MAX;
+    uint64_t last_stencil_write = 0;   // same clock as last_depth_write
+    // The extents descriptors have read this surface with, the latest few.
+    std::array<std::pair<uint32_t, uint32_t>, 4> read_extents{};
+    uint32_t next_read_extent = 0;
+    bool was_read_at(uint32_t width, uint32_t height) const {
+        return std::ranges::find(read_extents, std::pair{width, height}) != read_extents.end();
+    }
+    void note_read_at(uint32_t width, uint32_t height) {
+        if (was_read_at(width, height)) return;
+        read_extents[next_read_extent++ % read_extents.size()] = {width, height};
+    }
     // Highest DB_DEPTH_VIEW slice any pass attaching this identity ever programmed (inclusive,
     // never lowered). The key carries only SLICE_START and the Vulkan image is one layer, so a
     // guest view with SLICE_MAX > SLICE_START (a whole-array clear, layered rendering) writes
@@ -5360,6 +5371,8 @@ inline PersistentDsImage& persistent_ds_entry_for(const prosper::gpu::ResolvedPi
     prosper::gpu::note_guest_depth_format(image, ps.db_z_info);
     return image;
 }
+
+#include "fixtures/persistent_ds_carry.h"
 
 // Before the first exact consumer supplies a DS layer stride, the ordinary invalidator
 // cannot locate writes to nonzero layers. Keep only an ordering watermark, not a range history:
@@ -5569,11 +5582,12 @@ inline PersistentDsSampled find_persistent_ds_sampled(uint64_t addr, uint32_t wi
     PersistentDsSampled best{};
     uint64_t best_write = 0;
     for (auto& [key, image] : persistent_ds_cache()) {
+        const bool is_depth_plane = key.dr == addr || key.dw == addr;
+        const bool is_stencil_plane = key.sr == addr || key.sw == addr;
+        if (is_depth_plane || is_stencil_plane) image.note_read_at(width, height);
         if (!prosper::frontend::rtt_sampled_extent_compatible(
                 width, height, key.w, key.h, render_scale, normalized_sampling))
             continue;
-        const bool is_depth_plane = key.dr == addr || key.dw == addr;
-        const bool is_stencil_plane = key.sr == addr || key.sw == addr;
         // A surface whose depth and stencil bases coincide cannot be disambiguated by address, so
         // resolve it as depth — the historical behaviour, and the only plane #1275 ever bridged.
         if (!is_depth_plane && !is_stencil_plane) continue;
@@ -8322,6 +8336,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     PersistentDsImage* cached_ds = nullptr;
     PersistentDsKey ds_key{};
+    PersistentDsCarry ds_carry;   // from this surface's image of another extent
     if (persistent_ds) {
         uint64_t htile_identity = identity->htile_data_base;
         // Captures through v5 did not serialize DB_HTILE_DATA_BASE. The explicit replay migration
@@ -8358,6 +8373,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         ds_layout_initialized = cached_ds->layout_initialized;
         depth_was_valid = cached_ds->depth_valid;
         stencil_was_valid = cached_ds->stencil_valid;
+        // A size the guest did program is the surface's own: another size is another surface.
+        if (!identity->db_depth_size_xy) ds_carry = find_persistent_ds_carry(ds_key);
+        depth_was_valid |= ds_carry.depth;
+        stencil_was_valid |= ds_carry.stencil;
     }
     // A guest may sample the depth plane while that SAME surface remains attached for depth/stencil
     // tests. Bendy's deferred-lighting and glow passes use read-only depth plus writable stencil in
@@ -9084,10 +9103,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     att[ds_attachment].stencilStoreOp = (persistent_ds && format_has_stencil)
         ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att[ds_attachment].initialLayout = self_sampled_depth
-        ? self_depth_layout
-        : (ds_layout_initialized ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                                 : VK_IMAGE_LAYOUT_UNDEFINED);
+    att[ds_attachment].initialLayout =
+        self_sampled_depth
+            ? self_depth_layout
+            : (ds_layout_initialized || ds_carry ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                                 : VK_IMAGE_LAYOUT_UNDEFINED);
     att[ds_attachment].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     std::array<VkAttachmentReference, prosper::gpu::kColorTargetCount> ar{};
     for (uint32_t slot = 0; slot < color_count; ++slot)
@@ -13263,6 +13283,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     VkCommandBuffer cmd = command_pool_lease.lease.command;   // see RenderCommandPoolEntry
     VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &cbbi);
+    if (ds_carry)
+        record_persistent_ds_carry(cmd, ds_carry, dimg, ds_layout_initialized,
+                                   cached_ds->depth_valid, cached_ds->stencil_valid, DASPECT,
+                                   {depth_clear, stencil_clear});
     // The batch envelope also feeds the perf ledger's GPU-wait split (#3948 stage 0), so it is
     // armed whenever the ledger is: one 2-query pool per batch, not per draw.
     const bool batch_gpu_timestamp = timing_enabled || prosper::diagnostics::perf::enabled();
@@ -14694,6 +14718,18 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         cached_ds->layout_initialized = true;
         cached_ds->depth_valid |= use_depth && depth_used_meaningfully;
         cached_ds->stencil_valid |= use_stencil;
+        if (ds_carry.depth) {
+            cached_ds->depth_valid = true;
+            cached_ds->last_depth_write = ds_carry.from->last_depth_write;
+            cached_ds->last_depth_command_order = ds_carry.from->last_depth_command_order;
+            cached_ds->last_depth_present = ds_carry.from->last_depth_present;
+        }
+        if (ds_carry.stencil) {
+            cached_ds->stencil_valid = true;
+            cached_ds->last_stencil_write = ds_carry.from->last_stencil_write;
+        }
+        if (use_stencil && stencil_may_be_written)
+            cached_ds->last_stencil_write = ++persistent_ds_write_generation();
         // Sampled depth bridge (#1275): recency for find_persistent_ds_sampled — two valid
         // entries can share a plane address (a surface re-keyed D32 -> D32S8 keeps its old
         // entry), and the most recently written one is the live truth.
