@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <source_location>
 #include <vulkan/vulkan.h>
 
@@ -38,7 +39,20 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
 }
 
 // Memory that exists already, so the allocation takes none.
-bool imports_memory(const VkMemoryAllocateInfo& info);
+// GCC 16.1 from -O2 on leaves out the stores to a struct that is only reachable through another one's
+// pNext, and the walk then reads what was on the stack. It takes both of these to stop that: no
+// inlining, and memcpy, since no VkBaseInStructure lives there. Not in a .cpp file: prosper_core is
+// built without the Vulkan headers.
+[[gnu::noinline]] inline bool imports_memory(const VkMemoryAllocateInfo& info) {
+    VkBaseInStructure link{};
+    for (const void* next = info.pNext; next; next = link.pNext) {
+        std::memcpy(&link, next, sizeof link);
+        if (link.sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR ||
+            link.sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)
+            return true;
+    }
+    return false;
+}
 
 // Keeps memory that only the GPU can reach when it is freed (device_memory_recycler.hpp). For a device
 // that lives as long as the process: nothing here gives the memory back before vkDestroyDevice.
