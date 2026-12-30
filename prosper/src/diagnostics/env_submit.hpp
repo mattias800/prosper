@@ -26,6 +26,9 @@
 // the next submit, and need not be visible part-way through one**. That is what this samples. It
 // is deliberately NOT a claim that mid-submit visibility is unnecessary in general.
 //
+// ALL OF THE FOLLOWING IS FOR PROGRAMS THAT DO NOT ANNOUNCE their setting changes: tests and tools.
+// prosper-app does, see announce_setting_changes().
+//
 // THE FALLBACK IS THE OLD BEHAVIOUR, and that is the point. Outside every `SubmitEnvScope` this
 // macro is a plain live `getenv` -- so it narrows to the scoped region and changes nothing
 // anywhere else. That matters because `build_stage_table` and `realize_draw_item` are also reached
@@ -52,7 +55,8 @@
 namespace prosper::diag {
 
 namespace detail {
-// Monotone window id. Bumped on every scope entry, so entering invalidates every site's cache.
+// Monotone window id. Bumped on every scope entry, so entering invalidates every site's cache. Once
+// changes are announced, bumped only by settings_changed().
 inline std::atomic<uint64_t>& submit_env_generation() {
     static std::atomic<uint64_t> generation{1};
     return generation;
@@ -73,11 +77,12 @@ inline std::atomic<bool>& settings_announced() {
 // game that submits 40 times a frame otherwise reads each switch 40 times a frame, at every call
 // site and on every thread: 6.5 % of the submit thread's time in Kena on Windows (#5779).
 // Whoever changes a setting afterwards calls settings_changed().
-inline void announce_setting_changes() {
-    detail::settings_announced().store(true, std::memory_order_relaxed);
-}
 inline void settings_changed() {
     detail::submit_env_generation().fetch_add(1, std::memory_order_relaxed);
+}
+inline void announce_setting_changes() {
+    settings_changed();   // what an earlier submit read does not count
+    detail::settings_announced().store(true, std::memory_order_relaxed);
 }
 
 // The current sampling window, or 0 when no scope is open.

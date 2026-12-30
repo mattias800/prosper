@@ -17,6 +17,7 @@
 #include "guest_end_status.hpp"         // exit status + fault banner for a dead guest (#4140)
 #include "loadexec.hpp"
 #include "diagnostics/env_cache.hpp"
+#include "diagnostics/env_submit.hpp"
 #include "diagnostics/exit_reports.hpp"         // flush_exit_reports before std::_Exit (#3353)
 #include "gpu/present/videoout_present.hpp"   // present_acquire_rendered_frame / present_write_frame
 #include "gpu/execute/gpu_execute.hpp"         // shared_vulkan_context / gpu-present activation (#1270)
