@@ -19,7 +19,23 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-31
+
+### Nikoderiko's islands, and no more black flashes
+
+*Nikoderiko*'s title screen now has its whole world behind the logo, where there used to be nothing ([tracker](https://github.com/mattias800/prosper/issues/1885)).
+
+![Nikoderiko, title screen](assets/screenshots/nikoderiko-title-world-20261231.webp)
+
+Its mountains also flashed black for single frames, and so did hands and trees in *The Forgotten City*. Both games wipe their depth buffer at the start of a frame, and prosper missed that wipe whenever a frame began before the last one was on screen. It no longer does.
+
 ## 2026-12-30
+
+### Little Nightmares II reaches its title screen
+
+*Little Nightmares II* gets past its logos to the title screen and the dark shore behind it ([issue](https://github.com/mattias800/prosper/issues/4810)).
+
+![Little Nightmares II, title screen](assets/screenshots/little-nightmares-2-title-20261230.webp)
 
 ### Super Meat Boy 3D's first level, with a level in it
 
