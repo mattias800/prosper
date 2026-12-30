@@ -1,7 +1,9 @@
 // A texture that the program picks from a table with an index only the GPU knows: Demon's Souls'
 // reflection probes. The front half reads the table, the module switches on the offset of the load.
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/texture_heap_use.hpp"
+#include "gpu/execute/null_texture.hpp"
+#include "gpu/execute/skippable_instruction.hpp"
+#include "gpu/recompiler/ngg_subgroup_shell.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/texture_table.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <string>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -138,22 +141,75 @@ TEST_F(TextureTable, EveryTextureOfTheTableIsPublished) {
 }
 
 // Uncharted's lights choose from such a table, and in its menu no light has a texture.
-TEST_F(TextureTable, ATableWithoutTexturesIsAHeapOfZeros) {
-    const auto heaps = [&] {
-        uses.clear();
-        (void)resolve_dynamic_fetch(program().data(), program().size(), config.user_sgprs.data(),
-                                    static_cast<uint32_t>(config.user_sgprs.size()), 0, &uses);
-        std::vector<SrtUse> found;
-        std::ranges::copy_if(uses, std::back_inserter(found),
-                             [](const SrtUse& use) { return use.kind == kTextureHeapUse; });
-        return found;
-    };
-    EXPECT_TRUE(heaps().empty()) << "short tables with textures are bound one by one";
+TEST_F(TextureTable, ATableWithoutTexturesIsANullTexture) {
+    uses.clear();
     table[1] = table[3] = {};
-    const auto found = heaps();
-    ASSERT_EQ(found.size(), 1u);
-    EXPECT_EQ(found[0].use_pc, kImagePc);
-    EXPECT_EQ(found[0].table_record_count, 0u) << "it needs no region of its own";
+    (void)resolve_dynamic_fetch(program().data(), program().size(), config.user_sgprs.data(),
+                                static_cast<uint32_t>(config.user_sgprs.size()), 0, &uses);
+    const auto images = [&](const SrtUse& use) { return use.kind == 0; };
+    ASSERT_EQ(std::ranges::count_if(uses, images), 1);
+    const SrtUse& use = *std::ranges::find_if(uses, images);
+    EXPECT_EQ(use.use_pc, kImagePc);
+    EXPECT_EQ(use.t8, (Descriptor{}));
+}
+
+// What a dispatch whose T# is all zeros gets, and what it reads there: zeros, for each shape.
+TEST_F(TextureTable, ANullTextureReadsAsZeros) {
+    live::execute_live_compute_items({});
+    ASSERT_TRUE(live::live_compute_storage_image_device().initialized);
+    for (const uint32_t dimension : {1u, 2u, 5u}) {   // image_load of a plane, a volume, an array
+        SCOPED_TRACE(dimension);
+        auto code = program();
+        code[1] = 0xbf800000u, code[2] = 0xbf800000u;   // no load: s16:23 are the launch's zeros
+        code[kImagePc] = 0xf0001100u | dimension << 3u;
+        SrtUse use;
+        use.use_pc = kImagePc;
+        use.mimg_dim = dimension;
+        SkippableInstructionQuery skippable(nullptr, code, code.data(), code.size());
+        ASSERT_EQ(
+            judge_rejected_texture(use, "base-zero", code.data(), code.size(), skippable).slot,
+            TextureSlot::Null);
+        ShaderResourceTable bound = resources();
+        std::erase_if(bound.resources,
+                      [](const ShaderResource& r) { return r.cls == ResourceClass::Texture; });
+        bound.resources.push_back(null_texture_resource(use));
+        assign_convention_bindings(bound, 2);
+        out.fill(-1.0f);
+        ComputeItem item;
+        item.code_addr = 0x7ab1f000u + dimension * 0x100u;
+        item.spirv = recompile_compute(code.data(), code.size(), &bound, config,
+                                       {RecompileDiagnosticStage::Compute, item.code_addr});
+        ASSERT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
+        item.resources = std::make_shared<ShaderResourceTable>(bound);
+        item.user_sgprs = config.user_sgprs;
+        item.launch.local_x = item.launch.threads_x = 64;
+        item.launch.local_y = item.launch.local_z = item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        ASSERT_TRUE(live::execute_live_compute_items({item}))
+            << last_terminal_reject_reason(item.code_addr);
+        EXPECT_TRUE(std::all_of(out.begin(), out.begin() + 64, [](float v) { return v == 0.0f; }));
+        EXPECT_EQ(out[64], -1.0f);
+    }
+}
+
+// Words that are no T# read as zeros only where a scalar branch can go around the read.
+TEST(NullTexture, AnUnwrittenSlotNeedsAWayAroundIt) {
+    // s_cmp_eq_u32 s0, 0; s_cbranch_scc1 +2; image_load; s_endpgm. The other has two s_nop instead.
+    const std::vector<uint32_t> skipped{0xbf068000u, 0xbf850002u, 0xf0001108u, 0x00040301u,
+                                        0xbf810000u};
+    const std::vector<uint32_t> reached{0xbf800000u, 0xbf800000u, 0xf0001108u, 0x00040301u,
+                                        0xbf810000u};
+    SrtUse use;
+    use.use_pc = 2;
+    use.t8.fill(0x12345678u);
+    const auto judge = [&](const std::vector<uint32_t>& code, const char* reject) {
+        SkippableInstructionQuery skippable(nullptr, code, code.data(), code.size());
+        return judge_rejected_texture(use, reject, code.data(), code.size(), skippable).slot;
+    };
+    EXPECT_EQ(judge(skipped, "bad-image-type"), TextureSlot::Unwritten);
+    EXPECT_EQ(judge(reached, "bad-image-type"), TextureSlot::Refused);
+    use.is_storage_image = true;
+    EXPECT_EQ(judge(skipped, "bad-image-type"), TextureSlot::Refused);
 }
 
 TEST_F(TextureTable, EachWorkgroupReadsTheTextureItPicks) {
@@ -201,6 +257,51 @@ TEST_F(TextureTable, ATextureOfAnotherShapeIsNoReasonToRefuse) {
             image.height = kWidth;
         }
     EXPECT_TRUE(compiles());
+}
+
+// v12 = table[s20].texel(0, 0) in a program of the vertex stage. s20 = 2 & 3, which the search
+// for a table does not work out.
+void append_table_read(std::vector<uint32_t>& code) {
+    // s34 = s20 * 32; s[36:43] = table[s34 + 32]; the wait; v10 = v11 = 0; image_load.
+    code.insert(code.end(), {0x87148382u, 0x8f228514u, 0xf40c0904u, 0x44000020u, 0xbf8c0000u,
+                             0x7e140280u, 0x7e160280u, 0xf0001108u, 0x00090c0au});
+}
+
+// Onimusha's grass and debris take a texture of their material in the vertex stage.
+TEST_F(TextureTable, TheVertexStagesPickTheirTexturesToo) {
+    // Moves the published elements to the image instruction of `code`.
+    const auto at = [&](uint32_t image_pc) {
+        ShaderResourceTable moved = resources();
+        for (ShaderResource& image : moved.resources)
+            if (image.cls == ResourceClass::Texture)
+                image.fetch_pc = (image.fetch_pc & ~0xfffffu) | image_pc;
+        return moved;
+    };
+    std::vector<uint32_t> vertex;
+    append_table_read(vertex);
+    vertex.insert(vertex.end(), {0xf80008cfu, 0x0c0c0c0cu, 0xbf810000u});   // exp pos0 v12 done
+    const ShaderResourceTable vertex_table = at(7), elsewhere = at(9);
+    EXPECT_FALSE(recompile_vertex(vertex.data(), vertex.size(), &vertex_table).empty());
+    EXPECT_TRUE(recompile_vertex(vertex.data(), vertex.size(), &elsewhere).empty());
+
+    // The merged stage: exec, v9 = 0, the read, then s_mov m0, GS_ALLOC_REQ, exp prim, exp pos0.
+    std::vector<uint32_t> merged{0xbefe04c1u, 0x7e120280u};
+    append_table_read(merged);
+    merged.insert(merged.end(), {0xb07c3005u, 0xbf900009u, 0xf8000941u, 0x00000009u, 0xf80000cfu,
+                                 0x0c0c0c0cu, 0xbf810000u});
+    const ShaderResourceTable merged_table = at(9);
+    for (const uint32_t lanes : {32u, 64u}) {
+        NggSubgroupShellConfig shell;
+        shell.waves = 4;
+        shell.wave_lanes = lanes;
+        shell.user_sgprs = 2;
+        std::string refusal;
+        EXPECT_FALSE(recompile_ngg_subgroup(merged.data(), merged.size(), &merged_table, shell,
+                                            nullptr, {RecompileDiagnosticStage::Vertex, 0x7ab20000u},
+                                            &refusal)
+                         .empty())
+            << lanes << ": " << refusal << last_terminal_reject_reason(0x7ab20000u);
+    }
 }
 
 // Another write of the descriptor registers between the load and the image: no table, no guess.

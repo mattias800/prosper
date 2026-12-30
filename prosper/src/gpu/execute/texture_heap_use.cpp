@@ -22,12 +22,11 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
         const auto shape = texture_heap_shape(use.mimg_dim);
         // A comparison needs a depth view, which an element of any format is not.
         if (!shape || use.is_depth_compare || use.is_storage_image) continue;
-        // A table that holds no texture needs no region: entry 0 is the image of zeros.
         const uint32_t region = texture_heap_region({.first = use.table_base,
                                                      .stride = use.table_entry_stride,
                                                      .records = use.table_record_count,
                                                      .shape = *shape});
-        if (!region && use.table_record_count) continue;
+        if (!region) continue;
         ShaderResource stand_in;
         stand_in.cls = ResourceClass::Texture;
         stand_in.format = DataFormat::Unorm8;   // any that samples as floats
@@ -42,7 +41,7 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
         stand_in.img_dim = use.mimg_dim;
         stand_in.fetch_pc = use.use_pc;
         stand_in.heap_region = region;
-        stand_in.heap_records = std::max(use.table_record_count, 1u);
+        stand_in.heap_records = use.table_record_count;
         stand_in.heap_stride = use.table_entry_stride;
         if (use.has_samp) apply_sampler_descriptor(stand_in, use.s4.data());
         table.resources.push_back(std::move(stand_in));

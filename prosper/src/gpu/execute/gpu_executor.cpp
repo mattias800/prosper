@@ -57,6 +57,7 @@
 #include "gpu/recompiler/texture_table.hpp"
 #include "gpu/execute/fold_table_source.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"   // direct-branch CFG helpers
+#include "gpu/execute/null_texture.hpp"
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
 #include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
@@ -129,30 +130,6 @@ extern "C" size_t prosper_agc_shader_count();
 extern "C" const void* prosper_agc_shader_at(size_t index);
 
 namespace prosper::gpu {
-
-// A sampled read through this T# returns the constant 0 in every channel, whatever memory holds:
-// base address zero and all four DST_SEL fields (dword 3, bits 11:0) SQ_SEL_0. DST_SEL picks each
-// returned channel after the fetch, so the descriptor's other words cannot change the result. The
-// exact all-zero T# (#2422) is the special case with every other word zero too; Kena binds the
-// general one with width/format bits set and a V#-shaped upper half (#4592). A base-zero T# that
-// selects any memory channel still names address zero and stays fail-visible.
-// CONFIDENCE: HIGH on the selector semantics (RDNA2 ISA, T# DST_SEL).
-static bool t8_samples_constant_zero(const std::array<uint32_t, 8>& t8) {
-    return t8[0] == 0u && (t8[1] & 0xffu) == 0u && (t8[3] & 0xfffu) == 0u;
-}
-// MIMG ops whose result is texels routed through DST_SEL: image_load/load_mip (0x00/0x01) and the
-// sample and gather4 families (0x20-0x5f, and the 0xa0 and 0xb0 samples). The constant-zero argument holds only for these: a query
-// such as image_get_resinfo (0x0e, the descriptor's dimensions) or image_get_lod (0x60, computed from
-// the image size) reads fields DST_SEL does not touch, and writers and atomics are never null
-// reads. Every other op keeps the exact all-zero rule, whose words also describe a 1x1 image.
-static bool mimg_op_returns_selected_texels(uint32_t opcode) {
-    const uint32_t sample = rdna2_mimg_sample_opcode(opcode);
-    return opcode <= 0x01u || (sample >= 0x20u && sample <= 0x5fu);
-}
-static bool t8_is_null_for_op(const std::array<uint32_t, 8>& t8, bool texel_read) {
-    if (texel_read) return t8_samples_constant_zero(t8);
-    return std::all_of(t8.begin(), t8.end(), [](uint32_t w) { return w == 0u; });
-}
 
 bool should_log_recompile_reject(uint64_t es_addr, uint64_t ps_addr,
                                  size_t vs_words, size_t gs_words, size_t fs_words,
@@ -5287,9 +5264,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             publish_image(words, 0, UINT32_MAX,
                                           texture_table_element_pc(in.pc, element));
                         note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
-                        // An element without a texture reads as zeros, so a table of nothing else
-                        // does not stop the program.
-                        if (textures.empty() || table.whole_records > kMaxTextureTableElements) {
+                        if (table.whole_records > kMaxTextureTableElements) {
                             // One stand-in for all elements, with the instruction's own sampler.
                             publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
                                           UINT32_MAX, in.pc);
@@ -5297,9 +5272,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             heap.kind = kTextureHeapUse;
                             heap.table_base = table.base;
                             heap.table_entry_stride = table.stride;
-                            // None: a heap of its own would make a module for every address.
-                            const bool listed = table.whole_records > kMaxTextureTableElements;
-                            heap.table_record_count = listed ? table.whole_records : 0;
+                            heap.table_record_count = table.whole_records;
+                        } else if (textures.empty()) {
+                            // Every element reads as zeros, so the instruction's texture is a null one.
+                            publish_image(TextureWords{}, 0, UINT32_MAX, in.pc);
                         }
                     }
                 }
@@ -7759,117 +7735,22 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                                 u.use_pc, u.key, (unsigned long long)d.base, d.width, d.height,
                                 d.type, d.base_array, d.format, d.tile_mode,
                                 reject ? reject : "materialize");
-                    // An EXACTLY all-zero eight-dword T# is not garbage: it is the guest explicitly
-                    // binding a null image, and `validate_shader_resources` already calls that valid
-                    // state -- "Explicit null descriptors are valid guest state: resource reads return
-                    // zero and the backend binds a zero-filled dummy. An absent table entry is still an
-                    // error above." (shader_resources.cpp). Dropping it here made the entry ABSENT,
-                    // which is the error case, so the consuming MIMG found nothing by fetch_pc and the
-                    // whole shader was rejected.
-                    //
-                    // Measured on GTA V routed gameplay: 11 of the 18 terminal-MIMG fragment pairs
-                    // reach this line with an exactly-known `t8 = 00000000 x8`, carrying 1,328 of the
-                    // rejected-draw occurrences (#2422).
-                    //
-                    // Deliberately narrow, and each clause is load-bearing:
-                    //   * EXACTLY zero, all eight dwords -- a nonzero-but-implausible base stays
-                    //     fail-visible, which is what the base-zero/low-base screen exists for.
-                    //   * proven descriptor provenance only -- either one table load or exact direct
-                    //     user-data provenance. An UNKNOWN T# must not be silently turned into a
-                    //     null bind.
-                    //   * sampled reads only. A storage image or atomic reaching a null descriptor is
-                    //     a WRITE to nowhere; that stays rejected rather than being made to look
-                    //     handled.
-                    //   * #4592 generalizes "all-zero" to t8_samples_constant_zero: base zero and
-                    //     constant-zero selectors, which is what makes the all-zero T# null.
-                    // The consuming op decides which null rule applies (texel reads only widen).
-                    const auto* use_code = code;
-                    const bool texel_read = u.use_pc < shader_dwords && [&] {
-                        const Rdna2Inst op =
-                            rdna2_decode_one(use_code + u.use_pc, shader_dwords - u.use_pc);
-                        return op.fmt == Rdna2Format::MIMG &&
-                               mimg_op_returns_selected_texels(op.opcode);
-                    }();
-                    const bool exact_null_t8 = reject && std::string_view(reject) == "base-zero" &&
-                                               !u.is_storage_image &&
-                                               t8_is_null_for_op(u.t8, texel_read);
-                    // #4796: a T# whose words are NOT A DESCRIPTOR AT ALL (no image type, an
-                    // inverted range, a reserved selector, an impossible base), read only by an
-                    // instruction that scalar branches can skip, is a slot the guest left unwritten:
-                    // it binds the same null. Kena's switch arms leave such slots holding stale ring
-                    // bytes, and whether those passed the screen decided admission run to run. A
-                    // well-formed T# prosper does not model, a bad T# that every scalar path reaches
-                    // (alpha kill and divergent ifs included), and any store all stay refused.
-                    // CONFIDENCE: MED, and only while prosper's bytes are the GPU's: a table the
-                    // guest recycled under prosper (SDK<13, #2220) looks exactly like a stale slot.
-                    // On Kena the race reached one scalar-skippable use, in a program it already
-                    // refuses on an always-run sample (#4801). `[t8-unbound]` names every slot this
-                    // binds, and its RUN TOTAL counts them. See skippable_instruction.hpp.
-                    // Pure reads only, by the decoder's fail-closed writer test rather than the
-                    // storage classifier, which does not list every gfx10 write op (#4801 review).
-                    const bool pure_read_use = u.use_pc < shader_dwords && [&] {
-                        const Rdna2Inst op =
-                            rdna2_decode_one(use_code + u.use_pc, shader_dwords - u.use_pc);
-                        return op.fmt == Rdna2Format::MIMG &&
-                               !rdna2_instruction_may_write_memory(op);
-                    }();
-                    // The second test catches stale bytes that happen to decode as a well-formed
-                    // shape prosper does not support: a T# whose base lies in no mapping the guest
-                    // ever made cannot be a texture, while one at GPU-only or lazily committed
-                    // guest memory (host-unreadable) still is, and keeps its ordinary route.
-                    const char* unbound_reason = nullptr;
+                    const TextureSlotAnswer slot =
+                        judge_rejected_texture(u, reject, code, shader_dwords, skippable);
+                    const bool exact_null_t8 = slot.slot == TextureSlot::Null;
                     // No table was recycled here, but a register nobody wrote reads as zero, and
                     // zero names no image either: the guest must have set all eight. A wrong
                     // register offset (#305) can still look like this; the line below names the
                     // words, and the exit total counts them.
-                    if (!exact_null_t8 && pure_read_use &&
-                        user_data_words_written(st.sh, bases[0] + tail_prefix,
-                                                u.no_image_user_data_word, 8)) {
-                        unbound_reason = "no-image-in-user-data";
-                    } else if (!exact_null_t8 && !u.is_storage_image && pure_read_use &&
-                               skippable.may_skip(u.use_pc)) {
-                        if (image_reject_reason_is_not_a_descriptor(reject))
-                            unbound_reason = reject;
-                        else if (!guest_readable(d.base, 1) &&
-                                 !prosper::guest_virtual_address_tracked(d.base))
-                            unbound_reason = "base-names-no-guest-mapping";
-                    }
+                    const char* unbound_reason =
+                        !exact_null_t8 && slot.pure_read &&
+                                user_data_words_written(st.sh, bases[0] + tail_prefix,
+                                                        u.no_image_user_data_word, 8)
+                            ? "no-image-in-user-data"
+                            : slot.reason;
                     if (unbound_reason)
                         note_unbound_image_descriptor(code_addr, u.use_pc, u.t8, unbound_reason);
                     if (exact_null_t8 || unbound_reason) {
-                        ShaderResource rn;
-                        rn.cls      = ResourceClass::Texture;
-                        rn.gpu_addr = 0;            // the three fields validate_shader_resources reads
-                        rn.size     = 0;            // to recognise an explicit null descriptor
-                        rn.fetch_pc = u.use_pc;     // exact-PC provenance: only THIS use resolves to it
-                        rn.srt_offset = 0xFFFFFFFFu;
-                        rn.sgpr_base  = 0xFFFFFFFFu;
-                        // #3577: the dummy's SHAPE must match what the shader declares, or the view
-                        // type disagrees with the OpTypeImage it is bound to -- undefined behaviour,
-                        // and the kind that "works on RADV" (see #2422's Ruled out row, where RADV
-                        // happened to return the expected pixel under exactly such a contract).
-                        //
-                        // The descriptor cannot answer this: every word of it is zero by definition
-                        // here. The CONSUMING INSTRUCTION can, and is the same source the recompiler
-                        // uses -- `rdna2_emit_alu.cpp` derives Dim/Arrayed/MS from `in.mimg_dim` and
-                        // never reads the T# for shape. Same encoding as `img_dim`
-                        // (`image_type_to_dim` is `type - 8`), so this is a direct carry, not a
-                        // mapping that could drift.
-                        //
-                        // Left at the struct default when the use carries no MIMG dim, which keeps
-                        // the previous behaviour for anything that is not a MIMG consumer.
-                        if (u.mimg_dim != 0xFFFFFFFFu) {
-                            // A 1D consumer reads a one-row 2D image (image_descriptor_dim).
-                            rn.img_dim = u.mimg_dim == 0u ? 1u : u.mimg_dim == 4u ? 5u : u.mimg_dim;
-                            // Restating the struct default (`ShaderResource::depth = 1`), NOT setting
-                            // it: `rn` is default-constructed, so this assignment is a no-op today and
-                            // removing it changes nothing. It is kept only so a future change to that
-                            // default cannot silently give a 3D null a zero extent depth, which
-                            // `vkCreateImage` rejects and the create-failure guard then turns into a
-                            // skipped draw. Do not describe it as load-bearing -- an earlier revision
-                            // of this branch did, and claimed a test guarded it; neither was true.
-                            rn.depth = 1;
-                        }
                         // Gated on PROSPER_DBG, not PROSPER_GFXLOG: GFXLOG must not be added to the
                         // timing-dependent GTA V route without re-establishing its baseline, so an
                         // instrument only visible under it cannot be read in the run being measured.
@@ -7895,7 +7776,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                             record_null_image_source_probe(code_addr, u.use_pc,
                                                            u.descriptor_source_addr,
                                                            draw_command_order, u.t8);
-                        t.resources.push_back(rn);
+                        t.resources.push_back(null_texture_resource(u));
                         continue;
                     }
                     if (reject) {   // garbage/degenerate T#
@@ -8529,6 +8410,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
             add_texture_heaps(*table, srt_uses);
+            SkippableInstructionQuery skippable(raw_source, raw_source->code,
+                                                (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
             for (const auto& u : srt_uses) {
                 // Buffers were materialized by the shared helper.
                 if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
@@ -8551,6 +8434,15 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     // The compute decline sites name their words too (#4796): a refused dispatch
                     // whose `[mimg-unresolved]` has no `[t8-dropped]` line was unreadable before.
                     if (reject) {   // garbage/degenerate T#
+                        const TextureSlotAnswer slot = judge_rejected_texture(
+                            u, reject, raw_source->code.data(), raw_source->code.size(), skippable);
+                        // A comparison with zeros may answer one, where a null T# answers zero.
+                        if (slot.slot != TextureSlot::Refused && !u.is_depth_compare) {
+                            if (slot.reason)
+                                note_unbound_image_descriptor(code_addr, u.use_pc, u.t8, slot.reason);
+                            table->resources.push_back(null_texture_resource(u));
+                            continue;
+                        }
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, reject,
                                                       u.descriptor_source_addr);
                         continue;

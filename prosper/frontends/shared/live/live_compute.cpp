@@ -19,6 +19,7 @@
 #include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
 #include "shared/compute/mapped_buffer_run.hpp"
+#include "shared/compute/null_texture.hpp"
 #include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
@@ -126,6 +127,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <filesystem>
 #include <fstream>
@@ -7486,6 +7488,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     // allocating staging buffers, mapping host memory, and running CPU de-tiling for doomed dispatches.
     for (const auto& descriptor : image_descriptors) {
         const ShaderResource* r = resources ? resources->by_binding(descriptor.binding) : nullptr;
+        if (r && prosper::frontend::is_null_texture(*r)) continue;   // zeros stand in for it below
         if (!r || !r->width || !r->height) {
             return decline("no/degenerate resource");
         }
@@ -7680,6 +7683,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     // beyond that first word, matching the guest's null-buffer read semantics without inventing a
     // guest address or making the cache believe those bytes have external authority.
     std::array<uint32_t, 4> null_buffer_seed{};
+    std::deque<prosper::gpu::ShaderResource> null_textures;   // BoundImage::resource points here
     auto owned = std::make_unique<DispatchOwned>(ctx, write_masks.resources);
     auto& buffer_resources = owned->buffer_resources;
     buffer_resources.reserve(buffer_plan.total_descriptor_count);
@@ -8362,6 +8366,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             double view_ms = 0.0;
             double sampler_ms = 0.0;
             const ShaderResource* r = resources->by_binding(image_descriptors[i].binding);
+            if (r && prosper::frontend::is_null_texture(*r))
+                r = &null_textures.emplace_back(prosper::frontend::texture_of_zeros(*r));
             if (!r || !r->width || !r->height) { skip_image(r, "no/degenerate resource"); break; }
             const prosper::frontend::HomeCopyScope home_copies(
                 item.code_addr, image_descriptors[i].binding, r, "image");
