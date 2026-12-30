@@ -5,6 +5,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/renderer_volume_publication.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
+#include "gpu/present/videoout_present.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/state/render_state.hpp"
 #include "gpu/texture/tile.hpp"
@@ -313,6 +314,30 @@ protected:
         EXPECT_TRUE(prosper::frontend::execute_live_compute_items({item}));
         return {static_cast<uint32_t>(std::lround(output[0] * 255.0f)),
                 static_cast<uint32_t>(std::lround(output[1] * 255.0f))};
+    }
+
+    // The renderer reads every target back until the game has a screen to show it on.
+    static void give_the_game_a_screen() {
+        constexpr uint32_t kWidth = 64, kHeight = 64;
+        struct VideoBuffer {
+            const void* data = nullptr;
+            const void* metadata = nullptr;
+            const void* reserved[2] = {};
+        };
+        static std::vector<uint8_t> pixels(size_t{kWidth} * kHeight * 4u);
+        const VideoBuffer buffer{.data = pixels.data()};
+        using Hle8Fn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                    uint64_t, uint64_t);
+        const auto open = prosper::Hle::lookup(prosper::nid_hash("sceVideoOutOpen"));
+        const auto describe = reinterpret_cast<Hle8Fn>(prosper::Hle::lookup("PjS5uASwcV8"));
+        const auto add = prosper::Hle::lookup("rKBUtgRrtbk");   // sceVideoOutRegisterBuffers2
+        ASSERT_TRUE(open && describe && add);
+        uint8_t attributes[0x50] = {};
+        describe(reinterpret_cast<uint64_t>(attributes), 0x8000000000000000ull, 0, kWidth, kHeight,
+                 0, 0, 0);
+        ASSERT_EQ(add(open(0, 0, 0, 0, 0, 0), 0, 0, reinterpret_cast<uint64_t>(&buffer), 1,
+                      reinterpret_cast<uint64_t>(attributes)),
+                  0u);
     }
 
     // Without them no tail level is sampled in place.
@@ -833,6 +858,7 @@ TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatStillRuns) {
 
 // Once compute numbers its work, the GPU writes small targets, and nobody waits for that.
 TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
+    ASSERT_NO_FATAL_FAILURE(give_the_game_a_screen());
     (void)render_submit_items(cube_draws(0), kSize, kSize);
     (void)computed(0, faces(0));   // from here on there is a compute context
     for (const uint32_t tile : {kTile, 0u}) {
