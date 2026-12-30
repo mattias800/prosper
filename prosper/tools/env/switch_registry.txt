@@ -755,6 +755,7 @@ PROSPER_NULL_PAGE  unclassified
 PROSPER_NULL_PAGE_LOG  unclassified
 PROSPER_OCCUPANCY  unclassified
 PROSPER_ONE_CPU  unclassified
+PROSPER_ONE_PIPELINE_AT_A_TIME  diagnostic  # control arm: missing graphics pipelines are compiled on the submit thread, one after the other
 PROSPER_ONLY_ATLAS  unclassified
 PROSPER_ONLY_IC  unclassified
 PROSPER_OWNED_WAVE_ALWAYS_FLUSH  unclassified

@@ -28,6 +28,8 @@
 #include "gpu/memory/memory_pool_recency.hpp"   // full pools drop the size unused for longest
 #include "gpu/memory/spill_recovery.hpp"        // #3905: rebuild spilled retained resources in VRAM
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
+#include "fixtures/render_copy.h"   // IWYU pragma: export
+#include "gpu/execute/graphics_pipeline_batch_vk.hpp"   // missing pipelines, side by side
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
 #include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
@@ -490,6 +492,7 @@ struct BackendPipelineCacheStats {
     uint64_t references = 0;
     uint64_t hits = 0;
     uint64_t misses = 0;
+    uint64_t batched = 0;   // of the misses, those compiled side by side
     uint64_t bypasses = 0;
     uint64_t entries = 0;
     uint64_t evictions = 0;
@@ -3428,124 +3431,6 @@ struct RenderMemoryPoolStats {
 inline RenderMemoryPool& render_memory_pool() {
     static RenderMemoryPool pool;
     return pool;
-}
-
-// #3407: a 4K texture upload is a single ~33 MB memcpy into mapped staging, and it was running on
-// one core while the rest of the machine idled -- 16.96% of the whole profile on Sonic Frontiers'
-// intro, measured as the caller of __memmove. The compute side already had this treatment
-// (parallel_compute_texels); the renderer had no threading at all.
-//
-// Deliberately simple: disjoint destination ranges, every worker joined before the function
-// returns, so the copy is complete before the caller unmaps or submits. Small copies stay on the
-// calling thread, because thread creation would cost more than the copy.
-inline unsigned render_copy_configured_threads() {
-    static const unsigned configured = []() -> unsigned {
-        // env_numeric, not strtoul: a malformed or negative value must keep the default rather
-        // than wrap. "-1" through strtoul is 32 workers, which is the opposite of what a reader
-        // setting it to -1 to "turn it off" would expect.
-        const char* value = getenv("PROSPER_RENDER_COPY_THREADS");
-        const uint64_t parsed = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_RENDER_COPY_THREADS", value, 0ull, 32ull, "threads");
-        return static_cast<unsigned>(parsed);
-    }();
-    return configured;
-}
-
-inline unsigned render_copy_wanted_threads() {
-    static const unsigned wanted = [] {
-        const unsigned configured = render_copy_configured_threads();
-        if (configured) return configured;
-        const unsigned hardware = std::thread::hardware_concurrency();
-        return std::min(hardware ? hardware : 4u, 8u);
-    }();
-    return wanted;
-}
-
-inline void parallel_render_memcpy(void* dst, const void* src, size_t bytes) {
-    const unsigned configured = render_copy_configured_threads();
-    // Below this the copy is not worth splitting; above it the win is real and bandwidth-bound,
-    // which is why the worker count is capped rather than scaled to the core count.
-    constexpr size_t kMinParallelBytes = 2u << 20;
-    if (bytes < kMinParallelBytes || configured == 1) {
-        std::memcpy(dst, src, bytes);
-        return;
-    }
-    // hardware_concurrency is only a scheduling hint, and some standard libraries probe sysfs
-    // on every call. Discover it once, only when an automatic parallel copy actually needs it.
-    const unsigned wanted = render_copy_wanted_threads();
-    const unsigned threads = static_cast<unsigned>(
-        std::min<size_t>(wanted, bytes / (1u << 20)));
-    if (threads <= 1) { std::memcpy(dst, src, bytes); return; }
-    prosper::host::run_shared_ranges(bytes, threads, [&](size_t begin, size_t end) {
-        std::memcpy(static_cast<uint8_t*>(dst) + begin, static_cast<const uint8_t*>(src) + begin,
-                    end - begin);
-    });
-}
-
-struct RenderCopySpan {
-    void* destination = nullptr;
-    const void* source = nullptr;
-    size_t bytes = 0;
-};
-
-// Execute many small, independent uploads with one worker cohort. A settled Blue Prince pass
-// commonly produces hundreds of gap-free unions around 250 KiB each: every individual copy is
-// correctly below parallel_render_memcpy's 2 MiB threshold, but together they move about 97 MiB.
-// Starting workers per union would cost more than it saves, while serializing the whole batch leaves
-// the already-independent destination slices on one CPU.
-//
-// Callers retain every source and destination until return. Sources may overlap because they are
-// read only; destinations must be disjoint and must not alias a source. Logical 1 MiB tasks split
-// large spans without allocating a second task vector.
-inline void parallel_render_memcpy_batch(std::span<const RenderCopySpan> spans) {
-    constexpr size_t kMinParallelBytes = 2u << 20;
-    constexpr size_t kTaskBytes = 1u << 20;
-    size_t total_bytes = 0;
-    size_t task_count = 0;
-    for (const RenderCopySpan& span : spans) {
-        if (!span.bytes) continue;
-        const size_t span_tasks = (span.bytes - 1) / kTaskBytes + 1;
-        if (total_bytes > SIZE_MAX - span.bytes || task_count > SIZE_MAX - span_tasks) {
-            for (const RenderCopySpan& fallback : spans)
-                parallel_render_memcpy(fallback.destination, fallback.source, fallback.bytes);
-            return;
-        }
-        total_bytes += span.bytes;
-        task_count += span_tasks;
-    }
-    const unsigned configured = render_copy_configured_threads();
-    if (total_bytes < kMinParallelBytes || configured == 1 || task_count <= 1) {
-        for (const RenderCopySpan& span : spans)
-            if (span.bytes) std::memcpy(span.destination, span.source, span.bytes);
-        return;
-    }
-    const unsigned threads = static_cast<unsigned>(
-        std::min<size_t>(render_copy_wanted_threads(), total_bytes / kTaskBytes));
-    if (threads <= 1) {
-        for (const RenderCopySpan& span : spans)
-            if (span.bytes) std::memcpy(span.destination, span.source, span.bytes);
-        return;
-    }
-
-    // `threads` takers, not one per task: more of them than that is only contention for memory.
-    std::atomic<size_t> next_task{0};
-    prosper::host::run_shared_tasks(threads, [&](unsigned) {
-        for (size_t task; (task = next_task.fetch_add(1)) < task_count;) {
-            for (const RenderCopySpan& span : spans) {
-                if (!span.bytes) continue;
-                const size_t span_tasks = (span.bytes - 1) / kTaskBytes + 1;
-                if (task >= span_tasks) {
-                    task -= span_tasks;
-                    continue;
-                }
-                const size_t offset = task * kTaskBytes;
-                std::memcpy(static_cast<uint8_t*>(span.destination) + offset,
-                            static_cast<const uint8_t*>(span.source) + offset,
-                            std::min(kTaskBytes, span.bytes - offset));
-                break;
-            }
-        }
-    });
 }
 
 inline bool render_memory_pool_enabled() {
@@ -10342,6 +10227,33 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         PersistentPipeline* entry = nullptr;
     };
     LastPipelineMemo last_pipeline_memo;
+    // Pipelines this pass lacks. They are compiled together once every draw is set up.
+    struct MissingPipeline {
+        PersistentPipelineKey key;
+        std::vector<size_t> draws;   // the first one asked for it; later ones need the same
+        prosper::gpu::OwnedGraphicsPipelineInfo info;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkResult result = VK_ERROR_UNKNOWN;
+    };
+    std::deque<MissingPipeline> missing_pipelines;
+    const bool one_pipeline_at_a_time = PROSPER_ENV_ON("PROSPER_ONE_PIPELINE_AT_A_TIME");
+    // A new pipeline is the draw's to destroy unless the persistent cache takes it.
+    auto adopt_pipeline = [&](DV& v, PersistentPipelineKey&& key) {
+        v.ok = true;
+        bool retain = pipeline_cache_enabled && pipeline_cache_limit;
+        while (retain && !avoid_cache_eviction && pipeline_cache.size() >= pipeline_cache_limit) {
+            last_pipeline_memo.valid = false;
+            if (!evict_pipeline()) retain = false;
+        }
+        if (retain && pipeline_cache.size() >= pipeline_cache_limit) retain = false;
+        if (!retain) return;
+        auto inserted =
+            pipeline_cache.emplace(std::move(key), PersistentPipeline{v.pipe, pipeline_generation});
+        v.pipeline_cached = true;
+        last_pipeline_memo.valid = true;
+        last_pipeline_memo.key = inserted.first->first;
+        last_pipeline_memo.entry = &inserted.first->second;
+    };
 
     uint64_t pass_feedback_bases[prosper::gpu::kColorTargetCount]{};
     bool pass_feedback_active[prosper::gpu::kColorTargetCount]{};
@@ -13024,7 +12936,15 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     last_pipeline_memo.entry = &found->second;
                 } else {
                     last_pipeline_memo.valid = false;
-                    ++pipeline_stats.misses;
+                    const auto missing =
+                        std::ranges::find(missing_pipelines, pipeline_key, &MissingPipeline::key);
+                    if (missing != missing_pipelines.end()) {
+                        missing->draws.push_back(di);
+                        create_pipeline = false;
+                        ++pipeline_stats.hits;
+                    } else {
+                        ++pipeline_stats.misses;
+                    }
                 }
             }
             // PROSPER_PIPEKEY_LOG (#2471): pair the graphics-pipeline cache decision with the
@@ -13102,6 +13022,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 fprintf(stderr, "[backend-trace] draw=%zu create-pipeline begin\n", di);
                 fflush(stderr);
             }
+            const bool can_wait = pipeline_cache_enabled && pipeline_cache_limit &&
+                                  !one_pipeline_at_a_time && !backend_trace;
+            if (can_wait) {
+                MissingPipeline& missing = missing_pipelines.emplace_back();
+                if (missing.info.copy_from(gp)) {
+                    missing.key = std::move(pipeline_key);
+                    missing.draws.push_back(di);
+                    continue;
+                }
+                missing_pipelines.pop_back();
+            }
             VkResult pipeline_result;
             {
                 // #3891 shader-compile: one clock pair per pipeline-cache MISS (a hit never gets
@@ -13109,8 +13040,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 const prosper::diagnostics::perf::CostScope perf_pipeline(
                     prosper::diagnostics::perf::Cost::PipelineCreate);
                 std::lock_guard<std::timed_mutex> cache_lock(graphics_driver_cache_mutex());
-                pipeline_result = vkCreateGraphicsPipelines(
-                    dev, ctx.driver_pipeline_cache, 1, &gp, nullptr, &v.pipe);
+                pipeline_result = prosper::gpu::create_graphics_pipeline(
+                    dev, ctx.driver_pipeline_cache, gp, v.pipe);
             }
             if (backend_trace) {
                 fprintf(stderr,
@@ -13118,31 +13049,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         di, (int)pipeline_result, (void*)v.pipe);
                 fflush(stderr);
             }
-            if (pipeline_result != VK_SUCCESS) {
-                // The only place a draw that survived setup fails to reach the GPU. Disjoint from
-                // the six reasons above by construction: each of those `continue`s before here.
+            if (pipeline_result == VK_SUCCESS)
+                adopt_pipeline(v, std::move(pipeline_key));
+            else   // disjoint from the reasons above: each of those `continue`s before here
                 prosper::gpu::draw_disposition_census().note_dropped(
                     prosper::gpu::DrawDrop::PipelineCreation);
-            }
-            if (pipeline_result == VK_SUCCESS) {
-                v.ok = true;
-                bool retain = pipeline_cache_enabled && pipeline_cache_limit;
-                while (retain && !avoid_cache_eviction &&
-                       pipeline_cache.size() >= pipeline_cache_limit) {
-                    last_pipeline_memo.valid = false;
-                    if (!evict_pipeline()) retain = false;
-                }
-                if (retain && pipeline_cache.size() >= pipeline_cache_limit) retain = false;
-                if (retain) {
-                    auto inserted = pipeline_cache.emplace(
-                        std::move(pipeline_key),
-                        PersistentPipeline{v.pipe, pipeline_generation});
-                    v.pipeline_cached = true;
-                    last_pipeline_memo.valid = true;
-                    last_pipeline_memo.key = inserted.first->first;
-                    last_pipeline_memo.entry = &inserted.first->second;
-                }
-            }
         }
         pipeline_stats.entries = pipeline_cache.size();
         const auto setup_pipeline_ready = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
@@ -13150,6 +13061,39 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             setup_pipeline_ms += setup_elapsed_ms(setup_resources_ready, setup_pipeline_key_ready);
             setup_pipeline_ms += setup_elapsed_ms(setup_pipeline_create_begin, setup_pipeline_ready);
         }
+    }
+
+    if (!missing_pipelines.empty()) {
+        const auto create_begin = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
+        {
+            namespace perf = prosper::diagnostics::perf;
+            const perf::CostScope perf_pipeline(perf::Cost::PipelineCreate);
+            perf::add_cost(perf::Cost::PipelineCreate, 0, missing_pipelines.size() - 1);
+            const std::lock_guard cache_lock(graphics_driver_cache_mutex());
+            prosper::gpu::create_graphics_pipelines(dev, ctx.driver_pipeline_cache,
+                                                    missing_pipelines);
+        }
+        for (MissingPipeline& missing : missing_pipelines) {
+            if (missing.result != VK_SUCCESS) {
+                for (size_t i = 0; i < missing.draws.size(); ++i)
+                    prosper::gpu::draw_disposition_census().note_dropped(
+                        prosper::gpu::DrawDrop::PipelineCreation);
+                continue;
+            }
+            for (const size_t draw : missing.draws) {
+                DV& v = dv[draw];
+                v.pipe = missing.pipeline;
+                if (draw == missing.draws.front()) {
+                    adopt_pipeline(v, std::move(missing.key));
+                } else {
+                    v.ok = true;
+                    v.pipeline_cached = true;   // the first draw or the cache destroys it
+                }
+            }
+        }
+        pipeline_stats.batched = missing_pipelines.size();
+        pipeline_stats.entries = pipeline_cache.size();
+        if (timing_enabled) setup_pipeline_ms += setup_elapsed_ms(create_begin, TimingClock::now());
     }
 
     // All jobs point into the synchronous borrowed guest views and disjoint slices of the pass's

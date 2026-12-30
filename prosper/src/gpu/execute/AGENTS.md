@@ -142,6 +142,8 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   the backend proves it from the in-submit write journal (`guest_gpu_writes_since`), which answers
   Unknown outside `execute_ordered_items`, so a test must run producer and consumer in one ordered
   submit. `indirect_dispatch_stats()` counts the two routes without a log.
+- `graphics_pipeline_batch_vk` — the graphics pipelines a pass is missing, compiled side by side on the
+  shared workers once all its draws are set up. The submit thread waits for them (#5777).
 - `submitted_work` — waiting for draws and dispatches that the submit thread went on without, ahead of
   anything whose effect the guest may see.
 - `gpu_dependency_graph` — ordering and dependencies between submitted work.
