@@ -905,6 +905,7 @@ PROSPER_SLICEMAP  unclassified
 PROSPER_SLICEMAPS  unclassified
 PROSPER_SLICESTRIDE  unclassified
 PROSPER_SLICEWATCH  unclassified
+PROSPER_SMALL_TARGETS_BY_CPU  diagnostic  # control arm: small drawn targets are read back and stored in guest memory by the CPU, with a wait, not by the GPU; guest-visible result identical
 PROSPER_SNAP_AT_FLIPS  unclassified
 PROSPER_SNAP_DIR  unclassified
 PROSPER_SRTDUMP  unclassified
@@ -996,6 +997,8 @@ PROSPER_VS_DUMP  unclassified
 PROSPER_VULKAN_LIB  unclassified
 PROSPER_WAITCALLER  unclassified
 PROSPER_WAITCAP  unclassified
+PROSPER_WAIT_AT_PARSER_STALLS  diagnostic  # control arm: a parser stall finishes all submitted GPU work; guest-visible result identical
+PROSPER_WAIT_AT_SUBMIT_END  diagnostic  # control arm: labels, submit ends and drawing batches wait for all GPU work on the submit thread; guest-visible result identical
 PROSPER_WAIT_DEFER  unclassified
 PROSPER_WAIT_PRODUCER_TRACE  diagnostic  # bounded pending-writer attribution; does not change waits or write visibility
 PROSPER_WAIT_TIMEOUT_MS  unclassified

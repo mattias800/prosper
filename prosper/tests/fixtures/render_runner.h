@@ -4,6 +4,7 @@
 // including test links Vulkan::Vulkan.
 #pragma once
 #include <thread>
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_write_watch.hpp"   // VA->phys for the #2932 target census
 #include "host/memory/guest_memory_map.hpp"    // mapping generation for opt-in range census
 #include "hle/memory/guest_memory_topology.hpp" // authoritative physical aliases for DS invalidation
@@ -2319,6 +2320,8 @@ public:
     }
 
     void discard() {
+        if (!commands_.empty() && !backend_has_unproven_submission())
+            prosper::host::wait_for_submitted_gpu_work();   // its cleanups count on that
         if (!commands_.empty())
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
         clear_commands();
@@ -2500,6 +2503,9 @@ private:
             result.submit_result == VK_SUCCESS && result.wait_result == VK_SUCCESS);
         if (state != BackendSubmissionState::Complete)
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
+        // The cleanups of a batch count on everything before it being finished, too.
+        if (result.submit_result != VK_SUCCESS && result.submit_result != VK_ERROR_DEVICE_LOST)
+            prosper::host::wait_for_submitted_gpu_work();
         if (state != BackendSubmissionState::Pending) {
             if (state == BackendSubmissionState::Complete && gpu_timestamp_.ended) {
                 uint64_t values[2]{};
@@ -2716,8 +2722,8 @@ inline void discard_color_producer_completion(const ColorProducerCompletion& com
 inline prosper::frontend::CompletedProducer color_producer_for_batch(
         const PersistentColorTargetImage& image, const BackendSubmissionBatch& batch) {
     if (!prosper::frontend::producer_lineage_enabled() || !image.valid) return {};
-    if (image.planned_batch == &batch &&
-        image.planned_ticket.registration == image.registration &&
+    // Another batch that planned it was submitted before this one, and the queue keeps the order.
+    if (image.planned_batch && image.planned_ticket.registration == image.registration &&
         image.planned_ticket.mutation == image.mutation)
         return image.planned_producer;
     return image.completed_producer;
@@ -3251,6 +3257,8 @@ inline bool restore_persistent_color_target_after_mirrored_write(
 
 inline void destroy_persistent_color_target(const RenderVkCtx& ctx,
                                             PersistentColorTargetImage& target) {
+    // Dispatches, copies to guest memory and drawing that nobody waited for may still use it.
+    if (target.image) prosper::host::wait_for_submitted_gpu_work();
     if (target.view) vkDestroyImageView(ctx.dev, target.view, nullptr);
     if (target.image) vkDestroyImage(ctx.dev, target.image, nullptr);
     if (target.memory) prosper::gpu::free_device_memory(ctx.dev, target.memory);
@@ -3273,11 +3281,12 @@ persistent_color_target_evict_sink() {
     return sink;
 }
 
-// May this cached target be evicted now? Not the pass's own, not pinned, and not a valid volume.
+// May this cached target be evicted now? Not the pass's own or one that a later pass used (its batch
+// may still run and has pointers to it), not pinned, and not a valid volume.
 inline bool persistent_color_target_evictable(const PersistentColorTargetKey& key,
                                               const PersistentColorTargetImage& image,
                                               uint64_t current_generation) {
-    if (image.last_use == current_generation || image.pin_count) return false;
+    if (image.last_use >= current_generation || image.pin_count) return false;
     // A valid volume may be the only copy of slices never written to guest memory. The
     // current CPU RTT eviction sink represents one 2D plane; dropping a volume through it
     // would silently replace later 3D samples with stale guest bytes. Keep the bounded image
@@ -3746,39 +3755,86 @@ inline RenderCommandPoolStats render_command_pool_stats() {
                                   cache.available.size()};
 }
 
-// #3948 stage 2: at most one graphics batch whose fence wait was deferred past the render
-// callback. Heap-owned so the batch keeps its address, which ColorProducerCompletion and
-// planned_batch compare by identity. Never destroyed at process exit (a static destructor would
-// wait on a fence of a device that may already be gone); the ordered executor retires it before
-// every submit returns, so it is empty between submits.
-inline std::atomic<BackendSubmissionBatch*>& deferred_backend_submission_slot() {
-    static std::atomic<BackendSubmissionBatch*> slot{nullptr};
-    return slot;
+// #3948: graphics batches that were submitted and not waited for, oldest first. Heap-owned so that a
+// batch keeps its address, which ColorProducerCompletion and planned_batch compare by identity. Never
+// destroyed at process exit (a static destructor would wait on a fence of a device that may already
+// be gone).
+struct DeferredBackendSubmissions {
+    std::mutex mutex;
+    std::deque<BackendSubmissionBatch*> batches;
+    std::atomic<size_t> count{0};
+    // Whether each has a completion number (below). One without is not left running past a label or
+    // the end of its submit, and no second one joins it.
+    bool numbered = true;
+};
+inline DeferredBackendSubmissions& deferred_backend_submissions() {
+    static auto* const submissions = new DeferredBackendSubmissions();
+    return *submissions;
+}
+// They hold transient memory, so not any number of them.
+inline constexpr size_t kMaxDeferredBackendSubmissions = 4;
+
+// Work on the queue is numbered (host/memory/gpu_completion.hpp), by whoever owns the word that the GPU
+// writes the numbers to. `record` puts the next number, behind everything before it, into a command
+// buffer that is submitted next; 0: there are no numbers. `failed`: that submission never ran.
+struct BackendCompletionNumbers {
+    uint32_t (*record)(VkCommandBuffer) = nullptr;
+    void (*failed)(uint32_t) = nullptr;
+};
+inline BackendCompletionNumbers& backend_completion_numbers() {
+    static BackendCompletionNumbers numbers;
+    return numbers;
 }
 
 inline bool backend_submission_deferred() {
-    return deferred_backend_submission_slot().load(std::memory_order_acquire) != nullptr;
+    return deferred_backend_submissions().count.load(std::memory_order_acquire) != 0;
 }
 
-// Wait for the deferred batch, then publish and release exactly as a synchronous batch does at
-// destruction (producer completions, cleanups, timestamp, failure handling). Returns whether a
-// batch was pending. Usually free: the dispatch that followed the batch waited for its own fence,
-// which covers every earlier submission on the queue.
+// Waits for the oldest deferred batches until `leave` are left, then publishes and releases each
+// exactly as a synchronous batch does at destruction (producer completions, cleanups, timestamp,
+// failure handling). With `only_finished` it stops at the first that still runs. The caller holds
+// BackendPersistentResourceGuard: the cleanups (colour-target eviction, spill recovery) and failure
+// cleanups touch that domain, as they do on the synchronous path.
+inline void finish_deferred_backend_submissions(size_t leave = 0, bool only_finished = false) {
+    DeferredBackendSubmissions& submissions = deferred_backend_submissions();
+    for (;;) {
+        BackendSubmissionBatch* batch = nullptr;
+        {
+            const std::scoped_lock lock(submissions.mutex);
+            if (submissions.batches.size() <= leave) return;
+            batch = submissions.batches.front();
+            const bool finished = batch->deferred_fence_signaled();
+            if (only_finished && !finished) return;
+            if (!finished && prosper::diagnostics::perf::enabled())
+                prosper::diagnostics::perf::add(
+                    prosper::diagnostics::perf::Counter::GpuGraphicsDeferredBlocked);
+            submissions.batches.pop_front();
+            submissions.count.store(submissions.batches.size(), std::memory_order_release);
+        }
+        delete batch;   // ~BackendSubmissionBatch retires the deferred submission
+    }
+}
+
+// Every deferred batch. Returns whether there was one. Callers must not hold the guard (its mutex is
+// not recursive).
 inline bool retire_deferred_backend_submission() {
-    // Asked before every memory effect; an exchange waits for all earlier stores even for nothing.
-    if (!backend_submission_deferred()) return false;
-    BackendSubmissionBatch* batch =
-        deferred_backend_submission_slot().exchange(nullptr, std::memory_order_acq_rel);
-    if (!batch) return false;
-    if (prosper::diagnostics::perf::enabled() && !batch->deferred_fence_signaled())
-        prosper::diagnostics::perf::add(
-            prosper::diagnostics::perf::Counter::GpuGraphicsDeferredBlocked);
-    // The pass cleanups (colour-target eviction, spill recovery) and failure cleanups touch the
-    // persistent-resource domain; the synchronous path runs them inside the render call's guard.
-    // Callers must not hold the guard (its mutex is not recursive).
+    if (!backend_submission_deferred()) return false;   // asked before every memory effect
     const BackendPersistentResourceGuard guard;
-    delete batch;   // ~BackendSubmissionBatch retires the deferred submission
+    finish_deferred_backend_submissions();
     return true;
+}
+
+inline void retire_unnumbered_backend_submission() {
+    if (!deferred_backend_submissions().numbered) (void)retire_deferred_backend_submission();
+}
+
+// Before more drawing: releases what has finished and leaves room for another batch.
+inline void make_room_for_backend_submission() {
+    if (!backend_submission_deferred()) return;
+    const BackendPersistentResourceGuard guard;
+    finish_deferred_backend_submissions(0, /*only_finished=*/true);
+    finish_deferred_backend_submissions(
+        deferred_backend_submissions().numbered ? kMaxDeferredBackendSubmissions - 1 : 0);
 }
 
 // Submit `batch` and return without waiting for it. A trailing global memory barrier is appended
@@ -3787,7 +3843,7 @@ inline bool retire_deferred_backend_submission() {
 // to provide implicitly. Returns false when the batch was not deferred; it has then been completed
 // synchronously (or finished as a failure) exactly as before, by its destructor.
 inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatch> batch) {
-    retire_deferred_backend_submission();   // at most one outstanding
+    make_room_for_backend_submission();
     if (!batch || !batch->pending() || batch->retains_pending_resources() ||
         backend_has_unproven_submission())
         return false;
@@ -3798,6 +3854,8 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     bool recorded = vkBeginCommandBuffer(lease.command, &begin) == VK_SUCCESS;
+    uint32_t number = 0;
+    const BackendCompletionNumbers numbers = backend_completion_numbers();
     if (recorded) {
         // The last pass did not flush, so it did not close the batch's device envelope either
         // (the backend writes the end timestamp only into a flushing command). Close it here so
@@ -3809,9 +3867,11 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         vkCmdPipelineBarrier(lease.command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier,
                              0, nullptr, 0, nullptr);
+        if (numbers.record) number = numbers.record(lease.command);
         recorded = vkEndCommandBuffer(lease.command) == VK_SUCCESS;
     }
     if (!recorded) {
+        if (number) numbers.failed(number);
         release_render_command_pool(ctx.dev, ctx.qfi, lease);
         return false;
     }
@@ -3825,12 +3885,19 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         const BackendPersistentResourceGuard guard;
         if (!batch->submit_deferred(ctx.dev, ctx.queue)) {
             batch.reset();   // completes (runs cleanups) inside the guard
+            if (number) numbers.failed(number);
             return false;
         }
+        if (number) prosper::host::note_gpu_work_submitted(number);
     }
     if (prosper::diagnostics::perf::enabled())
         prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::GpuGraphicsDeferred);
-    deferred_backend_submission_slot().store(batch.release(), std::memory_order_release);
+    if (!number) retire_deferred_backend_submission();   // no second one beside it
+    DeferredBackendSubmissions& submissions = deferred_backend_submissions();
+    const std::scoped_lock lock(submissions.mutex);
+    submissions.numbered = number != 0;
+    submissions.batches.push_back(batch.release());
+    submissions.count.store(submissions.batches.size(), std::memory_order_release);
     return true;
 }
 
@@ -4026,11 +4093,6 @@ inline PersistentColorTargetImage* ensure_persistent_color_target_for_compute_ov
         bool* allocation_failed = nullptr) {
     if (allocation_failed) *allocation_failed = false;
     const auto vulkan_failed = [&]() { if (allocation_failed) *allocation_failed = true; };
-    // #3948 stage 2: this path may evict (destroy) colour targets, and a deferred graphics batch
-    // both counts as pending (refusing that eviction) and still owes its own completion-time
-    // eviction. Retire it first -- before the resource guard (its cleanups may take it) and before
-    // any entry of this call exists for those cleanups to touch.
-    retire_deferred_backend_submission();
     const BackendPersistentResourceGuard guard;
     if (!id || !width || !height || backend_has_unproven_submission()) return nullptr;
     const RenderVkCtx& ctx = render_vk_ctx();
@@ -4038,6 +4100,12 @@ inline PersistentColorTargetImage* ensure_persistent_color_target_for_compute_ov
     format = backend_color_format(format);
     const PersistentColorTargetKey key{id, width, height, format};
     auto& cache = persistent_color_target_cache();
+    if (const auto existing = cache.find(key); existing != cache.end() && existing->second.image)
+        return &existing->second;
+    // #3948: this path may evict (destroy) colour targets, and a deferred graphics batch both counts
+    // as pending (refusing that eviction) and still owes its own completion-time eviction. Finish
+    // it before any entry of this call exists for those cleanups to touch.
+    finish_deferred_backend_submissions();
     auto [found, inserted] = cache.try_emplace(key);
     PersistentColorTargetImage& target = found->second;
     if (target.image) return &target;
@@ -6533,6 +6601,9 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
         const size_t count_ceiling = persistent_color_target_count_ceiling(true);
         if (ir.size <= limit && !eviction_deferred) {
             ++src->pin_count;
+            if (persistent_color_target_cache().size() > count_limit ||
+                persistent_color_target_bytes() > limit - ir.size)
+                retire_deferred_backend_submission();   // they may use what is evicted
             while ((persistent_color_target_cache().size() > count_limit ||
                     persistent_color_target_bytes() > limit - ir.size) &&
                    evict_persistent_color_target(ctx, persistent_color_target_generation())) {}
@@ -7950,8 +8021,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         disposition.rebatch(draws.size(), ngg_draws.size());
         draws = ngg_draws;
     }
-    bool avoid_cache_eviction = active_submission.pending() ||
+    bool avoid_cache_eviction = active_submission.pending() || backend_submission_deferred() ||
                                 backend_has_unproven_submission();
+    // Asked once a cache is full: earlier batches that still run are finished for it, but not the
+    // commands that this one has recorded.
+    const auto may_evict = [&] {
+        if (!avoid_cache_eviction) return true;
+        if (active_submission.pending() || backend_has_unproven_submission()) return false;
+        finish_deferred_backend_submissions();
+        avoid_cache_eviction = backend_has_unproven_submission();
+        return !avoid_cache_eviction;
+    };
     const bool persistent_color_targets_enabled =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
         !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BACKEND_PERSISTENT_COLOR_TARGETS");
@@ -7996,6 +8076,16 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     resource.persistent_render_target_id == volume_attempt.ids[slot])
                     return disposition.refuse(DD::VolumeFeedback, out);   // no prior snapshot
     const uint64_t color_target_generation = ++persistent_color_target_generation();
+    // Room for one more colour target of `bytes`. Finishing earlier batches may already make it.
+    const auto evict_color_targets_for = [&](VkDeviceSize bytes) {
+        const VkDeviceSize limit = persistent_color_target_limit();
+        const auto too_full = [&] {
+            return persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
+                   bytes > limit || persistent_color_target_bytes() > limit - bytes;
+        };
+        if (!too_full() || !may_evict()) return;
+        while (too_full() && evict_persistent_color_target(ctx, color_target_generation)) {}
+    };
     VkInstance inst = ctx.inst; (void)inst; VkPhysicalDevice phys = ctx.phys;
     VkDevice dev = ctx.dev; VkQueue queue = ctx.queue; uint32_t qfi = ctx.qfi;
     // The command pool is acquired BEFORE any other resource (#3721). Acquisition can fail under
@@ -8541,10 +8631,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             // budget floor: `ir.size > limit` (here) and `ir.size <= limit` (retention check) are evaluated
             // first, so the subtraction only runs when `ir.size <= limit`. Keep those operands ahead of it —
             // reordering would let a single over-budget target underflow the subtraction to a huge value.
-            while (!avoid_cache_eviction &&
-                   (persistent_color_target_cache().size() > persistent_color_target_count_limit() || ir.size > limit ||
-                    persistent_color_target_bytes() > limit - ir.size) &&
-                   evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(ir.size);
             if (ir.size <= limit && persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
                 persistent_color_target_bytes() <= limit - ir.size &&
@@ -8687,12 +8774,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         color1_allocation.allocationSize = color1_requirements.size;
         if (persistent_color1) {
             const VkDeviceSize limit = persistent_color_target_limit();
-            while (!avoid_cache_eviction &&
-                   (persistent_color_target_cache().size() >
-                            persistent_color_target_count_limit() ||
-                    color1_requirements.size > limit ||
-                    persistent_color_target_bytes() > limit - color1_requirements.size) &&
-                   evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(color1_requirements.size);
             if (color1_requirements.size <= limit &&
                 persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
@@ -8820,12 +8902,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         allocation.allocationSize = requirements.size;
         if (cached_extra[slot]) {
             const VkDeviceSize limit = persistent_color_target_limit();
-            while (!avoid_cache_eviction &&
-                   (persistent_color_target_cache().size() >
-                            persistent_color_target_count_limit() ||
-                    requirements.size > limit ||
-                    persistent_color_target_bytes() > limit - requirements.size) &&
-                   evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(requirements.size);
             if (requirements.size <= limit &&
                 persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
@@ -9522,6 +9599,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             if (pressure_batch_result.submit_result != VK_SUCCESS ||
                 pressure_batch_result.wait_result != VK_SUCCESS)
                 return disposition.refuse(DD::PressureFlush, out);
+            finish_deferred_backend_submissions();
             avoid_cache_eviction = false;
             persistent_texture_batch_floor = texture_generation;
             static std::atomic<uint64_t> pressure_flushes{0};
@@ -10239,7 +10317,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     auto adopt_pipeline = [&](DV& v, PersistentPipelineKey&& key) {
         v.ok = true;
         bool retain = pipeline_cache_enabled && pipeline_cache_limit;
-        while (retain && !avoid_cache_eviction && pipeline_cache.size() >= pipeline_cache_limit) {
+        while (retain && pipeline_cache.size() >= pipeline_cache_limit && may_evict()) {
             last_pipeline_memo.valid = false;
             if (!evict_pipeline()) retain = false;
         }
@@ -12363,9 +12441,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             } else {
                                 ++resource_reuse_stats.persistent_texture_binding_misses;
                                 constexpr size_t max_bindings_per_texture = 32;
-                                if (!avoid_cache_eviction &&
-                                    persistent_image->second.bindings.size() >=
-                                        max_bindings_per_texture) {
+                                if (persistent_image->second.bindings.size() >=
+                                        max_bindings_per_texture &&
+                                    may_evict()) {
                                     auto victim = persistent_image->second.bindings.end();
                                     for (auto it = persistent_image->second.bindings.begin();
                                          it != persistent_image->second.bindings.end(); ++it) {
@@ -12626,9 +12704,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             vkCreateDescriptorSetLayout(dev, &layout_info, nullptr, &shared_layout.handle);
                             if (can_persist_dsl) {
                                 ++resource_reuse_stats.persistent_descriptor_set_layout_misses;
-                                while (!avoid_cache_eviction &&
-                                       persistent_descriptor_set_layouts.size() >= descriptor_set_layout_cache_limit &&
-                                       evict_persistent_descriptor_set_layout()) {}
+                                while (persistent_descriptor_set_layouts.size() >=
+                                           descriptor_set_layout_cache_limit &&
+                                       may_evict() && evict_persistent_descriptor_set_layout()) {}
                                 if (shared_layout.handle &&
                                     persistent_descriptor_set_layouts.size() < descriptor_set_layout_cache_limit) {
                                     persistent_descriptor_set_layouts.emplace(
@@ -12771,9 +12849,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     vkCreatePipelineLayout(dev, &layout_info, nullptr, &shared_layout.handle);
                     if (can_persist_pipeline_layout) {
                         ++resource_reuse_stats.persistent_pipeline_layout_misses;
-                        while (!avoid_cache_eviction &&
-                               persistent_pipeline_layouts.size() >= pipeline_layout_cache_limit &&
-                               evict_persistent_pipeline_layout()) {}
+                        while (persistent_pipeline_layouts.size() >= pipeline_layout_cache_limit &&
+                               may_evict() && evict_persistent_pipeline_layout()) {}
                         if (shared_layout.handle &&
                             persistent_pipeline_layouts.size() < pipeline_layout_cache_limit) {
                             persistent_pipeline_layouts.emplace(
@@ -14477,8 +14554,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // Do not evict while an earlier command buffer is pending: it may still reference the candidate.
     // #3873: with earlier commands of this batch still pending, evict only images no pass of the
     // batch has used, and retire them through the batch's completion cleanup.
-    const bool defer_texture_eviction = avoid_cache_eviction &&
-        persistent_texture_deferred_eviction_enabled() && active_submission.pending() &&
+    const bool defer_texture_eviction =
+        avoid_cache_eviction && persistent_texture_deferred_eviction_enabled() &&
+        (active_submission.pending() || backend_submission_deferred()) &&
         !backend_has_unproven_submission();
     const bool texture_eviction_allowed = !avoid_cache_eviction || defer_texture_eviction;
     // #3891 perf ledger: per-pass counts, flushed once after admission (texture-cache-thrash).

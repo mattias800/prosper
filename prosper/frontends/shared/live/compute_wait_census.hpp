@@ -74,7 +74,8 @@ struct ComputeWaitCensus {
                      static_cast<unsigned long long>(not_waited));
         using Reader = host::GpuCompletionReader;
         static constexpr std::array readers{"memory written in place", "kept bytes",
-                                            "kept bytes going home", "ordered operations"};
+                                            "kept bytes going home", "ordered operations",
+                                            "labels, beside the submit thread"};
         static_assert(readers.size() == static_cast<size_t>(Reader::kCount));
         for (size_t i = 0; i < readers.size(); ++i) {
             const host::GpuCompletionWaits waits =

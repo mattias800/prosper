@@ -10959,11 +10959,11 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // before this submit returns, even on a path that leaves the loop early (declared after the
     // guest-write scope, so it runs first).
     struct DeferredGraphicsRetireGuard {
-        ~DeferredGraphicsRetireGuard() { retire_submitted_work(RetireReason::SubmitEnd); }
+        ~DeferredGraphicsRetireGuard() { leave_submitted_work_running(RetireReason::SubmitEnd); }
     } deferred_graphics_retire_guard;
     const bool defer_graphics_wait = graphics_deferred_wait_enabled();
     auto flush_span = [&](bool authoritative_readback = false, bool before_dispatch = false,
-                          bool final_span = false) {
+                          bool final_span = false, bool before_label = false) {
         const bool has_draws = !span.empty();
         if (!render || (!has_draws && (!final_span || !result.render_spans))) return;
         if (has_draws)
@@ -10972,12 +10972,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         LiveRenderPhase saved = g_live_phase;
         g_live_phase = {result.render_spans == 0, final_span, authoritative_readback};
         g_live_phase.source_submit = submit_no;
-        // Only a span whose NEXT operation is a dispatch: the dispatch reaches renderer state
+        // A span whose NEXT operation is a dispatch: the dispatch reaches renderer state
         // through the live-target bridge, whose CPU reads submit and wait their own fence on the
         // same queue (which covers this batch), and its GPU reads are ordered by queue submission
-        // plus the batch's trailing barrier. Every other operation retires first.
-        g_live_phase.defer_batch_completion = defer_graphics_wait && before_dispatch &&
-                                              !final_span && !authoritative_readback;
+        // plus the batch's trailing barrier. Before a queued label, and at the end of the submit,
+        // the label waits for the batch's number. Every other operation retires first.
+        g_live_phase.defer_batch_completion =
+            defer_graphics_wait && !authoritative_readback &&
+            ((before_dispatch && !final_span) ||
+             ((before_label || final_span) && numbered_graphics_may_run_on()));
         // A layered depth replay becomes one item per slice here, moving the span's own items
         // (ngg_depth_slices.hpp); the registered renderer's wrapper then finds nothing to copy.
         expand_ngg_depth_slices_in_place(span);
@@ -11329,6 +11332,10 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
+                // A batch that still runs would have this draw refused.
+                if (scalar_ordering && graphics_producer_status().pending &&
+                    draw_can_take_scalar_read_point(read_state))
+                    retire_deferred_graphics();
                 auto scalar_inputs =
                     scalar_ordering
                         ? prepare_ordered_scalar_draw(read_points, submit_no,
@@ -11987,17 +11994,25 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::ParserStall:
                 flush_span();
-                retire_submitted_work(RetireReason::ParserStall);   // #3948 stage 2
+                // The stall makes counts and indices that the GPU writes safe to read. Whoever reads
+                // those here asks guest_readable, which waits for the dispatches that write them.
+                if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_AT_PARSER_STALLS"))
+                    retire_submitted_work(RetireReason::ParserStall);
+                else
+                    retire_deferred_graphics();   // #3948 stage 2
                 // Once an argument-producing epoch fails, a later empty/redundant stall cannot
                 // make the stale bytes trustworthy again. Keep the submit poisoned until it ends.
                 indirect_dependencies_ok &= producer_epoch_ok;
                 producer_epoch_ok = true;
                 break;
             case RetainedSubmitKind::MemoryEffect:
-                flush_span();
-                // #3948 stage 2: a label/EOP/WRITE_DATA write tells the guest everything before it
-                // is done, so no graphics batch may still be pending when it lands.
-                retire_submitted_work(RetireReason::MemoryEffect);
+                flush_span(false, false, false, /*before_label=*/true);
+                // #3948: a label/EOP/WRITE_DATA write tells the guest everything before it is done,
+                // so nothing before it may still be pending when it lands.
+                if (lands_at_once(st.ordered_memory_effects[operation.index].cmd))
+                    retire_submitted_work(RetireReason::MemoryEffect);
+                else
+                    leave_submitted_work_running(RetireReason::MemoryEffect);
                 {
                     const GpuState::MemoryEffect& effect =
                         st.ordered_memory_effects[operation.index];
@@ -12066,7 +12081,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 break;
         }
     }
-    retire_submitted_work(
+    leave_submitted_work_running(
         RetireReason::SubmitEnd);   // #3948 stage 2 (the guard above covers early exits)
     // Snapshot observations can split adjacent semantic draws, and later draws/dispatches can
     // refuse or do no work. Only the actual end of ordered execution is final. If the last producer

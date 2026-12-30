@@ -13,6 +13,7 @@
 namespace prosper::gpu {
 namespace {
 std::atomic<void (*)()> g_deferred_graphics_retirer{nullptr};
+std::atomic<void (*)()> g_numbered_graphics_leaver{nullptr};
 std::atomic<void (*)()> g_chained_compute_retirer{nullptr};
 
 struct RetireCensus {
@@ -69,6 +70,9 @@ void set_deferred_graphics_retirer(void (*fn)()) {
 void retire_deferred_graphics() {
     if (auto* fn = g_deferred_graphics_retirer.load(std::memory_order_acquire)) fn();
 }
+void set_numbered_graphics_leaver(void (*fn)()) {
+    g_numbered_graphics_leaver.store(fn, std::memory_order_release);
+}
 void set_chained_compute_retirer(void (*fn)()) {
     g_chained_compute_retirer.store(fn, std::memory_order_release);
 }
@@ -77,6 +81,23 @@ void retire_submitted_work(RetireReason reason) {
     retire_deferred_graphics();
     if (auto* fn = g_chained_compute_retirer.load(std::memory_order_acquire)) fn();
     retire_census().add(reason, std::chrono::steady_clock::now() - began);
+}
+namespace {
+bool waits_at_submit_end() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
+    return PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_AT_SUBMIT_END");
+}
+}   // namespace
+bool numbered_graphics_may_run_on() {
+    return g_numbered_graphics_leaver.load(std::memory_order_acquire) && !waits_at_submit_end();
+}
+void leave_submitted_work_running(RetireReason reason) {
+    if (waits_at_submit_end())
+        retire_submitted_work(reason);
+    else if (auto* fn = g_numbered_graphics_leaver.load(std::memory_order_acquire))
+        fn();
+    else
+        retire_deferred_graphics();
 }
 bool compute_chaining_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it

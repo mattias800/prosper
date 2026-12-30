@@ -1089,6 +1089,7 @@ struct VulkanComputeContext : DispatchObjects {
     // was retired. After a failed wait the device counts as lost and everything stays allocated.
     bool retire_chained(bool wait, size_t leave = 0);
     bool prepare_completion_word();
+    uint32_t record_completion_number(VkCommandBuffer command);   // after everything before it
     prosper::frontend::GuestPagesNeeded guest_pages_needed;   // by the dispatch being set up
     // The GPU time of a completed dispatch, for the performance ledger.
     void note_dispatch_time(const DispatchObjects& objects) const {
@@ -1301,6 +1302,8 @@ struct VulkanComputeContext : DispatchObjects {
 
     ~VulkanComputeContext() {
         retire_chained(true);
+        // Drawing writes its numbers into this context's memory.
+        if (!device_lost && !completion_unproven) prosper::host::wait_for_submitted_gpu_work();
         try {   // the results still kept in this context's buffers
             prosper::host::deferred_guest_results_stop();
         } catch (...) { std::fputs("[guest-results] some results were lost at exit\n", stderr); }
@@ -7080,6 +7083,19 @@ bool VulkanComputeContext::prepare_completion_word() {
     completion_word = ::new (mapped) std::atomic<uint32_t>(0);
     prosper::host::set_gpu_completion_word(completion_word);
     return true;
+}
+
+uint32_t VulkanComputeContext::record_completion_number(VkCommandBuffer command) {
+    const uint32_t number = ++last_dispatch_number;
+    VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    all.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    all.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                         &all, 0, nullptr, 0, nullptr);
+    vkCmdFillBuffer(command, completion_buffer, 0, sizeof(uint32_t), number);
+    prosper::gpu::record_host_read_barrier(command, completion_buffer);
+    return number;
 }
 
 bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
@@ -13217,15 +13233,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             !device_buffers.has_results() &&
             (!item.may_be_chained || ctx.prepare_completion_word()) &&
             can_be_chained(ctx, item, *owned)) {
-            running = ++ctx.last_dispatch_number;
-            VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            all.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-            all.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                 1, &all, 0, nullptr, 0, nullptr);
-            vkCmdFillBuffer(command, ctx.completion_buffer, 0, sizeof(uint32_t), running);
-            prosper::gpu::record_host_read_barrier(command, ctx.completion_buffer);
+            running = ctx.record_completion_number(command);
         } else {
             prosper::frontend::make_left_images_visible(command, images);
             ctx.guest_pages_needed.bring_home_by_cpu();
@@ -13303,8 +13311,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (running && !submit_gate_refused && compute_submit_rc != VK_SUCCESS) {
             // The CPU does what was promised, then says that the dispatch is over.
             ctx.retire_chained(true);
+            if (compute_submit_rc != VK_ERROR_DEVICE_LOST)
+                prosper::host::wait_for_gpu_completion(running - 1,
+                                                       prosper::host::GpuCompletionReader::Retire);
             ctx.guest_pages_needed.submitted(false);
-            ctx.completion_word->store(running, std::memory_order_release);
+            prosper::host::gpu_work_never_ran(*ctx.completion_word, running);
         }
         ctx.guest_pages_needed.submitted(true);
         if (submit_gate_refused) {
@@ -14091,6 +14102,96 @@ std::array<uint32_t, 3> live_compute_workgroup_count_limits_for_test() {
 
 uint64_t live_compute_sampled_image_upload_skips() {
     return g_sampled_image_upload_skips.load(std::memory_order_relaxed);
+}
+
+namespace {
+// Whoever numbers work for the renderer has to work on its queue.
+VulkanComputeContext* numbering_context() {
+    auto* context = g_live_compute_context.load(std::memory_order_acquire);
+    return context && context->borrowed && !context->device_lost && !context->completion_unproven &&
+                   context->prepare_completion_word()
+               ? context
+               : nullptr;
+}
+}   // namespace
+
+bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
+    auto* context = numbering_context();
+    return context && context->guest_memory.window(addr, bytes);
+}
+
+uint32_t record_gpu_completion_number(VkCommandBuffer command) {
+    auto* context = numbering_context();
+    return context ? context->record_completion_number(command) : 0;
+}
+
+void gpu_completion_number_failed(uint32_t number) {
+    auto* context = g_live_compute_context.load(std::memory_order_acquire);
+    if (!context || !context->completion_word) return;
+    context->retire_chained(true);
+    prosper::host::gpu_work_never_ran(*context->completion_word, number);
+}
+
+bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
+                                 std::span<const VkBufferImageCopy> texels) {
+    auto* context = numbering_context();
+    if (!context || texels.empty() || !context->prepare_dispatch_commands()) return false;
+    VulkanComputeContext& ctx = *context;
+    const auto window = ctx.guest_memory.window(addr, bytes);
+    if (!window) return false;
+    std::vector<VkBufferImageCopy> copies(texels.begin(), texels.end());
+    for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
+
+    const VkCommandBuffer command = ctx.command_buffer;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return false;
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.oldLayout = layout;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // An earlier store into the same guest memory comes first, too.
+    VkMemoryBarrier stores{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    stores.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    stores.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &stores, 0, nullptr, 1, &barrier);
+    vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, window.buffer,
+                           static_cast<uint32_t>(copies.size()), copies.data());
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = layout;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &barrier);
+    const uint32_t number = ctx.record_completion_number(command);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &command;
+    prosper::GpuSubmitRegion submit_gate;
+    bool submitted = vkEndCommandBuffer(command) == VK_SUCCESS && submit_gate.admitted();
+    if (submitted) {
+        std::unique_lock<std::mutex> lk(prosper::gpu::shared_present_submit_mutex(),
+                                        std::defer_lock);
+        if (prosper::gpu::shared_present_active()) lk.lock();
+        prosper::host::note_gpu_work_submitted(number);
+        submitted = vkQueueSubmit(ctx.queue, 1, &submit, ctx.dispatch_fence) == VK_SUCCESS;
+    }
+    if (!submitted) {
+        gpu_completion_number_failed(number);
+        return false;
+    }
+    const bool readers_wait =
+        prosper::host::add_pending_gpu_write_in_all_views(addr, bytes, number);
+    ctx.chained.push_back({ctx.hand_over_objects(), std::make_shared<DispatchOwned>(ctx, nullptr),
+                           number, false, 0, 0, 0});
+    if (!readers_wait) ctx.retire_chained(true);
+    return true;
 }
 
 void retire_chained_live_compute() {

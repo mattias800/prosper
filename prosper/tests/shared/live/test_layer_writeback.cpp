@@ -5,25 +5,31 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/renderer_volume_publication.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
+#include "gpu/present/videoout_present.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/state/render_state.hpp"
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "host/image/exec_image.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "fixtures/deferred_result_mapping.hpp"
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
+#include "shared/live/small_target_writeback.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -308,6 +314,30 @@ protected:
         EXPECT_TRUE(prosper::frontend::execute_live_compute_items({item}));
         return {static_cast<uint32_t>(std::lround(output[0] * 255.0f)),
                 static_cast<uint32_t>(std::lround(output[1] * 255.0f))};
+    }
+
+    // The renderer reads every target back until the game has a screen to show it on.
+    static void give_the_game_a_screen() {
+        constexpr uint32_t kWidth = 64, kHeight = 64;
+        struct VideoBuffer {
+            const void* data = nullptr;
+            const void* metadata = nullptr;
+            const void* reserved[2] = {};
+        };
+        static std::vector<uint8_t> pixels(size_t{kWidth} * kHeight * 4u);
+        const VideoBuffer buffer{.data = pixels.data()};
+        using Hle8Fn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                    uint64_t, uint64_t);
+        const auto open = prosper::Hle::lookup(prosper::nid_hash("sceVideoOutOpen"));
+        const auto describe = reinterpret_cast<Hle8Fn>(prosper::Hle::lookup("PjS5uASwcV8"));
+        const auto add = prosper::Hle::lookup("rKBUtgRrtbk");   // sceVideoOutRegisterBuffers2
+        ASSERT_TRUE(open && describe && add);
+        uint8_t attributes[0x50] = {};
+        describe(reinterpret_cast<uint64_t>(attributes), 0x8000000000000000ull, 0, kWidth, kHeight,
+                 0, 0, 0);
+        ASSERT_EQ(add(open(0, 0, 0, 0, 0, 0), 0, 0, reinterpret_cast<uint64_t>(&buffer), 1,
+                      reinterpret_cast<uint64_t>(attributes)),
+                  0u);
     }
 
     // Without them no tail level is sampled in place.
@@ -802,6 +832,116 @@ TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
         expect_colour(guest_texel(0, 0), {77, 88});
         expect_colour(guest_texel(8, 0), {77, 88});
     }
+}
+
+// The harness reads the target back, so the CPU has its texels and waits for no picture.
+TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatStillRuns) {
+    const DrawItem small = small_draw(9, 1, kTile, {77, 88});
+    (void)render_submit_items({small}, 9, 1);   // the pipeline is there from now on
+    fill_guest(0xee);
+    std::atomic<uint32_t> finished{0};   // stands for the GPU: its first piece of work still runs
+    prosper::host::set_gpu_completion_word(&finished);
+    prosper::host::note_gpu_work_submitted(1);
+    bool too_early = false;
+    std::thread gpu([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const auto* memory = reinterpret_cast<const std::atomic<uint32_t>*>(guest_);
+        for (size_t i = 0; i < 0x4000; ++i) too_early |= memory[i] != 0xeeeeeeeeu;
+        finished = 1;
+    });
+    (void)render_submit_items({small}, 9, 1);
+    gpu.join();
+    prosper::host::set_gpu_completion_word(nullptr);
+    EXPECT_FALSE(too_early);
+    expect_colour(guest_texel(0, 0), {77, 88});
+}
+
+TEST_F(LayerWriteback, MetadataOfAnImageIsNotStoredUnderWorkThatStillRuns) {
+    constexpr size_t kBytes = 0x100;
+    auto* const memory = reinterpret_cast<uint8_t*>(guest_);
+    const prosper::frontend::StorageDccPlane plane{.data = memory, .bytes = kBytes};
+    ShaderResource image{};
+    image.metadata_addr = guest_;
+    const auto publish = [&] {
+        prosper::frontend::publish_uncompressed_storage_dcc(image, plane, ComputeItem{}, 0, false);
+    };
+    std::atomic<uint32_t> finished{0};   // stands for the GPU
+    prosper::host::set_gpu_completion_word(&finished);
+    prosper::host::note_gpu_work_submitted(1);
+    std::memset(memory, 0xff, kBytes);
+    publish();   // nothing changes, so there is nothing to wait for
+    EXPECT_FALSE(prosper::host::gpu_completion_reached(1)) << "waited until it gave up";
+    std::memset(memory, 0x00, kBytes);
+    bool too_early = false;
+    std::thread gpu([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        too_early = *reinterpret_cast<const std::atomic<uint8_t>*>(guest_) != 0;
+        finished = 1;
+    });
+    publish();
+    gpu.join();
+    prosper::host::set_gpu_completion_word(nullptr);
+    EXPECT_FALSE(too_early);
+    EXPECT_EQ(memory[0], 0xff);
+    EXPECT_EQ(memory[kBytes - 1], 0xff);
+}
+
+// Once compute numbers its work, the GPU writes small targets, and nobody waits for that.
+TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
+    ASSERT_NO_FATAL_FAILURE(give_the_game_a_screen());
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    (void)computed(0, faces(0));   // from here on there is a compute context
+    for (const uint32_t tile : {kTile, 0u}) {
+        SCOPED_TRACE(tile);
+        fill_guest(0xee);
+        const auto before = prosper::frontend::small_targets_written_by_gpu().load();
+        // The harness reads the last target back. The CPU has those texels and stores them itself.
+        DrawItem last = small_draw(kSize, kSize, tile, {1, 2});
+        last.color0_base = last.color_targets[0].base += 0x100000;
+        last.color_targets[0].layer_layout.block += 0x100000;
+        const DrawItem small = small_draw(9, 5, tile, {77, 88});
+        (void)render_submit_items({small, last}, kSize, kSize);
+        if (prosper::frontend::small_targets_written_by_gpu() == before) {
+            // Never for another reason: this test would say nothing.
+            ASSERT_FALSE(prosper::frontend::gpu_reaches_guest_memory_for_test(guest_, 0x10000));
+            GTEST_SKIP() << "the GPU cannot write guest memory here";
+        }
+        prosper::host::wait_for_submitted_gpu_work();
+        for (uint32_t y = 0; y < 5; ++y)
+            for (uint32_t x = 0; x < 9; ++x) expect_colour(guest_texel(x, y), {77, 88});
+        size_t changed = 0;
+        const auto* memory = reinterpret_cast<const uint32_t*>(guest_);
+        for (size_t i = 0; i < 0x4000; ++i) changed += memory[i] != 0xeeeeeeeeu;
+        EXPECT_EQ(changed, 45u) << "nothing but the texels";
+    }
+}
+
+TEST(SmallTargetTexels, EachCopyGoesWhereTheCpuWouldPutTheTexel) {
+    for (const uint32_t bytes : {1u, 2u, 4u, 8u, 16u})
+        for (const uint32_t tile : {0u, 5u, 9u, 27u}) {
+            SCOPED_TRACE(::testing::Message() << bytes << " bytes, tile mode " << tile);
+            TargetGuestLayout layout;
+            layout.block = 0x10000;
+            layout.width = 32;
+            layout.height = 8;   // 256 texels: the number of the last one needs a second byte
+            layout.tile_mode = tile;
+            layout.bytes_per_texel = bytes;
+            const uint64_t size = prosper::frontend::layer_guest_bytes(layout).bytes;
+            ASSERT_GT(size, 0u);
+            std::vector<uint8_t> texels(size_t{256} * bytes), wanted(size), written(size);
+            for (size_t i = 0; i < texels.size(); ++i)
+                texels[i] = static_cast<uint8_t>(i * 7 + (i >> 8) + 1);
+            prosper::frontend::lay_out_as_guest(wanted.data(), size, texels, layout);
+            const auto copies = prosper::frontend::copies_of_texels(layout, size);
+            EXPECT_EQ(copies.size(), 256u);
+            for (const VkBufferImageCopy& copy : copies) {
+                const size_t texel = static_cast<size_t>(copy.imageOffset.y) * layout.width +
+                                     static_cast<size_t>(copy.imageOffset.x);
+                ASSERT_LE(copy.bufferOffset + bytes, size);
+                std::memcpy(&written[copy.bufferOffset], &texels[texel * bytes], bytes);
+            }
+            EXPECT_EQ(written, wanted);
+        }
 }
 
 TEST_F(LayerWriteback, ALargerTargetStaysWithTheRenderer) {

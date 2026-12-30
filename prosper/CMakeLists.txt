@@ -3724,6 +3724,10 @@ if(TARGET prosper_core)
   # #729: the synchronous (PROSPER_EOP_WRITE_SYNC=1) honor_* label writes must probe
   # guest_readable before dereferencing a guest-PM4-supplied address (own executable: the
   # env var latches process-wide on first use).
+  prosper_add_gtest(test_labels_after_gpu_work
+    SOURCES tests/gpu/pm4/test_labels_after_gpu_work.cpp
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_eop_write_sync_guard
     SOURCES tests/gpu/pm4/test_eop_write_sync_guard.cpp
     LIBRARIES prosper_core)
@@ -8292,6 +8296,11 @@ if(TARGET prosper_core AND TARGET Vulkan::Vulkan)
     --unset=PROSPER_NO_BACKEND_PERSISTENT_COLOR_TARGETS
     $<TARGET_FILE:test_compute_overwrite_eviction>)
   set_tests_properties(compute_overwrite_eviction PROPERTIES SKIP_RETURN_CODE 77)
+  prosper_add_gtest(test_deferred_batches
+    SOURCES tests/gpu/state/test_deferred_batches.cpp
+    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+    INCLUDES src tests frontends
+    ENVIRONMENT PROSPER_BACKEND_TARGET_CACHE_COUNT=4)
   prosper_add_gtest(test_submit_buffer_copies
     SOURCES tests/gpu/state/test_submit_buffer_copies.cpp
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
