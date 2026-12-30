@@ -18,6 +18,43 @@ inline uint32_t hdr_op (uint32_t h) { return (h >> 8) & 0xffu; }
 inline uint32_t hdr_r  (uint32_t h) { return (h >> 2) & 0x3fu; }
 
 uint64_t lo_hi(const uint32_t* p) { return (uint64_t)p[0] | ((uint64_t)p[1] << 32); }
+
+// COPY_DATA into memory: control, source (two words), destination (two words). In the control word
+// SRC_SEL (bits 0-3) is 1 or 2 for memory, 5 for the source words themselves and 9 for the GPU clock;
+// DST_SEL (8-11) is 2 or 5 for memory; COUNT_SEL (16) copies 64 bits instead of 32.
+bool decode_copy_data(const uint32_t* pl, Pm4Command& c) {
+    using K = Pm4Command::Kind;
+    const uint32_t source = pl[0] & 0xfu, destination = (pl[0] >> 8) & 0xfu;
+    const uint32_t dwords = (pl[0] & (1u << 16)) != 0 ? 2u : 1u;
+    if (destination != 2u && destination != 5u) return false;
+    if (source == 9u && dwords == 2u) {
+        // The timestamp that a RELEASE_MEM with data selector 3 writes, without the cache work. Every
+        // caller seen (Super Meat Boy 3D and Resident Evil Requiem, all sites) asks for this.
+        c.kind = K::ReleaseMem;
+        c.rel_data_sel = 3;
+        c.rel_addr = lo_hi(&pl[3]);
+        return true;
+    }
+    if (source == 5u) {
+        c.kind = K::WriteData;
+        c.wd_addr = lo_hi(&pl[3]);
+        c.wd_num = c.wd_declared_num = dwords;
+        c.wd_data = &pl[1];
+        c.wd_valid = true;
+        return true;
+    }
+    if (source == 1u || source == 2u) {
+        constexpr uint32_t kMemoryToMemory = 3u | (3u << 8);
+        c.kind = K::DmaData;
+        c.dd_dst = lo_hi(&pl[3]);
+        c.dd_src = lo_hi(&pl[1]);
+        c.dd_bytes = dwords * 4u;
+        c.dd_sels = kMemoryToMemory | kDmaDataAddressSource;
+        c.dd_valid = true;
+        return true;
+    }
+    return false;
+}
 }  // namespace
 
 size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& out) {
@@ -121,6 +158,16 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             c.indirect_offset = pl[0];
             c.indirect_registers = IndirectDrawRegisters::from_packet(pl[1], pl[2]);
             if (c.op == IT_DRAW_INDIRECT) c.indirect_registers.start_index = 0;
+        } else if ((c.op == IT_DRAW_INDIRECT_MULTI || c.op == IT_DRAW_INDEX_INDIRECT_MULTI) &&
+                   npl == kIndirectSeriesWords) {
+            // One packet, many draws. sceAgcDcbDraw*IndirectMulti builds this same hardware packet.
+            const bool indexed = c.op == IT_DRAW_INDEX_INDIRECT_MULTI;
+            const auto decoded = decode_indirect_series({pl, npl}, indexed);
+            c.kind = indexed ? K::DrawIndexIndirect : K::DrawIndirect;
+            c.indirect_offset = decoded->offset;
+            c.indirect_registers = decoded->registers;
+            c.indirect_series = decoded->series;
+        } else if (c.op == IT_COPY_DATA && npl == 5 && decode_copy_data(pl, c)) {
         } else if (c.op == IT_INDEX_BASE && npl == 2) {
             // Hardware PM4 INDEX_BASE (GFX10, 3 dwords): [0..1] = index buffer address lo/hi.
             c.kind = K::SetIndexBase;
@@ -164,11 +211,8 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             c.wm_ref = lo_hi(&pl[3]);
             c.wm_mask = lo_hi(&pl[5]);
             c.wm_valid = true;
-            // COND_EXEC (0x22) and DRAW_INDEX_INDIRECT_MULTI (0x38) deliberately stay Unknown.
-            // COND_EXEC skips the next EXEC_COUNT dwords when *addr == 0, which is not draw
-            // predication; MULTI issues COUNT draws (count possibly read from memory) at a stride,
-            // so mapping it to one DrawIndexIndirect draws the wrong number. Each needs its own
-            // processor support, not a relabel.
+            // COND_EXEC (0x22) deliberately stays Unknown: it skips the next EXEC_COUNT dwords when
+            // *addr == 0, which is not draw predication.
         } else if (c.op == IT_INDEX_TYPE) {
             c.kind = K::SetIndexType;
             if (npl >= 1) c.index_size = pl[0];

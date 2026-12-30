@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gpu/pm4/indirect_draw_registers.hpp"
+#include "gpu/pm4/indirect_draw_series.hpp"
 
 namespace prosper::gpu {
 
@@ -37,7 +38,10 @@ enum : uint32_t {
     IT_INDEX_TYPE = 0x2A,
     IT_DRAW_INDEX_AUTO = 0x2D,
     IT_NUM_INSTANCES = 0x2F,
+    IT_DRAW_INDIRECT_MULTI = 0x2C,
     IT_WRITE_DATA = 0x37,
+    IT_DRAW_INDEX_INDIRECT_MULTI = 0x38,
+    IT_COPY_DATA = 0x40,
     IT_WAIT_REG_MEM = 0x3C,
     IT_PFP_SYNC_ME = 0x42,
     IT_EVENT_WRITE = 0x46,
@@ -183,6 +187,7 @@ struct Pm4Command {
     uint64_t indirect_base = 0;              // SetBase: guest argument-buffer address
     uint32_t indirect_offset = 0;            // Draw/Dispatch: byte offset from selected base
     IndirectDrawRegisters indirect_registers;   // Draw: where its start values go
+    IndirectDrawSeries indirect_series;   // Draw: `present` for the *_MULTI packets
     // R_DISPATCH_INDIRECT_ADDR only: the argument buffer's whole 64-bit guest address, with no
     // base to add. `indirect_offset` is meaningless on that form and stays zero, so a consumer
     // that reads the wrong one gets an obviously wrong address instead of a plausible one.

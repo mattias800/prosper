@@ -182,6 +182,12 @@ struct MaskStorage {
     // By block: the lane slots that an ordinary write of their VGPR may have ended since the last
     // V_WRITELANE of that lane. Nothing reads one before the next.
     std::vector<std::set<std::pair<int, int>>> ended_spills;
+    // By block: the lane slots that no V_WRITELANE has reached yet on any path. Their VGPR still holds
+    // whatever it held before the program spilled to it, and is read as the vector it is.
+    std::vector<std::set<std::pair<int, int>>> unwritten_spills;
+    // By block: the slots that only some paths wrote and that hold a genuine word on the others too. No
+    // variable has that word.
+    std::vector<std::set<std::pair<int, int>>> partly_written_spills;
 };
 
 // ADDTID spill slots of a Wave64 pixel shader that a case may reload after another case, or an

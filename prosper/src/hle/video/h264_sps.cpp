@@ -3,6 +3,7 @@
 #include <vector>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace prosper::h264 {
 namespace {
@@ -265,9 +266,9 @@ bool parse_first_sps(const uint8_t* au, size_t n, SpsPictureMeta* out) {
     return true;
 }
 
-bool fill_picture_info(const SpsPictureMeta& meta, void* record, void* pic_info,
+bool fill_picture_info(const SpsPictureMeta& meta, const PictureTags& tags, void* pic_info,
                        size_t size) {
-    // Tiered by the caller's declared size (see the header): the record pointer needs
+    // Tiered by the caller's declared size (see the header): the tags need
     // 0x28 bytes, crop ends at 0x48, aspect ratio at 0x4e, timing at 0x60. The 0x58
     // variant Beast passes cannot hold timing -- refusing the whole block there would
     // hand a title that TESTS return values an error where "everything but timing" is
@@ -285,8 +286,10 @@ bool fill_picture_info(const SpsPictureMeta& meta, void* record, void* pic_info,
         p[off + 1] = (uint8_t)(v >> 8);
     };
 
-    uint64_t rec = (uint64_t)(uintptr_t)record;
-    for (int i = 0; i < 8; ++i) p[0x20 + i] = (uint8_t)(rec >> (8 * i));
+    p[0x08] = 1;
+    std::memcpy(p + 0x10, &tags.pts, sizeof(tags.pts));
+    std::memcpy(p + 0x18, &tags.dts, sizeof(tags.dts));
+    std::memcpy(p + 0x20, &tags.attached, sizeof(tags.attached));
 
     if (size >= 0x48) {
         p[0x35] = meta.crop_flag ? 1 : 0;

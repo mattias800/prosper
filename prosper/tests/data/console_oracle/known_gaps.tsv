@@ -17,24 +17,6 @@ agc_size_DcbDispatchIndirect	fix:#4757	prosper's builder emits more dwords than 
 agc_size_DcbDrawIndexAuto	fix:#4757	prosper's builder emits more dwords than the console reserves; GetSize keeps prosper's own size so the guest reserves what is written (#4757)
 agc_size_DcbDrawIndex	fix:#4757	prosper's builder emits more dwords than the console reserves; GetSize keeps prosper's own size so the guest reserves what is written (#4757)
 agc_size_DcbEventWrite	fix:#4757	prosper's builder emits more dwords than the console reserves; GetSize keeps prosper's own size so the guest reserves what is written (#4757)
-agc_size_DcbDrawIndexOffset	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbDrawIndexIndirect	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbDrawIndirect	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetCxRegistersIndirect	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetCxRegistersIndirect_n4	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetShRegistersIndirect	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetShRegistersIndirect_n4	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetUcRegistersIndirect	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetUcRegistersIndirect_n4	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
-agc_size_DcbSetIndexSize	keep:#4757	prosper reserves less than the console, the safe direction because the builder emits no more than prosper's own answer (#4757)
 agc_size_CbNop	triage:#4757	prosper floors a zero-dword NOP at one dword; the console answers 0 (#4757)
-agc_size_CbSetShRegisterRangeDirect	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetShRegisterRangeDirect_n4	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetUcRegisterRangeDirect	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetUcRegisterRangeDirect_n4	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetShRegistersDirect	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetShRegistersDirect_n4	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetUcRegistersDirect	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
-agc_size_CbSetUcRegistersDirect_n4	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
 agc_size_DcbWriteData	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757
 agc_size_DcbWriteData_n4	fix:#4757	count-dependent size not answered yet: the console's formula is in #4757

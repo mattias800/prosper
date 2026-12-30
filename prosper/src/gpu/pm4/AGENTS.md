@@ -40,3 +40,5 @@ stream rather than failing locally.
 `indirect_draw_registers.hpp` names the user registers in which an indirect draw's program finds its
 start vertex, start index and start instance: from the packet's dwords, or from the shader's draw
 modifier for the wrapped form. `execute/indirect_draw` puts the values there.
+`indirect_draw_series.hpp` turns one multi-draw packet into its draws: a stride, and a count that the packet
+has or that memory holds when the command processor gets there.

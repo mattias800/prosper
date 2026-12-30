@@ -35,6 +35,7 @@
 #include <thread>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <new>          // std::bad_alloc — the guest file-replacement buffer is guest-sized (#1955)
 #include <set>
@@ -198,10 +199,7 @@ static_assert(sizeof(VdecInput) == 48 && sizeof(VdecFrame) == 32 && sizeof(VdecO
 // — its interior is written by us, not the guest, and the AVC picture-info layout remains open
 // (#1658).
 //
-// One naming caveat, deliberately not "fixed": VdecInput's last field, named `attached` here,
-// carried a clean 0,1,2,...  sequence across consecutive access units rather than a flag or a
-// pointer. That is evidence it may be an access-unit index, not an attachment. Nothing depends on
-// the name today and no title evidence settles it, so it is recorded rather than renamed.
+// VdecInput's last field is the caller's own: a clean 0,1,2,... here, a pointer in Gollum (VdecPicMeta).
 
 std::mutex g_vdec_mx;
 std::unordered_map<uint64_t, uint32_t> g_vdec_codecs;
@@ -216,7 +214,24 @@ std::unordered_map<uint64_t, uint32_t> g_vdec_codecs;
 // Reset re-arms the open so a supported codec gets a fresh decoder, but a REFUSED codec would then
 // re-print its two-line NO DECODER banner on every reset cycle. A title that resets in a retry loop
 // turns the fail-visible path into a flood, which is how fail-visible paths get muted (#2571 N3).
-struct VdecAu { int id = -1; bool opened = false; bool announced = false; unsigned no_picture_run = 0; };
+struct VdecAu {
+    int id = -1;
+    bool opened = false;
+    bool announced = false;
+    unsigned no_picture_run = 0;
+    // What the guest gave with each access unit that has no picture yet, by the number the backend gets.
+    int64_t next_unit = 0;
+    std::map<int64_t, prosper::h264::PictureTags> waiting;
+    prosper::h264::PictureTags take(int64_t unit) {
+        const auto found = waiting.find(unit);
+        if (found == waiting.end()) return {};
+        const auto tags = found->second;
+        waiting.erase(found);
+        return tags;
+    }
+};
+// More units than any codec reorders; older ones had an error and get no picture.
+constexpr size_t kVdecMaxWaiting = 64;
 std::unordered_map<uint64_t, VdecAu> g_vdec_au;
 
 // Per-decoded-picture metadata for sceVideodec2GetPictureInfo (#2898).
@@ -230,30 +245,15 @@ std::unordered_map<uint64_t, VdecAu> g_vdec_au;
 // recorded rather than hidden (CONFIDENCE: MED on cross-picture identity, HIGH on the
 // offsets themselves).
 //
-// `record` is a small prosper-owned block handed to the guest through pictureInfo+0x20.
-// Guest evidence about its SHAPE (#2898, refined by live boot once the pointer was no
-// longer null -- the fault moved from "deref of the null pointer field" to "walk of the
-// block behind it", which is what named the extra indirection):
-//
-//   P = *(void**)record;                    // +0x00 is a POINTER to the payload block
-//   string_assign(s, (char*)P + 0x08);      // C-string at payload+0x08
-//   if (payload[+0x30]) use qword payload[+0x28] else built-in default text;
-//
-//   (PPSA29343 never dereferences; it compares `record` values for identity across its
-//   per-decoder arrays, which any stable per-picture address satisfies.)
-//
-// Our block therefore points its first qword at its own +0x08, where the payload lives:
-// an EMPTY string and flag = 0, which takes the guest's default-text path -- nothing is
-// fabricated. Records are allocated once per distinct frame buffer and deliberately
-// NEVER freed while the process lives -- freeing them would turn Beast's stored keys
-// (and any reference the guest kept) dangling, which is worse than a bounded few hundred
-// bytes.
+// `tags` are the caller's own values of the access unit that the picture was coded in: its two time
+// stamps and the attached data, which pictureInfo+0x20 gives back. Gollum attaches a block of its
+// allocator, reads a string in it and frees it; PPSA29343 compares it with the ones it attached;
+// Tales of Graces attaches a running number.
 struct VdecPicMeta {
     bool has_meta = false;
     prosper::h264::SpsPictureMeta meta;
-    void* record = nullptr;
+    prosper::h264::PictureTags tags;
 };
-constexpr size_t kVdecInfoRecordSize = 0x48;  // 8-byte self-pointer + 0x40 payload
 std::unordered_map<uint64_t, VdecPicMeta> g_vdec_picmeta;
 
 // A rejected decoder config is a hard stop for a title's movie playback, and the guest only prints the
@@ -817,6 +817,13 @@ HLE(s_videodec2_decode) {
             // (#2571 review N5). Passing the destination down removes the lifetime question instead
             // of documenting it, and drops a 3.1 MB per-frame copy on the way.
             prosper::video::VideoBackend::AuPicture pic;
+            {
+                std::lock_guard<std::mutex> lk(g_vdec_mx);
+                VdecAu& st = g_vdec_au[a0];
+                pic.access_unit = st.next_unit++;
+                st.waiting[pic.access_unit] = {input->pts, input->dts, input->attached};
+                if (st.waiting.size() > kVdecMaxWaiting) st.waiting.erase(st.waiting.begin());
+            }
             auto* dst = (uint8_t*)PW(frame->data);
             const auto decoded = vb->decode_au(au_id, (const uint8_t*)PW(input->data),
                                                (size_t)input->data_size, dst, frame->data_size, pic);
@@ -906,28 +913,20 @@ HLE(s_videodec2_decode) {
                         (const uint8_t*)PW(input->data), (size_t)input->data_size, &m);
                     std::lock_guard<std::mutex> lk(g_vdec_mx);
                     VdecPicMeta& e = g_vdec_picmeta[frame->data];
-                    if (!e.record) {
-                        e.record = calloc(1, kVdecInfoRecordSize);
-                        if (e.record) {
-                            // *(void**)record = &record[8]: the payload block. calloc
-                            // zeroes it, so the C-string at payload+0x08 is empty and
-                            // the flag byte at payload+0x30 is 0 (guest default path).
-                            *(void**)e.record = (uint8_t*)e.record + 8;
-                        }
-                    }
+                    e.tags = g_vdec_au[a0].take(pic.access_unit);
                     e.has_meta = have;
                     if (have) e.meta = m;
                     static std::atomic<bool> said{false};
                     if (!said.exchange(true))
-                        fprintf(stderr,
-                                "[vdec2] picture meta captured for GetPictureInfo (#2898): "
-                                "record=%p sps=%s crop=%u[%u,%u,%u,%u] ar=%u(idc=%u sar=%ux%u) "
-                                "timing=%u(%u/%u)\n",
-                                e.record,
-                                have ? "parsed" : "absent-in-AU", m.crop_flag ? 1u : 0u,
-                                m.crop[0], m.crop[1], m.crop[2], m.crop[3],
-                                m.ar_flag ? 1u : 0u, m.ar_idc, m.sar_w, m.sar_h,
-                                m.timing_flag ? 1u : 0u, m.num_units_in_tick, m.time_scale);
+                        fprintf(
+                            stderr,
+                            "[vdec2] picture meta captured for GetPictureInfo (#2898): "
+                            "attached=0x%llx sps=%s crop=%u[%u,%u,%u,%u] ar=%u(idc=%u sar=%ux%u) "
+                            "timing=%u(%u/%u)\n",
+                            static_cast<unsigned long long>(e.tags.attached),
+                            have ? "parsed" : "absent-in-AU", m.crop_flag ? 1u : 0u, m.crop[0],
+                            m.crop[1], m.crop[2], m.crop[3], m.ar_flag ? 1u : 0u, m.ar_idc, m.sar_w,
+                            m.sar_h, m.timing_flag ? 1u : 0u, m.num_units_in_tick, m.time_scale);
                 }
                 // The one field still unestablished (#2270). Left 0 rather than filled with a
                 // plausible constant, because a wrong value here is a correctly-decoded picture
@@ -1248,6 +1247,7 @@ HLE(s_videodec2_reset) {
         if (it != g_vdec_au.end()) {
             au_id = it->second.id;
             it->second.no_picture_run = 0;
+            it->second.waiting.clear();
             // A handle with NO live backend decoder re-arms the open so the next Decode retries.
             // That is the refused-codec path, and `announced` is deliberately kept so the refusal
             // does not re-print its banner on every reset cycle (#2571 N3). A LIVE decoder must NOT
@@ -1311,9 +1311,7 @@ HLE(s_videodec2_reset) {
 //     quad), +0x48/+0x49/+0x4a/+0x4c (aspect flag/idc/SAR pair), +0x55/+0x58/+0x5c
 //     (timing flag/num_units_in_tick/time_scale). That set IS H.264 SPS/VUI, and every
 //     value comes from the stream we actually decoded (see h264_sps.cpp).
-//   * +0x20 points at a decoder-side record; Gollum reads an inline C-string at +0x08 of
-//     it and a flag byte at +0x30, Beast only compares it for identity. Our record is a
-//     zeroed block with an empty string: flag 0 takes the guest's own default path.
+//   * +0x20 is the attached data of the access unit, back in the caller's hands (VdecPicMeta).
 //
 // The AVC form (kjrLbcyhEiw) keeps the old behaviour: no title has ever been observed
 // calling it, so its layout remains unestablished, and inventing one would be fabricating
@@ -1372,37 +1370,19 @@ static uint64_t vdec_picture_info(const char* which, uint64_t a0, uint64_t a1, u
     }
 
     prosper::h264::SpsPictureMeta meta;
-    void* record = nullptr;
-    bool have = false;
-    // #2898 diagnosis: the guest FREES the block behind pictureInfo+0x20 through its own
-    // allocator (measured: prosper's calloc'd record came back as "FMallocBinned3
-    // Attempt to free an unrecognized block", same address printed). So whatever lives
-    // there must be memory the GUEST allocated. The strongest candidate is the decoded
-    // frame buffer itself -- out->frame -- which the guest owns and Beast's identity
-    // arrays could key on. PROSPER_VDEC2_PICINFO_ECHO_FRAME=1 tests that reading.
-    static const bool echo_frame = [] {
-        const char* v = getenv("PROSPER_VDEC2_PICINFO_ECHO_FRAME");
-        if (v && *v == '1') {
-            fprintf(stderr, "[vdec] %s: PROSPER_VDEC2_PICINFO_ECHO_FRAME armed -- +0x20 "
-                            "will echo outputInfo->frame. DIAGNOSTIC ONLY: measured on "
-                            "PPSA06367 this faults at image+0x105ed54 (the guest derefs "
-                            "*record as a pointer to the payload), which is the evidence "
-                            "that falsified the frame-echo reading (#2967)\n",
-                    "sceVideodec2GetPictureInfo");
-            return true;
-        }
-        return false;
-    }();
+    prosper::h264::PictureTags tags;
+    bool known = false, have = false;
     {
         std::lock_guard<std::mutex> lk(g_vdec_mx);
         auto it = g_vdec_picmeta.find(out->frame);
         if (it != g_vdec_picmeta.end()) {
             have = it->second.has_meta;
             meta = it->second.meta;
-            record = echo_frame ? (void*)(uintptr_t)out->frame : it->second.record;
+            tags = it->second.tags;
+            known = true;
         }
     }
-    if (!record) {
+    if (!known) {
         // Never decoded through this outputInfo: there is no picture to describe. An
         // error here is honest, and both observed callers cope -- Gollum ignores the
         // return but only calls after a successful Decode, Beast tests the return and
@@ -1416,15 +1396,15 @@ static uint64_t vdec_picture_info(const char* which, uint64_t a0, uint64_t a1, u
     }
     if (!have) {
         // A picture exists but its AU carried no parseable SPS (parameter sets can arrive
-        // out-of-band or in a later unit). Still publish the record pointer -- identity
-        // is what Beast needs and Gollum dereferences -- with all optional flags zero,
+        // out-of-band or in a later unit). Still give the caller's own values back, with all
+        // optional flags zero,
         // which is the truthful answer "this stream declares none of those".
         static std::atomic<int> said{0};
         if (said.fetch_add(1) < 2)
             fprintf(stderr, "[vdec] %s: no SPS parsed for frame=0x%llx; filling flags as absent "
                             "(#2898)\n", which, (unsigned long long)out->frame);
     }
-    if (!prosper::h264::fill_picture_info(meta, record, pic, (size_t)declared))
+    if (!prosper::h264::fill_picture_info(meta, tags, pic, (size_t)declared))
         return VDEC_ERR_STRUCT;  // unreachable: the guard above admits only tiers the fill handles
     return 0;
 }

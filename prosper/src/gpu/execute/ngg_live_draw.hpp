@@ -120,6 +120,8 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
 
 struct NggLiveDrawCacheStats {
     uint64_t stage_hits = 0, stage_compiles = 0, stage_evictions = 0;
+    double compile_ms = 0;
+    uint64_t stage_modules = 0;   // different shells among them
     uint64_t strip_draws = 0;   // admitted strip draws (see NggLiveDrawResult::strip)
     uint64_t indexed_draws = 0;   // admitted indexed draws
 };

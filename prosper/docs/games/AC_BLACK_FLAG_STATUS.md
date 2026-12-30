@@ -216,8 +216,8 @@ command kind performs what they do, and relabelling them would hide a real gap:
 | `0x22` | `IT_COND_EXEC` | skips the next N dwords when a memory value is zero (this is not draw predication) |
 | `0x38` | `IT_DRAW_INDEX_INDIRECT_MULTI` | issues COUNT draws at a stride |
 
-`COND_EXEC` and `DRAW_INDEX_INDIRECT_MULTI` are the two that change what renders, so they need command
-processor support of their own.
+`COND_EXEC` and `DRAW_INDEX_INDIRECT_MULTI` are the two that change what renders.
+`DRAW_INDEX_INDIRECT_MULTI` is drawn since 2026-12-30 (`src/gpu/pm4/indirect_draw_series.hpp`).
 
 ## Current frontier
 

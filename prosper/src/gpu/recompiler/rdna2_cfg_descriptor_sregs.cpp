@@ -21,7 +21,8 @@ std::set<int> cfg_direct_descriptor_sregs(const ShaderResourceTable* rt,
                                        ? 8u
                                        : 4u;
             // CONFIDENCE: HIGH -- a user-data pointer has a resource too, and its two registers may be
-            // the last of the user data. What follows holds a workgroup id, never descriptor words.
+            // the last of the user data. What follows holds a workgroup id, never descriptor words. A
+            // merged NGG stage has its launch words first (Onimusha 0x21a40da700: s[0:3] reused).
             for (uint32_t word = 0; word < words; ++word)
                 if (const int reg = static_cast<int>(resource.sgpr_base + word);
                     reg < system_sgprs.first || reg >= system_sgprs.second)

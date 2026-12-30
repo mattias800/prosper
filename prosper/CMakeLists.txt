@@ -1618,6 +1618,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_ngg_lane_slots.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_ngg_dispatcher_retry
+    SOURCES tests/gpu/recompiler/test_ngg_dispatcher_retry.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
 
   # #5608: which draws get the resource with their user SGPR words, and its shape.
   prosper_add_gtest(test_graphics_user_data
@@ -1678,6 +1682,9 @@ if(TARGET prosper_core)
   add_executable(test_json2 tests/hle/test_json2.cpp)
   target_link_libraries(test_json2 PRIVATE prosper_core)
   add_test(NAME json2_hle COMMAND test_json2)
+  prosper_add_gtest(test_json2_constructors
+    SOURCES tests/hle/test_json2_constructors.cpp
+    LIBRARIES prosper_core)
 
   prosper_add_gtest(test_equeue_events
     SOURCES tests/hle/test_equeue_events.cpp
@@ -3460,6 +3467,12 @@ if(TARGET prosper_core)
   # One load must supply a chosen buffer's descriptor words on every path to the read.
   prosper_add_gtest(test_table_load_reach
     SOURCES tests/gpu/recompiler/test_table_load_reach.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
+
+  # Which loads go by guest address: moved and spilled pointers do, tables inside the program do not.
+  prosper_add_gtest(test_address_loads
+    SOURCES tests/gpu/recompiler/test_address_loads.cpp
     INCLUDES src
     LIBRARIES prosper_core)
 
@@ -5410,6 +5423,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_unread_lane_spills.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_lane_slots_by_path
+    SOURCES tests/gpu/recompiler/test_lane_slots_by_path.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_shader_fuzz
     SOURCES tests/tools/test_shader_fuzz.cpp
     LIBRARIES prosper_shader_fuzz
@@ -6464,6 +6481,9 @@ endif()
       LIBRARIES prosper_core)
     prosper_add_gtest(test_agc_dcb
       SOURCES tests/gpu/pm4/test_agc_dcb.cpp
+      LIBRARIES prosper_core)
+    prosper_add_gtest(test_indirect_draw_series
+      SOURCES tests/gpu/pm4/test_indirect_draw_series.cpp
       LIBRARIES prosper_core)
 
     # #1143: each sceAgc*GetSize must equal its builder's emitted dword count — drift guard.
@@ -7746,6 +7766,7 @@ endif()
                  $<TARGET_FILE:test_cached_compute_fill>)
         # The override runs share the copied buffer with the ordinary fill that follows them.
         add_test(NAME cached_compute_fill_override COMMAND ${CMAKE_COMMAND} -E env
+                 PROSPER_RUN_REPEATED_DISPATCHES=1
                  PROSPER_NO_GUEST_MEMORY_IMPORT=1
                  PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS=1
                  PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB=0
@@ -9558,6 +9579,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_native_mask_participation_exec
     SOURCES tests/gpu/execute/test_native_mask_participation_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_partial_wave_mask_counts
+    SOURCES tests/gpu/execute/test_partial_wave_mask_counts.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

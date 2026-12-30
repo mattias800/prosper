@@ -124,13 +124,13 @@ alone** — that is how a working title gets broken to satisfy a table. Only a g
 | `DcbAcquireMem` / `AcbAcquireMem` | 8 | `ACQUIRE_MEM` (GFX10, with `GCR_CNTL`) | 8 | HIGH | all 7 payload slots are hardware fields; Babylon's 16-dword epilogue |
 | `CbReleaseMem` (end-of-pipe action) | 8 | `RELEASE_MEM` | 8 | HIGH | Babylon's 16-dword epilogue (#1748), fixed from 9 |
 | `DcbDmaData` / `AcbDmaData` | **7** | `DMA_DATA` | 7 | HIGH | was 9; the 2 extra were the `#312` build snapshot, and the remaining 6 payload dwords are exactly the hardware field list. **Shrunk by #1756** |
-| `DcbWaitRegMem` / `AcbWaitRegMem` | 9 | `WAIT_REG_MEM64` | 9 | HIGH | **not oversized — this row was published wrong twice.** Enumerating fields on both sides: hardware is header + `ENGINE/FUNCTION`, `POLL_ADDRESS_LO/HI`, `REFERENCE` (2), `MASK` (2), `POLL_INTERVAL` = 9; prosper is header + addr (2), mask (2), reference (2), compare_function, interval = 9. Delta **0** |
+| `DcbWaitRegMem` / `AcbWaitRegMem` | 14, or 16 for a 64-bit wait | two register writes around `WAIT_REG_MEM` or `WAIT_REG_MEM64` | 14 / 16 | HIGH | measured on the console (`agcbuild_*WaitRegMem_b`, `agc_size_*WaitOnAddress`). prosper wrote 9, the size of the wait alone. *Super Meat Boy 3D* reserves the console's size and submits all of it, so five empty dwords followed every wait and the submit was refused |
 | `DcbJump` | 5 | `INDIRECT_BUFFER` | 4 | MED | +1 is a **predication flag slot** that `sceAgcSetPacketPredication` writes into this packet afterwards (#319) — live per-packet state, not a snapshot, so it needs a home before the packet can shrink |
 | `DcbDrawIndex` | 7 | `DRAW_INDEX_2` | 6 | LOW | payload carries a 64-bit AGC draw modifier |
 | `DcbDrawIndexAuto` | 7 | `DRAW_INDEX_AUTO` | 3 | LOW | same modifier; not a bare PM4 draw |
-| `DcbDrawIndexOffset` | 3 | `DRAW_INDEX_OFFSET_2` | 5 | LOW | prosper emits **fewer** — safe direction |
-| `DcbDrawIndexIndirect` | 4 | `DRAW_INDEX_INDIRECT` | 6 | LOW | fewer — safe direction |
-| `DcbDrawIndirect` | 4 | `DRAW_INDIRECT` | 5 | MED | **new (#2929)**, and the count is derived rather than copied from the indexed row. prosper's payload is the API's own operand list — 32-bit byte offset + 64-bit `ShaderDrawModifier` — so it cannot be smaller; the hardware packet spends header + `DATA_OFFSET` + `BASE_VTX_LOC` + `START_INST_LOC` + `DRAW_INITIATOR`, the same field list as the indexed form. No dump was observed inlining the real size, so the equality is inferred, not measured; only the **upper** bound is load-bearing and 4 ≤ 5 settles it. prosper answers `sceAgcDcbDrawIndirectGetSize` (`cxPZ4Wgvdj8`) from the same constant |
+| `DcbDrawIndexOffset` | 5 | `DRAW_INDEX_OFFSET_2` | 5 | HIGH | three used, the rest zero; the console's size |
+| `DcbDrawIndexIndirect` | 5 | `DRAW_INDEX_INDIRECT` | 5 | HIGH | four used; the console's size |
+| `DcbDrawIndirect` | 5 (four used) | `DRAW_INDIRECT` | 5 | HIGH | **new (#2929)**, and the count is derived rather than copied from the indexed row. prosper's payload is the API's own operand list — 32-bit byte offset + 64-bit `ShaderDrawModifier` — so it cannot be smaller; the hardware packet spends header + `DATA_OFFSET` + `BASE_VTX_LOC` + `START_INST_LOC` + `DRAW_INITIATOR`, the same field list as the indexed form. No dump was observed inlining the real size, so the equality is inferred, not measured; only the **upper** bound is load-bearing and 4 ≤ 5 settles it. prosper answers `sceAgcDcbDrawIndirectGetSize` (`cxPZ4Wgvdj8`) from the same constant |
 | `CbDispatch` | 6 | `DISPATCH_DIRECT` | 5 | LOW | no title evidence |
 | `DcbDispatchIndirect` | 4 | `DISPATCH_INDIRECT` | 3–4 | LOW | no title evidence |
 | `AcbDispatchIndirect` | **5** | `DISPATCH_INDIRECT` (MEC, address form) | 4 | MED | **one dword LARGER than the Dcb form, deliberately** (#3218). The ACB carries a whole 64-bit argument address, not an offset: libSceAgc 3.20 has 36 `sceAgcAcb*` exports and no SetBase among them, so nothing on that ring defines a base. Astro Bot's async-compute stream is the live half — its packets carried exactly the low 32 bits of the argument allocations its Dcb announces at full width in the same run. prosper answers `sceAgcAcbDispatchIndirectGetSize` too, so the guest reserves 5 |
@@ -138,19 +138,19 @@ alone** — that is how a working title gets broken to satisfy a table. Only a g
 | `DcbWriteData` | 5 + n | `WRITE_DATA` | 4 + n | LOW | one dword over; no title evidence |
 | `DcbSetIndexBuffer` | 3 | `INDEX_BASE` | 3 | MED | — |
 | `DcbSetIndexCount` | 2 | `INDEX_BUFFER_SIZE` | 2 | MED | — |
-| `DcbSetIndexSize` | 2 | `INDEX_TYPE` | 2 | MED | real `IT_INDEX_TYPE` packet |
+| `DcbSetIndexSize` | 3 | `INDEX_TYPE` | 3 | HIGH | real `IT_INDEX_TYPE` packet, two used; the console's size |
 | `DcbSetNumInstances` | 2 | `NUM_INSTANCES` | 2 | MED | real `IT_NUM_INSTANCES` packet |
 | `DcbStallCommandBufferParser` | 2 | (AGC-level) | — | LOW | — |
 | `DcbSet{Sh,Cx,Uc}RegisterDirect` | 3 | `SET_*_REG` (1 value) | 3 | HIGH | real `IT_SET_*_REG` packets (#395) |
-| `DcbSet{Sh,Cx,Uc}RegistersIndirect` | 4 | `SET_*_REG` (n values) | 2 + n | LOW | prosper stores a pointer + count instead; smaller for n>2 — safe direction |
-| `CbSetShRegisterRangeDirect` | n + 4 | `SET_SH_REG` (n values) | 2 + n | LOW | prosper prepends a 2-dword NOP marker `0x6875000d`, claimed to mirror the real library |
-| `CbSetShRegistersDirect` | Σ(run + 2) | `SET_SH_REG` per run | Σ(run + 2) | MED | coalesces adjacent offsets — never larger than one packet per register |
+| `DcbSet{Sh,Cx,Uc}RegistersIndirect` | 5 | a pointer and a count | 5 | HIGH | four used; the console's size does not depend on the count either |
+| `CbSet{Sh,Uc}RegisterRangeDirect` | n + 2 | `SET_*_REG` (n values) | n + 2 | HIGH | the two-dword marker that prosper put in front is not in the console's output |
+| `CbSet{Sh,Uc}RegistersDirect` | 3n | `SET_*_REG` for each register | 3n | MED | the console's query answers 12n bytes; neighbours used to be combined here, which left a gap |
 | `DcbSetFlip` | 6 | (AGC-level) | — | LOW | — |
 | `DcbSetPredication` | 4 | `SET_PREDICATION` | 3 | LOW | no title evidence (#319) |
 | `DcbSetBaseIndirectArgs` | 4 | `SET_BASE` | 4 | MED | — |
 | `DcbWaitUntilSafeForRendering` | 7 | (AGC-level, flip wait) | — | LOW | — |
 | `Dcb/AcbPushMarker` | 1 + ⌈(len+1)/4⌉ | `NOP` with payload | same | HIGH | marker text is the payload (#641) |
-| `Dcb/AcbPopMarker` | 2 | `NOP` | 2 | MED | — |
+| `Dcb/AcbPopMarker` | 3 | a register write | 3 | HIGH | two used; the console's size |
 | `DcbResetQueue` | 2 | (AGC-level) | — | LOW | — |
 | `CbNop` | n (1 ⇒ type-2 filler) | `NOP` | n | HIGH | `GetSize` implemented and asserted |
 
@@ -169,7 +169,7 @@ other than prosper's own payload. They are not one class:
 | builder | was | is | verdict |
 | --- | --- | --- | --- |
 | `DmaData` (Dcb + Acb) | 9 | **7** | **Genuinely oversized, and fixed.** Identical to `RELEASE_MEM`: 2 of the 9 were the `#312` build-time snapshot of the destination qword, and the remaining 6 payload dwords are *exactly* the hardware `DMA_DATA` field list (dst lo/hi, srcOrImm lo/hi, numBytes, selectors). Unlike `RELEASE_MEM` there is no spare slot at the hardware size, so the snapshot leaves the packet entirely. |
-| `WaitRegMem` (Dcb + Acb) | 9 | 9 | **Not oversized — delta 0. My flag was wrong twice before this, and each wrong figure was published.** "9 vs 7" compared it against the 32-bit `WAIT_REG_MEM` when the sub-op is `R_WAIT_MEM_64` and the guest supplies a 64-bit mask and reference; "9 vs 8" was a second guess at the same row. Enumerate instead: hardware `WAIT_REG_MEM64` spends header + `ENGINE/FUNCTION`, `POLL_ADDRESS_LO`, `POLL_ADDRESS_HI`, `REFERENCE`×2, `MASK`×2, `POLL_INTERVAL` = **9**; prosper spends header + addr×2, mask×2, reference×2, `compare_function`, interval = **9**. Eight payload scalars on both sides. **Closed, and off the open list.** |
+| `WaitRegMem` (Dcb + Acb) | 14 / 16 | 14 / 16 | Three earlier figures compared the wait packet alone. The console writes a register before and after it. |
 | `Jump` | 5 | 5 | **Oversized by 1, but the extra dword is load-bearing.** `cmd[4]` is a predication flag that `sceAgcSetPacketPredication` writes into this packet *after* it is built (#319) — live per-packet state, not a diagnostic snapshot. Shrinking to the hardware `INDIRECT_BUFFER` size needs that state rehoused (a side table keyed by packet address, as the fence journal already does), which is a design change wanting its own evidence. **Open.** |
 
 So: **one of the three was a latent Babylon and is now closed; one is not oversized at all and my
@@ -261,11 +261,8 @@ exactly what prosper will write. `test_agc_getsize` measures every builder and a
 equals that emission, so the two cannot drift apart; the sizes are single `constexpr` constants used
 by both sides.
 
-Three size-carrying builders are **deliberately excluded**: `DcbWriteData`,
-`CbSetShRegisterRangeDirect` and `CbSetShRegistersDirect`. Their `GetSize` takes a count argument
-whose position is not established (`CbNopGetSize` puts it in `a0`, but that is one data point), and
-`CbSetShRegistersDirect`'s emission is data-dependent — it coalesces adjacent register offsets, so
-its size is not a function of the count at all.
+The three size-carrying builders were left out at first, because the argument that carries the count
+was not known. The console has since answered that; see the next section.
 
 ## What the console itself reserves (measured)
 
@@ -274,18 +271,18 @@ Every `sceAgc*GetSize` the library exports was called on a PS5 through the conso
 the reservation the real libSceAgc makes, so it is the size a guest can have compiled in, which makes
 it a stronger reference than the "published dw" column above. What it showed:
 
-* **Builders over the console's size** (the fatal direction): `DcbDrawIndexAuto` 7 vs 3,
+* **Builders over the console's size** overrun a reservation: `DcbDrawIndexAuto` 7 vs 3,
   `DcbDrawIndex` 7 vs 6, `CbDispatch` 6 vs 5, `DcbDispatchIndirect` 4 vs 3, `AcbDispatchIndirect`
-  5 vs 4, `Dcb/AcbEventWrite` 4 vs 2, `DcbWriteData` 5+n vs 4+n, `CbSetShRegisterRangeDirect` n+4 vs
-  2+n. Tracked in #4757 and listed in `known_gaps.tsv`; none is changed here.
-* **Prosper reserves less** (the safe direction): `DcbDrawIndexOffset`, `DcbDrawIndexIndirect`,
-  `DcbDrawIndirect`, the three `*RegistersIndirect` forms and `DcbSetIndexSize`.
-* **Unanswered queries**: 30 fixed-size queries had no answer (the generic stub returns 0, the failure
-  #1137 records) and now answer the console's size (`src/hle/graphics/hle_agc_getsize.cpp`); they all
-  stand for packets prosper has no builder for. Five count-dependent queries are still unanswered
-  because their builders are larger than the console's formula: `CbSetShRegisterRangeDirect` and
-  `CbSetUcRegisterRangeDirect` (8 + 4n bytes), `CbSetShRegistersDirect` and `CbSetUcRegistersDirect`
-  (12n bytes), `DcbWriteData` (16 + 4n bytes). Argument 0 is the count.
+  5 vs 4, `Dcb/AcbEventWrite` 4 vs 2, `DcbWriteData` 5+n vs 4+n. Tracked in #4757 and listed in
+  `known_gaps.tsv`.
+* **Builders under the console's size are not safe either**, which this page used to say. A guest that
+  reserves the console's size submits all of it, and words that no packet covers stop the decoder:
+  *Super Meat Boy 3D* aborted on the five words after each `AcbWaitRegMem`. Every such builder now
+  fills the console's size (`begin_console_sized`), except `Dcb/AcbResetQueue`, whose size depends on
+  an operand that was measured with one value.
+* **Every size query is answered.** The count-dependent ones take the count as argument 0:
+  `CbSet{Sh,Uc}RegisterRangeDirect` 8 + 4n bytes, `CbSet{Sh,Uc}RegistersDirect` 12n, and
+  `DcbWriteData` 16 + 4n on the console, 20 + 4n here.
 
 ## Import is not call
 
@@ -408,15 +405,6 @@ happened to ask, and each time fixed for that title's NIDs alone.
   `DrawIndex`/`DrawIndexAuto`. None has an identifiable private payload to delete, so each needs a
   title that reserves tightly around it before it can be changed. `PROSPER_DCBWIN` over a new title
   is the cheapest way to get that.
-* **Two rows are larger than the reference only for small `n`, and the table's "safe direction" note
-  hides it.** `SetXxRegistersIndirect` is a fixed 4 dwords against `2 + n`, so it is *larger* at
-  **n ≤ 1** and smaller from n = 3 up — and n = 1 is exactly the arithmetic of the `need=4 avail=3`
-  events three titles produce on that same builder. Those events are classified as artefacts because
-  all three carry `reserved=18` (see *Ruled out*), which settles the classification but **not** the
-  size question. `CbSetShRegisterRangeDirect` is `n + 4` against `2 + n` — larger by 2 for **every**
-  n, because of the 2-dword NOP marker prosper prepends on a secondary implementation's claim that
-  the real library does the same. Both want a tight-window title, and the register path is where
-  Nikoderiko's #305 already lives.
 * `sceAgcQueueEndOfPipeActionPatchData` and `sceAgcDcbGetLodStats` are called and unimplemented
   (see the table above).
 * `w1KFAHVqpaU` is `sceAgcCbBranch`, a *builder* (#4540). The firmware writes a 14-dword type-3

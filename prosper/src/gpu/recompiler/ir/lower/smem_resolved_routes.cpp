@@ -85,6 +85,7 @@ std::optional<bool> SmemCaseRoutes::resolved(uint32_t n) {
     // not emitted scalar data.
     if (rt && in.opcode == kSmemOpcodeLoadDwordX2 &&
         rs.smem_x2_descriptor_fragment_loads.contains(in.pc)) {
+        if (instead_of_placeholder(n)) return true;
         for (uint32_t k = 0; k < n; ++k) {
             rs.sreg[in.dst.value + static_cast<int>(k)] = b.uconst(0);
             rs.sreg_srt.erase(in.dst.value + static_cast<int>(k));
@@ -101,6 +102,7 @@ std::optional<bool> SmemCaseRoutes::resolved(uint32_t n) {
     // resource. Without this the load reached the constant-buffer path below and rejected
     // the shader for an unresolved cbuf (#3616).
     if (rt && in.opcode == kSmemOpcodeLoadDwordX2 && rs.smem_pointer_loads.contains(in.pc)) {
+        if (instead_of_placeholder(n)) return true;
         for (uint32_t k = 0; k < n; ++k) {
             rs.sreg[in.dst.value + static_cast<int>(k)] = b.uconst(0);
             rs.sreg_srt.erase(in.dst.value + static_cast<int>(k));

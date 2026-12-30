@@ -146,6 +146,8 @@
     uint32_t v_push_constants = 0, t_ptr_push_u32 = 0;
     uint32_t push_constant_dword_count = 0;
     uint32_t linear_localid = 0, local_count = 64, wave_size = 64;
+    // Wave64: see dispatcher/partial_wave_masks.hpp. False until recompile_compute has asked.
+    bool masks_name_launched_lanes = false;
     std::array<uint32_t, 3> guest_local_size{64, 1, 1};
     uint32_t v_cbuf=0, v_cbuf1=0, t_ptr_sb_u32=0;   // scalar-memory constant buffers (bindings 2 and 3)
     uint32_t t_ptr_sb_struct_u=0;                    // shared runtime-u32 Block pointer type
@@ -384,7 +386,7 @@
     bool dispatcher_holds_whole_wave = false;
     std::set<int> saved_mask_word_roots;
     std::set<int> native_logical_word_roots;
-    // The registers [first, end) that a compute launch fills after the user data.
+    // The registers [first, end) that the launch fills itself, beside the user data.
     std::pair<int, int> launch_system_sgprs;
     std::set<uint32_t> native_logical_data_demand_pcs;
     // The subset of native_logical_data_demand_pcs whose DATA is read by something other than a

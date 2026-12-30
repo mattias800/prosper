@@ -107,7 +107,7 @@ void CaseReload::copy_region_analyses() {
     state.smem_x2_descriptor_fragment_loads = e.initial.smem_x2_descriptor_fragment_loads;
     state.smem_x2_descriptor_fragment_analysis_done =
         e.initial.smem_x2_descriptor_fragment_analysis_done;
-    state.loaded_descriptor_reads = e.initial.loaded_descriptor_reads;
+    state.loads_by_address = e.initial.loads_by_address;
     state.reads_scc = e.initial.reads_scc;
     state.native_saved_mask_words = uses_native_saved_mask_words(b);
     state.invalidated_vgpr_lane_slots = e.initial.invalidated_vgpr_lane_slots;
@@ -239,6 +239,12 @@ void CaseReload::load_lane_slots() {
         if (!(e.vars.lane_words.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
             state.vgpr_lane_mask_slots[kv.first.first][kv.first.second] =
                 b.load_function(b.t_bool, kv.second);
+    const auto& partly = e.plan.storage.partly_written_spills;
+    if (block_ != UINT32_MAX && block_ < partly.size())
+        for (const auto& slot : partly[block_]) {
+            state.lost_slots.insert(slot);
+            state.lane_slot_merge_placeholder.insert(slot);
+        }
     const auto& ended = e.plan.storage.ended_spills;
     if (dispatch_ == kTerminalState || block_ == UINT32_MAX || block_ >= ended.size()) return;
     const auto end_slot = [](auto& slots, const std::pair<int, int>& slot) {
@@ -247,10 +253,11 @@ void CaseReload::load_lane_slots() {
         lanes->second.erase(slot.second);
         if (lanes->second.empty()) slots.erase(lanes);
     };
-    for (const auto& slot : ended[block_]) {
-        end_slot(state.vgpr_lane_slots, slot);
-        end_slot(state.vgpr_lane_mask_slots, slot);
-    }
+    for (const auto* gone : {&ended[block_], &e.plan.storage.unwritten_spills[block_]})
+        for (const auto& slot : *gone) {
+            end_slot(state.vgpr_lane_slots, slot);
+            end_slot(state.vgpr_lane_mask_slots, slot);
+        }
     // Without a slot left the register is a vector again.
     for (const auto& [vgpr, lane] : ended[block_])
         if (!state.vgpr_lane_slots.contains(vgpr) && !state.vgpr_lane_mask_slots.contains(vgpr))

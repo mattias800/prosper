@@ -61,6 +61,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         (!register_source || register_source->fetch_pc != in.pc ||
          !valid_owned_raw_snapshot_resource(*register_source, n * sizeof(uint32_t),
                                             compiler_resource_has_host_data(*register_source)))) {
+        if (by_address(n)) return true;
         if (getenv("PROSPER_DBG"))
             fprintf(stderr, "[smem-reject] pc=%u reason=raw-offset-scalar-requires-owned-backing\n",
                     in.pc);
@@ -123,6 +124,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                 static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t);
         if (!backed_immediate_wide && !backed_nested_wide && !backed_register_wide &&
             !backed_at_its_pc) {
+            if (by_address(n)) return true;
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr,
                         "[smem-reject] pc=%u reason=raw-wide-data-requires-backing "
@@ -141,6 +143,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         !register_source->raw_register_snapshot && static_cast<int32_t>(in.literal) >= 0;
     if (!soff_null && !backed_register_wide) {
         if (rt && (in.opcode == 0x2 || in.opcode == 0x3) && !windowed_load) {
+            if (instead_of_placeholder(n)) return true;
             // An x4/x8 DESCRIPTOR load with a non-null soffset leaves here with placeholders
             // and NO SRT tag, so every MIMG that consumes one of its descriptors reports
             // srt_tag=NONE and cannot resolve. Say so when asked: whether the soffset is a
@@ -212,6 +215,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
             }
         }
         if (!tracked) {
+            if (by_address(n)) return true;
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr,
                         "[smem-reject] pc=%u reason=untracked-soffset op=0x%x "
@@ -224,6 +228,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         }
         soff_dyn = true;
     } else if ((int32_t)in.literal < 0) {
+        if (by_address(n)) return true;
         ok = false;
         return true;
     }   // negative imm-only would wrap
@@ -276,6 +281,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     // placeholders, exactly like the dynamic descriptor-fetch path. A genuinely resolved
     // constant-buffer resource still executes the load below.
     if (rt && !cbuf_resolved && (in.opcode == 0x2 || in.opcode == 0x3)) {
+        if (instead_of_placeholder(n)) return true;
         for (uint32_t k = 0; k < n; ++k) {
             rs.sreg[in.dst.value + (int)k] = b.uconst(0);
             rs.sreg_srt[in.dst.value + (int)k] = in.literal;
@@ -289,6 +295,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     // are key-less and every MIMG consumer resolves by its own fetch_pc.
     if (rt && !cbuf_resolved && in.opcode == kSmemOpcodeLoadDwordX16 &&
         rs.smem_x16_descriptor_loads.contains(in.pc)) {
+        if (instead_of_placeholder(n)) return true;
         for (uint32_t k = 0; k < n; ++k) {
             rs.sreg[in.dst.value + static_cast<int>(k)] = b.uconst(0);
             rs.sreg_srt.erase(in.dst.value + static_cast<int>(k));
@@ -325,11 +332,13 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                        (resource.cls == ResourceClass::ConstantBuffer ||
                         resource.cls == ResourceClass::VertexBuffer);
             });
-        // A pointer the program loaded itself never names the launch's first buffer.
+        // A pointer the program loaded itself never names the launch's first buffer, and what an
+        // address comes from has to be the very words.
         const bool fallback_bound =
-            fallback != rt->resources.end() &&
+            fallback != rt->resources.end() && !goes_by_address() &&
             (in.opcode >= 0x8u || !sreg_range_written(rs, in.src[0].value, 2));
         if (!fallback_bound) {
+            if (by_address(n)) return true;
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr,
                         "[smem-reject] pc=%u reason=unresolved-cbuf op=0x%x "

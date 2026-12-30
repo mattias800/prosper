@@ -1212,6 +1212,7 @@ VideoBackend::AuResult VaapiBackend::decode_au(int id, const uint8_t* au, size_t
     std::memset(d.padded.data() + bytes, 0, AV_INPUT_BUFFER_PADDING_SIZE);
     d.packet->data = d.padded.data();
     d.packet->size = static_cast<int>(bytes);
+    d.packet->pts = out.access_unit;
     // PROSPER_VDEC2_DUMP_AU=<file> (default off): append every access unit, exactly as it is handed
     // to libavcodec, to one elementary-stream file. When a decoder refuses a stream the first
     // question is whether the BYTES are decodable at all, and the only way to answer it without
@@ -1282,6 +1283,7 @@ VideoBackend::AuResult VaapiBackend::decode_au(int id, const uint8_t* au, size_t
     // Reported alongside the geometry rather than only on success, so a FrameTooSmall refusal still
     // says which path produced the picture it is refusing to copy.
     out.hardware = hardware;
+    if (d.frame->pts != AV_NOPTS_VALUE) out.access_unit = d.frame->pts;
 
     // Report the size mismatch as its OWN outcome. Collapsed into "no picture" it would read as a
     // decoder warming up, which is the benign case it most resembles and the one that hides it.

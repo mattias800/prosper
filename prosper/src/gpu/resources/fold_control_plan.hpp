@@ -46,13 +46,15 @@ struct FoldStreamTail {
 // the body and the tail can never disagree about what is uncountable:
 //   * indirect transfers: s_setpc_b64 / s_swappc_b64 / s_rfe_b64 (SOP1 0x20..0x22) and
 //     s_call_b64 (SOPK 0x16), whose successors are not statically enumerable;
-//   * the debug conditional branches s_cbranch_cdbg* (SOPP 0x17..0x1a);
+//   * the debug conditional branches s_cbranch_cdbguser, _cdbgsys_or_user and _cdbgsys_and_user
+//     (SOPP 0x18..0x1a). s_cbranch_cdbgsys (0x17) is no transfer: no system debugger is ever
+//     attached, so it falls through, here as in the recompiler (sopp_case_routes.cpp);
 //   * s_subvector_loop_begin/end (SOPK 0x1b/0x1c), which branch by SIMM16.
 inline bool fold_uncounted_transfer(const Rdna2Inst& in) {
     return (in.fmt == Rdna2Format::SOP1 && in.opcode >= 0x20 && in.opcode <= 0x22) ||
            (in.fmt == Rdna2Format::SOPK &&
             (in.opcode == 0x16 || in.opcode == 0x1b || in.opcode == 0x1c)) ||
-           (in.fmt == Rdna2Format::SOPP && in.opcode >= 0x17 && in.opcode <= 0x1a);
+           (in.fmt == Rdna2Format::SOPP && in.opcode >= 0x18 && in.opcode <= 0x1a);
 }
 
 // Cold-path diagnostic: counts actual constructions, including uncached specializations.

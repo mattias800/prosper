@@ -1,4 +1,5 @@
 // Window loads read the original base from push constants; exercise that fixture ABI explicitly.
+#include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "fixtures/compute_runner.h"
 #include "gpu/recompiler/ir/flat_window_cases.hpp"
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
@@ -109,7 +110,7 @@ TEST(IrFlatWindowExecution, ExportsReplaysAndExecutesEveryLoadFormBesideMatchedR
         std::vector<Rdna2Inst> decoded;
         rdna2_walk(p.code.data(), p.code.size(), decoded);
         const bool by_address =
-            !c.admitted() && has_unresolved_address_load(address_load_pcs(decoded), p.table);
+            !c.admitted() && has_unresolved_address_load(address_loads(decoded), p.table);
         if (by_address && replay.produced) {
             ++served_by_address;
         } else {

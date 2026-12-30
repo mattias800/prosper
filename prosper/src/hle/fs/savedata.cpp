@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <atomic>
+#include <bit>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -135,6 +136,9 @@ namespace {
 // success stub is not safe for UpdateStatus: Dead Cells polled it 1,135 times in 16 seconds because
 // zero means NONE, leaving its level transition in a permanent wait (#768). The headless policy
 // matches MsgDialog above: Open auto-dismisses to FINISHED so the guest can consume a neutral result.
+// A progress bar has no answer to wait for: it is RUNNING until the title closes it, and Close leaves
+// any dialog FINISHED. Dawnwalker (eboot+0x5f567d7) saves while RUNNING, closes, and waits for
+// FINISHED; told FINISHED at once, it opened the dialog again 25 million times.
 //
 // PS4/PS5 SDK layout used below (also used by shadPS4): param.mode is u32 at +0x34 and param.userData
 // is a pointer at +0x70. Result begins with mode/result/buttonId/pad followed by three pointers. The
@@ -188,9 +192,12 @@ HLE(s_savedlg_open) {
         int32_t error_code = 0;
         if (svc_copy_bytes(a0 + 0x60, &error_param, sizeof error_param) && error_param)
             (void)svc_copy_bytes(error_param, &error_code, sizeof error_code);
-        fprintf(stderr, "[svc] sceSaveDataDialogOpen(mode=%u errorCode=%#x)%s\n", mode,
-                static_cast<uint32_t>(error_code),
-                mode == 4u ? ": the title shows an error it got from a library call" : "");
+        static std::atomic<uint32_t> opened{0};
+        const uint32_t nth = ++opened;
+        if (nth <= 32 || std::has_single_bit(nth))
+            fprintf(stderr, "[svc] sceSaveDataDialogOpen #%u (mode=%u errorCode=%#x)%s\n", nth,
+                    mode, static_cast<uint32_t>(error_code),
+                    mode == 4u ? ": the title shows an error it got from a library call" : "");
         // Mode 2 shows a sentence of the title's own, often about an answer of ours as well.
         uint64_t user_param = 0;
         uint64_t text = 0;
@@ -210,7 +217,10 @@ HLE(s_savedlg_open) {
         g_savedatadialog_ui.store(ui.get(), std::memory_order_release);
         return 0;
     }
-    g_savedatadialog_status.store(3 /*FINISHED (auto-dismiss)*/);
+    constexpr uint32_t kProgressBar = 5;
+    g_savedatadialog_status.store(g_savedatadialog_mode.load() == kProgressBar
+                                      ? 2 /*RUNNING*/
+                                      : 3 /*FINISHED (auto-dismiss)*/);
     return 0;
 }
 HLE(s_savedlg_status) {
@@ -242,8 +252,10 @@ HLE(s_savedlg_result) {
     return 0;
 }
 HLE(s_savedlg_close) {
+    const bool owned = g_savedatadialog_ui.load() != nullptr;
     savedlg_close_owner();
-    g_savedatadialog_status.store(0 /*NONE*/);
+    if (owned || g_savedatadialog_status.load() == 2 /*RUNNING*/)
+        g_savedatadialog_status.store(3 /*FINISHED*/);
     return 0;
 }
 HLE(s_savedlg_terminate) {

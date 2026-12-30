@@ -68,10 +68,16 @@ same module.
   replay leaves such a draw out.
 - **A descriptor that the shader chose.** *Onimusha* keeps its descriptors in one buffer and computes which
   to load. The front end then cannot name the memory of the reads behind it. When every way to a buffer
-  read brings a descriptor from a wide scalar buffer load
-  (`reads_through_loaded_descriptor`), the shader takes base, stride and record count from the
+  read brings a descriptor from a wide scalar buffer load, the shader takes base, stride and record count from the
   descriptor's own words and reads through the table. The bound of the descriptor still holds: a read past
   the last record gives zero. Buffers only: an image would need its pixels, not its address.
+- **Pointers and descriptors that the program computes (2026-12-30).** `address_loads`
+  (`recompiler/rdna2_address_loads`) finds every load whose pointer or descriptor is a number of the
+  program's own: moved, spilled to a lane, or put together from parts. Scalar loads, scalar buffer loads
+  and `buffer_load_dword*` with such an address go through the table too. A load that supplies part of the
+  address must bring what memory holds, or the program is refused: a placeholder there would make a
+  plausible, wrong address. Draws get their user registers as numbers for this. Left out: tables inside the
+  program itself (`s_getpc_b64`), stores, typed loads and atomics, and texture descriptors.
 - **Memory in pieces.** Where a buffer's range is mapped in several physical runs, no single import shows it
   as the guest does. A sparse buffer now does, bound page by page
   (`gpu/memory/guest_memory_mirror_vk.hpp`). It serves windows with a known address; the table does not

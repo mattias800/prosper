@@ -326,17 +326,15 @@ static void test_fill_layout_matches_observed_offsets() {
     alignas(16) uint8_t buf[0xB8];
     memset(buf, 0, sizeof(buf));
     *(uint64_t*)buf = 0x78;  // caller-declared size, untouched by fill
-    uint8_t record[64];
-    memset(record, 0, sizeof(record));
-    record[0] = 0xAA;  // sentinel: fill must not write through the record
+    const prosper::h264::PictureTags tags{1001, 2002, 0x1234567890abcdef};
 
-    CHECK(prosper::h264::fill_picture_info(m, record, buf, 0x78),
+    CHECK(prosper::h264::fill_picture_info(m, tags, buf, 0x78),
           "fill must accept a 0x78-sized block");
 
-    uint64_t rec_ptr = (uint64_t)(uintptr_t)record;
-    uint64_t got_rec;
-    memcpy(&got_rec, buf + 0x20, 8);
-    CHECK(got_rec == rec_ptr, "+0x20 must carry the record address");
+    uint64_t given[3];
+    memcpy(given, buf + 0x10, sizeof(given));
+    CHECK(buf[8] == 1 && given[0] == 1001 && given[1] == 2002 && given[2] == 0x1234567890abcdef,
+          "+0x10, +0x18 and +0x20 are the caller's two time stamps and attached data");
     CHECK(buf[0x35] == 1, "+0x35 crop flag");
     auto rd32 = [&](size_t off) {
         uint32_t v;
@@ -363,25 +361,24 @@ static void test_fill_layout_matches_observed_offsets() {
     // 8-byte span that no observed field touches: 0x35/0x38-0x44 and 0x48-0x4c sit
     // between them.
     bool untouched = true;
-    for (size_t off : {0x08u, 0x28u, 0x60u, 0x70u})
+    for (size_t off : {0x28u, 0x60u, 0x70u})
         for (size_t k = 0; k < 8; ++k)
             untouched = untouched && buf[off + k] == 0;
     CHECK(untouched, "bytes outside the observed set must not be written");
-    CHECK(record[0] == 0xAA, "the record itself is not written through");
 }
 
 static void test_fill_flags_zero_when_meta_absent() {
     SpsPictureMeta m;  // everything absent
     alignas(16) uint8_t buf[0x78];
     memset(buf, 0xCC, sizeof(buf));  // poison: flags must become 0, not stay poisoned
-    uint8_t record[8] = {0};
-    CHECK(prosper::h264::fill_picture_info(m, record, buf, sizeof(buf)),
+    const prosper::h264::PictureTags tags{0, 0, 0x5eed};
+    CHECK(prosper::h264::fill_picture_info(m, tags, buf, sizeof(buf)),
           "absent-meta fill should succeed");
     CHECK(buf[0x35] == 0 && buf[0x48] == 0 && buf[0x55] == 0,
           "absent metadata fills flags as absent");
     uint64_t rec_ptr;
     memcpy(&rec_ptr, buf + 0x20, 8);
-    CHECK(rec_ptr == (uint64_t)(uintptr_t)record, "record pointer still published");
+    CHECK(rec_ptr == 0x5eed, "the attached data goes back all the same");
     // MUTATION ARM: with the fill removed entirely (the pre-fix behaviour), every byte of
     // buf stays 0xCC and both assertions above fail -- the test cannot pass vacuously.
 }
@@ -389,9 +386,9 @@ static void test_fill_flags_zero_when_meta_absent() {
 static void test_fill_rejects_undersized_block() {
     SpsPictureMeta m;
     uint8_t small[0x27];
-    uint8_t record[8] = {0};
-    CHECK(!prosper::h264::fill_picture_info(m, record, small, sizeof(small)),
-          "blocks under the record-pointer tier must be refused, not partially filled");
+    const prosper::h264::PictureTags tags{0, 0, 0x5eed};
+    CHECK(!prosper::h264::fill_picture_info(m, tags, small, sizeof(small)),
+          "blocks that cannot hold the tags must be refused, not partially filled");
 }
 
 static void test_fill_tiers_for_the_0x58_variant() {
@@ -410,12 +407,12 @@ static void test_fill_tiers_for_the_0x58_variant() {
     alignas(8) uint8_t buf[0x58];
     memset(buf, 0, sizeof(buf));
     *(uint64_t*)buf = 0x58;
-    uint8_t record[8] = {0};
-    CHECK(prosper::h264::fill_picture_info(m, record, buf, sizeof(buf)),
+    const prosper::h264::PictureTags tags{0, 0, 0x5eed};
+    CHECK(prosper::h264::fill_picture_info(m, tags, buf, sizeof(buf)),
           "a 0x58 block fills its tiers");
     uint64_t rec_ptr;
     memcpy(&rec_ptr, buf + 0x20, 8);
-    CHECK(rec_ptr == (uint64_t)(uintptr_t)record, "+0x20 present in the 0x58 variant");
+    CHECK(rec_ptr == 0x5eed, "+0x20 present in the 0x58 variant");
     auto rd32 = [&](size_t off) {
         uint32_t v;
         memcpy(&v, buf + off, 4);

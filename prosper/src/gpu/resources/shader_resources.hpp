@@ -713,6 +713,11 @@ inline bool has_srgb_form(DataFormat format) {
            format == DataFormat::Bc3 || format == DataFormat::Bc7;
 }
 
+// Whether a T# puts a colour channel of its texels in red, green or blue.
+inline bool shows_color(const uint32_t (&swizzle)[4]) {
+    return std::any_of(swizzle, swizzle + 3, [](uint32_t from) { return from >= 4 && from < 7; });
+}
+
 // Whether the last word of an S#, the border colour, can show: only under one of the four address
 // modes with a border. GTA V puts a quad mask into that word for IMAGE_SAMPLE 0xa0, so it is not
 // known before the draw, and the other three words still are the whole sampler.
@@ -737,7 +742,10 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.depth_compare_func = (sampler[0] >> 12) & 0x7u;
     resource.unnormalized       = (sampler[0] >> 15) & 0x1u;
     // FORCE_DEGAMMA reads an 8-bit or BC1/2/3/7 colour as sRGB; SKIP_DEGAMMA reads an sRGB one raw.
-    if ((sampler[0] >> 20) & 1u) resource.srgb = resource.srgb || has_srgb_form(resource.format);
+    // Alpha is never sRGB. The film player of Darksiders II forces it on planes of one channel that
+    // its descriptors put in alpha alone, and its picture is green if they are read that way.
+    if ((sampler[0] >> 20) & 1u && shows_color(resource.swizzle))
+        resource.srgb = resource.srgb || has_srgb_form(resource.format);
     if (sampler[0] >> 31) resource.srgb = false;
     resource.min_lod            = static_cast<float>(sampler[1] & 0xFFFu) / 256.0f;
     resource.max_lod            = static_cast<float>((sampler[1] >> 12) & 0xFFFu) / 256.0f;

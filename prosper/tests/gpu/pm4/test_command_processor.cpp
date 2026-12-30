@@ -127,7 +127,7 @@ int main() {
               (uint64_t)(uintptr_t)malformed_bank,
               sizeof(malformed_bank) / sizeof(malformed_bank[0]), 0, 0, 0);
         GpuState sanitized;
-        run_cb(malformed_cb, 4, sanitized);
+        run_cb(malformed_cb, 5, sanitized);
         CHECK(sanitized.cx.count(0x100u) && sanitized.cx.count(0x104u) &&
               sanitized.cx.count(0x110u) && sanitized.cx.count(0x114u),
               "malformed indirect bank preserves ordinary register writes");
@@ -149,7 +149,7 @@ int main() {
               (uint64_t)(uintptr_t)zero_scissor_bank,
               sizeof(zero_scissor_bank) / sizeof(zero_scissor_bank[0]), 0, 0, 0);
         GpuState zero_scissor;
-        run_cb(zero_cb, 4, zero_scissor);
+        run_cb(zero_cb, 5, zero_scissor);
         CHECK(zero_scissor.cx.count(prosper::agc::Pm4::PA_SC_WINDOW_SCISSOR_BR) &&
                   zero_scissor.cx[prosper::agc::Pm4::PA_SC_WINDOW_SCISSOR_BR] == 0x00000FACu,
               "unrelated bad offset does not suppress an empty window-scissor write");
@@ -172,7 +172,7 @@ int main() {
               (uint64_t)(uintptr_t)virtual_interpolants,
               sizeof(virtual_interpolants) / sizeof(virtual_interpolants[0]), 0, 0, 0);
         GpuState resolved_interpolants;
-        run_cb(virtual_cb, 4, resolved_interpolants);
+        run_cb(virtual_cb, 5, resolved_interpolants);
         CHECK(resolved_interpolants.cx.count(prosper::agc::Pm4::SPI_PS_INPUT_CNTL_0) &&
                   resolved_interpolants.cx[prosper::agc::Pm4::SPI_PS_INPUT_CNTL_0] == 0x00000003u &&
                   resolved_interpolants.cx.count(prosper::agc::Pm4::SPI_PS_INPUT_CNTL_31) &&
@@ -795,7 +795,7 @@ int main() {
             11, 7, 3,
         };
         GpuState short_state;
-        run_cb(short_dispatch, 4, short_state);
+        run_cb(short_dispatch, 5, short_state);
         CHECK(short_state.dispatches.size() == 1 && short_state.dispatches[0].modifier == 0,
               "short dispatch packet defaults its missing modifier to workgroup mode");
         if (short_state.dispatches.size() == 1) {

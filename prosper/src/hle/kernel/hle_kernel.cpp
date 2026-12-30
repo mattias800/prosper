@@ -1714,11 +1714,7 @@ HLE(k_attr_get) {
         auto* at = (pthread_attr_t*)*(void**)a1;
         void* base = nullptr; size_t sz = 0;
         uint64_t host_key = a0;
-        if (a0) {
-            pthread_t host{};
-            if (!guest_thread_handle_resolve(a0, &host)) return 3; // bare ESRCH, like Getname
-            host_key = (uint64_t)(uintptr_t)host;
-        }
+        if (a0 && !hle::running_guest_thread(a0, &host_key)) return 0x80020003u;   // no such thread
         // A supplied handle names a specific thread. Never replace a failed target lookup with
         // the caller's stack: a collector querying a parked worker would then scan itself.
         bool ok = a0 ? guest_stack_for_thread(host_key, &base, &sz)
@@ -2360,6 +2356,7 @@ HLE(k_pthread_create) {
     pthread_attr_destroy(&la);
     if (r) { delete ts; return fbsd_errno(r); }   // EAGAIN (out of threads) is 11 here, 35 on the PS5
     (void)publish_guest_thread_name((uint64_t)(uintptr_t)tid, ts->name_generation, ts->name);
+    guest_thread_begins(static_cast<uint64_t>(tid));   // the new thread waits for name_published
     ts->name_published.store(true, std::memory_order_release);
 #else
     // Windows: route through win_thread_trampoline so the guest entry is called with the SysV ABI and
@@ -5332,6 +5329,7 @@ void register_kernel_hle() {
     register_kernel_time_hle();   // time/clock + C11 threads + stubs
     register_kernel_system_hle(); // operation mode, coredump handler
     register_prt_aperture_hle();  // PRT aperture slots
+    register_ampr_completion_write_hle();
 }
 
 } // namespace prosper

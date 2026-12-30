@@ -63,13 +63,14 @@ struct LaneSlotEdge {
     std::unordered_map<uint64_t, uint32_t> addtid;
     std::unordered_map<uint64_t, ScalarSourceMarks> addtid_marks;
     std::unordered_set<int> lost;   // RegState::lost_vgpr_lane_spills
+    std::unordered_set<int> vectors;   // the VGPRs that have a value
     static LaneSlotEdge of(const RegState& rs, uint32_t block);
 };
 
 // Join two predecessors at an if merge whose label is the current block. `rs` receives the joined
 // slots; every other field of `rs` is left alone. Emits only OpPhi, so it may run among the merge's
 // other phis. A slot written on one edge only is marked fabricated. A spill array that one edge
-// ended, or whose slot is data on one edge and a mask on the other, is left with that slot (or every
+// ended, or whose slot is data on one edge and a mask on the other, or an ordinary vector's lane on one, is left with that slot (or every
 // slot) missing, so a reload refuses; an array left with no slot stays as an EMPTY entry, so an
 // ordinary read of the VGPR refuses too.
 void join_lane_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,

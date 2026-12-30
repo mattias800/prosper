@@ -93,3 +93,39 @@ TEST(SplitT8LoadedPointer, CompareOverVccPointerIsRefused) {
     // v_cmp_eq_u32 vcc, v0, v0
     EXPECT_FALSE(stores(program(kVcc, {0x7D840100u})));
 }
+
+namespace {
+
+// Onimusha's pixel programs load their T#s in the loop that samples them. `from` is where the loop
+// starts and `last` what it does at its end; the store is at pc 5.
+bool stores_in_loop(uint32_t from, const std::vector<uint32_t>& last,
+                    uint32_t second = smem(kX16, 8u, 4u)) {
+    std::vector<uint32_t> code{smem(kX2, 4u, 2u), kNoOffset,   second,     kNoOffset,
+                               kBranchScc0 | 2u,  0xF0200108u, 0x00020009u};
+    code.insert(code.end(), last.begin(), last.end());
+    const auto branch = static_cast<uint32_t>(code.size());
+    code.push_back(0xBF850000u | ((from - branch - 1u) & 0xffffu));   // s_cbranch_scc1 `from`
+    code.push_back(kEnd);
+    return test::split_t8_has_image_use(uses_for(code), 5u);
+}
+
+}   // namespace
+
+TEST(SplitT8LoadedPointer, ALoadThatRunsAgainReadsTheSameWords) {
+    EXPECT_TRUE(stores_in_loop(2u, {})) << "the descriptor load is in the loop";
+    EXPECT_TRUE(stores_in_loop(0u, {})) << "the load of its pointer too";
+}
+
+TEST(SplitT8LoadedPointer, APointerTheLoopReplacesIsRefused) {
+    EXPECT_FALSE(stores_in_loop(2u, {smem(kX2, 4u, 2u), 0xFA000008u}))
+        << "the second iteration reads through the pointer the first one loaded last";
+    EXPECT_TRUE(stores_in_loop(0u, {smem(kX2, 4u, 2u), 0xFA000008u}))
+        << "the loop loads the first pointer again before it is used";
+    // s_mov_b32 s3, s5 in the loop: the launch pointer is not the launch pointer any more.
+    EXPECT_FALSE(stores_in_loop(0u, {0xBE830305u}));
+}
+
+TEST(SplitT8LoadedPointer, ALoadOverItsOwnPointerIsRefusedInALoop) {
+    // s_load_dwordx16 s[4:19], s[4:5]: the second iteration would read through descriptor words.
+    EXPECT_FALSE(stores_in_loop(2u, {}, smem(kX16, 4u, 4u)));
+}

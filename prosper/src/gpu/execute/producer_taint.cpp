@@ -49,11 +49,12 @@ bool add_buffer(DispatchWrites& writes, const SrtUse& use) {
     return true;
 }
 
-// s_branch, the s_cbranch_* family and its debug forms.
+// s_branch, the s_cbranch_* family and its debug forms, but for s_cbranch_cdbgsys (0x17): no system
+// debugger is ever attached, so it falls through.
 bool branches(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SOPP &&
            ((in.opcode >= 0x02u && in.opcode <= 0x09u && in.opcode != 0x03u) ||
-            (in.opcode >= 0x17u && in.opcode <= 0x1au));
+            (in.opcode >= 0x18u && in.opcode <= 0x1au));
 }
 
 // Whether the walk reached every instruction the program can run: a branch or a jump may lead past the

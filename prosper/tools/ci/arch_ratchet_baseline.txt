@@ -49,7 +49,6 @@ title-id|prosper/frontends/prosper-app/test_launcher_media.cpp 6
 title-id|prosper/frontends/prosper-app/test_snap_author.cpp 3
 title-id|prosper/frontends/shared/tests/test_performance_capture.cpp 4
 title-id|prosper/src/hle/fs/savedata.cpp 1
-title-id|prosper/src/hle/video/videodec2.cpp 1
 title-dir|prosper/src/gpu/recompiler/gta5 1832
 getenv|prosper/frontends/audio_ffmpeg/ajm_ffmpeg.cpp 1
 getenv|prosper/frontends/audio_sdl3/audio_sink_sdl3.cpp 8
@@ -171,7 +170,7 @@ getenv|prosper/src/hle/sync/sync_futex.cpp 2
 getenv|prosper/src/hle/sync/sync_retire.cpp 2
 getenv|prosper/src/hle/util/hle_json2.cpp 1
 getenv|prosper/src/hle/video/avplayer.cpp 6
-getenv|prosper/src/hle/video/videodec2.cpp 10
+getenv|prosper/src/hle/video/videodec2.cpp 9
 getenv|prosper/src/host/image/boot_program.cpp 3
 getenv|prosper/src/host/image/exec_image_linux.cpp 70
 getenv|prosper/src/host/image/exec_image_win.cpp 10

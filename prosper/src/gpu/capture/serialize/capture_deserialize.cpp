@@ -1302,13 +1302,11 @@ bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& 
                 ShaderResource& resource = captured.resource;
                 uint32_t selector_mode = 0;
                 uint32_t entry_count = 0;
-                if (!r.u32(resource.table_index_count) ||
-                    !r.u32(resource.table_entry_stride) ||
+                if (!r.u32(resource.table_index_count) || !r.u32(resource.table_entry_stride) ||
                     !r.u32(resource.table_index_sgpr) || !r.u32(selector_mode) ||
-                    selector_mode > static_cast<uint32_t>(
-                        BufferTableSelectorMode::DynamicSbufferByteOffset) ||
-                    !r.u32(resource.table_load_pc) || !r.u32(entry_count) ||
-                    entry_count > 4096u || entry_count != resource.table_index_count)
+                    selector_mode > static_cast<uint32_t>(BufferTableSelectorMode::GuestAddress) ||
+                    !r.u32(resource.table_load_pc) || !r.u32(entry_count) || entry_count > 4096u ||
+                    entry_count != resource.table_index_count)
                     return false;
                 resource.table_selector_mode =
                     static_cast<BufferTableSelectorMode>(selector_mode);

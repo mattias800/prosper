@@ -10,6 +10,7 @@
 #include "fixtures/two_arm_reads.hpp"
 #include "shared/live/live_compute.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -126,6 +127,37 @@ TEST(ArbitraryPlaceholderGpu, AnUnloadedImplicitScalarCompareKeepsTheSameWaveBra
 
 TEST(ArbitraryPlaceholderGpu, AnActuallyWrittenUnloadedSpillKeepsTheSameWordAcrossTheWave) {
     execute(fixture::written_unloaded_spill(), fixture::Words(64, 0), 0x5497b01600ull);
+}
+
+// A ray tracer keeps the masks of the branches it has yet to take in two registers, one lane per level:
+//   s_add_i32 s50, s0, 5
+//   v_mov_b32_e32 v21, v0   (v20 has no value at all)
+//   v_cmp_gt_u32_e32 vcc, 40, v0
+//   s_and_saveexec_b64 s[6:7], vcc
+//   v_writelane_b32 v20, exec_lo, s50
+//   v_writelane_b32 v21, exec_hi, s50
+//   s_mov_b64 exec, s[6:7]
+//   s_cmp_lg_u32 s50, 0
+//   s_cbranch_scc0 10   (never)
+//   v_cmpx_lt_u32_e32 7, v0
+//   s_mov_b64 s[56:57], exec
+//   v_readlane_b32 vcc_lo, v20, s50
+//   v_readlane_b32 vcc_hi, v21, s50
+//   s_and_b64 vcc, s[56:57], vcc
+//   s_mov_b64 exec, s[6:7]
+//   v_cndmask_b32_e64 v1, 22, 11, vcc
+//   buffer_store_dword v1, v0, s[8:11], 0 idxen
+TEST(ArbitraryPlaceholderGpu, AStackOfMasksInTheLanesOfARegister) {
+    const fixture::Words code = {0x81328500u, 0x7e2a0300u, 0x7d8800a8u, 0xbe86246au, 0xd7610014u,
+                                 0x0000647eu, 0xd7610015u, 0x0000647fu, 0xbefe0406u, 0xbf078032u,
+                                 0xbf84000au, 0x7da20087u, 0xbeb8047eu, 0xd760006au, 0x00006514u,
+                                 0xd760006bu, 0x00006515u, 0x87ea6a38u, 0xbefe0406u, 0xd5010001u,
+                                 0x01a91696u, 0xe0702000u, 0x80020100u, 0xbf810000u};
+    auto launch = fixture::config();
+    launch.only_mask_words_by_ballot = true;
+    fixture::Words expected(64, 22);
+    std::fill(expected.begin() + 8, expected.begin() + 40, 11);
+    execute(code, expected, 0x5497b02400ull, launch);
 }
 
 TEST(ArbitraryPlaceholderGpu, AProvidedAddtidStoreKeepsItsRealLdsData) {

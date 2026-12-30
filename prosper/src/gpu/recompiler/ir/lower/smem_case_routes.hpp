@@ -17,5 +17,17 @@ struct SmemCaseRoutes : LoweringContext {
     bool memory(uint32_t n);
     // A scalar buffer read whose descriptor the program loaded: the memory it names, by address.
     bool through_loaded_descriptor(uint32_t n, uint32_t byte_offset);
+    // A load whose pointer the program computed, when the front half has no buffer for it.
+    bool by_address(uint32_t n);
+    [[nodiscard]] bool goes_by_address() const {
+        return rs.loads_by_address && rs.loads_by_address->contains(in.pc);
+    }
+    // Where a placeholder would do for what the front half looked up: true when this load has to bring
+    // the words themselves.
+    bool instead_of_placeholder(uint32_t n) {
+        if (!goes_by_address()) return false;
+        if (!by_address(n)) ok = false;
+        return true;
+    }
 };
 }   // namespace prosper::gpu::ir

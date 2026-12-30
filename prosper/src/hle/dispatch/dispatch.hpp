@@ -386,6 +386,8 @@ void register_kernel_system_hle();
 void register_process_arguments_hle();
 // sceKernelSetPrtAperture / sceKernelGetPrtAperture; called by register_kernel_hle().
 void register_prt_aperture_hle();
+// The completion word of an AMPR command buffer (hle_kernel_mem.cpp has the rest of the library).
+void register_ampr_completion_write_hle();
 
 #ifdef _WIN32
 // Windows pthread-key lifecycle probes used by the focused concurrency regression.
