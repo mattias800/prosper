@@ -153,10 +153,10 @@ arguments/header dependencies are retained locally for build-identity auditing; 
 into diagnostic cases. The registered ABI tests execute all three real printf-family stubs with both
 integer and floating-point stack overflow. This is not a new assembly/va_list implementation.
 
-WinLibs GCC16.1 POSIX UCRT has a reproduced C++ TLS lifetime defect: its emulated TLS allocation
-is freed from winpthreads cleanup before the C++ destructor runs. This can crash concurrent warm
-shader-key lookups with diagnostic exports armed. Shared linkage does not correct the measured
-failure. Do not disable scratch/export to claim correctness.
+WinLibs GCC 16.1 POSIX UCRT frees a thread's emulated TLS before the C++ destructors of the variables
+in it have run. An ordinary build no longer uses that part of libgcc: `src/host/tls/emutls_win.cpp`
+takes its place, and `test_thread_local_runtime` fails if it does not. An executable that does not link
+`prosper_core` still gets libgcc's version unless it compiles that file itself.
 
 The opt-in native Windows GNU-ABI Clang profile uses existing LLVM and MinGW installations and
 selects native TLS explicitly. It installs nothing and requires a **new owned build directory**:
@@ -176,8 +176,7 @@ ctest --test-dir prosper/build-native-clang --no-tests=error -R '^native_tls_lif
 allocation pressure. It runs without prosper_core, GPU or game execution and does not waive the
 ordinary shader-cache/export regressions. Inspect actual compile/link commands and TLS lowering,
 not only the requested profile name. An otherwise identical Clang `-femulated-tls` control reproduces
-the failure; native TLS passes the standalone reproduction. The legacy GCC recipes below remain
-historical/diagnostic on the affected runtime, not a claim that GCC16.1 is lifetime-safe.
+the failure; native TLS passes the standalone reproduction.
 
 The normal interactive path is now one command from the repository root. It configures the full
 SDL3 video/audio/controller build when needed and then launches the title in the native window:

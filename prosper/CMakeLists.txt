@@ -7,8 +7,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/WindowsGnuVariadicProducer.cmake)
 
 # #4078: the native WinLibs POSIX emutls runtime can free C++ TLS storage before its
-# destructor. This explicitly selected profile uses Clang's native Windows TLS instead.
-# Keep ordinary builds unchanged; the lifetime regression remains visible on broken runtimes.
+# destructor. Ordinary builds replace that part of it (src/host/tls/emutls_win.cpp). This explicitly
+# selected profile uses Clang's native Windows TLS instead.
 if(PROSPER_NATIVE_CLANG_TLS)
   if(NOT WIN32 OR NOT MINGW OR NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR
      NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR
@@ -217,6 +217,10 @@ if(PROSPER_SRC)
     set(_prosper_core_impl prosper_core)
   endif()
   target_include_directories(${_prosper_core_impl} PUBLIC src)
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # #4078: take thread_local's runtime from src/host/tls/emutls_win.cpp, before libgcc is searched.
+    target_link_options(${_prosper_core_impl} INTERFACE "LINKER:-u,__emutls_get_address")
+  endif()
   # stb_truetype.h backs the libSceFont Ft (FreeType-edition) rasterizer in
   # src/hle/util/hle_font.cpp, and stb_image.h (v2.30, PNG only) backs libScePngDec in
   # src/hle/util/hle_pngdec.cpp -- the latter by owner decision 2026-10-05; prosper-app links its
@@ -361,7 +365,8 @@ foreach(worker_count IN ITEMS 5 8)
 endforeach()
 
 # Standard-library-only host lifetime guard: no core/GPU/game and no scratch/export opt-out.
-add_executable(test_native_tls_lifetime tests/host/platform/test_native_tls_lifetime.cpp)
+add_executable(test_native_tls_lifetime tests/host/platform/test_native_tls_lifetime.cpp
+  src/host/tls/emutls_win.cpp)   # this one does not link prosper_core
 target_link_libraries(test_native_tls_lifetime PRIVATE Threads::Threads)
 add_test(NAME native_tls_lifetime COMMAND test_native_tls_lifetime)
 set_tests_properties(native_tls_lifetime PROPERTIES TIMEOUT 30)
@@ -1269,6 +1274,11 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_shared_count_atomics
     SOURCES tests/host/platform/test_shared_count_atomics.cpp
     LIBRARIES prosper_core)
+
+  # #4078: a thread_local object is alive until its destructor has run.
+  prosper_add_gtest(test_thread_local_runtime
+    SOURCES tests/host/tls/test_thread_local_runtime.cpp
+    LIBRARIES prosper_core Threads::Threads)
 
   # Host work called from a guest thread with a small stack runs on a stack of prosper's own.
   prosper_add_gtest(test_host_work_stack
