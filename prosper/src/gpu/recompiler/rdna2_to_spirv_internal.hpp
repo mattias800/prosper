@@ -54,6 +54,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -337,6 +338,7 @@ enum : uint32_t {
     Op_ImageQueryLod = 105,
     Op_ImageQueryLevels = 106,
     Op_TypeArray = 28,
+    Op_ConstantComposite = 44,
     Op_ControlBarrier = 224,
     Op_MemoryBarrier = 225,
     Op_AtomicLoad = 227,

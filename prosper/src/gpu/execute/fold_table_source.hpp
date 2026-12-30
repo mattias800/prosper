@@ -34,12 +34,16 @@ std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins
                                                   bool wave32);
 
 using TextureWords = std::array<uint32_t, 8>;
-// The elements that hold a texture. Reads as `read` does: nullopt where nothing is mapped. A table
-// without a bound ends at the first words that are no T#. `what` tells a log line what was found.
-std::vector<std::pair<uint32_t, TextureWords>>
+struct TextureTableContents {
+    std::vector<std::pair<uint32_t, TextureWords>> textures;   // the elements that hold one
+    bool none = false;   // it was read, and no element is a T# that we merely cannot use
+    std::string what;   // for a log line
+};
+// Reads as `read` does: nullopt where nothing is mapped. A table without a bound ends at the first
+// words that are no T#.
+TextureTableContents
 read_texture_table(const FoldTableSource& table,
-                   const std::function<std::optional<TextureWords>(uint64_t)>& read,
-                   std::string* what);
+                   const std::function<std::optional<TextureWords>(uint64_t)>& read);
 // Says once for each program and image instruction what its texture table held.
 void note_texture_table(uint64_t program, uint32_t pc, const std::string& what);
 }   // namespace prosper::gpu

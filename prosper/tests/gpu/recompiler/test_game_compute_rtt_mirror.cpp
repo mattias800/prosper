@@ -1413,6 +1413,33 @@ static int run_destination_mirror_regression() {
               *budget_snapshot.pixels == budget_guest,
           "residency refusal publishes the exact final guest bytes as a CPU RTT");
 
+    // The guest gave the memory of an earlier, smaller target of another format to the result.
+    std::vector<uint8_t> reused_guest(size_t{W} * H * 4, 0x39);
+    const uint64_t reused_address = reinterpret_cast<uint64_t>(reused_guest.data());
+    notify_live_render_target_image_written(
+        {reused_address, W / 2, H / 2, LiveTargetPixelFormat::Rgba16Float,
+         std::make_shared<std::vector<uint8_t>>(size_t{W} * H * 2, uint8_t{0x11})});
+    ShaderResourceTable reused_table = table;
+    reused_table.resources[0].gpu_addr = reused_address;
+    ComputeItem reused_item = item;
+    reused_item.resources = std::make_shared<ShaderResourceTable>(reused_table);
+    reused_item.code_addr = 0x37310021u;
+    const auto reused_before = prosper::frontend::live_compute_rtt_destination_mirror_counters();
+    CHECK(prosper::frontend::execute_live_compute_items({reused_item}),
+          "a result over a target of another shape completes");
+    const auto reused_after = prosper::frontend::live_compute_rtt_destination_mirror_counters();
+    CHECK(reused_after.published == reused_before.published + 1,
+          "the result stays on the GPU although the memory held a target of another shape");
+    const auto* reused_target = prosper::test::find_persistent_color_target(
+        reused_address, W, H, VK_FORMAT_R8G8B8A8_UNORM, false);
+    CHECK(reused_target && reused_target->valid && !reused_target->pin_count,
+          "and its image is the renderer's");
+    LiveTargetSnapshot reused_snapshot;
+    CHECK(read_live_render_target(reused_address, reused_snapshot) && reused_snapshot.pixels &&
+              reused_snapshot.width == W && reused_snapshot.height == H &&
+              *reused_snapshot.pixels == reused_guest,
+          "which has replaced the earlier target");
+
     // Count admission is independent of the byte gauge. Occupy only this test's cache keys so
     // reverting to deferred-graphics headroom would incorrectly admit the next compute image.
     std::vector<uint8_t> count_guest(W * H * 4, 0x42);

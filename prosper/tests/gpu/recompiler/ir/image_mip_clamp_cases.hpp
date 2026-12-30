@@ -59,7 +59,10 @@ struct Geometry {
     // The texel that fills each level, in the guest's own encoding. Empty: as described above.
     std::vector<std::vector<uint8_t>> level_texels = {};
     bool srgb = false;
+    // Two or more: a 2D array, whose layers hold a chain each. A layer adds kLayerStep to a place.
+    uint32_t layers = 1;
 };
+inline constexpr float kLayerStep = 65536.0f;
 // The #5429 shape: level zero of a 64x64 R32 Sw64KbRX chain already sits in the shared tail.
 inline const Geometry kAllTail64R32{};
 // The same tail rule with a different element size and a different extent and chain length.
@@ -68,7 +71,7 @@ inline const Geometry kAllTail32R32{32, 4, prosper::gpu::DataFormat::Uint32, 5};
 // Level zero outside the tail: the control that always passed.
 inline const Geometry kNonTail256R32{256, 4, prosper::gpu::DataFormat::Uint32, kMaxMip};
 
-inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
+inline std::vector<uint8_t> chain_bytes(const Geometry& g) {
     using namespace prosper::gpu;
     const uint32_t bpe = g.texel_bytes;
     std::vector<uint8_t> bytes(tiled_mip_chain_bytes(g.width, g.width, bpe, kTile, g.max_mip), 0);
@@ -94,6 +97,16 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
         else
             tile_surface(bytes.data() + layout.byte_offset, pixels.data(), level_width, level_width,
                          kTile, 0, bpe);
+    }
+    return bytes;
+}
+inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
+    std::vector<uint8_t> bytes;
+    for (uint32_t layer = 0; layer < g.layers; ++layer) {
+        Geometry one = g;
+        one.place_base += kLayerStep * static_cast<float>(layer);
+        const auto chain = chain_bytes(one);
+        bytes.insert(bytes.end(), chain.begin(), chain.end());
     }
     return bytes;
 }
@@ -145,6 +158,12 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     t.mip_tail_bytes = view.mip_tail_bytes;
     for (uint32_t c = 0; c < 4; ++c) t.swizzle[c] = 4u + c;
     t.addr_uvw[0] = t.addr_uvw[1] = g.address_mode;
+    if (g.layers > 1) {
+        t.img_dim = 5;
+        t.depth = g.layers;
+        t.layer_stride_bytes =
+            tiled_mip_chain_bytes(g.width, g.width, g.texel_bytes, kTile, g.max_mip);
+    }
     t.lod_bias = g.lod_bias;
     t.mip_filter = g.mip_linear;
     t.min_lod = g.min_lod;

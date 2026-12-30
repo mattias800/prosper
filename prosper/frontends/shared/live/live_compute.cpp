@@ -18,7 +18,9 @@
 #include "shared/compute/native_bc_compute.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/compute/declined_mip_chain.hpp"
 #include "shared/compute/mapped_buffer_run.hpp"
+#include "shared/compute/null_texture.hpp"
 #include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
@@ -126,6 +128,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <filesystem>
 #include <fstream>
@@ -5534,9 +5537,9 @@ static void note_vulkan_failure(VulkanComputeContext& ctx, const prosper::gpu::C
                      static_cast<unsigned long long>(item.submit_no),
                      static_cast<unsigned long long>(item.dispatch_index),
                      static_cast<unsigned long long>(item.command_order));
-        prosper::diagnostics::perf::note_gpu_loss(prosper::frontend::gpu_work(item), stage);
-        // PROSPER_GPU_BREADCRUMBS: where the GPU actually stopped. The line above names the call
-        // that OBSERVED the loss, which is not necessarily the one that caused it (trap 170).
+        prosper::frontend::note_dispatch_loss(
+            item, stage, prosper::gpu::breadcrumb_emitter().stopped_at(ctx.device, ctx.queue));
+        // Where the GPU stopped; the lines above name the call that OBSERVED the loss (trap 170).
         const std::string report =
             prosper::gpu::breadcrumb_emitter().report_device_loss(ctx.device, ctx.queue);
         std::fputs(report.c_str(), stderr);
@@ -7486,6 +7489,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     // allocating staging buffers, mapping host memory, and running CPU de-tiling for doomed dispatches.
     for (const auto& descriptor : image_descriptors) {
         const ShaderResource* r = resources ? resources->by_binding(descriptor.binding) : nullptr;
+        if (r && prosper::frontend::is_null_texture(*r)) continue;   // zeros stand in for it below
         if (!r || !r->width || !r->height) {
             return decline("no/degenerate resource");
         }
@@ -7499,17 +7503,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::gpu::shader_resource_compute_mip_chain_levels(*r);
             if (declared_chain_levels > 1u && descriptor.mip_fetch) {
                 if (!compute_binding_mip_chain_materializable(*r)) {
-                    static std::atomic<uint64_t> chain_shape_declines{0};
-                    const uint64_t occurrence =
-                        chain_shape_declines.fetch_add(1, std::memory_order_relaxed) + 1u;
-                    if ((occurrence & (occurrence - 1u)) == 0u) {
-                        std::fprintf(stderr,
-                                     "[compute-mip-chain] declined binding=%u addr=0x%llx "
-                                     "levels=%u (occurrence %llu; this dispatch is dropped "
-                                     "every frame)\n",
-                                     descriptor.binding, (unsigned long long)r->gpu_addr,
-                                     declared_chain_levels, (unsigned long long)occurrence);
-                    }
+                    prosper::frontend::note_declined_mip_chain(descriptor.binding, r->gpu_addr,
+                                                               declared_chain_levels);
                     return decline("declared mip chain not materializable for this binding shape");
                 }
             }
@@ -7680,6 +7675,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     // beyond that first word, matching the guest's null-buffer read semantics without inventing a
     // guest address or making the cache believe those bytes have external authority.
     std::array<uint32_t, 4> null_buffer_seed{};
+    std::deque<prosper::gpu::ShaderResource> null_textures;   // BoundImage::resource points here
     auto owned = std::make_unique<DispatchOwned>(ctx, write_masks.resources);
     auto& buffer_resources = owned->buffer_resources;
     buffer_resources.reserve(buffer_plan.total_descriptor_count);
@@ -8362,6 +8358,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             double view_ms = 0.0;
             double sampler_ms = 0.0;
             const ShaderResource* r = resources->by_binding(image_descriptors[i].binding);
+            if (r && prosper::frontend::is_null_texture(*r))
+                r = &null_textures.emplace_back(prosper::frontend::texture_of_zeros(*r));
             if (!r || !r->width || !r->height) { skip_image(r, "no/degenerate resource"); break; }
             const prosper::frontend::HomeCopyScope home_copies(
                 item.code_addr, image_descriptors[i].binding, r, "image");
@@ -13289,7 +13287,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (prosper::gpu::shared_present_active()) lk.lock();
                 g_live_compute_queue_submit_attempts.fetch_add(1, std::memory_order_relaxed);
                 submission_entered = true;
-                if (running) prosper::host::note_gpu_work_submitted(running);
+                prosper::frontend::note_dispatch_submitted(item, running);
                 if (running && !ctx.guest_pages_needed.empty() &&
                     ctx.guest_pages_needed.record(ctx.home_copies, running, owned->copied_home)) {
                     submit.commandBufferCount = 2;

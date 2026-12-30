@@ -29,7 +29,8 @@ public:
             result.idle_origin == Origin::ShutdownGateRefused)
             return;
         prosper::diagnostics::perf::note_gpu_loss(
-            work_, result.submit_result == VK_SUCCESS ? "graphics-wait" : "graphics-submit");
+            work_, result.submit_result == VK_SUCCESS ? "graphics-wait" : "graphics-submit",
+            prosper::host::last_gpu_completion());
     }
 
 private:

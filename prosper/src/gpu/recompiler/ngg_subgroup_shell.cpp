@@ -14,6 +14,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
+#include "gpu/recompiler/texture_table.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 #include <algorithm>
@@ -149,6 +150,7 @@ std::vector<uint32_t> recompile_once(const uint32_t* linked_code, size_t dwords,
     const uint32_t block_words = layout.block_words(config.waves, lanes);
 
     SpirvCompute b;
+    b.texture_tables = texture_table_uses(ins, resources, lanes == 32u);
     b.vertex_float_mode = config.float_mode;
     b.diagnostic = diagnostic;
     b.ngg_workgroup_shell = true;

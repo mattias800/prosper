@@ -9,6 +9,8 @@ struct Rdna2Inst;
 // indirect group counts remain unknown; current producer/source and immutable-program proofs
 // are still required, independently of this conditional local-entry prerequisite.
 bool native_compute_launches_full_waves(const SpirvCompute&);
+// The host subgroup starts with exactly the lanes of the guest wave, which may be fewer than all.
+bool native_compute_knows_entry_exec(const SpirvCompute&);
 bool native_compute_has_complete_entry(const SpirvCompute&);   // the same, for Wave64 programs
 // Authenticate the launch identity captured by the saved-mask original-body initializer.
 // Fragments retain their separate exact-subgroup contract; compute tokens cannot become fragments.

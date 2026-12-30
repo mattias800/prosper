@@ -1,5 +1,6 @@
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/refused_shader_source.hpp"
+#include "diagnostics/perf/gpu_loss.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
 #include "gpu/execute/shader_source_window.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
@@ -140,6 +141,7 @@ struct DeclinedKeys {
 void note_backend_declined_compute(uint64_t address, uint32_t dwords, uint32_t groups_x,
                                    uint32_t groups_y, uint32_t groups_z, const char* reason) {
     if (!address || !dwords || backend_declined_dump_full()) return;
+    if (prosper::diagnostics::perf::gpu_was_lost()) return;
     // The key is the cheap question; everything below runs once per distinct program per thread.
     thread_local DeclinedKeys keys;
     if (const uint64_t epoch = refused_shader_dump_epoch(); keys.epoch != epoch) {

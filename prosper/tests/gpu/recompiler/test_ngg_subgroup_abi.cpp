@@ -257,9 +257,14 @@ TEST(NggSubgroupAbi, MixHalfResultsRequireTheirPreservedDestination) {
 TEST(NggSubgroupAbi, AVgprWrittenUnderNarrowEXECIsDefinedOnlyWhileEXECStaysNarrow) {
     // s_mov_b64 exec, 1; v_mov v6, 0; v_mov v9, v6: the read sees the lanes the write covered.
     EXPECT_TRUE(analyze(program({0xbefe0481u, 0x7e0c0280u, 0x7e120306u})).ok());
-    // Widening EXEC again exposes lanes whose v6 was never written.
-    EXPECT_EQ(analyze(program({0xbefe0481u, 0x7e0c0280u, kExecAllOnes, 0x7e120306u})).reason,
-              "ngg-abi-read-v6-v7");
+    // Widening EXEC again exposes lanes whose v6 was never written: admitted, and reported.
+    const auto widened = analyze(program({0xbefe0481u, 0x7e0c0280u, kExecAllOnes, 0x7e120306u}));
+    EXPECT_TRUE(widened.ok()) << widened.refusal;
+    ASSERT_EQ(widened.unproven_reads.size(), 1u);
+    EXPECT_EQ(widened.unproven_reads[0].reg, 6);
+    // v4 holds adjacency offsets, real data that the shell does not supply: that stays refused.
+    EXPECT_EQ(analyze(program({0xbefe0481u, 0x7e080280u, kExecAllOnes, 0x7e120304u})).reason,
+              "ngg-abi-read-v4");
     // Narrowing with s_and_b64 exec, exec, s[20:21] keeps the definition.
     EXPECT_TRUE(
         analyze(program({0xbefe0481u, 0x7e0c0280u, 0xbe940480u, 0x87fe147eu, 0x7e120306u})).ok());
@@ -311,8 +316,7 @@ TEST(NggSubgroupAbi, RestoringASavedExecBringsBackItsDefinitions) {
     EXPECT_TRUE(
         proven(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kRestore, kReadV7}))))
         << "the restored EXEC is the one v7 was written under";
-    EXPECT_EQ(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kReadV7})).reason,
-              "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(unproven(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kReadV7}))))
         << "control: without the restore the widened EXEC exposes unwritten lanes";
     EXPECT_TRUE(unproven(
         analyze(program({kExecOne, kWriteV7, kSave, kClobber, kExecAllOnes, kRestore, kReadV7}))))

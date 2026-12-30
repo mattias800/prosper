@@ -136,7 +136,7 @@ list anywhere else. A row the table does not describe makes every word Hard.
 ## Relative VGPR accesses
 
 `index_ranges.hpp` says what M0 can be at a `v_movrels` or `v_movreld`: the constants a waterfall
-picks from, or a loop counter below the count its `v_cmpx` tested. The access then reads or changes
+picks from, or a loop counter between its start and the bound that a compare gives it, up or down. The access then reads or changes
 only those registers, here (`WordFactOptions::relative_indices`) and in the select the emitter
 builds. Without a bound a read answers for every VGPR of the program. A `v_movreld` leaves the lanes
 outside EXEC as they were (`WriteRule::LaneMayWrite`). Registers past those the launch allocated do

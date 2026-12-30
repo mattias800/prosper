@@ -124,7 +124,9 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
         }
     }
     const auto& effects = rdna2_instruction_effects(in);
-    if (effects.implicit_reads & kRdna2ImplicitM0) add(PlaceholderFile::Scalar, 124, 1);
+    const bool lane_slot = in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeReadAddtidB32;
+    if ((effects.implicit_reads & kRdna2ImplicitM0) || lane_slot)
+        add(PlaceholderFile::Scalar, 124, 1);
     if (effects.implicit_reads & kRdna2ImplicitVcc)
         add(PlaceholderFile::Scalar, 106, program.wave_size == 32 ? 1 : 2);
     if (effects.implicit_reads & kRdna2ImplicitScc) words.push_back({PlaceholderFile::Scc});

@@ -59,34 +59,41 @@ std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins
     return table;
 }
 
-std::vector<std::pair<uint32_t, TextureWords>>
+TextureTableContents
 read_texture_table(const FoldTableSource& table,
-                   const std::function<std::optional<TextureWords>(uint64_t)>& read,
-                   std::string* what) {
-    std::vector<std::pair<uint32_t, TextureWords>> textures;
-    uint32_t empty = 0, other = 0, index = 0;
+                   const std::function<std::optional<TextureWords>(uint64_t)>& read) {
+    TextureTableContents found;
+    auto& textures = found.textures;
+    uint32_t empty = 0, other = 0, unusable = 0, index = 0;
     for (; index < table.records; ++index) {
         const auto words = read(table.base + uint64_t{index} * table.stride);
         if (!words) break;
+        found.none = true;   // unless something else turns up
         if (std::ranges::all_of(*words, [](uint32_t word) { return word == 0; })) {
             ++empty;
             continue;
         }
         const DecodedImageDescriptor image = decode_image_descriptor(words->data());
         // A slot of an arena may hold anything, also words that would pass for a T#.
-        if (image_descriptor_reject_reason(image) ||
-            (!guest_readable(image.base, 1) && !guest_virtual_address_tracked(image.base))) {
+        const char* reject = image_descriptor_reject_reason(image);
+        const bool mapped =
+            guest_readable(image.base, 1) || guest_virtual_address_tracked(image.base);
+        if (reject || !mapped) {
             ++other;
+            if (reject && !image_reject_reason_is_not_a_descriptor(reject) && mapped) ++unusable;
             if (!table.counted) break;
             continue;
         }
         textures.emplace_back(index, *words);
     }
-    if (what)
-        *what = std::to_string(textures.size()) + " textures, " + std::to_string(empty) +
-                " empty, " + std::to_string(other) + " not a texture, of " + std::to_string(index) +
-                (table.counted ? " read" : " read, the program gives no bound");
-    return textures;
+    // Words that name memory nobody mapped are what an arena's leftovers look like, as null_texture.cpp
+    // says of a single T#.
+    found.none = found.none && textures.empty() && unusable == 0;
+    found.what = std::to_string(textures.size()) + " textures, " + std::to_string(empty) +
+                 " empty, " + std::to_string(other) + " not a texture, of " +
+                 std::to_string(index) +
+                 (table.counted ? " read" : " read, the program gives no bound");
+    return found;
 }
 
 void note_texture_table(uint64_t program, uint32_t pc, const std::string& what) {

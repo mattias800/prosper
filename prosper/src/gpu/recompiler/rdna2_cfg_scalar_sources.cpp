@@ -61,6 +61,15 @@ bool whole_lane_mask_operand(const RegState& rs, const Rdna2Inst& in, uint32_t k
            !rs.sreg_bool_b32.contains(o.value);
 }
 
+// CONFIDENCE: HIGH -- the 64-bit bit counts and scans give one number from the whole mask. With no
+// number beside the mask the lowering has nothing else to read, so what the halves would hold does
+// not matter. (Resident Evil Village and GTA V: s_ff1_i32_b64 of a saved EXEC picks a group's lane.)
+bool scans_whole_lane_mask(const RegState& rs, const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOP1 &&
+           (in.opcode == kSop1OpcodeFf1I32B64 || in.opcode == kSop1OpcodeBcnt1I32B64) &&
+           whole_lane_mask_operand(rs, in, 0);
+}
+
 // What an SCC written by `in` depends on.
 ScalarSourceMarks scalar_condition_source_marks(const RegState& rs, const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 && in.fmt != Rdna2Format::SOPC)
@@ -79,6 +88,7 @@ ScalarSourceMarks scalar_condition_source_marks(const RegState& rs, const Rdna2I
 // The input marks of one instruction (#4706; RegState::sreg_merge_placeholder).
 ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
     ScalarSourceMarks marks = vector_source_marks(rs, in);
+    if (scans_whole_lane_mask(rs, in)) return marks;
     const auto word = [&](int r) { scalar_source_word_marks(rs, marks, r); };
     if (in.fmt == Rdna2Format::SMEM || in.fmt == Rdna2Format::MUBUF ||
         in.fmt == Rdna2Format::MTBUF || in.fmt == Rdna2Format::MIMG ||

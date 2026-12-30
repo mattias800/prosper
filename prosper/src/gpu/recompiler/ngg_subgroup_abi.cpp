@@ -931,7 +931,10 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
                 }
             } else if (bit && !defined) {
                 defined = launch_vgprs.reads_written(static_cast<uint32_t>(i), reg);
-                if (!defined && !s.exec_full && (s.written & bit)) {
+                // Under a full EXEC a lane that no path wrote still reads what the launch left. For
+                // v6 and v7 that is a word nobody describes, which a program can only copy along
+                // (Super Meat Boy 3D swaps v21 and v23 through v6 that way); v4 is real data.
+                if (!defined && (s.written & bit) && (!s.exec_full || reg != 4)) {
                     defined = true;
                     facts.unproven_reads.push_back(
                         {in.pc, PlaceholderFile::Vector, reg, MissingReadCause::LaunchUnsupplied});

@@ -22,6 +22,12 @@ size_t block_start(std::span<const Rdna2Inst> ins, size_t at) {
     return at;
 }
 
+// Whether `in` writes VCC's word `number` as a mask. A wave of 32 has a mask in one word.
+bool writes_vcc_word(const Rdna2Inst& in, int number, bool wave32) {
+    if ((number != 106 && number != 107) || !writes_vcc_as_mask(in)) return false;
+    return !wave32 || number == (in.fmt == Rdna2Format::VOPC ? in.dst.value : 106);
+}
+
 struct Search {
     std::span<const Rdna2Inst> ins;
     size_t first;
@@ -65,8 +71,7 @@ struct Search {
     ScalarOffsetForm reg(int number, size_t at, int depth) const {
         constexpr int kDepth = 8;
         while (depth <= kDepth && at-- > first) {
-            bool writes =
-                (number == 106 || (number == 107 && !wave32)) && writes_vcc_as_mask(ins[at]);
+            bool writes = writes_vcc_word(ins[at], number, wave32);
             bool whole = false;
             for_each_scalar_write(
                 ins[at],

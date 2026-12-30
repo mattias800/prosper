@@ -1,6 +1,7 @@
 // cond_indirect_buffer.cpp -- see cond_indirect_buffer.hpp.
 #include "gpu/pm4/cond_indirect_buffer.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -85,6 +86,26 @@ bool jump_segment_within_limits(uint64_t addr, uint32_t dwords, uint32_t depth) 
                      "depth=%u (max %u)\n",
                      (unsigned long long)k, (unsigned long long)addr, dwords, kMaxJumpDwords, depth,
                      kMaxJumpDepth);
+    return false;
+}
+
+const Pm4Command* last_effective_command(const std::vector<Pm4Command>& ops) {
+    const auto last = std::find_if(ops.rbegin(), ops.rend(), [](const Pm4Command& c) {
+        return c.kind != Pm4Command::Kind::Unknown || c.op != IT_NOP;
+    });
+    return last == ops.rend() ? nullptr : &*last;
+}
+
+bool jump_chain_within_limits(uint64_t addr, uint32_t followed) {
+    constexpr uint32_t kMaxChainedBuffers = 1u << 16;
+    if (followed < kMaxChainedBuffers) return true;
+    static std::atomic<uint64_t> refused{0};
+    uint64_t k = 0;
+    if (report_now(refused, k))
+        std::fprintf(stderr,
+                     "[agc] jump chain REFUSED #%llu: %u buffers continue in each other, next "
+                     "target=0x%llx\n",
+                     (unsigned long long)k, followed, (unsigned long long)addr);
     return false;
 }
 

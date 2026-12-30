@@ -341,7 +341,9 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     if (const char* native = std::getenv("PROSPER_SHADER_INSPECT_NATIVE_SUBGROUP");
         native && !inputs.graphics) {
         inputs.compute.native_subgroup_size =
-            static_cast<uint32_t>(std::strtoul(native, nullptr, 0));
+            std::strcmp(native, "wave") == 0
+                ? inputs.compute.wave_size
+                : static_cast<uint32_t>(std::strtoul(native, nullptr, 0));
         std::printf("inputs-assumed native-subgroup=%u\n", inputs.compute.native_subgroup_size);
     }
     const bool supplied_user_data =
@@ -941,8 +943,10 @@ int main(int argc, char** argv) {
             "--assume-barycentrics replays a pixel record that was offered no BaryCoordKHR "
             "(#5519)\n"
             "as a device that has it would.\n"
-            "PROSPER_SHADER_INSPECT_NATIVE_SUBGROUP=32|64|0 replays a compute record with that\n"
-            "required subgroup size instead of the recorded one.\n"
+            "PROSPER_SHADER_INSPECT_NATIVE_SUBGROUP=32|64|0|wave replays a compute record with "
+            "that\n"
+            "required subgroup size (wave: the record's own wave size) instead of the recorded "
+            "one.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"

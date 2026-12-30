@@ -128,7 +128,11 @@
     void emit_selmerge(uint32_t m) { put(code, Op_SelectionMerge, {m, 0}); }   // structured if (before condbranch)
     void emit_switch(uint32_t selector, uint32_t fallback,
                      const std::vector<std::pair<uint32_t, uint32_t>>& cases);
-    uint32_t function_var(uint32_t type, uint32_t& ptr_type);
+    uint32_t function_var(uint32_t type, uint32_t& ptr_type, uint32_t initializer = 0);
+    // words[index] from a constant array, and 0 past its end.
+    std::map<std::vector<uint32_t>, uint32_t> constant_tables;
+    uint32_t t_ptr_table_word = 0;
+    uint32_t constant_table_word(std::span<const uint32_t> words, uint32_t index);
     void declare_guest_scratch(const StaticScratchLayout& layout);
     uint32_t guest_scratch_load_word(uint32_t index);
     void guest_scratch_store_word(uint32_t index, uint32_t value,

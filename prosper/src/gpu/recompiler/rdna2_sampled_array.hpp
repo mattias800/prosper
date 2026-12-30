@@ -46,8 +46,11 @@ inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
          compute_float_array);
     // As image_sample_c_lz, whose bindings these share: a compute program's array is always one.
     result.declared_arrayed |= compute && compare_gather && in.mimg_dim == 5u;
+    // An explicit level reads the layer that image_sample_l would, through the same view.
+    const bool level_gather = compute && in.opcode == kMimgOpcodeGather4L;
+    result.declared_arrayed |= level_gather && in.mimg_dim == 5u && resource.img_dim == 5u;
     result.gather_has_layer =
-        in.mimg_dim == 5u && (gather || compare_gather) && result.declared_arrayed;
+        in.mimg_dim == 5u && (gather || compare_gather || level_gather) && result.declared_arrayed;
     return result;
 }
 } // namespace prosper::gpu

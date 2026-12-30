@@ -92,10 +92,17 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
         contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 &&
                    arbitrary_read_resource_genuine(rs, in);
+    // An image atomic the same.
+    if (in.fmt == Rdna2Format::MIMG && rdna2_instruction_may_write_memory(in))
+        contract = in.mimg_glc && arbitrary_read_resource_genuine(rs, in);
     // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
     const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
     if (lds_atomic)
         contract = !in.ds_gds && rdna2_vgpr_write_count(in) == 1 && address_in_lanes;
+    else if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeReadAddtidB32)
+        // CONFIDENCE: HIGH -- the address is M0 plus the offset plus four bytes for each lane. The
+        // compute lowering refuses an M0 it does not know, and the trace follows M0.
+        contract = b.is_compute && !in.ds_gds && arbitrary_read_resource_genuine(rs, in);
     else if (in.fmt == Rdna2Format::DS)
         contract = contract && (b.lds_bounded || address_in_lanes);
     if (in.fmt == Rdna2Format::FLAT)
