@@ -13229,6 +13229,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             vkCmdFillBuffer(command, ctx.completion_buffer, 0, sizeof(uint32_t), running);
             prosper::gpu::record_host_read_barrier(command, ctx.completion_buffer);
         } else {
+            prosper::frontend::make_left_images_visible(command, images);
             ctx.guest_pages_needed.bring_home_by_cpu();
         }
         if (!vk_ok(vkEndCommandBuffer(command), "command-end")) break;

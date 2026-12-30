@@ -6451,6 +6451,7 @@ std::vector<SrtUse> add_compute_buffer_resources(
                 // could not look at it. Nulling it would be the same fail-visible-to-silent-zero
                 // inversion as the unsupported case below, one category over, so it declines the
                 // whole table exactly as it did before this change.
+                GuestReadLog::note(entry_addr, sizeof(words));
                 if (!guest_readable(entry_addr, static_cast<uint32_t>(sizeof(words)))) {
                     if (table_log)
                         std::fprintf(stderr,

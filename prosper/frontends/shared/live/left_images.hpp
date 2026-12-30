@@ -61,6 +61,19 @@ inline bool holds_left_images(const std::vector<ComputeImageCacheKey>& left,
     });
 }
 
+// For the dispatch that takes them. One that is not waited for has a barrier for everything instead.
+inline void make_left_images_visible(VkCommandBuffer command,
+                                     const std::vector<BoundImage>& images) {
+    if (std::ranges::none_of(images, &BoundImage::left_to_next)) return;
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask =
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         1, &barrier, 0, nullptr, 0, nullptr);
+}
+
 // `item` succeeded.
 template <typename Context>
 void leave_images(Context& ctx, const prosper::gpu::ComputeItem& item,

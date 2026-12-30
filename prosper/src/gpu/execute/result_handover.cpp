@@ -28,7 +28,8 @@ GuestByteRange plane_of(const ShaderResource& resource) {
             std::max<uint64_t>(gpu_capture_dcc_metadata_footprint(resource), 1)};
 }
 
-// Everything the dispatch can reach is a plain guest range that its table names.
+// Everything the dispatch can reach is a plain guest range that its table names, and the table holds
+// nothing that was copied out of guest memory in bulk: the dispatch before may still replace that.
 bool plain_resources(const ComputeItem& item) {
     if (!item.resources || item.indirect_args_addr ||
         item.cpu_fast_path != ComputeCpuFastPath::None || item.null_guarded_raw_store_validated ||
@@ -36,8 +37,9 @@ bool plain_resources(const ComputeItem& item) {
         item.terminator_only_program_validated)
         return false;
     return std::ranges::none_of(item.resources->resources, [](const ShaderResource& r) {
-        return r.host_data || r.guest_table || r.heap_records || r.indirect_buffer_contract_tag ||
-               r.indirect_pointer_relocation.proof_schema;
+        return r.host_data || r.guest_table || !r.table_entries.empty() ||
+               r.selected_sbuffer_soffset != UINT32_MAX || r.heap_records ||
+               r.indirect_buffer_contract_tag || r.indirect_pointer_relocation.proof_schema;
     });
 }
 

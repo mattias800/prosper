@@ -2,6 +2,7 @@
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "diagnostics/diag_clock.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/producer_taint.hpp"
 #include "gpu/texture/tile.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
@@ -1054,6 +1055,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
         // (which already calls guest_readable). eud_size_dw was decoded but never used to bound a read.
         const uint64_t eoff = (uint64_t)(off - num_user_sgprs);
         if (ud->eud_size_dw && eoff + n > ud->eud_size_dw) return 0xFFFFFFFFu;   // beyond declared EUD
+        GuestReadLog::note(eud_base + eoff * 4, n * 4);
         if (!guest_readable(eud_base + eoff * 4, n * 4))    return 0xFFFFFFFFu;   // unmapped guest memory
         const uint32_t* src = (const uint32_t*)(uintptr_t)(eud_base + eoff * 4);
         for (uint32_t i = 0; i < n; i++) buf[i] = src[i];

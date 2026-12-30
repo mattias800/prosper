@@ -129,6 +129,10 @@ TEST_F(ImagesTakenOver, NotWhenMemoryIsReachedThatTheTableDoesNotName) {
     everything.guest_table = 1;
     EXPECT_EQ(images_taken_over(item({image(kImage)}), item({image(kImage), everything}), {}),
               none_);
+    auto table = buffer(0x40000000u, 64);
+    table.table_entries.push_back({});
+    EXPECT_EQ(images_taken_over(item({image(kImage)}), item({image(kImage), table}), {}), none_)
+        << "its records were copied before the first dispatch ran";
     auto compressed_somewhere = image(kImage);
     compressed_somewhere.metadata_addr = 0x30000000u;   // and not said to be compressed
     EXPECT_FALSE(may_leave_images(item({compressed_somewhere})));
