@@ -14117,6 +14117,11 @@ VulkanComputeContext* numbering_context() {
 }
 }   // namespace
 
+bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
+    auto* context = numbering_context();
+    return context && context->guest_memory.window(addr, bytes);
+}
+
 uint32_t record_gpu_completion_number(VkCommandBuffer command) {
     auto* context = numbering_context();
     return context ? context->record_completion_number(command) : 0;
