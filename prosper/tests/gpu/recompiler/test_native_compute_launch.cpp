@@ -286,7 +286,8 @@ TEST(NativeComputeLaunch, ALaunchSizedInThreadsKnowsItsEntryExec) {
     e.bind();
     EXPECT_FALSE(native_compute_knows_entry_exec(e.b));
     e.config.threads_x = 2891;
-    e.config.dispatch_launch.initiator = 0x41;   // sized in groups, so the extent is not the guest's
+    e.config.dispatch_launch.initiator =
+        0x41;   // sized in groups, so the extent is not the guest's
     e.bind();
     EXPECT_FALSE(native_compute_knows_entry_exec(e.b));
     e.config.dispatch_launch.initiator = 0x61;

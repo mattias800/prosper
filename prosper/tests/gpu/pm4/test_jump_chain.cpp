@@ -46,8 +46,9 @@ struct JumpChain : testing::Test {
         set_(in.handle(), (static_cast<uint64_t>(value) << 32) | reg, 0, 0, 0, 0);
     }
     void jump(Buffer& in, const Buffer& to) {
-        ASSERT_NE(jump_(in.handle(), 0, 0, reinterpret_cast<uint64_t>(to.words.data()), to.used(), 0),
-                  0u);
+        ASSERT_NE(
+            jump_(in.handle(), 0, 0, reinterpret_cast<uint64_t>(to.words.data()), to.used(), 0),
+            0u);
     }
     // `count` buffers, each of which counts itself; `after` adds what follows each jump.
     template <typename After>

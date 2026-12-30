@@ -37,16 +37,23 @@ std::vector<uint32_t> program() {
     };
     const size_t skip = code.size() - 1;
     code.insert(code.end(), {
-        0xd7650002u, 0x0001007eu,   // v_mbcnt_lo_u32_b32 v2, exec_lo, 0
-        0xd7660002u, 0x0002047fu,   // v_mbcnt_hi_u32_b32 v2, exec_hi, v2
-        0xd8f80008u, 0x03000000u,   // ds_append v3 offset:8
-        0xbf8c0000u,   // s_waitcnt 0
-        0xd8f40008u, 0x06000000u,   // ds_consume v6 offset:8
-        0xbf8c0000u,   // s_waitcnt 0
-        0xd76f0002u, 0x04091103u,   // v_lshl_or_b32 v2, v3, 8, v2
-        0xd76f0002u, 0x04092106u,   // v_lshl_or_b32 v2, v6, 16, v2
-        0xe0702000u, 0x80020200u,   // buffer_store_dword v2, v0, s[8:11], 0 idxen
-    });
+                                0xd7650002u,
+                                0x0001007eu,   // v_mbcnt_lo_u32_b32 v2, exec_lo, 0
+                                0xd7660002u,
+                                0x0002047fu,   // v_mbcnt_hi_u32_b32 v2, exec_hi, v2
+                                0xd8f80008u,
+                                0x03000000u,   // ds_append v3 offset:8
+                                0xbf8c0000u,   // s_waitcnt 0
+                                0xd8f40008u,
+                                0x06000000u,   // ds_consume v6 offset:8
+                                0xbf8c0000u,   // s_waitcnt 0
+                                0xd76f0002u,
+                                0x04091103u,   // v_lshl_or_b32 v2, v3, 8, v2
+                                0xd76f0002u,
+                                0x04092106u,   // v_lshl_or_b32 v2, v6, 16, v2
+                                0xe0702000u,
+                                0x80020200u,   // buffer_store_dword v2, v0, s[8:11], 0 idxen
+                            });
     code[skip] |= static_cast<uint32_t>(code.size() - skip - 1);
     code.insert(code.end(), {0xbefe0406u, 0xbf810000u});   // s_mov_b64 exec, s[6:7]; s_endpgm
     return code;
@@ -66,8 +73,7 @@ TEST(NativeWaveCounts, CountTheLanesOfTheMask) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the guest address of the output.
     resources.resources.front().gpu_addr = reinterpret_cast<uint64_t>(out.data());
     item.code_addr = fixture::address();
-    item.spirv =
-        fixture::compile(program(), resources, item.recompile_config, item.code_addr);
+    item.spirv = fixture::compile(program(), resources, item.recompile_config, item.code_addr);
     ASSERT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
     item.required_subgroup_size = 64;
     item.resources = std::make_shared<ShaderResourceTable>(resources);

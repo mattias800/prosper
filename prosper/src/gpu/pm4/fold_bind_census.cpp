@@ -34,10 +34,9 @@ void report_fold_binds(const std::vector<Pm4Command>& ops, size_t dwords, uint32
             // byte count below overflows uint32 at num_regs >= 0x20000000, guest_readable is
             // asked for 0 bytes, passes, and the loop walks 4 GiB — re-opening #312/#448.
             if (c.regs_vaddr && c.num_regs && c.num_regs <= GpuState::kMaxRegsPerPacket &&
-                guest_readable(c.regs_vaddr,
-                               c.num_regs * (uint32_t)sizeof(ShaderReg))) {
-                const auto* r = reinterpret_cast<const ShaderReg*>(
-                    static_cast<uintptr_t>(c.regs_vaddr));
+                guest_readable(c.regs_vaddr, c.num_regs * (uint32_t)sizeof(ShaderReg))) {
+                const auto* r =
+                    reinterpret_cast<const ShaderReg*>(static_cast<uintptr_t>(c.regs_vaddr));
                 for (uint32_t i = 0; i < c.num_regs; i++)
                     if (r[i].offset == prosper::agc::Pm4::SPI_SHADER_PGM_LO_ES) ++pgm_writes;
             }
@@ -62,7 +61,8 @@ void report_fold_binds(const std::vector<Pm4Command>& ops, size_t dwords, uint32
     for (const auto& c : ops) {
         if (c.reg_class != RegClass::Sh) continue;
         auto note = [&](uint32_t off) {
-            sh_lo = std::min(sh_lo, off); sh_hi = std::max(sh_hi, off);
+            sh_lo = std::min(sh_lo, off);
+            sh_hi = std::max(sh_hi, off);
             namespace P = prosper::agc::Pm4;
             if ((off >= P::SPI_SHADER_USER_DATA_PS_0 && off < P::SPI_SHADER_USER_DATA_PS_0 + 32) ||
                 (off >= P::SPI_SHADER_USER_DATA_VS_0 && off < P::SPI_SHADER_USER_DATA_VS_0 + 32) ||
@@ -76,10 +76,9 @@ void report_fold_binds(const std::vector<Pm4Command>& ops, size_t dwords, uint32
             for (uint32_t k = 0; k < c.reg_count; k++) note(c.reg_offset + k);
         } else if (c.kind == K::SetRegsIndirect && c.regs_vaddr && c.num_regs &&
                    c.num_regs <= GpuState::kMaxRegsPerPacket &&
-                   guest_readable(c.regs_vaddr,
-                                  c.num_regs * (uint32_t)sizeof(ShaderReg))) {
-            const auto* r = reinterpret_cast<const ShaderReg*>(
-                static_cast<uintptr_t>(c.regs_vaddr));
+                   guest_readable(c.regs_vaddr, c.num_regs * (uint32_t)sizeof(ShaderReg))) {
+            const auto* r =
+                reinterpret_cast<const ShaderReg*>(static_cast<uintptr_t>(c.regs_vaddr));
             for (uint32_t i = 0; i < c.num_regs; i++) note(r[i].offset);
         }
     }
@@ -89,9 +88,8 @@ void report_fold_binds(const std::vector<Pm4Command>& ops, size_t dwords, uint32
             fprintf(stderr,
                     "[bind] FOLD f=%u q=%u dwords=%zu packets=%zu sh_indirect=%u sh_direct=%u "
                     "es_pgm_writes=%u draws=%u sh_off=[0x%x,0x%x] gfx_ud=%u compute_ud=%u\n",
-                    fold, (unsigned)origin,
-                    dwords, ops.size(), sh_indirect, sh_direct, pgm_writes, draws,
-                    sh_lo == UINT32_MAX ? 0u : sh_lo, sh_hi, sh_gfx_ud, sh_compute_ud);
+                    fold, (unsigned)origin, dwords, ops.size(), sh_indirect, sh_direct, pgm_writes,
+                    draws, sh_lo == UINT32_MAX ? 0u : sh_lo, sh_hi, sh_gfx_ud, sh_compute_ud);
     }
 }
 

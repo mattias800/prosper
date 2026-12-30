@@ -32,8 +32,9 @@ bool t8_is_null_for_op(const std::array<uint32_t, 8>& t8, bool texel_read) {
     return std::ranges::all_of(t8, [](uint32_t word) { return word == 0u; });
 }
 
-TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject, const uint32_t* code,
-                                         size_t dwords, SkippableInstructionQuery& skippable) {
+TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject,
+                                         const uint32_t* code, size_t dwords,
+                                         SkippableInstructionQuery& skippable) {
     TextureSlotAnswer answer;
     // A store or an atomic to a null T# is a write to nowhere, and stays refused rather than being
     // made to look handled.

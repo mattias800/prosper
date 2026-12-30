@@ -551,11 +551,10 @@ int main() {
                       reinterpret_cast<uint64_t>(graphics_args) + 4 &&
                   indirect_state.draws[0].modifier == 0x80000000ull,
                   "indexed indirect draw retains base+offset, index binding, and modifier");
-            CHECK(indirect_state.dispatches.size() == 2 &&
-                  indirect_state.dispatches[0].indirect &&
-                  indirect_state.dispatches[0].indirect_args_addr ==
-                      reinterpret_cast<uint64_t>(compute_args) + 8 &&
-                  indirect_state.dispatches[0].modifier == 0x41,
+            CHECK(indirect_state.dispatches.size() == 2 && indirect_state.dispatches[0].indirect &&
+                      indirect_state.dispatches[0].indirect_args_addr ==
+                          reinterpret_cast<uint64_t>(compute_args) + 8 &&
+                      indirect_state.dispatches[0].modifier == 0x41,
                   "indirect dispatch retains compute base+offset and enables the shader");
             CHECK(indirect_state.dispatches.size() == 2 &&
                   indirect_state.dispatches[1].indirect_args_addr ==
@@ -692,7 +691,7 @@ int main() {
         setsh(CD, (uint64_t)(uintptr_t)thread_regs, 3, 0, 0, 0);
         dispatch(CD, 130, 5, 3, 0x21, 0); // USE_THREAD_DIMENSIONS
         setsh(CD, (uint64_t)(uintptr_t)cregs1, 1, 0, 0, 0);
-        dispatch(CD, 8, 2, 3, 0, 0); // native workgroup dimensions, no field of the modifier set
+        dispatch(CD, 8, 2, 3, 0, 0);   // native workgroup dimensions, no field of the modifier set
         GpuState cs;
         run_cb(cbuf, 128, cs);
         CHECK(cs.dispatch_count == 2 && cs.dispatches.size() == 2,

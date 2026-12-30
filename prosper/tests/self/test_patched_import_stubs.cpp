@@ -28,7 +28,8 @@ Fixture fixture(uint64_t spacing = 16) {
     f.image.max_vaddr = 0x1000;
     f.image.mem.assign(0x1000, 0);
     for (uint32_t i = 0; i < kImports; ++i) {
-        f.module.relocs.push_back({.offset = kSlots + 8ull * i, .type = R_X86_64_JUMP_SLOT, .sym = i});
+        f.module.relocs.push_back(
+            {.offset = kSlots + 8ull * i, .type = R_X86_64_JUMP_SLOT, .sym = i});
         f.image.import_addr[i] = 0x900000000ull + 0x20ull * i;
         uint8_t* stub = f.image.mem.data() + kPlt + spacing * i;
         const auto distance = static_cast<int32_t>(kSlots + 8 * i - (kPlt + spacing * i + 6));

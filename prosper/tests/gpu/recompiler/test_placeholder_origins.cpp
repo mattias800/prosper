@@ -466,7 +466,8 @@ TEST(PlaceholderOrigins, ALaneSlotReadOwesOnlyM0) {
 // image_atomic_add v6, v[0:1], s[8:15] glc returns the texel it found, as the buffer atomic does.
 TEST(PlaceholderOrigins, AReturningImageAtomicHasALoadsContract) {
     const auto contract = [](uint32_t word, bool descriptor) {
-        auto p = std::make_shared<PlaceholderOriginProgram>(program({word, 0x00020600u, 0xbf810000u}));
+        auto p =
+            std::make_shared<PlaceholderOriginProgram>(program({word, 0x00020600u, 0xbf810000u}));
         RegState rs;
         rs.placeholder_origin_program = p;
         for (int reg = 8; reg < 16; ++reg) {

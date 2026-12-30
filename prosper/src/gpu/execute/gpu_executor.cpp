@@ -8410,8 +8410,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
             add_texture_heaps(*table, srt_uses);
-            SkippableInstructionQuery skippable(raw_source, raw_source->code,
-                                                (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
+            SkippableInstructionQuery skippable(
+                raw_source, raw_source->code, (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
             for (const auto& u : srt_uses) {
                 // Buffers were materialized by the shared helper.
                 if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
@@ -8439,7 +8439,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                         // A comparison with zeros may answer one, where a null T# answers zero.
                         if (slot.slot != TextureSlot::Refused && !u.is_depth_compare) {
                             if (slot.reason)
-                                note_unbound_image_descriptor(code_addr, u.use_pc, u.t8, slot.reason);
+                                note_unbound_image_descriptor(code_addr, u.use_pc, u.t8,
+                                                              slot.reason);
                             table->resources.push_back(null_texture_resource(u));
                             continue;
                         }

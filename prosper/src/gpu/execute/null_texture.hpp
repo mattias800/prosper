@@ -17,18 +17,19 @@ bool mimg_op_returns_selected_texels(uint32_t opcode);
 bool t8_is_null_for_op(const std::array<uint32_t, 8>& t8, bool texel_read);
 
 enum class TextureSlot : uint8_t {
-    Null,        // the guest bound no texture
+    Null,   // the guest bound no texture
     Unwritten,   // words that are no T#, where the program may go around the read (#4796)
-    Refused,     // anything else, which stays without a resource
+    Refused,   // anything else, which stays without a resource
 };
 struct TextureSlotAnswer {
     TextureSlot slot = TextureSlot::Refused;
     const char* reason = nullptr;   // of Unwritten
-    bool pure_read = false;         // the instruction reads, and writes no memory
+    bool pure_read = false;   // the instruction reads, and writes no memory
 };
 // Judges a T# that image_descriptor_reject_reason() named `reject`. `code` is the program.
-TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject, const uint32_t* code,
-                                         size_t dwords, SkippableInstructionQuery& skippable);
+TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject,
+                                         const uint32_t* code, size_t dwords,
+                                         SkippableInstructionQuery& skippable);
 // The resource for either of the first two, in the shape the instruction reads.
 ShaderResource null_texture_resource(const SrtUse& use);
 }   // namespace prosper::gpu

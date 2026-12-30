@@ -3745,7 +3745,8 @@ static uint32_t dispatch_initiator(uint64_t modifier) {
 HLE(agc_cb_dispatch) {  // (buf, dimension_x, dimension_y, dimension_z, dispatch_modifier)
     uint32_t* cmd; if (!begin_packet(a0, kDwDispatch, IT_NOP, R_DISPATCH_DIRECT, &cmd)) return 0;
     cmd[1] = (uint32_t)a1; cmd[2] = (uint32_t)a2; cmd[3] = (uint32_t)a3;
-    cmd[4] = dispatch_initiator(a4); cmd[5] = 0;
+    cmd[4] = dispatch_initiator(a4);
+    cmd[5] = 0;
     return (uint64_t)(uintptr_t)cmd;
 }
 

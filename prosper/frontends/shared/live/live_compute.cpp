@@ -18,6 +18,7 @@
 #include "shared/compute/native_bc_compute.hpp"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/compute/declined_mip_chain.hpp"
 #include "shared/compute/mapped_buffer_run.hpp"
 #include "shared/compute/null_texture.hpp"
 #include "shared/compute/write_watch_settings.hpp"
@@ -7502,17 +7503,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::gpu::shader_resource_compute_mip_chain_levels(*r);
             if (declared_chain_levels > 1u && descriptor.mip_fetch) {
                 if (!compute_binding_mip_chain_materializable(*r)) {
-                    static std::atomic<uint64_t> chain_shape_declines{0};
-                    const uint64_t occurrence =
-                        chain_shape_declines.fetch_add(1, std::memory_order_relaxed) + 1u;
-                    if ((occurrence & (occurrence - 1u)) == 0u) {
-                        std::fprintf(stderr,
-                                     "[compute-mip-chain] declined binding=%u addr=0x%llx "
-                                     "levels=%u (occurrence %llu; this dispatch is dropped "
-                                     "every frame)\n",
-                                     descriptor.binding, (unsigned long long)r->gpu_addr,
-                                     declared_chain_levels, (unsigned long long)occurrence);
-                    }
+                    prosper::frontend::note_declined_mip_chain(descriptor.binding, r->gpu_addr,
+                                                               declared_chain_levels);
                     return decline("declared mip chain not materializable for this binding shape");
                 }
             }

@@ -183,7 +183,8 @@ TEST_F(TextureTable, ANullTextureReadsAsZeros) {
         item.resources = std::make_shared<ShaderResourceTable>(bound);
         item.user_sgprs = config.user_sgprs;
         item.launch.local_x = item.launch.threads_x = 64;
-        item.launch.local_y = item.launch.local_z = item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = item.launch.threads_y = item.launch.threads_z =
+            1;
         item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
         ASSERT_TRUE(live::execute_live_compute_items({item}))
             << last_terminal_reject_reason(item.code_addr);
@@ -296,10 +297,10 @@ TEST_F(TextureTable, TheVertexStagesPickTheirTexturesToo) {
         shell.wave_lanes = lanes;
         shell.user_sgprs = 2;
         std::string refusal;
-        EXPECT_FALSE(recompile_ngg_subgroup(merged.data(), merged.size(), &merged_table, shell,
-                                            nullptr, {RecompileDiagnosticStage::Vertex, 0x7ab20000u},
-                                            &refusal)
-                         .empty())
+        EXPECT_FALSE(
+            recompile_ngg_subgroup(merged.data(), merged.size(), &merged_table, shell, nullptr,
+                                   {RecompileDiagnosticStage::Vertex, 0x7ab20000u}, &refusal)
+                .empty())
             << lanes << ": " << refusal << last_terminal_reject_reason(0x7ab20000u);
     }
 }
