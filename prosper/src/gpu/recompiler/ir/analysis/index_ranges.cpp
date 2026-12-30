@@ -199,7 +199,7 @@ private:
             const uint32_t side = operand_word(in.src[0]) == word ? 0u : 1u;
             if (operand_word(in.src[side]) != word) continue;
             const bool or_equal = in.opcode == (side ? 0x93u : 0x96u);   // word >= the other
-            const bool above = in.opcode == (side ? 0x91u : 0x94u);      // word > the other
+            const bool above = in.opcode == (side ? 0x91u : 0x94u);   // word > the other
             if ((or_equal || above) &&
                 facts_.lanes().within(facts_.exec_before(branch), facts_.exec_after(at)))
                 return at_least(constant(in, 1u - side), above);
@@ -227,7 +227,7 @@ private:
             if (in.fmt != Rdna2Format::SOPC || operand_word(in.src[0]) != word) return std::nullopt;
             const auto with = constant(in, 1);
             if (in.opcode == (holds ? 0x03 : 0x04)) return at_least(with, false);   // s_cmp_ge_i32
-            if (in.opcode == (holds ? 0x02 : 0x05)) return at_least(with, true);    // s_cmp_gt_i32
+            if (in.opcode == (holds ? 0x02 : 0x05)) return at_least(with, true);   // s_cmp_gt_i32
             if (!with || *with <= 0 || *with > kLargestCount) return std::nullopt;
             const auto bound = static_cast<uint32_t>(*with);
             const auto when = [](bool applies, EdgeBound says) {

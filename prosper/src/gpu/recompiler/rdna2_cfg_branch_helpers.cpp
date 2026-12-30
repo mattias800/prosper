@@ -25,7 +25,8 @@ bool sopp_is_noop(const Rdna2Inst& in) {
 }
 
 // Whether [first, last) reads a register of a lane that the program computed.
-static bool reads_a_computed_lane(const std::vector<Rdna2Inst>& ins, uint32_t first, uint32_t last) {
+static bool reads_a_computed_lane(const std::vector<Rdna2Inst>& ins, uint32_t first,
+                                  uint32_t last) {
     return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
         return in.pc >= first && in.pc < last && in.fmt == Rdna2Format::VOP3 &&
                in.opcode == kVop3OpcodeReadlaneB32 && in.src[1].kind != OperandKind::InlineInt;

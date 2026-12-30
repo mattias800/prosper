@@ -499,7 +499,9 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
             return true;
         });
     };
-    const auto unread_mask = [&](int base) { return unread(&BlockTags::mask_pairs, base, base, 2); };
+    const auto unread_mask = [&](int base) {
+        return unread(&BlockTags::mask_pairs, base, base, 2);
+    };
     // A launch value stays outside `sreg` until something is written there.
     const auto dword = [&](int word) -> std::optional<uint32_t> {
         if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
@@ -560,7 +562,8 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (value) b.store_function(e.vars.sgprs.at(word), value);
         // save_state marked a word whose value is lost, and nothing changed one the case never had.
         else if (!stored.came_in(word) && !stored.writes.contains(word) &&
-                 !scalar_word_lost(state, word) && !unread(&BlockTags::scalar_words, word, word, 1)) {
+                 !scalar_word_lost(state, word) &&
+                 !unread(&BlockTags::scalar_words, word, word, 1)) {
             if (state.sreg_merge_placeholder.contains(word)) doubt_unwritten_word();
             return refuse("mask-form-unavailable", 's', word);
         }

@@ -81,7 +81,8 @@ public:
     // The slot that now holds `image`, or 0 when there is no room: 0 reads as zero.
     uint32_t add(TextureHeapShape shape, const TextureHeapImage& image) {
         Slots& slots = slots_of(shape);
-        if (slots.free.empty() && slots.next >= slots.count) return refuse(kNoSlots.at(static_cast<uint32_t>(shape)));
+        if (slots.free.empty() && slots.next >= slots.count)
+            return refuse(kNoSlots.at(static_cast<uint32_t>(shape)));
         Held held;
         if (!make_image(shape, image, held)) return 0;
         uint32_t slot = 0;
