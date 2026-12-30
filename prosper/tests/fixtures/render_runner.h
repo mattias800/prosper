@@ -2320,6 +2320,8 @@ public:
     }
 
     void discard() {
+        if (!commands_.empty() && !backend_has_unproven_submission())
+            prosper::host::wait_for_submitted_gpu_work();   // its cleanups count on that
         if (!commands_.empty())
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
         clear_commands();
@@ -2501,6 +2503,9 @@ private:
             result.submit_result == VK_SUCCESS && result.wait_result == VK_SUCCESS);
         if (state != BackendSubmissionState::Complete)
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
+        // The cleanups of a batch count on everything before it being finished, too.
+        if (result.submit_result != VK_SUCCESS && result.submit_result != VK_ERROR_DEVICE_LOST)
+            prosper::host::wait_for_submitted_gpu_work();
         if (state != BackendSubmissionState::Pending) {
             if (state == BackendSubmissionState::Complete && gpu_timestamp_.ended) {
                 uint64_t values[2]{};
@@ -3878,12 +3883,12 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         // A refused or failed submit finishes the batch here, and its failure cleanups touch the
         // persistent-resource domain. Same guard as retirement.
         const BackendPersistentResourceGuard guard;
-        if (number) prosper::host::note_gpu_work_submitted(number);
         if (!batch->submit_deferred(ctx.dev, ctx.queue)) {
             batch.reset();   // completes (runs cleanups) inside the guard
             if (number) numbers.failed(number);
             return false;
         }
+        if (number) prosper::host::note_gpu_work_submitted(number);
     }
     if (prosper::diagnostics::perf::enabled())
         prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::GpuGraphicsDeferred);

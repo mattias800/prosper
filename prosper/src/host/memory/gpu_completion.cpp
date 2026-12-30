@@ -92,6 +92,11 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
 }
 
+void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number) {
+    wait_for_gpu_completion(uint64_t{number} - 1u, GpuCompletionReader::Retire);
+    word.store(number, std::memory_order_release);
+}
+
 void set_gpu_completion_patience_for_test(std::chrono::nanoseconds patience) {
     g_patience_ns.store(patience.count(), std::memory_order_relaxed);
 }

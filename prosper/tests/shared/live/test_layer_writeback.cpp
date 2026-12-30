@@ -21,11 +21,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -804,6 +807,28 @@ TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
         expect_colour(guest_texel(0, 0), {77, 88});
         expect_colour(guest_texel(8, 0), {77, 88});
     }
+}
+
+// The harness reads the target back, so the CPU has its texels and waits for no picture.
+TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatStillRuns) {
+    const DrawItem small = small_draw(9, 1, kTile, {77, 88});
+    (void)render_submit_items({small}, 9, 1);   // the pipeline is there from now on
+    fill_guest(0xee);
+    std::atomic<uint32_t> finished{0};   // stands for the GPU: its first piece of work still runs
+    prosper::host::set_gpu_completion_word(&finished);
+    prosper::host::note_gpu_work_submitted(1);
+    bool too_early = false;
+    std::thread gpu([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const auto* memory = reinterpret_cast<const std::atomic<uint32_t>*>(guest_);
+        for (size_t i = 0; i < 0x4000; ++i) too_early |= memory[i] != 0xeeeeeeeeu;
+        finished = 1;
+    });
+    (void)render_submit_items({small}, 9, 1);
+    gpu.join();
+    prosper::host::set_gpu_completion_word(nullptr);
+    EXPECT_FALSE(too_early);
+    expect_colour(guest_texel(0, 0), {77, 88});
 }
 
 // Once compute numbers its work, the GPU writes small targets, and nobody waits for that.

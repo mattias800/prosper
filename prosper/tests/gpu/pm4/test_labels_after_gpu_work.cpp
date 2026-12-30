@@ -126,6 +126,22 @@ TEST_F(LabelsAfterGpuWork, LabelsThatLandAreNoReasonToFinishAllGpuWork) {
     EXPECT_EQ(label, 300u);
 }
 
+TEST_F(LabelsAfterGpuWork, WorkThatNeverRanDoesNotFinishWhatCameBeforeIt) {
+    alignas(8) std::atomic<uint64_t> label{0};
+    prosper_gpu_submit_scope_begin();
+    release(label, 7);
+    host::note_gpu_work_submitted(1);
+    prosper_gpu_submit_scope_end();
+    std::thread failed([&] { host::gpu_work_never_ran(word_, 2); });
+    give_it_time();
+    EXPECT_EQ(word_, 0u);
+    EXPECT_EQ(label, 0u);
+    word_ = 1;
+    failed.join();
+    EXPECT_EQ(word_, 2u);
+    EXPECT_TRUE(becomes(label, 7));
+}
+
 PendingMemoryWrite queued(Pm4Command::Kind kind, uint64_t submit) {
     PendingMemoryWrite write;
     write.cmd.kind = kind;

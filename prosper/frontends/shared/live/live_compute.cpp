@@ -1299,6 +1299,8 @@ struct VulkanComputeContext : DispatchObjects {
 
     ~VulkanComputeContext() {
         retire_chained(true);
+        // Drawing writes its numbers into this context's memory.
+        if (!device_lost && !completion_unproven) prosper::host::wait_for_submitted_gpu_work();
         try {   // the results still kept in this context's buffers
             prosper::host::deferred_guest_results_stop();
         } catch (...) { std::fputs("[guest-results] some results were lost at exit\n", stderr); }
@@ -13311,8 +13313,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (running && !submit_gate_refused && compute_submit_rc != VK_SUCCESS) {
             // The CPU does what was promised, then says that the dispatch is over.
             ctx.retire_chained(true);
+            if (compute_submit_rc != VK_ERROR_DEVICE_LOST)
+                prosper::host::wait_for_gpu_completion(running - 1,
+                                                       prosper::host::GpuCompletionReader::Retire);
             ctx.guest_pages_needed.submitted(false);
-            ctx.completion_word->store(running, std::memory_order_release);
+            prosper::host::gpu_work_never_ran(*ctx.completion_word, running);
         }
         ctx.guest_pages_needed.submitted(true);
         if (submit_gate_refused) {
@@ -14121,7 +14126,7 @@ void gpu_completion_number_failed(uint32_t number) {
     auto* context = g_live_compute_context.load(std::memory_order_acquire);
     if (!context || !context->completion_word) return;
     context->retire_chained(true);
-    context->completion_word->store(number, std::memory_order_release);
+    prosper::host::gpu_work_never_ran(*context->completion_word, number);
 }
 
 bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,

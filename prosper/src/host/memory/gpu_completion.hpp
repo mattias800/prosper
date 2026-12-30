@@ -21,8 +21,8 @@ namespace prosper::host {
 void set_gpu_completion_word(const std::atomic<uint32_t>* word);
 bool gpu_completion_reached(uint64_t number);
 
-// The newest number that was given to the queue, set ahead of the submit; if that fails, the caller
-// completes the number itself. The wait is for whoever destroys something that any dispatch may use.
+// The newest number that was given to the queue. If its submit fails, the caller completes the number
+// itself (gpu_work_never_ran). The wait is for whoever destroys something that any dispatch may use.
 void note_gpu_work_submitted(uint64_t number);
 uint64_t submitted_gpu_work();
 void wait_for_submitted_gpu_work();
@@ -39,6 +39,9 @@ enum class GpuCompletionReader : uint8_t {
 // Returns when the dispatch is complete, or when the word was taken away. Says so after 2 s and gives
 // up after 12: a GPU that hangs must not hang the guest's threads as well.
 void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader);
+// `number` was taken, but its work was never given to the GPU. It counts as done after everything
+// before it.
+void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number);
 
 struct GpuCompletionWaits {
     uint64_t count = 0, nanoseconds = 0;

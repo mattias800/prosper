@@ -181,11 +181,15 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
 - **Another thread that lands labels is no reason to finish the GPU's work.** Ahead of resource writes
   the submit thread waits for a write that is landing, and for the GPU only when a resource write is
   queued.
-- Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off, except for the next two),
-  `PROSPER_WAIT_AT_PARSER_STALLS=1`, `PROSPER_SMALL_TARGETS_BY_CPU=1`.
+- **The CPU finishes all drawing before it stores into guest memory itself**
+  (`finish_submitted_drawing`), because draws read guest memory in place.
+- Work that was numbered but never ran counts as done only after everything before it
+  (`gpu_work_never_ran`).
+- Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off), `PROSPER_SMALL_TARGETS_BY_CPU=1`,
+  and `PROSPER_WAIT_AT_PARSER_STALLS=1` for the dispatches ahead of a parser stall.
 
-Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), all three control arms
-against none, switched every 3 s within one run, flips per second on / off. The machine was busy and
+Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), `PROSPER_WAIT_AT_SUBMIT_END`
+off against on, switched every 3 s within one run, flips per second on / off. The machine was busy and
 the number of pairs is small, so these are rough:
 
 | Step | Kena, menu and first scene | Dragon Quest VII, gameplay |
