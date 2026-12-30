@@ -2365,8 +2365,11 @@ int main() {
     // #3948 stage 2: only a span whose next ordered operation is a dispatch may leave its graphics
     // batch wait pending, and the executor must retire it before any later non-dispatch operation
     // (here a WRITE_DATA label, which tells the guest everything before it is done) and before
-    // the submit returns. With the switch off nothing is ever deferred.
-    for (int enabled : {0, 1}) {
+    // the submit returns. With the switch off nothing is ever deferred. Where batches have completion
+    // numbers (2), labels wait for those: no span is waited for, not even the last one.
+    for (int mode : {0, 1, 2}) {
+        const int enabled = mode != 0;
+        const bool numbered = mode == 2;
         alignas(4) static uint32_t label = 0;
         label = 0;
         const uint32_t label_value = 0x3948u;
@@ -2400,6 +2403,7 @@ int main() {
         set_deferred_graphics_retirer(+[] {
             events.push_back(label == 0 ? "X0" : "X1");
         });
+        if (numbered) set_numbered_graphics_leaver(+[] {});
         set_submit_renderer([&](const std::vector<DrawItem>& items, uint32_t, uint32_t) {
             const LiveRenderPhase phase = live_render_phase();
             if (phase.final_span) events.push_back("F");
@@ -2411,9 +2415,17 @@ int main() {
         execute_ordered_and_present(ordered, W, H, 3948, /*publish=*/false);
         set_submit_renderer({});
         set_deferred_graphics_retirer(nullptr);
+        set_numbered_graphics_leaver(nullptr);
         set_graphics_deferred_wait_for_test(-1);
         std::string trace;
         for (const std::string& event : events) trace += event + " ";
+        if (numbered) {
+            CHECK(trace == "Rd- Rd- F Rdf " && label == label_value,
+                  "numbered batches are left running, before a label and at the end");
+            if (trace != "Rd- Rd- F Rdf ")
+                std::fprintf(stderr, "  numbered trace: %s\n", trace.c_str());
+            continue;
+        }
         const auto at = [&](const char* event) {
             return std::find(events.begin(), events.end(), event) - events.begin();
         };

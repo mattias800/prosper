@@ -181,7 +181,6 @@ protected:
         set_graphics_producer_status_query({});
         set_graphics_raw_source_authority({});
         set_deferred_graphics_retirer(nullptr);
-        set_numbered_graphics_leaver(nullptr);
         set_graphics_deferred_wait_for_test(-1);
         present_reset();
         if (guest_) {
@@ -337,17 +336,6 @@ TEST_F(OrderedRenderFinality, DispatchTailRetiresBeforeEmptyFinalPublication) {
 
 // An owned-wave draw copies guest bytes while it is prepared. When an earlier producer of the same
 // submit failed, is still running, or cannot report a result, those bytes may be old.
-TEST_F(OrderedRenderFinality, NumberedDrawsAreStillRunningWhenTheSubmitEnds) {
-    set_graphics_deferred_wait_for_test(1);
-    set_numbered_graphics_leaver(+[] {});   // the last batch has a number, so it stays
-    EXPECT_TRUE(execute_ordered_and_present(two_draws(), 1, 1, submit_, true));
-    ASSERT_EQ(observations_.size(), 2u);
-    EXPECT_TRUE(observations_.back().phase.final_span);
-    EXPECT_TRUE(observations_.back().phase.defer_batch_completion);
-    EXPECT_TRUE(pending_) << "nobody waited for it";
-    pending_ = false;
-}
-
 TEST_F(OrderedRenderFinality, AnOwnedWaveDrawAfterAnUnprovenProducerIsRefused) {
     const auto drawn = [&](const GpuState& state) {
         observations_.clear();
