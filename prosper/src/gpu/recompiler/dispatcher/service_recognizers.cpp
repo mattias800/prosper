@@ -1,4 +1,5 @@
 // service_recognizers.cpp -- which instruction is a candidate for which dispatcher service.
+#include "gpu/recompiler/dispatcher/partial_wave_masks.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 
@@ -187,7 +188,7 @@ bool ServiceRecognizers::portable_vcc_half_move_candidate(const Rdna2Inst& in) c
 
 bool ServiceRecognizers::portable_mask_reduction_candidate(const Rdna2Inst& in) const {
     return b.has_workgroup_execution() && b.wave_size == 64 && !b.native_subgroup_size &&
-           !initial_active && b.local_count >= 64 && b.local_count % 64 == 0 &&
+           !initial_active && mask_counts_exact(b) &&
            (in.src[0].kind == OperandKind::SGPR ||
             (in.src[0].kind == OperandKind::Special &&
              (in.src[0].value == 106 || in.src[0].value == 126))) &&

@@ -1,5 +1,6 @@
 // barrier_phases.cpp -- a compute program emitted as barrier-free phases with the guest barriers
 // between them.
+#include "gpu/recompiler/dispatcher/partial_wave_masks.hpp"
 #include "gpu/recompiler/diagnostics_enabled.hpp"
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -92,8 +93,8 @@ DispatcherServices find_dispatcher_services(const SpirvCompute& b,
                                             const std::vector<Rdna2Inst>& ins) {
     DispatcherServices found;
     found.mask_reduction =
-        b.is_compute && b.wave_size == 64 && !b.native_subgroup_size && b.local_count >= 64 &&
-        b.local_count % 64 == 0 && std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
+        b.is_compute && b.wave_size == 64 && !b.native_subgroup_size &&
+        dispatcher::mask_counts_exact(b) && std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::SOP1 &&
                    (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64) &&
                    (in.src[0].kind == OperandKind::SGPR ||

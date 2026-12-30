@@ -146,6 +146,8 @@
     uint32_t v_push_constants = 0, t_ptr_push_u32 = 0;
     uint32_t push_constant_dword_count = 0;
     uint32_t linear_localid = 0, local_count = 64, wave_size = 64;
+    // Wave64: see dispatcher/partial_wave_masks.hpp. False until recompile_compute has asked.
+    bool masks_name_launched_lanes = false;
     std::array<uint32_t, 3> guest_local_size{64, 1, 1};
     uint32_t v_cbuf=0, v_cbuf1=0, t_ptr_sb_u32=0;   // scalar-memory constant buffers (bindings 2 and 3)
     uint32_t t_ptr_sb_struct_u=0;                    // shared runtime-u32 Block pointer type

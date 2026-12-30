@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
     config.wave_size = 64;
     config.native_subgroup_size = 0;
     config.local_x = 16;
-    CHECK(prosper::gpu::recompile_compute(exec_count, std::size(exec_count), nullptr, config).empty());
+    CHECK(!prosper::gpu::recompile_compute(exec_count, std::size(exec_count), nullptr, config).empty());
     // A padded 64-invocation host workgroup is not a complete 64-lane guest wave. The
     // complement contains bits belonging to absent guest lanes, not just the launched prefix.
     const uint32_t partial_complement[] = {
@@ -141,6 +141,8 @@ int main(int argc, char** argv) {
         0x7e020204u, // v_mov_b32 v1,s4
         0xbf810000u,
     };
+    CHECK(prosper::gpu::recompile_compute(partial_complement,
+        std::size(partial_complement), nullptr, config).empty());
     config.local_x = 64;
     config.exact_thread_extent = true;
     config.threads_x = 16;
