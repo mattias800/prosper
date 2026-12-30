@@ -5331,7 +5331,8 @@ void register_kernel_hle() {
     register_kernel_mem_hle();    // virtual/direct memory
     register_kernel_time_hle();   // time/clock + C11 threads + stubs
     register_kernel_system_hle(); // operation mode, coredump handler
-    register_prt_aperture_hle();  // PRT aperture slots
+    register_prt_aperture_hle();
+    register_ampr_completion_write_hle();   // PRT aperture slots
 }
 
 } // namespace prosper

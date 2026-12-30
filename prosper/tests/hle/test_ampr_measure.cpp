@@ -421,3 +421,22 @@ TEST(AmprMeasure, Contract) {
     }
 
 }
+
+// Judgment: the word is 0, then the reads and this command go into the buffer, then the game polls.
+TEST(AmprMeasure, AWriteOnCompletionReachesTheWordTheGuestPolls) {
+    register_builtin_hle();
+    const HleFn measure = Hle::lookup("C+IEj+BsAFM"), append = Hle::lookup("sJXyWHjP-F8");
+    const HleFn construct = Hle::lookup("8aI7R7WaOlc"), offset = Hle::lookup("GnxKOHEawhk");
+    ASSERT_TRUE(measure && append && construct && offset);
+    alignas(16) uint8_t buffer[0x40]{};
+    uint64_t words[3] = {7, 0, 7};
+    const auto cb = reinterpret_cast<uint64_t>(buffer),
+               word = reinterpret_cast<uint64_t>(words + 1);
+    construct(cb, 0, 0x1000, 0, 0, 0);
+    EXPECT_EQ(append(cb, word, 1, 0, 0, 0), 0u);
+    EXPECT_EQ(words[0], 7u);
+    EXPECT_EQ(words[1], 1u);
+    EXPECT_EQ(words[2], 7u);
+    EXPECT_EQ(offset(cb, 0, 0, 0, 0, 0), measure(word, 1, 0, 0, 0, 0))
+        << "a guest reserves what the measure function says";
+}
