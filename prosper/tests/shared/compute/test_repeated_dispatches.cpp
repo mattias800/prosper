@@ -69,6 +69,18 @@ TEST(RepeatedDispatches, OneThatNeverRepeatsIsSeldomCopied) {
     }
     EXPECT_GE(copies, 5);
     EXPECT_LE(copies, 12);
+
+    EXPECT_FALSE(known.repeats("b", Buffers{}));
+    EXPECT_FALSE(known.worth_copying("b")) << "it may never come again";
+    EXPECT_FALSE(known.repeats("b", Buffers{}));
+    EXPECT_TRUE(known.worth_copying("b"));
+}
+
+TEST(RepeatedDispatches, ManyThatComeOnceTakeBoundedMemory) {
+    RepeatedDispatches known(1000);
+    for (int i = 0; i < 1000; ++i) known.repeats(std::string(50, 'k') + std::to_string(i), {});
+    EXPECT_LE(known.bytes(), 1000u);
+    EXPECT_GT(known.size(), 10u);
 }
 
 // out[0] += in[0], on four words.
@@ -90,7 +102,8 @@ protected:
     static uint64_t skipped() { return DispatchRepeatCensus::get().skipped.load(); }
 
     // The dispatch, and whether it was skipped. What the guest finds has to be right either way.
-    bool run() {
+    bool run() { return run(in_); }
+    bool run(const std::vector<uint32_t>& in) {
         using namespace prosper::gpu;
         ShaderResourceTable table;
         for (uint32_t binding = 0; binding < 2; ++binding) {
@@ -101,7 +114,7 @@ protected:
             r.binding = binding;
             r.sgpr_base = static_cast<int>(binding * 4);
             r.stride = 16;
-            r.gpu_addr = reinterpret_cast<uint64_t>((binding ? out_ : in_).data());
+            r.gpu_addr = reinterpret_cast<uint64_t>((binding ? out_ : in).data());
             r.size = GetParam();
             table.resources.push_back(r);
         }
@@ -120,7 +133,7 @@ protected:
         EXPECT_FALSE(item.spirv.empty());
         const uint64_t before = skipped();
         EXPECT_TRUE(execute_live_compute_items({item}));
-        for (size_t i = 0; i < 4; ++i) expected_[i] += in_[i];
+        for (size_t i = 0; i < 4; ++i) expected_[i] += in[i];
         // Not EXPECT_EQ, which would print megabytes.
         const auto wrong = std::mismatch(out_.begin(), out_.end(), expected_.begin());
         EXPECT_TRUE(wrong.first == out_.end()) << "word " << wrong.first - out_.begin();
@@ -161,6 +174,18 @@ TEST_P(RepeatedOnTheGpu, ItRunsAgainAfterItsOutputWasOverwritten) {
     out_[0] = expected_[0] = 77;
     EXPECT_FALSE(run());
     out_.back() = expected_.back() = 78;
+    EXPECT_FALSE(run());
+    EXPECT_TRUE(settles());
+}
+
+// Only the GPU writes the output here, so nothing but the number of its contents tells of it.
+TEST_P(RepeatedOnTheGpu, ItRunsAgainAfterAnotherDispatchWroteItsOutput) {
+    ASSERT_TRUE(settles());
+    std::vector<uint32_t> other(in_.size(), 0);
+    for (int i = 0; i < 6; ++i) run(other);
+    EXPECT_TRUE(run()) << "the other one changed nothing";
+    other[3] = 9;
+    EXPECT_FALSE(run(other));
     EXPECT_FALSE(run());
     EXPECT_TRUE(settles());
 }

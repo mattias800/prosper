@@ -34,7 +34,7 @@ public:
         size_t cost() const { return generations.size() * sizeof(uint64_t) + bytes.size(); }
     };
 
-    // The bytes of one dispatch that are worth comparing, and of all of them together.
+    // The bytes of one dispatch that are worth comparing, and of all of them with their keys.
     static constexpr size_t kDispatchBytes = 1u << 20;
     static constexpr size_t kTotalBytes = 64u << 20;
     static constexpr size_t kDispatches = 8192;
@@ -53,11 +53,13 @@ public:
         return false;
     }
 
-    // Whether the state it starts from should be copied. For one that never repeats, seldom.
+    // Whether the state it starts from should be copied, after repeats() said no. Not the first time:
+    // many come once, with constants or addresses of their own. And seldom for one that never repeats.
     bool worth_copying(std::string_view key) const {
         const auto found = index_.find(key);
-        return found == index_.end() || found->second->misses <= 4 ||
-               found->second->misses % 16 == 0;
+        if (found == index_.end()) return false;
+        const uint32_t misses = found->second->misses;
+        return (misses >= 2 && misses <= 5) || misses % 16 == 0;
     }
 
     static State copy(std::span<const DispatchBufferState> buffers) {
@@ -81,7 +83,7 @@ public:
         entry.state = std::move(state);
         entry.known = true;
         bytes_ += entry.state.cost();
-        while (bytes_ > total_bytes_ && !entries_.empty()) drop_oldest();
+        while (bytes_ > total_bytes_) drop_oldest();
     }
 
     size_t size() const { return entries_.size(); }
@@ -121,11 +123,13 @@ private:
         while (!entries_.empty() && entries_.size() >= dispatches_) drop_oldest();
         entries_.push_front(Entry{std::string(key), {}, false, 0});
         index_.emplace(entries_.front().key, entries_.begin());
+        bytes_ += key.size();
+        while (bytes_ > total_bytes_ && entries_.size() > 1) drop_oldest();
         return entries_.front();
     }
 
     void drop_oldest() {
-        bytes_ -= entries_.back().state.cost();
+        bytes_ -= entries_.back().state.cost() + entries_.back().key.size();
         index_.erase(entries_.back().key);
         entries_.pop_back();
     }

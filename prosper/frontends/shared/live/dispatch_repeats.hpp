@@ -46,8 +46,8 @@ struct DispatchRepeatCensus {
                 const uint64_t n = made->looked_at.load(std::memory_order_relaxed);
                 if (n)
                     std::fprintf(stderr,
-                                 "[compute-repeats] %llu of %llu buffer-only dispatches would have "
-                                 "changed nothing and were not run\n",
+                                 "[compute-repeats] %llu of the %llu dispatches that could be "
+                                 "compared would have changed nothing and were not run\n",
                                  static_cast<unsigned long long>(made->skipped.load()),
                                  static_cast<unsigned long long>(n));
                 return n != 0;
@@ -89,7 +89,9 @@ public:
                 state.generation = cached->second.generation;
             } else {
                 void* mapped = nullptr;
-                if (ctx.map_memory(buffer.memory, 0, buffer.bytes, &mapped) != VK_SUCCESS) return;
+                if (ctx.map_memory(buffer.memory, buffer.buffer_offset, buffer.bytes, &mapped) !=
+                    VK_SUCCESS)
+                    return;
                 mapped_.push_back(buffer.memory);
                 state.bytes = {static_cast<const uint8_t*>(mapped), buffer.bytes};
             }
@@ -119,7 +121,9 @@ public:
             }
             if (buffer.writable) {
                 void* mapped = nullptr;
-                if (ctx.map_memory(buffer.memory, 0, buffer.bytes, &mapped) != VK_SUCCESS) return;
+                if (ctx.map_memory(buffer.memory, buffer.buffer_offset, buffer.bytes, &mapped) !=
+                    VK_SUCCESS)
+                    return;
                 const bool same = std::memcmp(before, mapped, buffer.bytes) == 0;
                 ctx.unmap_memory(buffer.memory);
                 if (!same) return;
