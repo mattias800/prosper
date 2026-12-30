@@ -4,6 +4,7 @@
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/submit_scheduler.hpp"
 #include "gpu/pm4/cond_indirect_buffer.hpp"   // #4540
+#include "gpu/pm4/fold_bind_census.hpp"
 #include "gpu/pm4/wait_regmem_sample.hpp"
 #include "gpu/pm4/pending_write_snapshot.hpp"
 #include "gpu/pm4/pending_memory_view.hpp"
@@ -5271,7 +5272,9 @@ void GpuState::apply(const Pm4Command& c) {
             // PROSPER_NO_JUMP=1: diagnostic A/B — reproduce the pre-#319 behavior (jump ignored).
             static const bool no_jump = [] { const char* e = getenv("PROSPER_NO_JUMP"); return e && e[0] == '1'; }();
             if (no_jump) break;
-            if (!jump_segment_within_limits(c.jump_addr, c.jump_dwords, jump_depth)) break;
+            if (!jump_segment_within_limits(c.jump_addr, c.jump_dwords,
+                                            at_segment_end ? 0 : jump_depth))
+                break;
             // #3574 instruments below are GATED. `GpuState::apply` runs on every folded PM4 command
             // of every submit and `!dispatches.empty()` is the ordinary case, so an ungated line here
             // emits on a DEFAULT run -- ~90 lines on the measured title. These are instruments, not
@@ -5397,6 +5400,10 @@ void GpuState::apply(const Pm4Command& c) {
                             (unsigned long long)command_order);
             }
             if (!jump_segment_readable(c.jump_addr, c.jump_dwords)) break;   // whole segment mapped
+            if (at_segment_end) {
+                continuation = {reinterpret_cast<const uint32_t*>(c.jump_addr), c.jump_dwords};
+                break;
+            }
             jump_depth++;
             run_command_buffer((const uint32_t*)(uintptr_t)c.jump_addr, c.jump_dwords, *this);
             jump_depth--;
@@ -5430,8 +5437,9 @@ void GpuState::apply(const Pm4Command& c) {
 // Dcb/DcbFinal ordered independently from Acb.
 extern "C" void prosper_gpu_set_fold_origin(uint8_t origin) { g_fold_origin = origin; }
 
-static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, GpuState& st,
-                                         size_t* consumed_dwords, bool begin_fold) {
+// One buffer, without what a jump at its end continues in.
+static size_t fold_command_segment(const uint32_t* buf, size_t dwords, GpuState& st,
+                                   size_t* consumed_dwords, bool begin_fold) {
     // Each TOP-LEVEL stream starts a fresh fold state (#312: the pause flag and the lazily-opened
     // deferred stream are per-fold). A Jump recursion must NOT reset them: the jump target
     // executes INSIDE the paused stream, and resetting mid-stream both un-gated the parent's
@@ -5449,11 +5457,13 @@ static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, Gpu
     std::vector<Pm4Command> ops;
     const size_t consumed = decode_pm4(buf, dwords, ops);
     if (consumed_dwords) *consumed_dwords = consumed;
+    const Pm4Command* last = last_effective_command(ops);
     for (auto& c : ops) {
         c.stream_order = st.command_order + 1;
         c.queue_origin = g_fold_origin;   // #1226: retained by deferred/pended effects
         if (submit_queue_log_enabled()) log_queue_packet(c);
         trace_pm4_command(c, st.jump_depth);
+        st.at_segment_end = &c == last;
         st.apply(c);
         if (st.wait_pause && st.wait_pause->wait) {
             // The packet that stopped is folded again when the queue resumes; a jump around it is not.
@@ -5464,90 +5474,28 @@ static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, Gpu
             break;
         }
     }
-    // PROSPER_BINDTRACE (#305): per-top-level-fold census. A stream that issues draws but contains
-    // no shader-program bind of its own is running on the register state a PREVIOUS submit left —
-    // legitimate on a shared ring, and the exact shape to check when a draw's user-data block does
-    // not match the pipeline it appears to be bound to. A stream whose leading packets were never
-    // decoded shows up here as draws-without-binds.
-    //
-    // Caveat this census cannot avoid: it walks the DECODED packet list, and the indirect arrays it
-    // dereferences are re-read from guest memory AFTER the fold, not sampled at each packet's own
-    // apply() moment. If the guest mutates an array between the two, the counts describe the later
-    // contents. Every array measured on the reference title applied exactly one distinct
-    // (es_lo, rsrc2) across thousands of folds, so that has not bitten here — but a count from this
-    // census is a census, not a replay.
     static const bool bindtrace_fold = getenv("PROSPER_BINDTRACE") != nullptr;
-    if (bindtrace_fold && st.jump_depth == 0) {
-        using K = Pm4Command::Kind;
-        uint32_t sh_indirect = 0, sh_direct = 0, pgm_writes = 0, draws = 0;
-        for (const auto& c : ops) {
-            if (c.kind == K::SetRegsIndirect && c.reg_class == RegClass::Sh) {
-                ++sh_indirect;
-                // Same bound apply() enforces before reading this guest array. Without it the
-                // byte count below overflows uint32 at num_regs >= 0x20000000, guest_readable is
-                // asked for 0 bytes, passes, and the loop walks 4 GiB — re-opening #312/#448.
-                if (c.regs_vaddr && c.num_regs && c.num_regs <= GpuState::kMaxRegsPerPacket &&
-                    guest_readable(c.regs_vaddr,
-                                   c.num_regs * (uint32_t)sizeof(ShaderReg))) {
-                    const auto* r = reinterpret_cast<const ShaderReg*>(
-                        static_cast<uintptr_t>(c.regs_vaddr));
-                    for (uint32_t i = 0; i < c.num_regs; i++)
-                        if (r[i].offset == prosper::agc::Pm4::SPI_SHADER_PGM_LO_ES) ++pgm_writes;
-                }
-            } else if (c.kind == K::SetRegDirect && c.reg_class == RegClass::Sh) {
-                ++sh_direct;
-                if (c.reg_offset <= prosper::agc::Pm4::SPI_SHADER_PGM_LO_ES &&
-                    c.reg_offset + c.reg_count > prosper::agc::Pm4::SPI_SHADER_PGM_LO_ES)
-                    ++pgm_writes;
-            } else if (c.kind == K::DrawIndex || c.kind == K::DrawIndexAuto ||
-                       c.kind == K::DrawIndexOffset || c.kind == K::DrawIndexIndirect ||
-                       c.kind == K::DrawIndirect) {
-                ++draws;
-            }
-        }
-        // Which SH registers a stream touches matters as much as how many: #1226 gave the async
-        // compute (Acb) queue its own register file because its SH writes were clobbering live
-        // graphics user data. If an Acb stream writes GRAPHICS user-data offsets rather than
-        // COMPUTE_USER_DATA, that split now DROPS writes hardware would apply, and the next
-        // graphics submit inherits a register file the hardware would never have had. Report the
-        // touched offset range so the two cases are distinguishable.
-        uint32_t sh_lo = UINT32_MAX, sh_hi = 0, sh_gfx_ud = 0, sh_compute_ud = 0;
-        for (const auto& c : ops) {
-            if (c.reg_class != RegClass::Sh) continue;
-            auto note = [&](uint32_t off) {
-                sh_lo = std::min(sh_lo, off); sh_hi = std::max(sh_hi, off);
-                namespace P = prosper::agc::Pm4;
-                if ((off >= P::SPI_SHADER_USER_DATA_PS_0 && off < P::SPI_SHADER_USER_DATA_PS_0 + 32) ||
-                    (off >= P::SPI_SHADER_USER_DATA_VS_0 && off < P::SPI_SHADER_USER_DATA_VS_0 + 32) ||
-                    (off >= P::SPI_SHADER_USER_DATA_GS_0 && off < P::SPI_SHADER_USER_DATA_GS_0 + 32) ||
-                    (off >= P::SPI_SHADER_USER_DATA_HS_0 && off < P::SPI_SHADER_USER_DATA_HS_0 + 32))
-                    ++sh_gfx_ud;   // all four graphics stages, not just the two this title uses
-                else if (off >= P::COMPUTE_USER_DATA_0 && off < P::COMPUTE_USER_DATA_0 + 16)
-                    ++sh_compute_ud;
-            };
-            if (c.kind == K::SetRegDirect) {
-                for (uint32_t k = 0; k < c.reg_count; k++) note(c.reg_offset + k);
-            } else if (c.kind == K::SetRegsIndirect && c.regs_vaddr && c.num_regs &&
-                       c.num_regs <= GpuState::kMaxRegsPerPacket &&
-                       guest_readable(c.regs_vaddr,
-                                      c.num_regs * (uint32_t)sizeof(ShaderReg))) {
-                const auto* r = reinterpret_cast<const ShaderReg*>(
-                    static_cast<uintptr_t>(c.regs_vaddr));
-                for (uint32_t i = 0; i < c.num_regs; i++) note(r[i].offset);
-            }
-        }
-        if (draws || sh_direct || sh_indirect) {
-            static std::atomic<int> n{0};
-            if (n.fetch_add(1) < 200000)
-                fprintf(stderr,
-                        "[bind] FOLD f=%u q=%u dwords=%zu packets=%zu sh_indirect=%u sh_direct=%u "
-                        "es_pgm_writes=%u draws=%u sh_off=[0x%x,0x%x] gfx_ud=%u compute_ud=%u\n",
-                        g_fold_seq.load(std::memory_order_relaxed), (unsigned)g_fold_origin,
-                        dwords, ops.size(), sh_indirect, sh_direct, pgm_writes, draws,
-                        sh_lo == UINT32_MAX ? 0u : sh_lo, sh_hi, sh_gfx_ud, sh_compute_ud);
-        }
-    }
+    if (bindtrace_fold && st.jump_depth == 0)
+        report_fold_binds(ops, dwords, g_fold_seq.load(std::memory_order_relaxed), g_fold_origin);
     return ops.size();
+}
+
+// A buffer and the buffers it continues in. A guest that runs out of room ends the buffer with a jump
+// to the next one, as often as it needs to: the jump has nothing to return to, so it is not nesting.
+// CONFIDENCE: HIGH -- Super Meat Boy 3D chains more than eight in its first frame, and its render
+// thread waits for a label that the ninth writes.
+static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, GpuState& st,
+                                         size_t* consumed_dwords, bool begin_fold) {
+    size_t packets = fold_command_segment(buf, dwords, st, consumed_dwords, begin_fold);
+    const uint32_t depth = st.jump_depth;
+    for (uint32_t followed = 0; st.continuation.dwords; ++followed) {
+        const CommandBuffer next = std::exchange(st.continuation, {});
+        if (!jump_chain_within_limits((uint64_t)(uintptr_t)next.data, followed)) break;
+        st.jump_depth = std::max(depth, 1u);
+        packets += fold_command_segment(next.data, next.dwords, st, nullptr, false);
+    }
+    st.jump_depth = depth;
+    return packets;
 }
 
 size_t run_command_buffer(const uint32_t* buf, size_t dwords, GpuState& st,

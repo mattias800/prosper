@@ -67,7 +67,7 @@ void note_placeholder_resources(const SpirvCompute& b, const RegState& rs, const
         ++p->observations->revision;
         // This observes the existing complete-entry theorem, never publishes mask storage.
         // A pixel shader's entry EXEC is the coverage its shell begins with.
-        if (native_compute_launches_full_waves(b) || (b.is_fragment && !b.is_fragment_packet()))
+        if (native_compute_knows_entry_exec(b) || (b.is_fragment && !b.is_fragment_packet()))
             p->observations->supplied_special_words.insert(126);
         // Nothing says what EXEC_HI holds when a Wave32 program starts.
         if (p->observations->supplied_special_words.contains(126) && b.wave_size == 64)

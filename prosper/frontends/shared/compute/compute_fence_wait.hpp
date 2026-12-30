@@ -4,6 +4,7 @@
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "shared/compute/stalled_dispatch_dump.hpp"
 
 #include <atomic>
@@ -18,6 +19,23 @@ inline diagnostics::perf::GpuWork gpu_work(const gpu::ComputeItem& item) {
             .index = item.dispatch_index,
             .order = item.command_order,
             .groups = {item.launch.groups_x, item.launch.groups_y, item.launch.groups_z}};
+}
+
+// Right after the submission of `item`, which signals completion `number`; 0 when it has none.
+inline void note_dispatch_submitted(const gpu::ComputeItem& item, uint64_t number) {
+    recent_dispatches().add(item);
+    if (!number) return;
+    host::note_gpu_work_submitted(number);
+    diagnostics::perf::note_gpu_work_started(gpu_work(item), number);
+}
+
+// `item` is the dispatch whose call returned the loss, `site` where the GPU stopped, when known.
+inline void note_dispatch_loss(const gpu::ComputeItem& item, const char* stage,
+                               const std::optional<gpu::BreadcrumbSite>& site) {
+    diagnostics::perf::note_gpu_loss(gpu_work(item), stage, host::last_gpu_completion());
+    const gpu::ComputeItem* hung = recent_dispatches().find(site);
+    const std::string where = hung ? dump_stalled_dispatch(*hung) : std::string{};
+    if (!where.empty()) recent_dispatches().write_history(*hung, where);
 }
 
 // A LONG wait is reported even when it succeeds. An amdgpu context reset SIGNALS pending fences, so

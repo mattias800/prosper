@@ -16,6 +16,7 @@ struct Vop3CaseRoutes : LoweringContext {
     void lower();
     void cube_and_integer();
     void mbcnt_values();
+    bool mbcnt_counts_the_host_wave();
     void mbcnt_lane_id();
     void mbcnt_rejection();
     void float_tail();

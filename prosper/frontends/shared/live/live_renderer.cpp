@@ -1212,6 +1212,18 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             if (!direct_bind) { destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             auto it = g_rtt.find(addr);
+            const VkFormat format = prosper::frontend::live_target_pixel_format_vk(request.format);
+            // The guest reuses memory: the target known here may be of an earlier, different surface.
+            // A complete overwrite ends that one, so it is as good as unknown. It stays until the
+            // result is published, which replaces it. Unreal puts a 1920x1080 compute result where a
+            // 120x68 target was, every frame.
+            const VkFormat held = it == g_rtt.end()
+                                      ? VK_FORMAT_UNDEFINED
+                                      : prosper::test::backend_color_format(it->second.format);
+            if (it != g_rtt.end() && request.allow_create && format != VK_FORMAT_UNDEFINED &&
+                (it->second.w != request.width || it->second.h != request.height ||
+                 it->second.volume_depth || held != format))
+                it = g_rtt.end();
             // A complete compute overwrite can be the first producer of this address. Its
             // destination lease does not read old pixels, and the completion notifier creates
             // the registry entry only after the device copy and guest writeback succeed. Keep
@@ -1232,10 +1244,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::ExtentMismatch;
                 return false;
             }
-            const VkFormat format = prosper::frontend::live_target_pixel_format_vk(request.format);
-            if (format == VK_FORMAT_UNDEFINED ||
-                (it != g_rtt.end() &&
-                 prosper::test::backend_color_format(it->second.format) != format)) {
+            if (format == VK_FORMAT_UNDEFINED || (it != g_rtt.end() && held != format)) {
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::FormatMismatch;
                 return false;
             }
@@ -1335,13 +1344,12 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             const VkFormat format = prosper::frontend::live_target_pixel_format_vk(write.format);
             if (format == VK_FORMAT_UNDEFINED) return;
             if (write.fresh_uninitialized && !write.mirrored_image) return;
-            if (it != g_rtt.end() && !write.linear_pixels &&
+            // A named image is compared below, and may replace a target of another shape.
+            if (it != g_rtt.end() && !write.linear_pixels && !write.mirrored_image &&
                 !prosper::frontend::live_rtt_mirror_identity_matches(
                     it->first, it->second.w, it->second.h,
-                    static_cast<uint32_t>(
-                        prosper::test::backend_color_format(it->second.format)),
-                    write.gpu_addr, write.width, write.height,
-                    static_cast<uint32_t>(format)))
+                    static_cast<uint32_t>(prosper::test::backend_color_format(it->second.format)),
+                    write.gpu_addr, write.width, write.height, static_cast<uint32_t>(format)))
                 return;
             if (write.mirrored_image) {
                 auto* target = prosper::test::find_persistent_color_target(

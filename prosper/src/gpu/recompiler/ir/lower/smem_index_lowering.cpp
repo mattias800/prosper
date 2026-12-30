@@ -2,6 +2,8 @@
 #include "gpu/recompiler/ir/lower/smem_index_lowering.hpp"
 #include "gpu/recompiler/ir/ops/smem_index.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <span>
 namespace prosper::gpu::ir {
@@ -15,6 +17,9 @@ uint32_t lower_smem_table_selector(SpirvCompute& b, uint32_t soff_bits, uint32_t
     return emit_smem_index_value(b, build_smem_table_selector(stride), soff_bits);
 }
 uint32_t lower_smem_constant_word(SpirvCompute& b, uint32_t kidx, std::span<const uint32_t> words) {
+    // A select per word is cheap for a few of them only.
+    constexpr size_t kMostSelects = 64;
+    if (words.size() > kMostSelects) return b.constant_table_word(words, kidx);
     return emit_smem_index_value(b, build_smem_constant_word(words), kidx);
 }
 uint32_t lower_smem_pcrel_component(SpirvCompute& b, uint32_t idx, uint32_t k) {

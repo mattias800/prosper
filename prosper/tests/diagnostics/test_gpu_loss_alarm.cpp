@@ -53,6 +53,31 @@ TEST_F(GpuLossAlarm, NamesTheSlowSuccessBeforeTheCallThatFailed) {
     EXPECT_NE(line.find("at=queue-submit"), std::string::npos) << line;
 }
 
+// The Blood of Dawnwalker: the dispatches run without a wait, so every wait is short and the call that
+// found the loss is the only name there was.
+TEST_F(GpuLossAlarm, NamesTheFirstDispatchThatNeverEnded) {
+    note_gpu_work_started(dispatch(0x1000, 1), 41);
+    note_gpu_work_started(dispatch(0x2000, 2), 42);
+    note_gpu_work_started(dispatch(0x3000, 3), 43);
+    testing::internal::CaptureStderr();
+    EXPECT_FALSE(gpu_was_lost());
+    note_gpu_loss(dispatch(0x4000, 4), "queue-submit", 41);
+    EXPECT_TRUE(gpu_was_lost());
+    const auto line = testing::internal::GetCapturedStderr();
+    EXPECT_NE(line.find("unfinished-dispatches=2"), std::string::npos) << line;
+    EXPECT_NE(field(line, "first-unfinished").find("program=0x2000 "), std::string::npos) << line;
+    EXPECT_NE(field(line, "last-dispatch-that-ended").find("program=0x1000 "), std::string::npos)
+        << line;
+}
+
+TEST_F(GpuLossAlarm, SaysThatEveryDispatchEnded) {
+    note_gpu_work_started(dispatch(0x1000, 1), 41);
+    testing::internal::CaptureStderr();
+    note_gpu_loss(dispatch(0x4000, 4), "graphics-wait", 41);
+    const auto line = testing::internal::GetCapturedStderr();
+    EXPECT_NE(line.find("unfinished-dispatches=0"), std::string::npos) << line;
+}
+
 TEST_F(GpuLossAlarm, NamesTheNewestSuspectAndHowManyWaitsFollowed) {
     note_gpu_wait(dispatch(0x1000, 1), 1500, true);
     note_gpu_wait(dispatch(0x2000, 2), 2000, true);

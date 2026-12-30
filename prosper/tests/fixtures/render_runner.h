@@ -8043,9 +8043,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // cleared and thrown away for each was most of that frame. Reconstructed fragment draws are
     // recorded against one attachment.
     const bool colorless = !want_color_readback && !color_target && !use_color1 && !seed_rgba &&
-                           std::none_of(draws.begin(), draws.end(), [](const BackendDraw& draw) {
-                               return bool(draw.fragment_draw_inputs);
-                           });
+                           std::none_of(draws.begin(), draws.end(), may_draw_from_fragment_inputs);
     const uint32_t color_count =
         colorless     ? 0u
         : mrt_outputs ? std::clamp(mrt_outputs->color_count, 1u, prosper::gpu::kColorTargetCount)

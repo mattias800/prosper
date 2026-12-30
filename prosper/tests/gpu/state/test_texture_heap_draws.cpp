@@ -120,7 +120,7 @@ protected:
         const uint64_t heap = address(0);
         const std::array<uint32_t, 16> user{static_cast<uint32_t>(heap),
                                             static_cast<uint32_t>(heap >> 32u) | kStride << 16u,
-                                            kRecords, 0x00004facu};
+                                            records_, 0x00004facu};
         std::vector<SrtUse> uses;
         (void)resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
         ShaderResourceTable table;
@@ -233,6 +233,7 @@ protected:
     std::unique_ptr<TextureHeapContents> contents_;
     ResolvedPipelineState state_;
     uint64_t span_ = 0;
+    uint32_t records_ = kRecords;   // of the table that the program reads
 };
 }   // namespace
 
@@ -285,6 +286,20 @@ TEST_F(TextureHeapDraws, ReadTheLayersOfAnArray) {
     EXPECT_EQ(draw(3), kRed) << "a 2D instruction reads the first layer";
     put(4, texture(0, kPlane));
     EXPECT_EQ(draw(4, kPlanes, 2.0f), kRed) << "a 2D texture has one layer";
+}
+
+// Onimusha's materials name more arrays than a store of 1024 holds: the rest read as zero.
+TEST_F(TextureHeapDraws, AStoreHoldsThousandsOfArrays) {
+    TextureHeapStore& store = *render_vk_ctx().texture_heap;
+    const std::array<uint8_t, 4> texel{9, 9, 9, 9};
+    TextureHeapImage image;
+    image.texels = texel.data();
+    image.bytes = texel.size();
+    std::vector<uint32_t> slots(3000);
+    for (uint32_t& slot : slots) slot = store.add(TextureHeapShape::Planes, image);
+    EXPECT_EQ(std::ranges::count(slots, 0u), 0);
+    for (const uint32_t slot : slots) store.remove(TextureHeapShape::Planes, slot);
+    EXPECT_TRUE(store.flush());
 }
 
 TEST_F(TextureHeapDraws, ReadTheFacesOfACube) {

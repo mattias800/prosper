@@ -77,6 +77,8 @@ public:
     }
 
 private:
+    static constexpr uint32_t kLargestCount = 1u << 16;
+
     bool writes(uint32_t inst, WordId word) const {
         const StepProgram& program = facts_.program();
         const Step& step = program.steps[inst];
@@ -166,47 +168,84 @@ private:
 
     static bool is_scalar(WordId word) { return word < kVgprWords; }
 
-    // What an edge of a scalar branch says about `word`: at most `last`, or only that it is not
-    // `last + 1`.
+    // What an edge of a branch says about `word`: at most `value`; only that it is not `value + 1`;
+    // or, as a signed number, at least `value`.
+    enum class Says : uint8_t { AtMost, Differs, AtLeast };
     struct EdgeBound {
-        uint32_t last = 0;
-        bool only_differs = false;
+        uint32_t value = 0;
+        Says says = Says::AtMost;
         bool operator==(const EdgeBound&) const = default;
     };
-    // `s_cmp_* word, constant` that decides the branch at the end of `from`, on its way to `to`.
+    static std::optional<int64_t> constant(const Rdna2Inst& in, uint32_t source) {
+        if (in.src[source].kind == OperandKind::InlineInt) return in.src[source].value;
+        if (in.src[source].kind == OperandKind::Literal) return static_cast<int32_t>(in.literal);
+        return std::nullopt;
+    }
+    static std::optional<EdgeBound> at_least(std::optional<int64_t> value, bool above) {
+        if (!value) return std::nullopt;
+        const int64_t first = *value + (above ? 1 : 0);
+        if (first < 0 || first > kLargestCount) return std::nullopt;
+        return EdgeBound{static_cast<uint32_t>(first), Says::AtLeast};
+    }
+    // A `v_cmpx_*_i32` of `word` and a constant, on an edge where a lane is left.
+    std::optional<EdgeBound> lanes_left_bound(uint32_t from, WordId word) const {
+        const uint32_t branch = cfg_.blocks[from].last;
+        for (uint32_t at = branch; at-- > cfg_.blocks[from].first;) {
+            if (writes(at, word)) return std::nullopt;
+            const Rdna2Inst& in = ins_[at];
+            const bool compare =
+                in.fmt == Rdna2Format::VOPC || (in.fmt == Rdna2Format::VOP3 && in.opcode < 0x100);
+            if (!compare || in.opcode < 0x91 || in.opcode > 0x96 || !whole_operands(in)) continue;
+            const uint32_t side = operand_word(in.src[0]) == word ? 0u : 1u;
+            if (operand_word(in.src[side]) != word) continue;
+            const bool or_equal = in.opcode == (side ? 0x93u : 0x96u);   // word >= the other
+            const bool above = in.opcode == (side ? 0x91u : 0x94u);   // word > the other
+            if ((or_equal || above) &&
+                facts_.lanes().within(facts_.exec_before(branch), facts_.exec_after(at)))
+                return at_least(constant(in, 1u - side), above);
+        }
+        return std::nullopt;
+    }
+    // What the compare that decides the branch at the end of `from` says about `word` at `to`.
     std::optional<EdgeBound> edge_bound(uint32_t from, uint32_t to, WordId word) const {
         const Rdna2Inst& branch = ins_[cfg_.blocks[from].last];
-        if (branch.fmt != Rdna2Format::SOPP || (branch.opcode != 0x04 && branch.opcode != 0x05))
-            return std::nullopt;
+        if (branch.fmt != Rdna2Format::SOPP) return std::nullopt;
+        const bool on_lanes = branch.opcode == 0x08 || branch.opcode == 0x09;
+        if (!on_lanes && branch.opcode != 0x04 && branch.opcode != 0x05) return std::nullopt;
         const uint32_t next = branch.pc + branch.len_dwords;
         const uint32_t target = next + static_cast<uint32_t>(branch.simm16);
         const uint32_t entered = ins_[cfg_.blocks[to].first].pc;
         if (target == next || (entered != target && entered != next)) return std::nullopt;
+        if (on_lanes)   // s_cbranch_execz, s_cbranch_execnz
+            return (entered == target) == (branch.opcode == 0x09) ? lanes_left_bound(from, word)
+                                                                  : std::nullopt;
         const bool holds = (entered == target) == (branch.opcode == 0x05);   // SCC on this edge
         for (uint32_t at = cfg_.blocks[from].last; at-- > cfg_.blocks[from].first;) {
             const Rdna2Inst& in = ins_[at];
             if (writes(at, word)) return std::nullopt;
             if (!scalar_instruction_writes_scc(in)) continue;
             if (in.fmt != Rdna2Format::SOPC || operand_word(in.src[0]) != word) return std::nullopt;
-            uint32_t bound = 0;
-            if (in.src[1].kind == OperandKind::InlineInt)
-                bound = static_cast<uint32_t>(in.src[1].value);
-            else if (in.src[1].kind == OperandKind::Literal)
-                bound = in.literal;
-            if (!bound || bound > kLargestCount) return std::nullopt;
+            const auto with = constant(in, 1);
+            if (in.opcode == (holds ? 0x03 : 0x04)) return at_least(with, false);   // s_cmp_ge_i32
+            if (in.opcode == (holds ? 0x02 : 0x05)) return at_least(with, true);   // s_cmp_gt_i32
+            if (!with || *with <= 0 || *with > kLargestCount) return std::nullopt;
+            const auto bound = static_cast<uint32_t>(*with);
+            const auto when = [](bool applies, EdgeBound says) {
+                return applies ? std::optional(says) : std::nullopt;
+            };
             switch (in.opcode) {
                 case 0x04:   // s_cmp_lt_i32, s_cmp_lt_u32
-                case 0x0a: return holds ? std::optional(EdgeBound{bound - 1u}) : std::nullopt;
+                case 0x0a: return when(holds, {bound - 1u});
                 case 0x05:   // s_cmp_le_i32, s_cmp_le_u32
-                case 0x0b: return holds ? std::optional(EdgeBound{bound}) : std::nullopt;
+                case 0x0b: return when(holds, {bound});
                 case 0x03:   // s_cmp_ge_i32, s_cmp_ge_u32
-                case 0x09: return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u});
+                case 0x09: return when(!holds, {bound - 1u});
                 case 0x02:   // s_cmp_gt_i32, s_cmp_gt_u32
-                case 0x08: return holds ? std::nullopt : std::optional(EdgeBound{bound});
+                case 0x08: return when(!holds, {bound});
                 case 0x00:   // s_cmp_eq_i32, s_cmp_eq_u32
-                case 0x06: return holds ? std::nullopt : std::optional(EdgeBound{bound - 1u, true});
+                case 0x06: return when(!holds, {bound - 1u, Says::Differs});
                 case 0x01:   // s_cmp_lg_i32, s_cmp_lg_u32
-                case 0x07: return holds ? std::optional(EdgeBound{bound - 1u, true}) : std::nullopt;
+                case 0x07: return when(holds, {bound - 1u, Says::Differs});
                 default: return std::nullopt;
             }
         }
@@ -219,7 +258,8 @@ private:
         std::optional<EdgeBound> bound;
         bool operator==(const Arrival&) const = default;
     };
-    std::optional<std::vector<Arrival>> arrivals(uint32_t inst, WordId word) const {
+    // Only the bounds that hold a counter in: a lower one when it counts `down`, else an upper one.
+    std::optional<std::vector<Arrival>> arrivals(uint32_t inst, WordId word, bool down) const {
         struct Walk {
             uint32_t block, end;
             std::optional<EdgeBound> bound;
@@ -244,7 +284,8 @@ private:
             for (const uint32_t pred : cfg_.preds[walk.block]) {
                 if (!cfg_.reachable[pred]) continue;
                 // The nearest branch is the last one passed, and the word has not changed since.
-                const auto bound = walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                auto bound = walk.bound ? walk.bound : edge_bound(pred, walk.block, word);
+                if (bound && (bound->says == Says::AtLeast) != down) bound.reset();
                 if (std::ranges::find(seen, std::pair{pred, bound}) != seen.end()) continue;
                 seen.emplace_back(pred, bound);
                 work.push_back({pred, cfg_.blocks[pred].last + 1, bound});
@@ -254,16 +295,17 @@ private:
     }
 
     // The constant that `inst` adds to `word`; 0 when it does something else.
-    uint32_t step_of(uint32_t inst, WordId word) const {
+    int32_t step_of(uint32_t inst, WordId word) const {
         const Rdna2Inst& in = ins_[inst];
-        const bool adds = in.fmt == Rdna2Format::SOP2 &&
-                          (in.opcode == 0x00 || in.opcode == 0x02);   // s_add_u32, s_add_i32
-        if (!adds || scalar_word(in.dst.value) != word) return 0;
+        // s_add_u32, s_sub_u32, s_add_i32, s_sub_i32
+        if (in.fmt != Rdna2Format::SOP2 || in.opcode > 0x03 || scalar_word(in.dst.value) != word)
+            return 0;
+        const bool subtracts = in.opcode & 1u;
         for (const uint32_t side : {0u, 1u}) {
             const Operand& by = in.src[1 - side];
             if (operand_word(in.src[side]) == word && by.kind == OperandKind::InlineInt &&
-                by.value > 0)
-                return static_cast<uint32_t>(by.value);
+                !(subtracts && side == 1))
+                return subtracts ? -by.value : by.value;
         }
         return 0;
     }
@@ -272,15 +314,22 @@ private:
     // step passes before the word is read or stepped again. By induction over the steps the word is
     // then between the start and the larger of the start and the compare's bound: a step begins at
     // such a value, cannot wrap from there, and its result gets no further unless it is in bounds.
+    // A counter that steps down is the same with a signed compare: it stays between that and its
+    // start.
     IndexRange counted(uint32_t inst, WordId word, int depth) const {
-        const auto here = arrivals(inst, word);
+        const IndexRange up = counted(inst, word, depth, false);
+        return up.last <= kLargestCount ? up : counted(inst, word, depth, true);
+    }
+    IndexRange counted(uint32_t inst, WordId word, int depth, bool down) const {
+        const auto here = arrivals(inst, word, down);
         if (!here || here->size() != 2) return {};
         const bool first_steps = step_of(here->front().writer, word) != 0;
         const Arrival& again = first_steps ? here->front() : here->back();
         const Arrival& start = first_steps ? here->back() : here->front();
-        const uint32_t step = again.writer, by = step_of(step, word);
-        if (!by || start.writer == step || !again.bound) return {};
-        const auto before_step = arrivals(step, word);
+        const uint32_t step = again.writer;
+        const int32_t by = step_of(step, word);
+        if (!by || (by < 0) != down || start.writer == step || !again.bound) return {};
+        const auto before_step = arrivals(step, word, down);
         if (!before_step) return {};
         for (const Arrival& arrival : *before_step)
             if (arrival.writer != start.writer &&
@@ -288,10 +337,11 @@ private:
                 return {};
         const IndexRange first = result(start.writer, kNoLanes, depth);
         if (first.last > kLargestCount) return {};
-        if (again.bound->only_differs && (by != 1 || first.last > again.bound->last)) return {};
-        return {first.first, std::max(first.last, again.bound->last)};
+        const auto [bound, says] = *again.bound;
+        if (by < 0) return {std::min(first.first, bound), first.last};
+        if (says == Says::Differs && (by != 1 || first.last > bound)) return {};
+        return {first.first, std::max(first.last, bound)};
     }
-    static constexpr uint32_t kLargestCount = 1u << 16;
 
     static WordId operand_word(const Operand& operand) {
         if (operand.kind == OperandKind::VGPR) return vgpr_word(operand.value);

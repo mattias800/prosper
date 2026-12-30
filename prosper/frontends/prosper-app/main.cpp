@@ -34,6 +34,7 @@
 #include "shared/present/present_blit_policy.hpp"    // reject stale CPU/GPU representations of guest flips
 #include "shared/device/vulkan_runtime.hpp"
 #include "hle/sync/sync_futex.hpp"         // dump_guest_sync_trace (PROSPER_SYNC_RING deadlock history)
+#include "host/platform/allocator_tuning.hpp"
 #include "host/platform/detached_thread.hpp"   // a thread that ends must be created detached (#5630)
 #include "host/platform/lifecycle.hpp"          // frontend-owned stop/pause gates
 #include "host/platform/gpu_submit_gate.hpp"     // #3225: drain guest GPU submits before _Exit
@@ -1857,6 +1858,7 @@ static bool relaunch_with_dump(int argc, char** argv, const std::string& app0_ro
 } // namespace
 
 int main(int argc, char** argv) {
+    prosper::host::keep_freed_memory();
     // Construct the manifest stream during startup rather than before main.
     prosper::frontend::SnapshotCapture snapshotCapture;
     g_snapshot_capture = &snapshotCapture;

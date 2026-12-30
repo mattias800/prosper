@@ -411,10 +411,6 @@ RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& co
                                                  bool use_inputs) {
     if (inputs.graphics) return replay_refused_graphics_inputs(code, inputs, use_inputs);
     RefusedShaderReplay replay;
-    if (use_inputs && inputs.live_reject.empty()) {
-        replay.incomplete = "live terminal refusal was not recorded";
-        return replay;
-    }
     if (use_inputs && !inputs.incomplete.empty()) replay.incomplete = inputs.incomplete;
     const bool table = use_inputs && inputs.has_resources;
     std::vector<CompilerResourceAccess> access;

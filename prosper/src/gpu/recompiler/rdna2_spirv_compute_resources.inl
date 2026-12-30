@@ -163,7 +163,8 @@
     // linear filter has weight one and the sampler still applies its address modes. The level is
     // the nearest one after the sampler's bias and clamp, limited to the levels the view has.
     void image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits,
-                             const GatherLodTerms& terms, uint32_t comp, uint32_t out[4]);
+                             const GatherLodTerms& terms, uint32_t comp, uint32_t out[4],
+                             uint32_t layer_bits = 0);
     // The mip level, as a float, that the sampler reads for `lod_bits`: the nearest whole one.
     uint32_t nearest_sampled_level(uint32_t image, uint32_t lod_bits, const GatherLodTerms& terms);
     // image_sample_l_o 2D: the offset counts texels of the level that is read, so it is divided by

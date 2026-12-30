@@ -47,12 +47,14 @@ std::optional<uint32_t> entry_partial(const ComputeDispatchLaunchProfile& profil
         profile.threads[1] != 1 || profile.threads[2] != 1)
         return {};
     if (compute_dispatch_has_complete_groups(profile)) return 0;
-    // A closed 1D thread-dimension launch. PARTIAL_TG_EN and its exact producing word are
-    // required; normalized geometry alone cannot supply any initial EXEC bits.
+    // A closed 1D launch in thread dimensions, by its exact producing word: 0x61 is what
+    // sceAgcCbDispatch builds, 0x27 what a guest may write itself. Normalized geometry alone cannot
+    // supply any initial EXEC bits.
     const auto& raw = profile.launch;
     const uint32_t remainder = profile.threads[0] % 64;
     if (!profile.exact_thread_extent || raw.known != ComputeDispatchLaunchState::kAll ||
-        raw.initiator != 0x27u || raw.dimensions != profile.threads || !remainder ||
+        (raw.initiator != 0x27u && raw.initiator != 0x61u) || raw.dimensions != profile.threads ||
+        !remainder ||
         raw.num_thread != std::array<uint32_t, 3>{64u | (remainder << 16), 0x10001u, 0x10001u})
         return {};
     return remainder;

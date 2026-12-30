@@ -6,6 +6,7 @@
 #include "gpu/pm4/pm4_decode.hpp"
 
 #include <cstdint>
+#include <vector>
 
 namespace prosper::gpu {
 
@@ -29,6 +30,11 @@ Pm4Command cond_indirect_buffer_jump(const Pm4Command& c);
 //   readable: the whole segment is mapped guest memory.
 bool jump_segment_within_limits(uint64_t addr, uint32_t dwords, uint32_t depth);
 bool jump_segment_readable(uint64_t addr, uint32_t dwords);
+// The last command that does something, or null. Fillers may follow the jump that ends a buffer.
+const Pm4Command* last_effective_command(const std::vector<Pm4Command>& ops);
+// `followed` buffers were continued in before this one. Only a chain that closes on itself gets past
+// the limit; the console would hang in it.
+bool jump_chain_within_limits(uint64_t addr, uint32_t followed);
 
 // The control word of prosper's SetPredication packet (dword 3). sceAgcDcbSetPredication(dcb, a1, op,
 // a3, cond) carries the PRED_OP in `op` and two flag arguments that hold the hardware's PRED_BOOL

@@ -107,14 +107,21 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
         if (refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::Special, 124}, &ok))
             return true;
         auto m0 = rs.sreg.find(124);
-        if (!allow_wave || m0 == rs.sreg.end()) {
+        // CONFIDENCE: HIGH -- a host subgroup that is the guest wave counts EXEC by itself, in any
+        // region: a lane that is not there is not in EXEC either.
+        const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
+        if (!(allow_wave || whole_wave) || m0 == rs.sreg.end()) {
             ok = false;
             return true;
         }
         const uint32_t idx = ds_append_consume_index(b, m0->second, in.literal, in.ds_gds);
         const uint32_t old = vreg_old(b, rs, in.dst.value);
-        if (b.is_fragment && in.ds_gds) {
+        if ((b.is_fragment || whole_wave) && in.ds_gds) {
             rs.vreg[in.dst.value] = b.native_gds_append(idx, rs.exec, in.opcode == 0x3d);
+        } else if (whole_wave) {
+            b.declare_lds();
+            rs.vreg[in.dst.value] =
+                b.native_wave_append(idx, rs.exec, in.opcode == 0x3d ? b.btrue() : b.bfalse());
         } else if (b.is_compute) {
             if (!in.ds_gds) b.declare_lds();
             rs.vreg[in.dst.value] = b.wave_append(idx, rs.exec, in.opcode == 0x3d, in.ds_gds);

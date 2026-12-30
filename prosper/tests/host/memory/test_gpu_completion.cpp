@@ -140,6 +140,15 @@ TEST_F(GpuCompletion, WhoeverWaitsForAHungGpuGoesOn) {
     EXPECT_FALSE(gpu_completion_reached(8));
 }
 
+TEST(GpuCompletionWord, ItsLastNumberSurvivesTheLossOfTheGpu) {
+    std::atomic<uint32_t> word{17};
+    set_gpu_completion_word(&word);
+    EXPECT_EQ(last_gpu_completion(), 17u);
+    set_gpu_completion_word(nullptr);
+    word = 18;
+    EXPECT_EQ(last_gpu_completion(), 17u);
+}
+
 TEST_F(GpuCompletion, DestroyingWaitsForEverythingSubmitted) {
     note_gpu_work_submitted(5);
     EXPECT_TRUE(waits(nullptr, [] { wait_for_submitted_gpu_work(); }));

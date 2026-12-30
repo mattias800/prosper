@@ -34,9 +34,32 @@ title screen ([tracker](https://github.com/mattias800/prosper/issues/3497)).
 
 ![Darksiders II Deathinitive Edition, title screen](assets/screenshots/darksiders2-title-20261230.webp)
 
+### Uncharted appears
+
+*Uncharted: Legacy of Thieves Collection* shows its first pictures: the logos, the key art in 3D, the first-run
+menus and the main menu with its two games ([tracker](https://github.com/mattias800/prosper/issues/3616)).
+
+![Uncharted: Legacy of Thieves Collection, the main menu](assets/screenshots/uncharted-main-menu-20261230.webp)
+
+![Uncharted: Legacy of Thieves Collection, the Naughty Dog logo](assets/screenshots/uncharted-naughty-dog-logo-20261230.webp)
+
+![Uncharted: Legacy of Thieves Collection, the key art](assets/screenshots/uncharted-title-art-20261230.webp)
+
+![Uncharted: Legacy of Thieves Collection, the first-run menu](assets/screenshots/uncharted-settings-menu-20261230.webp)
+
+### Super Meat Boy 3D's world map
+
+*Super Meat Boy 3D* used to abort two seconds in; it now goes through its menus to the map of the first world
+([tracker](https://github.com/mattias800/prosper/issues/4791)).
+
+![Super Meat Boy 3D, the save slots](assets/screenshots/super-meat-boy-3d-save-slots-20261230.webp)
+
+![Super Meat Boy 3D, the map of World 1](assets/screenshots/super-meat-boy-3d-world-map-20261230.webp)
+
 ### Dawnwalker starts a new game
 
-*The Blood of Dawnwalker* gets through its opening and begins to load the first level, where the GPU still gives up
+*The Blood of Dawnwalker* gets through its opening and loads the first level without losing the GPU, but does not
+leave the loading screen yet
 ([tracker](https://github.com/mattias800/prosper/issues/4792)).
 
 ![The Blood of Dawnwalker, the opening](assets/screenshots/dawnwalker-opening-20261230.webp)

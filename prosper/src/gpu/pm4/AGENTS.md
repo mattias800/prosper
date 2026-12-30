@@ -14,6 +14,7 @@ Decodes the PM4 packet stream the guest submits, and maintains the register stat
   `PROSPER_NO_SUBMIT_PARKING=1` is the control arm (#5671).
 - `vgt_shader_stages.hpp` — decodes VGT_SHADER_STAGES_EN's routing fields (GS_EN, PRIMGEN_EN, the
   wave-32 bits) and names a draw's NGG shape (`merged-gs`, `ngg-vs`, `legacy`).
+- `fold_bind_census` — `PROSPER_BINDTRACE`: which registers and draws each top-level command stream holds.
 - `cond_indirect_buffer` — what a Jump-style segment does when the command processor reaches it:
   sceAgcCbBranch's conditional packet resolved to its then/else Jump, and the fail-visible guards
   (size, depth, mapped) a segment passes before it runs. Split out because `command_processor.cpp`

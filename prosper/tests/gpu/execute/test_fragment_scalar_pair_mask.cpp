@@ -29,6 +29,7 @@
 //                                     came from SMEM must still project (main refused it live)
 //   UnreachedDispatcherCaseIsLeftOut  a block the MUST walk never reaches has only unfiltered reloaded
 //                                     words (#4725's approval, non-blocking); nothing of it is emitted
+//   HalfAMaskCanHoldANumberInBetween  refusing a pair whose word from memory no path reads as a mask
 //   MemoryPatternRefuses              projecting a pattern loaded from memory onto host lanes,
 //                                     directly and through a spill slot; its control overwrites the
 //                                     loaded words and must compile
@@ -282,7 +283,8 @@ constexpr uint32_t kFullscreenVs[] = {
     0x04030201u, 0xf800020fu, 0x0403030au, 0xbf810000u,
 };
 
-std::vector<uint8_t> render(const std::vector<uint32_t>& fs, uint32_t w, uint32_t h) {
+std::vector<uint8_t> render(const std::vector<uint32_t>& fs, uint32_t w, uint32_t h,
+                            const std::vector<uint32_t>& constants = {}) {
     prosper::test::BackendDraw d;
     d.vs = recompile_vertex(kFullscreenVs, std::size(kFullscreenVs));
     d.fs = fs;
@@ -291,6 +293,7 @@ std::vector<uint8_t> render(const std::vector<uint32_t>& fs, uint32_t w, uint32_
         prosper::test::FrameResource cb;
         cb.binding = 2;
         cb.set = set;
+        cb.dwords = constants;
         d.R.push_back(cb);
         prosper::test::FrameResource vb;
         vb.binding = 3;
@@ -398,6 +401,25 @@ TEST(FragmentScalarPairMask, MemoryPatternRefuses) {
     EXPECT_TRUE(
         recompile_fragment(kMemoryPatternSpilled, std::size(kMemoryPatternSpilled), &table).empty())
         << "spilling the loaded words through v_writelane/v_readlane keeps the memory mark";
+}
+
+// A saved EXEC in s[8:9]. A loop over the values of v7 keeps a number from memory in s8, and s8 gets
+// its half of the mask back behind the loop, as Uncharted's light loop has it. v8 counts the passes
+// of each lane; the export writes green where it is one, in the lanes of the saved EXEC.
+constexpr uint32_t kNumberInHalfAMask[] = {
+    0xbe88047eu, 0xd7650007u, 0x000100c1u, 0xd7660007u, 0x00020ec1u, 0x360e0e83u, 0x7e100280u,
+    0xbe8e0308u, 0xbe8a0408u, 0xbe8c140au, 0xd760000du, 0x00001907u, 0xd4c20010u, 0x00020e0du,
+    0xbe922410u, 0xf4200202u, 0xfa000000u, 0x4a101008u, 0xbefe0412u, 0x8a8a100au, 0xbf85fff4u,
+    0xbe88030eu, 0xbefe0480u, 0xbefe0408u, 0x7d841081u, 0xd5010001u, 0x01a9e480u, 0x7e000280u,
+    0x7e040280u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u};
+TEST(FragmentScalarPairMask, HalfAMaskCanHoldANumberInBetween) {
+    const ShaderResourceTable table = memory_table();
+    const auto fs = recompile_fragment(kNumberInHalfAMask, std::size(kNumberInHalfAMask), &table);
+    ASSERT_FALSE(fs.empty());
+    if (!native_fragment_wave64()) GTEST_SKIP() << "the device cannot require 64 fragment lanes";
+    const Counts c = count(render(fs, 64, 64, {1u, 0u, 0u, 0u}));
+    EXPECT_EQ(c.green, 64u * 64u);
+    EXPECT_EQ(c.other, 0u);
 }
 
 TEST(FragmentScalarPairMask, ReviewProbesRefuse) {

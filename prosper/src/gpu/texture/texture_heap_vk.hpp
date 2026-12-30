@@ -81,7 +81,8 @@ public:
     // The slot that now holds `image`, or 0 when there is no room: 0 reads as zero.
     uint32_t add(TextureHeapShape shape, const TextureHeapImage& image) {
         Slots& slots = slots_of(shape);
-        if (slots.free.empty() && slots.next >= slots.count) return refuse("slots");
+        if (slots.free.empty() && slots.next >= slots.count)
+            return refuse(kNoSlots.at(static_cast<uint32_t>(shape)));
         Held held;
         if (!make_image(shape, image, held)) return 0;
         uint32_t slot = 0;
@@ -188,7 +189,10 @@ private:
         return 0;
     }
 
-    static constexpr std::array<uint32_t, kTextureHeapShapes> kSlotCounts{16384, 1024, 2048};
+    static constexpr std::array<const char*, kTextureHeapShapes> kNoSlots{
+        "plane slots", "array slots", "cube slots"};
+    // A slot costs one descriptor. Onimusha's materials need more than 1024 arrays.
+    static constexpr std::array<uint32_t, kTextureHeapShapes> kSlotCounts{32768, 16384, 4096};
 
     bool has_room_for_the_set() const {
         VkPhysicalDeviceDescriptorIndexingProperties limits{

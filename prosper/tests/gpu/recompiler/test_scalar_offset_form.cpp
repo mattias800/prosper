@@ -53,6 +53,18 @@ TEST(ScalarOffsetForm, ACompareLeavesVccHiInWave32) {
     EXPECT_EQ(form({sop2(kMul, kVccHi, 55, number(48)), kCompare, kEnd}, kVccHi, false), kAny);
 }
 
+// Onimusha keeps it in VCC_LO across a compare that names VCC_HI.
+TEST(ScalarOffsetForm, ACompareIntoVccHiLeavesVccLoInWave32) {
+    const auto product = [](uint32_t to, bool wave32) {
+        // v_cmp_gt_f32_sdwa vcc_hi, s31, 0
+        return form({sop2(kMul, to, 74, number(48)), 0x7c0900f9u, 0x8686eb1fu, kEnd},
+                    static_cast<int>(to), wave32);
+    };
+    EXPECT_EQ(product(106, true), (ScalarOffsetForm{48, 0}));
+    EXPECT_EQ(product(107, true), kAny);
+    EXPECT_EQ(product(106, false), kAny);
+}
+
 TEST(ScalarOffsetForm, WhatIsNotKnownIsAnyValue) {
     const uint32_t product = sop2(kMul, 4, 20, number(48));
     EXPECT_EQ(form({kEnd}), kAny);

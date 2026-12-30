@@ -46,8 +46,10 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // in fragment shaders are refused fail-visibly to prevent shimmering/aliasing.
     is_gather = (in.opcode == 0x40);
     // image_gather4_l = 0x44: gather at an explicit level, the last address word. Seen on Unreal
-    // Engine 5's depth-pyramid occlusion tests (Dawnwalker). Compute and plain 2D only.
-    is_gather_l = in.opcode == kMimgOpcodeGather4L && b.is_compute && in.mimg_dim == 1u;
+    // Engine 5's depth-pyramid occlusion tests (Dawnwalker), whose shadow maps have an array of
+    // pyramids: there the layer stands before the level. Compute only.
+    is_gather_l = in.opcode == kMimgOpcodeGather4L && b.is_compute &&
+                  (in.mimg_dim == 1u || in.mimg_dim == 5u);
     // image_sample_l_o = 0x34: PGA Tour 2K25 traces edges through a depth pyramid with it.
     is_sample_l_o = in.opcode == kMimgOpcodeSampleLO && b.is_compute && in.mimg_dim == 1u;
     is_sample_c_lz = (in.opcode == 0x2f);
@@ -352,7 +354,8 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     const bool planar =
         in.mimg_dim == SQ_DIM_2D && (res->img_dim == SQ_DIM_2D || res->img_dim == 5u);
     const bool volume = in.mimg_dim == 2u && res->img_dim == 2u;
-    const bool array = in.mimg_dim == 5u && res->img_dim == 5u;
+    // As with separate addresses, a texture of one layer has every layer the instruction may name.
+    const bool array = in.mimg_dim == 5u && (res->img_dim == 5u || res->img_dim == SQ_DIM_2D);
     if (in.mimg_a16 && (in.opcode != 0x00 || (!planar && !volume && !array) || one_row)) {
         return refuse_here();
     }

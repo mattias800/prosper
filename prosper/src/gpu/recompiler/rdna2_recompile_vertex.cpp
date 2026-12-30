@@ -37,6 +37,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
+#include "gpu/recompiler/texture_table.hpp"
 
 namespace prosper::gpu {
 
@@ -513,6 +514,9 @@ static std::vector<uint32_t> recompile_vertex_impl(
     const StaticScratchLayout scratch = analyze_static_scratch(ins);
 
     SpirvCompute b;
+    // The wave size is not always known here. Masks of 64 lanes write more registers, so they can
+    // only leave a table out.
+    b.texture_tables = texture_table_uses(ins, rt, /*wave32*/ false);
     // The vertex stage recorded its rejects at address 0, and record_terminal_reject_reason()
     // early-returns on a zero address -- so `last_terminal_reject_reason()` came back empty for
     // EVERY vertex program and the unconditional skip line could only print `reason=unrecorded`.

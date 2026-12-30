@@ -116,6 +116,13 @@ struct BackendDraw {
     }
 };
 
+// Whether FragmentDrawBackendBatch may draw `draw` its own way, against one colour attachment. It
+// leaves every draw with a depth or stencil test to the ordinary pipeline.
+inline bool may_draw_from_fragment_inputs(const BackendDraw& draw) {
+    return draw.fragment_draw_inputs &&
+           !(draw.ps && prosper::gpu::uses_depth_stencil_attachment(*draw.ps));
+}
+
 // Why `draw` may change a colour attachment, or null when it cannot: an ordinary attachment draw
 // whose every slot's write mask is zero. A draw with no resolved state writes RGBA, and a draw that
 // produces colour by another route (raster quads, owned waves) is never claimed. A decoded
@@ -126,7 +133,7 @@ inline const char* backend_draw_colour_writer(const BackendDraw& draw) {
     if (!draw.ps) return "no-state";
     if (draw.raster_quads) return "raster-quads";
     if (draw.owned_waves) return "owned-waves";
-    if (draw.fragment_draw_inputs) return "fragment-inputs";
+    if (may_draw_from_fragment_inputs(draw)) return "fragment-inputs";
     const prosper::gpu::ResolvedPipelineState& ps = *draw.ps;
     if (ps.color_write_mask) return "mask-slot0";
     if (ps.color1_write_mask) return "mask-slot1";

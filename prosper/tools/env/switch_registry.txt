@@ -543,6 +543,7 @@ PROSPER_NODETILE  unclassified
 PROSPER_NONHEAP_PTR_GUARD  unclassified
 PROSPER_NO_ADAPTIVE_STORAGE_RESULT_VALIDATION  unclassified
 PROSPER_NO_AGC_SHADER_INDEX  unclassified
+PROSPER_NO_ALLOCATOR_TUNING  diagnostic  # control arm: the C library returns freed memory to the system as it likes; only the time changes
 PROSPER_NO_AVX2_DETILE  unclassified
 PROSPER_NO_AVX2_TILE  unclassified
 PROSPER_NO_AVX2_UNORM8_PACK  unclassified
@@ -859,7 +860,7 @@ PROSPER_RESDUMP  unclassified
 PROSPER_RESDUMP_ADDR  unclassified
 PROSPER_RESOLVE_CENSUS  unclassified
 PROSPER_RESOURCE_HASH_DIM  unclassified
-PROSPER_RESTORE_PATCHED_IMPORTS  unclassified
+PROSPER_RESTORE_PATCHED_IMPORTS  diagnostic  # control arm: 0 leaves import stubs that a dump overwrote as they are, so its code answers those platform calls instead of prosper
 PROSPER_RTLOG  unclassified
 PROSPER_RTT  unclassified
 PROSPER_RTTLOG  unclassified

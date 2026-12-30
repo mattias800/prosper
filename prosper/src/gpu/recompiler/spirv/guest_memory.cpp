@@ -7,16 +7,22 @@
 
 namespace prosper::gpu {
 
-uint32_t SpirvCompute::function_var(uint32_t type, uint32_t& ptr_type) {
-        if (!ptr_type) { ptr_type = id(); put(types, Op_TypePointer, {ptr_type, SC_Function, type}); }
-        uint32_t var = id();
-        std::vector<uint32_t> decl;
-        put(decl, Op_Variable, {ptr_type, var, SC_Function});
-        code.insert(code.begin() + static_cast<std::ptrdiff_t>(function_var_insert),
-                    decl.begin(), decl.end());
-        function_var_insert += decl.size();
-        return var;
+uint32_t SpirvCompute::function_var(uint32_t type, uint32_t& ptr_type, uint32_t initializer) {
+    if (!ptr_type) {
+        ptr_type = id();
+        put(types, Op_TypePointer, {ptr_type, SC_Function, type});
     }
+    uint32_t var = id();
+    std::vector<uint32_t> decl;
+    if (initializer)
+        put(decl, Op_Variable, {ptr_type, var, SC_Function, initializer});
+    else
+        put(decl, Op_Variable, {ptr_type, var, SC_Function});
+    code.insert(code.begin() + static_cast<std::ptrdiff_t>(function_var_insert), decl.begin(),
+                decl.end());
+    function_var_insert += decl.size();
+    return var;
+}
 
 uint32_t SpirvCompute::guest_scratch_load_word(uint32_t index) {
         uint32_t pointer = id();

@@ -19,6 +19,51 @@ std::string read(const fs::path& path) {
 }
 }   // namespace
 
+// The loss shows at a later call, whose own dispatch did nothing wrong.
+TEST(StalledDispatchDump, FindsTheOneThatTheMarkersName) {
+    prosper::frontend::RecentDispatches recent;
+    EXPECT_EQ(recent.find(std::nullopt), nullptr);
+    ComputeItem item;
+    item.code_addr = 0x2c004c4000;
+    for (uint64_t index = 0; index < 100; ++index) {
+        item.submit_no = 46180 + index / 50;
+        item.dispatch_index = index % 50;
+        item.user_sgprs = {static_cast<uint32_t>(index)};
+        recent.add(item);
+    }
+    BreadcrumbSite site{.kind = BreadcrumbKind::dispatch,
+                        .submit_no = 46180,
+                        .draw_index = 47,
+                        .program_addr = 0x2c004c4000};
+    const auto user_data = [&]() -> uint32_t {
+        const ComputeItem* found = recent.find(site);
+        return found ? found->user_sgprs.at(0) : UINT32_MAX;
+    };
+    EXPECT_EQ(user_data(), 47u);
+    site.program_addr = 0x2c004c5000;
+    EXPECT_EQ(user_data(), UINT32_MAX);
+    site.program_addr = 0x2c004c4000;
+    site.kind = BreadcrumbKind::draw;
+    EXPECT_EQ(user_data(), UINT32_MAX);
+    site.kind = BreadcrumbKind::dispatch;
+    site.draw_index = 20;
+    EXPECT_EQ(user_data(), UINT32_MAX) << "overwritten by later ones";
+    const ComputeItem* newest = recent.find(std::nullopt);
+    ASSERT_NE(newest, nullptr);
+    EXPECT_EQ(newest->user_sgprs.at(0), 99u);
+
+    // What wrote a wrong word is among those before it.
+    const fs::path root = fs::path(testing::TempDir()) / "stalled_dispatch_history";
+    fs::create_directories(root);
+    recent.write_history(*newest, root.string());
+    const std::string history = read(root / "before.txt");
+    EXPECT_EQ(std::ranges::count(history, '\n'), 64);
+    EXPECT_NE(history.find("submit 46181 dispatch 48 order 0 groups 0 0 0\n"), std::string::npos)
+        << history;
+    EXPECT_TRUE(history.ends_with("submit 46181 dispatch 49 order 0 groups 0 0 0 HUNG\n"));
+    fs::remove_all(root);
+}
+
 TEST(StalledDispatchDump, KeepsTheBuffersItWalked) {
     const fs::path root = fs::path(testing::TempDir()) / "stalled_dispatch_dump";
     fs::remove_all(root);

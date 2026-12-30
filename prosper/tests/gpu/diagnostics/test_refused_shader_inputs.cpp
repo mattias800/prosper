@@ -391,10 +391,12 @@ TEST(RefusedShaderInputs, FailedRenameReportsFailureAndKeepsDestination) {
         write_refused_compute_inputs(root / "valid.inputs", 0x42, &in.table, in.config, "r"));
 }
 
-TEST(RefusedShaderInputs, ReplayWithoutRecordedRefusalIsIncomplete) {
+// What the live run said is a comparison to print, not something that a replay needs.
+TEST(RefusedShaderInputs, ReplayWithoutRecordedRefusalRuns) {
     RefusedShaderInputs inputs;
     inputs.stage = "cs";
-    EXPECT_FALSE(replay_refused_shader_inputs({0xbf810000u}, inputs).incomplete.empty());
+    const RefusedShaderReplay replay = replay_refused_shader_inputs({0xbf810000u}, inputs);
+    EXPECT_TRUE(replay.incomplete.empty()) << replay.incomplete;
     // A recorded refusal remains eligible for a meaningful comparison.
     inputs.live_reject = "known terminal refusal";
     inputs.compute.force_exchange_dispatcher = true;

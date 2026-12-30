@@ -79,6 +79,8 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   `compute_renderer_volume_refusal`. Only a claim that is actually released admits the binding.
   `VolumeGuestPages` knows which pages the game has written since the volume was rendered: those are
   no longer the volume's, and a publication leaves them alone (Little Nightmares III's logo).
+- `null_texture` — what a texture read gets where its T# holds no texture: zeros, for a T# of zeros and for
+  a slot the guest left unwritten. Both stage builders ask it. A store never gets one.
 - `skippable_instruction` — whether scalar (wave-uniform) branch decisions alone can finish a
   program without executing one instruction: a reachability game where `s_cbranch_scc*` may take
   either edge and mask branches (`execz`, `vccz`, an alpha kill) must avoid it on both. Fail-closed on

@@ -1938,6 +1938,17 @@ TEST(NggSubgroupBackend, OnlyAMaskedCallSplitsWithoutCarryingColour) {
     BackendDraw clear_value = draw;
     clear_value.ps = &cleared;
     EXPECT_TRUE(backend_draw_leaves_colour(clear_value));
+    // The fragment route takes no draw that tests depth: only its write masks count then.
+    BackendDraw packet = draw;
+    packet.fragment_draw_inputs = std::make_shared<prosper::gpu::RasterQuadInputs>();
+    EXPECT_FALSE(backend_draw_leaves_colour(packet));
+    ResolvedPipelineState depth = state;
+    depth.depth_test_enable = true;
+    depth.depth_write_enable = true;
+    packet.ps = &depth;
+    EXPECT_TRUE(backend_draw_leaves_colour(packet));
+    depth.color_write_mask = 0x1u;
+    EXPECT_FALSE(backend_draw_leaves_colour(packet));
     BackendDraw stateless;
     EXPECT_FALSE(backend_draw_leaves_colour(stateless)) << "no state: a draw writes RGBA";
     EXPECT_FALSE(backend_draws_leave_colour(std::span<const BackendDraw>{}))

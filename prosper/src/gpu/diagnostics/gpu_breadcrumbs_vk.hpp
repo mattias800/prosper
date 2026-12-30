@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,18 @@ public:
         }
         }
         return out;
+    }
+
+    // The first site that started and did not finish. None: the markers do not name one.
+    std::optional<BreadcrumbSite> stopped_at(VkDevice device, VkQueue queue) const {
+        if (!active() || !armed_for(device)) return std::nullopt;
+        const Readback read = read_back(queue);
+        if (!read.ok) return std::nullopt;
+        const BreadcrumbVerdict verdict =
+            resolve_breadcrumbs(breadcrumb_table(), read.started, read.finished);
+        if (verdict.state != BreadcrumbVerdict::State::in_flight || !verdict.first_unfinished_known)
+            return std::nullopt;
+        return verdict.first_unfinished;
     }
 
     // The full report for a device loss: the verdict line, then the driver's own fault account when

@@ -3732,10 +3732,21 @@ HLE(agc_driver_init_resource_registration) {
 // these (UE4's compute prologue: GPUScene build, clears, culling) before any graphics draw. Appending
 // the packet keeps the stream faithful; the CommandProcessor retains it for ordered submit execution.
 // CONFIDENCE: HIGH (PS5 symbol table + live kernels, register state, modifier, and descriptor sizes).
+//
+// What the three dispatch builders put into COMPUTE_DISPATCH_INITIATOR: five fields of the modifier
+// (ORDERED_APPEND_ENBL and _MODE, USE_THREAD_DIMENSIONS, TUNNEL_ENABLE, CS_W32_EN),
+// COMPUTE_SHADER_EN and ORDER_MODE. A title may pass 0 (Uncharted does): its dispatches run all the
+// same. CONFIDENCE: HIGH (libSceAgc 3.20 masks with 0xa038; a console's own packets,
+// agcbuild_*DispatchIndirect_* in tests/data/console_oracle, turn 0x22222222 into 0x2061 and 2
+// into 0x41).
+static uint32_t dispatch_initiator(uint64_t modifier) {
+    return (static_cast<uint32_t>(modifier) & 0xa038u) | 0x41u;
+}
 HLE(agc_cb_dispatch) {  // (buf, dimension_x, dimension_y, dimension_z, dispatch_modifier)
     uint32_t* cmd; if (!begin_packet(a0, kDwDispatch, IT_NOP, R_DISPATCH_DIRECT, &cmd)) return 0;
     cmd[1] = (uint32_t)a1; cmd[2] = (uint32_t)a2; cmd[3] = (uint32_t)a3;
-    cmd[4] = (uint32_t)(a4 & 0xffffffffu); cmd[5] = (uint32_t)(a4 >> 32u);
+    cmd[4] = dispatch_initiator(a4);
+    cmd[5] = 0;
     return (uint64_t)(uintptr_t)cmd;
 }
 
@@ -3866,8 +3877,8 @@ HLE9(agc_acb_copy_data) {
 HLE(agc_dcb_dispatch_indirect) {
     uint32_t* cmd; if (!begin_packet(a0, kDwDispatchIndirect, IT_NOP, R_DISPATCH_INDIRECT, &cmd)) return 0;
     cmd[1] = static_cast<uint32_t>(a1);
-    cmd[2] = static_cast<uint32_t>(a2);
-    cmd[3] = static_cast<uint32_t>(a2 >> 32u);
+    cmd[2] = dispatch_initiator(a2);
+    cmd[3] = 0;
     return reinterpret_cast<uint64_t>(cmd);
 }
 
@@ -3889,8 +3900,8 @@ HLE(agc_acb_dispatch_indirect) {
     if (!begin_packet(a0, kDwAcbDispatchIndirect, IT_NOP, R_DISPATCH_INDIRECT_ADDR, &cmd)) return 0;
     cmd[1] = static_cast<uint32_t>(a1);
     cmd[2] = static_cast<uint32_t>(a1 >> 32u);
-    cmd[3] = static_cast<uint32_t>(a2);
-    cmd[4] = static_cast<uint32_t>(a2 >> 32u);
+    cmd[3] = dispatch_initiator(a2);
+    cmd[4] = 0;
     return reinterpret_cast<uint64_t>(cmd);
 }
 

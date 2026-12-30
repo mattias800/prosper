@@ -1,6 +1,7 @@
 // Diagnostic slices distinguish missing hardware inputs from unloaded words and spills.
 // Hard public compiler fixtures remain refused; unloaded-only roots now have a separate policy.
 #include "fixtures/checked_compute_launch.hpp"
+#include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_memory.hpp"
@@ -332,8 +333,6 @@ TEST(PlaceholderOrigins, AReloadReadsTheSpillsOfItsOwnSlot) {
     for (const uint32_t other : {0xdac00004u, 0xd8340000u}) {   // offset 4; ds_write_b32
         const auto shared =
             text({0xbefc0380u, other, 0x00000500u, 0xdac40000u, 0x06000000u, 0xbf810000u});
-        EXPECT_NE(shared.find("origin=unmodelled-transfer word=v6 at=3"), std::string::npos)
-            << shared;
         EXPECT_NE(shared.find("origin=unproved-memory-result word=v6 at=3"), std::string::npos)
             << shared;
     }
@@ -436,6 +435,72 @@ TEST(PlaceholderOrigins, AnLdsReadNeedsItsAddressInTheReadingLanes) {
     EXPECT_TRUE(contract(7));
     EXPECT_FALSE(contract(8));
     EXPECT_FALSE(contract(0));
+}
+
+// ds_read_addtid_b32 v6: the address is M0 and the lane, so a compute program that knows M0 has the
+// word, and the trace goes on to M0. A pixel program has no such memory (its slots are spills).
+TEST(PlaceholderOrigins, ALaneSlotReadOwesOnlyM0) {
+    const auto contract = [](bool compute, bool lost_m0) {
+        auto p = std::make_shared<PlaceholderOriginProgram>(
+            program({0xdac40000u, 0x06000000u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        rs.sreg[124] = 5;
+        if (lost_m0) rs.sreg_merge_placeholder.insert(124);
+        SpirvCompute b;
+        b.is_compute = compute;
+        note_placeholder_memory_contract(b, rs, p->instructions.front(), {});
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(true, false));
+    EXPECT_FALSE(contract(true, true));
+    EXPECT_FALSE(contract(false, false));
+    auto p = program({0xdac40000u, 0x06000000u, 0xd8340000u, 0x00000500u, 0xbf810000u});
+    p.observations->arbitrary_memory_results[0] = true;
+    EXPECT_EQ(roots(p, 2, {PlaceholderFile::Vector, 6}).find("unmodelled-transfer"),
+              std::string::npos);
+    EXPECT_NE(roots(p, 2, {PlaceholderFile::Vector, 6}).find("word=s124 at=entry"),
+              std::string::npos);
+}
+
+// image_atomic_add v6, v[0:1], s[8:15] glc returns the texel it found, as the buffer atomic does.
+TEST(PlaceholderOrigins, AReturningImageAtomicHasALoadsContract) {
+    const auto contract = [](uint32_t word, bool descriptor) {
+        auto p =
+            std::make_shared<PlaceholderOriginProgram>(program({word, 0x00020600u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        for (int reg = 8; reg < 16; ++reg) {
+            rs.sreg[reg] = 1;
+            if (!descriptor) rs.sreg_merge_placeholder.insert(reg);
+        }
+        note_placeholder_memory_contract(SpirvCompute{}, rs, p->instructions.front(), {});
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(0xf0442108u, true));
+    EXPECT_FALSE(contract(0xf0442108u, false));
+    EXPECT_FALSE(contract(0xf0440108u, true));   // without glc it returns nothing
+}
+
+// v9 = 0 in lane 0 alone; ds_swizzle_b32 v6, v9 (rotate) hands each lane the word of another one.
+TEST(PlaceholderOrigins, ASwizzleTakesTheWordOfAnyLane) {
+    const auto p = program({0xbefe0481u, 0x7e120280u, 0xd8d4c080u, 0x06000009u, 0xbf810000u});
+    ASSERT_EQ(p.instructions[2].opcode, kDsOpcodeSwizzleB32);
+    EXPECT_EQ(roots(p, 4, {PlaceholderFile::Vector, 6}),
+              "origin=unloaded word=v6 at=entry;origin=unloaded word=v9 at=entry");
+}
+
+// s_ff1_i32_b64 s2, s[4:5]: a saved EXEC has no numbers for its halves, and the scan needs none.
+TEST(PlaceholderOrigins, AScanOfAWholeLaneMaskOwesNoHalf) {
+    const auto scan = program({0xbe821404u, 0xbf810000u}).instructions.front();
+    RegState rs;
+    rs.vector_wave_size = 64;
+    rs.absent_sgpr_reads_fabricated_zero = true;
+    EXPECT_TRUE(scalar_source_marks(rs, scan).placeholder);
+    rs.sreg_bool[4] = 7;
+    EXPECT_FALSE(scalar_source_marks(rs, scan).placeholder);
+    rs.sreg_merge_placeholder.insert(5);   // a path that had something else there
+    EXPECT_TRUE(scalar_source_marks(rs, scan).placeholder);
 }
 
 // The parts of a trace that do not change are kept with the program, for as long as they describe it.

@@ -431,6 +431,10 @@ struct GpuState {
     uint32_t pred_op = 0;
     // Jump recursion depth (a jump target could itself contain a jump; bounded to stop a cycle).
     uint32_t jump_depth = 0;
+    // The command being applied is the last of its buffer, so a jump continues instead of nesting:
+    // it leaves its target here, and whoever runs the buffer goes on there.
+    bool at_segment_end = false;
+    CommandBuffer continuation{};
 
     // Safety cap on an indirect register count (a malformed/huge count won't run away).
     static constexpr uint32_t kMaxRegsPerPacket = 4096;

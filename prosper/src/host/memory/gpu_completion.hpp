@@ -20,6 +20,8 @@ namespace prosper::host {
 // The word, or null when no dispatch is outstanding, or none will ever complete (device lost).
 void set_gpu_completion_word(const std::atomic<uint32_t>* word);
 bool gpu_completion_reached(uint64_t number);
+// The newest number the GPU wrote, also after the word was taken away: a lost GPU's last sign.
+uint64_t last_gpu_completion();
 
 // The newest number that was given to the queue. If its submit fails, the caller completes the number
 // itself (gpu_work_never_ran). The wait is for whoever destroys something that any dispatch may use.

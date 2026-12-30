@@ -114,8 +114,17 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                                       code, dwords, initial_dispatch_active,
                                       force_lds_fminmax_dispatcher);
     }
-    if (b.is_compute && std::any_of(ins.begin(), ins.end(), compute_dpp_quad_or)) {
-        if (!allow_cfg_dispatcher || has_guest_barrier(ins)) return false;
+    // The dispatcher's exchange has no place for the guest's own barriers, nor for a body that is
+    // emitted in the phases between them. A host subgroup that is the guest wave needs no exchange:
+    // the DPP route shuffles.
+    const bool exchange = allow_cfg_dispatcher && !has_guest_barrier(ins);
+    if (b.is_compute && (exchange || b.native_subgroup_size != b.wave_size) &&
+        std::any_of(ins.begin(), ins.end(), compute_dpp_quad_or)) {
+        if (!exchange) {
+            log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                                     "reason=dpp-quad-or-with-barrier");
+            return false;
+        }
         return emit_cfg_state_machine(b, rs, ins, safe, rt, allow_exec_update, allow_smem, exp_fn,
                                       code, dwords, initial_dispatch_active);
     }
