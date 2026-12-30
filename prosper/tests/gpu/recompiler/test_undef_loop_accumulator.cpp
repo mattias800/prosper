@@ -53,6 +53,7 @@
 // (`rdna2_emit_cfg.cpp`) defaults to one word and widens only for opcodes 0x0b/0x1f/0x21, so
 // `s_or_b64` (0x11) contributes the base register alone. The witness's high word comes from the
 // earlier wide load. A case with both scalar words present is not exercised here.
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 
@@ -120,6 +121,7 @@ static uint32_t count_opcode(const std::vector<uint32_t>& spv, uint32_t opcode) 
 TEST(UndefLoopAccumulator, Contract) {
     printf("== test_undef_loop_accumulator ==\n");
 
+    const FragmentMaskWordsOff structured_only;   // the one that names the reader
     const uint64_t addr = 0xA1A1A1A1ull;
     const std::vector<uint32_t> frag = compile_fixture(addr);
     const std::string reason = last_terminal_reject_reason(addr);
@@ -145,6 +147,17 @@ TEST(UndefLoopAccumulator, Contract) {
     CHECK(reason.find("divloop") == std::string::npos && reason.find("backedge") == std::string::npos,
           "CONTROL: NOT refused by divergent-loop detection -- the loops were claimed, so the "
           "failure is inside a loop body and the loop-PHI machinery is present at it");
+}
+
+// The hardware loads no s[84:85] and has some value in them: with the words of masks at hand the program
+// is translated with one such value, and says so (ADR 0038).
+TEST(UndefLoopAccumulator, ANeverLoadedAccumulatorIsAdmittedWithAnAlarm) {
+    testing::internal::CaptureStderr();
+    const auto module = compile_fixture(0xa1a1a1a2ull);
+    const std::string output = testing::internal::GetCapturedStderr();
+    EXPECT_FALSE(module.empty()) << last_terminal_reject_reason(0xa1a1a1a2ull);
+    EXPECT_NE(output.find("rule=arbitrary-placeholder-admitted program=0xa1a1a1a2"),
+              std::string::npos);
 }
 
 TEST(UndefLoopAccumulator, InitializedAccumulatorCompiles) {

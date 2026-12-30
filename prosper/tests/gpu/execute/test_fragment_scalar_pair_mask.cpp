@@ -37,6 +37,7 @@
 // rather than placing them, so they hold for any assignment of pixels to lanes: a 64x64 fullscreen
 // draw is 64 full waves, so exactly half of the pixels are lanes 0..31.
 #include "fixtures/dispatcher_route.hpp"
+#include "gpu/recompiler/fragment_mask_words_off.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/render_runner.h"
@@ -374,6 +375,7 @@ TEST(FragmentScalarPairMask, PairAssignedOnOnePathRefuses) {
             .empty())
         << "a copy of the merged pair carries its mark";
     // The program is refused at a later pc too, so name WHERE: the accumulator's own read.
+    const FragmentMaskWordsOff structured_only;   // test_undef_loop_accumulator has the other route
     constexpr uint64_t kAddress = 0xa4706002ull;
     EXPECT_TRUE(recompile_fragment(kAccumulatorWithoutEntryDefinition,
                                    std::size(kAccumulatorWithoutEntryDefinition), nullptr, nullptr,
