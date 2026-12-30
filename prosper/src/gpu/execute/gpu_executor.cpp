@@ -30,6 +30,7 @@
 #include "gpu/execute/compute_dispatch_launch.hpp"
 #include "gpu/execute/scalar_buffer_bounds.hpp"
 #include "diagnostics/env_submit.hpp"
+#include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: skipped-dispatches, shader-compile alarms
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing (shared with the RTT watch)
 #include "diagnostics/diag_ratelimit.hpp"   // first-N-then-powers-of-two report throttling
@@ -2278,6 +2279,7 @@ static void skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip reason, 
         program, prosper::diagnostics::perf::kDispatchSkipNames[static_cast<size_t>(reason)]);
 }
 static void note_declined_dispatch(uint64_t program, const char* reason) {
+    if (prosper::diagnostics::perf::gpu_was_lost()) reason = "gpu-lost";
     note_lost_dispatch_program(
         program, (std::string("backend-declined:") + (reason ? reason : "unnamed")).c_str());
 }
@@ -5279,13 +5281,15 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             return words;
                         };
                         std::string what;
-                        for (const auto& [element, words] :
-                             read_texture_table(table_source[(size_t)tbase], read, &what))
+                        const FoldTableSource& table = table_source[(size_t)tbase];
+                        const auto textures = read_texture_table(table, read, &what);
+                        for (const auto& [element, words] : textures)
                             publish_image(words, 0, UINT32_MAX,
                                           texture_table_element_pc(in.pc, element));
                         note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
-                        const FoldTableSource& table = table_source[(size_t)tbase];
-                        if (table.whole_records > kMaxTextureTableElements) {
+                        // An element without a texture reads as zeros, so a table of nothing else
+                        // does not stop the program.
+                        if (textures.empty() || table.whole_records > kMaxTextureTableElements) {
                             // One stand-in for all elements, with the instruction's own sampler.
                             publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
                                           UINT32_MAX, in.pc);
@@ -5293,7 +5297,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             heap.kind = kTextureHeapUse;
                             heap.table_base = table.base;
                             heap.table_entry_stride = table.stride;
-                            heap.table_record_count = table.whole_records;
+                            // None: a heap of its own would make a module for every address.
+                            const bool listed = table.whole_records > kMaxTextureTableElements;
+                            heap.table_record_count = listed ? table.whole_records : 0;
                         }
                     }
                 }

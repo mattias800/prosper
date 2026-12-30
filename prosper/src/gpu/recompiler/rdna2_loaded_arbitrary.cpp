@@ -106,7 +106,9 @@ bool reads_embedded_table(const RegState& rs, const Rdna2Inst& in) {
 
 bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
     switch (in.fmt) {
-        case Rdna2Format::DS: return true;   // LDS has no descriptor and no scalar address input
+        case Rdna2Format::DS:
+            // LDS has no descriptor, and only the lane slots have a scalar address: M0.
+            return in.opcode != kDsOpcodeReadAddtidB32 || scalar_word_genuine(rs, 124);
         case Rdna2Format::FLAT:
             return scalar_words_genuine(rs, in.src[1].value,
                                         static_cast<int>(rdna2_flat_saddr_words(in)));

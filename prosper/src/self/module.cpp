@@ -412,28 +412,28 @@ void bind_imports_to_stubs(const Module& m, LoadedImage& img, uint64_t stub_base
         img.import_addr[m.imports[i].sym_index] = stub_base + i * stub_size;
 }
 
-// PROSPER_RESTORE_PATCHED_IMPORTS=1 — re-point import stubs that a dump has overwritten in place.
+// Re-point import stubs that a dump has overwritten in place.
 //
 // Some dumps ship an eboot whose PLT entries for a Sony library have been replaced with short
 // hand-written stubs, so the guest's calls never reach prosper's implementation at all. That is the
 // same situation `module_path_policy.hpp` refuses for replacement MODULES -- prosper implements the
 // Sony API and a third party's stand-in must not answer for it -- except that there is no extra
-// module to refuse, so the guard cannot see it. `tools/re/stub_nid_map.py --patched` reports them.
+// module to refuse, so that guard cannot see it. `tools/re/stub_nid_map.py --patched` reports them.
 //
 // Restoring the entry writes back exactly what the original did: `jmp *[rip+disp32]` at the GOT slot
 // the JMPREL relocation names, which `apply_relocations` has already filled with prosper's stub. It
-// adds no behaviour of its own and cannot invent a target -- an entry whose slot prosper did not
-// resolve is left alone.
+// adds no behaviour of its own and cannot invent a target.
 //
-// OFF BY DEFAULT, because it edits guest code: the decision that a dump's own bytes should be
-// bypassed belongs to whoever is running it, not to the loader.
-//
-// Worked example (#3634/#3651): Uncharted (PPSA05684) has seven libScePlayGo entries overwritten,
-// `scePlayGoGetLocus` among them, and the replacement is broken on its own terms -- it reads its
-// second argument as a chunk index where the caller passes a pointer, so it returns without setting
-// eax. The title's level loader retries ~64 times, unmounts its archives and gives up.
+// Two of 86 local dumps have such stubs (2026-12-30). Uncharted (PPSA05684, #3634) has seven for
+// libScePlayGo, and its scePlayGoGetLocus takes the pointer in its second argument for a chunk index
+// and returns without setting eax, so the title retries, unmounts its archives and gives up.
+// Resident Evil Requiem (PPSA31246) has nine for PlayGo and one for
+// sceNpEntitlementAccessGetSkuFlag, a question that prosper answers from param.json.
+// PROSPER_RESTORE_PATCHED_IMPORTS=0 leaves the dump's own code in place, to compare.
 static void restore_patched_import_stubs(const Module& m, LoadedImage& img) {
-    if (!getenv("PROSPER_RESTORE_PATCHED_IMPORTS")) return;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): loading a module; nothing here sets the environment.
+    const char* control = getenv("PROSPER_RESTORE_PATCHED_IMPORTS");
+    if (control && strcmp(control, "0") == 0) return;
 
     std::vector<uint64_t> slot;                       // slot[i] = VA of the i-th JUMP_SLOT's GOT word
     for (const auto& r : m.relocs)
@@ -463,7 +463,7 @@ static void restore_patched_import_stubs(const Module& m, LoadedImage& img) {
     if (votes.empty()) return;
     uint64_t plt_base = 0, best = 0;
     for (const auto& [b, n] : votes) if (n > best) { best = n; plt_base = b; }
-    if (best < 2) return;                             // one sighting is not a calibration
+    if (best * 2 <= slot.size()) return;   // most entries must agree on the shape
 
     uint32_t restored = 0;
     for (uint64_t i = 0; i < slot.size(); i++) {
@@ -482,7 +482,10 @@ static void restore_patched_import_stubs(const Module& m, LoadedImage& img) {
                 (unsigned long long)entry, (unsigned long long)i, (unsigned long long)target);
     }
     if (restored)
-        fprintf(stderr, "[import-restore] %u overwritten import stub(s) restored\n", restored);
+        fprintf(stderr,
+                "[import-restore] %u overwritten import stub(s) of %s restored: this dump had "
+                "its own code in front of these platform calls\n",
+                restored, m.path.c_str());
 }
 
 size_t apply_relocations(const Module& m, LoadedImage& img,

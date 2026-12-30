@@ -243,7 +243,7 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
 
     void SpirvCompute::image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
                                            uint32_t lod_bits, const GatherLodTerms& terms,
-                                           uint32_t comp, uint32_t out[4]) {
+                                           uint32_t comp, uint32_t out[4], uint32_t layer_bits) {
         if (!declared_image_query) {
             put(caps, Op_Capability, {Cap_ImageQuery});
             declared_image_query = true;
@@ -276,7 +276,11 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
         constexpr uint32_t order[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
         for (uint32_t i = 0; i < 4; ++i) {
             uint32_t texel[4];
-            image_sample_lod_2d(binding, x[order[i][0]], y[order[i][1]], sampled, texel);
+            if (tex_is_arrayed(binding))
+                image_sample_lod_2d_array(binding, x[order[i][0]], y[order[i][1]],
+                                          layer_bits ? layer_bits : real(0.0f), sampled, texel);
+            else
+                image_sample_lod_2d(binding, x[order[i][0]], y[order[i][1]], sampled, texel);
             out[i] = texel[comp];
         }
     }

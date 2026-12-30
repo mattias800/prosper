@@ -217,7 +217,7 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
         b.image_gather_offset_2d(res->binding, coord(vread(cvg(first)), res->width),
                                  coord(vread(cvg(first + 1u)), res->height), comp, vread(cvg(0)),
                                  out, layer);
-    else if (is_gather_l) {   // vaddr order: [u, v, lod]
+    else if (is_gather_l) {   // vaddr order: [u, v, [layer], lod]
         const GatherLodTerms terms = gather_lod_terms(*res);
         if (terms.blends_levels) {
             b.stage_reject_pc = in.pc;
@@ -225,7 +225,8 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
             return refuse_here();
         }
         b.image_gather_lod_2d(res->binding, coord(vread(cvg(0)), res->width),
-                              coord(vread(cvg(1)), res->height), vread(cvg(2)), terms, comp, out);
+                              coord(vread(cvg(1)), res->height),
+                              vread(cvg(in.mimg_dim == 5u ? 3u : 2u)), terms, comp, out, layer);
     } else
         b.image_gather_2d(res->binding, coord(vread(cvg(first)), res->width),
                           coord(vread(cvg(first + 1u)), res->height), comp, out, layer);

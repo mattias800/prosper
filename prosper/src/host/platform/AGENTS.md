@@ -33,6 +33,9 @@ on a POSIX host at all, let alone driven through its saturating and out-of-range
 `constexpr`, platform-neutral, and exercised by `tests/host/platform/test_precise_sleep.cpp` with a
 fake clock on every platform. Put the next one here too rather than inline at a call site.
 
+**`allocator_tuning.hpp`** makes glibc keep freed memory, so that per-frame buffers do not page-fault
+every frame. The frontends that render call it first in `main`.
+
 **`detached_thread.hpp`** starts a thread nobody joins. Use it, not `std::thread(...).detach()`, for any
 thread that can end while the process runs: on Windows the latter can make a later, unrelated thread
 never run (#5630). A thread that loops until process exit is not affected.

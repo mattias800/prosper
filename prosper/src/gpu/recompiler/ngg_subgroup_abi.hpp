@@ -44,8 +44,8 @@
 // the EXEC of the write (s_mov_b64 sP, exec or a SAVEEXEC) and was not overwritten since (#3135 P6:
 // the compiler's if/else idiom, which Kena's indexed producer uses for v7). A read that this does not
 // settle, with no named slot in play, is asked of the word facts (ngg_launch_vgprs.hpp); one they
-// cannot settle either is admitted and reported when EXEC is narrowed and a path wrote the
-// register in some lanes (`unproven_reads`). The read inventory is fail-closed where it is unsure: an unknown scalar
+// cannot settle either is admitted and reported when a path wrote the register in some lanes, for v4
+// only while EXEC is narrowed (`unproven_reads`). The read inventory is fail-closed where it is unsure: an unknown scalar
 // source width reads two registers, DS data fields are always read, a MIMG address is charged
 // through v7, and a vector source whose width is not classified refuses the program. Not
 // inventoried: ordinary cross-lane reads (v_readlane, ds_bpermute, permlane) of lanes outside the

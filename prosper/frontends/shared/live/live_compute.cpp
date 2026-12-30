@@ -5534,9 +5534,9 @@ static void note_vulkan_failure(VulkanComputeContext& ctx, const prosper::gpu::C
                      static_cast<unsigned long long>(item.submit_no),
                      static_cast<unsigned long long>(item.dispatch_index),
                      static_cast<unsigned long long>(item.command_order));
-        prosper::diagnostics::perf::note_gpu_loss(prosper::frontend::gpu_work(item), stage);
-        // PROSPER_GPU_BREADCRUMBS: where the GPU actually stopped. The line above names the call
-        // that OBSERVED the loss, which is not necessarily the one that caused it (trap 170).
+        prosper::frontend::note_dispatch_loss(
+            item, stage, prosper::gpu::breadcrumb_emitter().stopped_at(ctx.device, ctx.queue));
+        // Where the GPU stopped; the lines above name the call that OBSERVED the loss (trap 170).
         const std::string report =
             prosper::gpu::breadcrumb_emitter().report_device_loss(ctx.device, ctx.queue);
         std::fputs(report.c_str(), stderr);
@@ -13289,7 +13289,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (prosper::gpu::shared_present_active()) lk.lock();
                 g_live_compute_queue_submit_attempts.fetch_add(1, std::memory_order_relaxed);
                 submission_entered = true;
-                if (running) prosper::host::note_gpu_work_submitted(running);
+                prosper::frontend::note_dispatch_submitted(item, running);
                 if (running && !ctx.guest_pages_needed.empty() &&
                     ctx.guest_pages_needed.record(ctx.home_copies, running, owned->copied_home)) {
                     submit.commandBufferCount = 2;

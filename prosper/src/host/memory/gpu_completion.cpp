@@ -12,6 +12,7 @@ namespace {
 
 std::atomic<const std::atomic<uint32_t>*> g_word{nullptr};
 std::atomic<uint64_t> g_submitted{0};
+std::atomic<uint64_t> g_last_value{0};   // of the word that was taken away
 std::atomic<uint64_t> g_given_up{0};   // nobody waits any more for this one and those before it
 
 std::atomic<int64_t> g_patience_ns{12'000'000'000};
@@ -35,7 +36,15 @@ std::atomic<uint32_t> g_pending_gpu_writes{0};
 void set_gpu_completion_word(const std::atomic<uint32_t>* word) {
     g_submitted.store(0, std::memory_order_relaxed);   // a new word counts from the start
     g_given_up.store(0, std::memory_order_relaxed);
+    if (const auto* before = g_word.load(std::memory_order_acquire))
+        g_last_value.store(before->load(std::memory_order_acquire), std::memory_order_relaxed);
     g_word.store(word, std::memory_order_release);
+}
+
+uint64_t last_gpu_completion() {
+    const auto* word = g_word.load(std::memory_order_acquire);
+    return word ? word->load(std::memory_order_acquire)
+                : g_last_value.load(std::memory_order_relaxed);
 }
 
 bool gpu_completion_reached(uint64_t number) {

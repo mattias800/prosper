@@ -60,6 +60,7 @@
 #include "diagnostics/exit_reports.hpp"
 #include "host/image/boot_program.hpp"       // boot_program
 #include "host/image/exec_image.hpp"         // run_entry
+#include "host/platform/allocator_tuning.hpp"
 #include "host/platform/gpu_submit_gate.hpp" // #3225: drain guest GPU submits before _exit
 #include "gpu/present/videoout_present.hpp"    // present_count / present_snapshot / present_width/height
 #include "gpu/present/present_frame_rate.hpp" // distinct-guest-frame framerate (NOT a present rate)
@@ -168,6 +169,7 @@ std::string route_label(const std::string& path) {
 extern "C" void prosper_vo_set_flip_pacing_unpaced_default();
 
 int main(int argc, char** argv) {
+    prosper::host::keep_freed_memory();
     prosper_vo_set_flip_pacing_unpaced_default();   // #3379: a capture sweep is not a console
     std::string dump, out = ".", manifest_path;
     int every = 60, count = 30, timeout = 900;

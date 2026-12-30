@@ -1446,6 +1446,9 @@ if(TARGET prosper_core)
   # Guest static-TLS Variant II layout uses each module's real PT_TLS p_align (#143). The layout
   # code is Linux-only (guest %fs), so gate the test on it too.
   if(UNIX)
+    prosper_add_gtest(test_patched_import_stubs
+      SOURCES tests/self/test_patched_import_stubs.cpp
+      LIBRARIES prosper_core)
     prosper_add_gtest(test_guest_tls_align
       SOURCES tests/loader/test_guest_tls_align.cpp
       LIBRARIES prosper_core)
@@ -5952,6 +5955,11 @@ endif()
     SOURCES tests/gpu/pm4/test_predicated_jump.cpp
     LIBRARIES prosper_core)
 
+  # A jump at the end of a buffer continues in the next one without limit (Super Meat Boy 3D).
+  prosper_add_gtest(test_jump_chain
+    SOURCES tests/gpu/pm4/test_jump_chain.cpp
+    LIBRARIES prosper_core)
+
   # sceAgcDriverSubmitMultiDcbs: zero-length segments are skipped, not fatal.
   prosper_add_gtest(test_agc_multi_dcb_empty_segment
     SOURCES tests/gpu/pm4/test_agc_multi_dcb_empty_segment.cpp
@@ -6032,6 +6040,10 @@ endif()
   # a fake sleep on any host, without executing the Windows-only code path or measuring wall time.
   prosper_add_gtest(test_precise_sleep
     SOURCES tests/host/platform/test_precise_sleep.cpp
+    LIBRARIES prosper_core)
+
+  prosper_add_gtest(test_allocator_tuning
+    SOURCES tests/host/platform/test_allocator_tuning.cpp
     LIBRARIES prosper_core)
 
   # #5630: a thread that ends unjoined must be created detached, and the guest's detach of an ended
@@ -9589,6 +9601,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_compute_quad_or_exec
     SOURCES tests/gpu/execute/test_compute_quad_or.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_native_wave_counts_exec
+    SOURCES tests/gpu/execute/test_native_wave_counts_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

@@ -17,6 +17,12 @@ struct State {
     std::mutex mutex;
     std::array<GpuWait, kGpuWaitHistory> ring;
     uint64_t waits = 0;
+    struct Started {
+        GpuWork work;
+        uint64_t number = 0;
+    };
+    std::array<Started, kGpuStartedHistory> started;
+    uint64_t starts = 0;
     std::string report;   // of the first loss
     bool exit_check_registered = false;
 };
@@ -75,6 +81,28 @@ std::vector<GpuWait> history_of(const State& s) {
         history.push_back(s.ring[i % kGpuWaitHistory]);
     return history;
 }
+
+// The dispatches that were started and never ended. Empty when none is known.
+std::string unfinished(const State& s, uint64_t last_number) {
+    const State::Started* first = nullptr;
+    const State::Started* newest_done = nullptr;
+    uint64_t count = 0;
+    const uint64_t kept = std::min<uint64_t>(s.starts, kGpuStartedHistory);
+    for (uint64_t i = s.starts - kept; i < s.starts; ++i) {
+        const State::Started& started = s.started[i % kGpuStartedHistory];
+        if (started.number <= last_number) {
+            newest_done = &started;
+            continue;
+        }
+        if (!first) first = &started;
+        ++count;
+    }
+    if (!first) return s.starts ? " unfinished-dispatches=0" : "";
+    std::string out = " unfinished-dispatches=" + std::to_string(count) + " first-unfinished=[" +
+                      describe(first->work) + "]";
+    if (newest_done) out += " last-dispatch-that-ended=[" + describe(newest_done->work) + "]";
+    return out;
+}
 }   // namespace
 
 std::string format_gpu_loss(std::span<const GpuWait> history, const GpuWork& reporter,
@@ -96,6 +124,13 @@ std::string suspected_gpu_loss() {
     return suspects(history);
 }
 
+void note_gpu_work_started(const GpuWork& work, uint64_t number) {
+    if (!enabled()) return;
+    State& s = state();
+    const std::scoped_lock lock(s.mutex);
+    s.started[s.starts++ % kGpuStartedHistory] = {work, number};
+}
+
 void note_gpu_wait(const GpuWork& work, double ms, bool completed) {
     if (!enabled()) return;
     State& s = state();
@@ -115,28 +150,38 @@ void note_gpu_wait(const GpuWork& work, double ms, bool completed) {
     });
 }
 
-bool note_gpu_loss(const GpuWork& reporter, const char* stage) {
+bool note_gpu_loss(const GpuWork& reporter, const char* stage, uint64_t last_number) {
     if (!enabled()) return false;
     State& s = state();
     std::string report;
     {
         const std::scoped_lock lock(s.mutex);
         if (!s.report.empty()) return false;
-        report = s.report = format_gpu_loss(history_of(s), reporter, stage);
+        report = s.report =
+            format_gpu_loss(history_of(s), reporter, stage) + unfinished(s, last_number);
     }
     add(Counter::GpuDeviceLosses);
-    std::fprintf(stderr,
-                 "[perf-alarm] rule=gpu-lost THE GPU WAS LOST: nothing is drawn or computed after "
-                 "this. %s hint=the kernel resets a GPU whose work runs for about 2 s, and then "
-                 "completes that work's fence, so a long wait just before the loss names the work "
-                 "that hung: usually a loop whose exit depends on data that an earlier skipped or "
-                 "wrong dispatch should have written (see the [compute] skip lines above). "
-                 "likely-cause=unknown: re-run with PROSPER_GPU_BREADCRUMBS=1\n",
-                 report.c_str());
+    std::fprintf(
+        stderr,
+        "[perf-alarm] rule=gpu-lost THE GPU WAS LOST: nothing is drawn or computed after "
+        "this. %s hint=the kernel resets a GPU whose work runs for about 2 s, and then "
+        "completes that work's fence, so a long wait just before the loss names the work "
+        "that hung: usually a loop whose exit depends on data that an earlier skipped or "
+        "wrong dispatch should have written (see the [compute] skip lines above). "
+        "first-unfinished names the dispatch the GPU was at, unless draws just in front of "
+        "it hung. "
+        "likely-cause=unknown: re-run with PROSPER_GPU_BREADCRUMBS=1\n",
+        report.c_str());
     register_exit_report([report] {
         std::fprintf(stderr, "[perf-alarm] summary rule=gpu-lost %s\n", report.c_str());
     });
     return true;
+}
+
+bool gpu_was_lost() {
+    State& s = state();
+    const std::scoped_lock lock(s.mutex);
+    return !s.report.empty();
 }
 
 void append_gpu_loss_alarm(std::vector<AlarmFiring>& out, const WindowSample& w) {
@@ -157,6 +202,7 @@ void reset_gpu_loss_for_test() {
     State& s = state();
     const std::scoped_lock lock(s.mutex);
     s.waits = 0;
+    s.starts = 0;
     s.report.clear();
     s.exit_check_registered = false;
 }

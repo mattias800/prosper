@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "fixtures/compute_runner.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -91,5 +92,40 @@ TEST(IrSmemIndexExecution, ExportsReplaysAndExecutesEveryWitnessBesideMatchedRef
     EXPECT_EQ(index, 628u);
     EXPECT_EQ(accepted, 620u);
     EXPECT_EQ(refused, 8u);
+}
+// Super Meat Boy 3D, 007 First Light and Syberia: The World Before carry tables of 1.6 to 2 KiB.
+TEST(IrSmemIndexExecution, ALargeTableBehindTheCodeIsReadByIndexAndEndsInZeros) {
+    using namespace prosper::test::ir;
+    constexpr uint32_t kWords = 448, kLanes = 64;
+    constexpr uint32_t kIndices[] = {0, 1, 63, 64, 255, 256, 257, 300, 446, 447, 448, 449, 5000};
+    for (uint32_t component = 0; component < 2; ++component) {
+        // s[20:23] = {pc + distance, 0, bytes, a buffer of 32-bit words}; v[1:2] = load at v2.
+        LaneProgram p = lane_program({0xbe941f00u, 0x801414ffu, 0u, 0x82151580u, 0xbe9603ffu,
+                                      kWords * 4u, 0xbe9703ffu, 0x10005004u, 0xe0341000u,
+                                      0x80050102u, 0xbf8c3f70u, vop1(1u, 1u, 257u + component)},
+                                     kLanes, 64);
+        const auto getpc = std::ranges::find(p.code, 0xbe941f00u) - p.code.begin();
+        const size_t first = p.code.size();
+        p.code[static_cast<size_t>(getpc) + 2] =
+            static_cast<uint32_t>((first - static_cast<size_t>(getpc) - 1) * 4u);
+        for (uint32_t i = 0; i < kWords; ++i) p.code.push_back(0x5a000000u + i * 7u);
+        const auto module = recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
+        ASSERT_FALSE(module.empty());
+
+        LaneInputs in = lane_inputs(0x1a730002u, kLanes);
+        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+            in.s0[lane] = kIndices[lane % std::size(kIndices)] * 4u;
+            in.active[lane] = true;
+        }
+        std::vector<uint32_t> actual;
+        prosper::test::run_compute(module, std::vector<float>(kLanes), kLanes, kLanes, {},
+                                   lane_buffer(in), &actual, kLanes);
+        ASSERT_GE(actual.size(), kLanes);
+        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+            const uint32_t word = kIndices[lane % std::size(kIndices)] + component;
+            EXPECT_EQ(actual[lane], word < kWords ? 0x5a000000u + word * 7u : 0u)
+                << "component " << component << " word " << word;
+        }
+    }
 }
 }   // namespace

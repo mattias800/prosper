@@ -139,7 +139,8 @@ void Vop3CaseRoutes::mbcnt_values() {
                 b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1));
             vreg[in.dst.value] = emit_mbcnt_word(b, mask, accumulator, lane, in.opcode == 0x365);
         }
-    } else if ((in.opcode == 0x365 || in.opcode == 0x366) && allow_wave &&
+    } else if ((in.opcode == 0x365 || in.opcode == 0x366) &&
+               (allow_wave || mbcnt_counts_the_host_wave()) &&
                !(in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1) &&
                (b.is_compute || b.is_fragment)) {
         // v_mbcnt_lo/hi_u32_b32 (cross-lane): dst = src1 + count of lanes below this one whose mask
@@ -161,6 +162,14 @@ void Vop3CaseRoutes::mbcnt_values() {
             ok = false;
     } else
         mbcnt_lane_id();
+}
+
+// CONFIDENCE: HIGH -- a host subgroup that is the guest wave counts by itself in any region, as long
+// as the mask names no lane that has left: such a lane cannot be counted.
+bool Vop3CaseRoutes::mbcnt_counts_the_host_wave() {
+    if (!b.is_compute || b.native_subgroup_size != b.wave_size) return false;
+    const uint32_t mask = mbcnt_source_bit(b, rs, in.src[0], in.opcode == 0x366);
+    return mask && ballot_sees_every_lane(b, rs, mask);
 }
 
 void Vop3CaseRoutes::mbcnt_lane_id() {

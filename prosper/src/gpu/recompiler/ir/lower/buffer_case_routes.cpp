@@ -6,6 +6,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/ir/lower/buffer_access_routes.hpp"
 #include "gpu/recompiler/ir/lower/buffer_opcode_case_routes.hpp"
+#include "gpu/recompiler/ir/lower/smem_index_lowering.hpp"
 #include "gpu/recompiler/ir/ops/smem_index.hpp"
 
 #include <cstdlib>
@@ -139,12 +140,11 @@ std::optional<bool> BufferCaseRoutes::embedded_table() {
                     n <= tab.size()
                         ? b.ucmp(Op_ULessThanEqual, addr, b.uconst((uint32_t(tab.size()) - n) * 4u))
                         : b.bfalse();
-            const auto constant_word = build_smem_constant_word(tab);
             for (uint32_t k = 0; k < n; k++) {
                 int d = in.dst.value + (int)k;
                 uint32_t old = vreg_old(b, rs, d);
                 const uint32_t kidx = emit_smem_index_value(b, build_smem_component_index(k), idx);
-                uint32_t acc = emit_smem_index_value(b, constant_word, kidx);   // OOB -> 0
+                uint32_t acc = lower_smem_constant_word(b, kidx, tab);   // OOB -> 0
                 if (mtbuf_pcrel_fold) acc = b.sel(format_in_bounds, acc, b.uconst(0));
                 rs.vreg[d] = acc;
                 predicate_write(b, rs, d, old);

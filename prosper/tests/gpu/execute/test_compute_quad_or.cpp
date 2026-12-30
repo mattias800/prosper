@@ -2,7 +2,9 @@
 // sources expose wrong peers, reordered events, and incorrectly retained inactive destinations.
 #include "fixtures/compute_quad_or.hpp"
 #include "fixtures/render_runner.h"
+#include "gpu/recompiler/rdna2_compute_quad_init.hpp"
 #include "shared/live/live_compute.hpp"
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -29,17 +31,31 @@ protected:
         ASSERT_TRUE(device.initialized);
         ASSERT_TRUE(device.adopted);
     }
-    void execute(fixture::Shape shape) {
+    void execute(fixture::Shape shape, bool barrier = false) {
         std::vector<uint32_t> bytes(fixture::lanes, fixture::sentinel);
         auto resources = fixture::table();
         resources.resources.front().gpu_addr = reinterpret_cast<uint64_t>(bytes.data());
-        const auto code = fixture::program(shape);
+        auto code = fixture::program(shape);
+        if (barrier) {
+            std::vector<Rdna2Inst> ins;
+            rdna2_walk(code.data(), code.size(), ins);
+            const auto site = std::ranges::find_if(ins, compute_dpp_quad_or);
+            ASSERT_NE(site, ins.end());
+            code.insert(code.begin() + site->pc, 0xbf8a0000u);   // s_barrier
+        }
         ComputeItem item;
         item.code_addr = fixture::address();
         item.recompile_config = config();
         item.spirv = fixture::compile(code, resources, item.recompile_config, item.code_addr);
+        if (barrier && GetParam() != 64) {   // the exchange between lanes has no place for it
+            EXPECT_TRUE(item.spirv.empty());
+            EXPECT_NE(last_terminal_reject_reason(item.code_addr).find("dpp-quad-or-with-barrier"),
+                      std::string::npos);
+            return;
+        }
         ASSERT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
-        item.required_subgroup_size = compute_spirv_min_subgroup_size(item.spirv);
+        item.required_subgroup_size =
+            GetParam() == 64 ? 64 : compute_spirv_min_subgroup_size(item.spirv);
         item.resources = std::make_shared<ShaderResourceTable>(resources);
         item.user_sgprs = item.recompile_config.user_sgprs;
         item.recompile_config_available = true;
@@ -67,6 +83,10 @@ TEST_P(ComputeQuadOrExecution, ExecInactiveDestinationAndPeer) {
 }
 TEST_P(ComputeQuadOrExecution, DifferentWavePcsUseDifferentEvents) {
     execute(fixture::Shape::DistinctSites);
+}
+// Uncharted reduces a tile's classification bits over the wave, then over the group.
+TEST_P(ComputeQuadOrExecution, AGuestBarrierLeavesItToTheWholeHostWave) {
+    execute(fixture::Shape::Plain, /*barrier=*/true);
 }
 // 0: portable guest Wave64, 32: portable guest Wave32, 64: explicit native guest Wave64.
 INSTANTIATE_TEST_SUITE_P(PortableAndNative64, ComputeQuadOrExecution,

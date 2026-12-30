@@ -1,6 +1,7 @@
 // A texture that the program picks from a table with an index only the GPU knows: Demon's Souls'
 // reflection probes. The front half reads the table, the module switches on the offset of the load.
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/texture_table.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -8,9 +9,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -132,6 +135,25 @@ TEST_F(TextureTable, EveryTextureOfTheTableIsPublished) {
         if (use.kind == 0) pcs.push_back(use.use_pc);
     EXPECT_EQ(pcs, (std::vector<uint32_t>{texture_table_element_pc(kImagePc, 0),
                                           texture_table_element_pc(kImagePc, 2)}));
+}
+
+// Uncharted's lights choose from such a table, and in its menu no light has a texture.
+TEST_F(TextureTable, ATableWithoutTexturesIsAHeapOfZeros) {
+    const auto heaps = [&] {
+        uses.clear();
+        (void)resolve_dynamic_fetch(program().data(), program().size(), config.user_sgprs.data(),
+                                    static_cast<uint32_t>(config.user_sgprs.size()), 0, &uses);
+        std::vector<SrtUse> found;
+        std::ranges::copy_if(uses, std::back_inserter(found),
+                             [](const SrtUse& use) { return use.kind == kTextureHeapUse; });
+        return found;
+    };
+    EXPECT_TRUE(heaps().empty()) << "short tables with textures are bound one by one";
+    table[1] = table[3] = {};
+    const auto found = heaps();
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].use_pc, kImagePc);
+    EXPECT_EQ(found[0].table_record_count, 0u) << "it needs no region of its own";
 }
 
 TEST_F(TextureTable, EachWorkgroupReadsTheTextureItPicks) {

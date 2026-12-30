@@ -51,7 +51,7 @@ void cfg_pcrel_scalar_load(const prosper::gpu::Rdna2Inst& in,
                      in.src[1].value <= 123) ||
                     (in.src[1].kind == OperandKind::InlineInt && in.src[1].value >= 0);
                 if (!entered && supported_soffset && static_cast<int32_t>(in.literal) >= 0 &&
-                    !(off & 3u) && !(nrec & 3u) && nrec && nrec <= 1024 &&
+                    !(off & 3u) && !(nrec & 3u) && nrec && nrec <= kMaxPcrelTableBytes &&
                     off / 4 + nrec / 4 <= dwords) {
                     if (required_dwords)
                         *required_dwords =
@@ -115,8 +115,8 @@ void cfg_pcrel_typed_load(const prosper::gpu::Rdna2Inst& in,
                         break;
                     }
             if (entered) break;
-            if (idxen || !soff0 || (off & 3u) || (nrec & 3u) || nrec == 0 || nrec > 1024 ||
-                off / 4 + nrec / 4 > dwords)
+            if (idxen || !soff0 || (off & 3u) || (nrec & 3u) || nrec == 0 ||
+                nrec > kMaxPcrelTableBytes || off / 4 + nrec / 4 > dwords)
                 break;
             if (required_dwords)
                 *required_dwords =
@@ -156,8 +156,8 @@ void cfg_pcrel_raw_load(const prosper::gpu::Rdna2Inst& in, std::unordered_map<in
                     break;
                 }
             if (entered) break;
-            if (idxen || !soff0 || (off & 3u) || (nrec & 3u) || nrec == 0 || nrec > 1024 ||
-                off / 4 + nrec / 4 > dwords)
+            if (idxen || !soff0 || (off & 3u) || (nrec & 3u) || nrec == 0 ||
+                nrec > kMaxPcrelTableBytes || off / 4 + nrec / 4 > dwords)
                 break;   // unprovable / out of window -> reject
             if (required_dwords)
                 *required_dwords =

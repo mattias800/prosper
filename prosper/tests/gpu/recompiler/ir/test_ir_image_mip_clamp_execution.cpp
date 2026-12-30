@@ -148,6 +148,27 @@ TEST(IrImageMipClampExecution, GatherAtALevelReadsThatLevelsFourTexels) {
         }
 }
 
+// The array form has the layer before the level (Dawnwalker's shadow-map pyramids).
+TEST(IrImageMipClampExecution, GatherAtALevelOfAnArrayReadsTheNamedLayer) {
+    const LaneInputs in = level_inputs();
+    for (uint32_t layer = 0; layer < 3; ++layer)
+        for (uint32_t result = 0; result < 4; ++result) {
+            SCOPED_TRACE(testing::Message() << "layer " << layer << " result " << result);
+            cases::Geometry g = level_geometry(0x44, result);
+            g.layers = 3;
+            constexpr uint32_t kReal[] = {128u, 242u, 244u};   // 0.0, 1.0, 2.0
+            g.op = {vop1(1u, 4u, kReal[layer]), 0xf000012au | 0x44u << 18, 0x00c40102u, 0x00050403u,
+                    vop1(1u, 1u, 257u + result)};
+            const auto out = run(true, 7, 64, in, g);
+            ASSERT_EQ(out.size(), cases::kLanes);
+            for (uint32_t lane = 0; lane < std::size(kLevelSamples); ++lane)
+                EXPECT_EQ(std::bit_cast<float>(out[lane]),
+                          gathered(kLevelSamples[lane], g, result) +
+                              cases::kLayerStep * static_cast<float>(layer))
+                    << "sample " << lane;
+        }
+}
+
 // IMAGE_SAMPLE_L_O counts its offset in texels of the level it reads, not of the first one.
 TEST(IrImageMipClampExecution, SampleAtALevelMovesByThatLevelsTexels) {
     constexpr int kRight = 3, kUp = -2;

@@ -332,8 +332,6 @@ TEST(PlaceholderOrigins, AReloadReadsTheSpillsOfItsOwnSlot) {
     for (const uint32_t other : {0xdac00004u, 0xd8340000u}) {   // offset 4; ds_write_b32
         const auto shared =
             text({0xbefc0380u, other, 0x00000500u, 0xdac40000u, 0x06000000u, 0xbf810000u});
-        EXPECT_NE(shared.find("origin=unmodelled-transfer word=v6 at=3"), std::string::npos)
-            << shared;
         EXPECT_NE(shared.find("origin=unproved-memory-result word=v6 at=3"), std::string::npos)
             << shared;
     }
@@ -436,6 +434,32 @@ TEST(PlaceholderOrigins, AnLdsReadNeedsItsAddressInTheReadingLanes) {
     EXPECT_TRUE(contract(7));
     EXPECT_FALSE(contract(8));
     EXPECT_FALSE(contract(0));
+}
+
+// ds_read_addtid_b32 v6: the address is M0 and the lane, so a compute program that knows M0 has the
+// word, and the trace goes on to M0. A pixel program has no such memory (its slots are spills).
+TEST(PlaceholderOrigins, ALaneSlotReadOwesOnlyM0) {
+    const auto contract = [](bool compute, bool lost_m0) {
+        auto p = std::make_shared<PlaceholderOriginProgram>(
+            program({0xdac40000u, 0x06000000u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        rs.sreg[124] = 5;
+        if (lost_m0) rs.sreg_merge_placeholder.insert(124);
+        SpirvCompute b;
+        b.is_compute = compute;
+        note_placeholder_memory_contract(b, rs, p->instructions.front(), {});
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(true, false));
+    EXPECT_FALSE(contract(true, true));
+    EXPECT_FALSE(contract(false, false));
+    auto p = program({0xdac40000u, 0x06000000u, 0xd8340000u, 0x00000500u, 0xbf810000u});
+    p.observations->arbitrary_memory_results[0] = true;
+    EXPECT_EQ(roots(p, 2, {PlaceholderFile::Vector, 6}).find("unmodelled-transfer"),
+              std::string::npos);
+    EXPECT_NE(roots(p, 2, {PlaceholderFile::Vector, 6}).find("word=s124 at=entry"),
+              std::string::npos);
 }
 
 // The parts of a trace that do not change are kept with the program, for as long as they describe it.

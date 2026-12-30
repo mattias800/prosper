@@ -19,6 +19,8 @@ struct Rdna2Inst;
 // the load) and returns: mubuf pc -> the table's dwords copied out of the blob.
 // CONFIDENCE: MED-HIGH — exact for the compiler idiom (verified against DOLL's dither PS); every
 // guard failure falls back to the old reject.
+// A guard against a misread size, not a hardware limit. Every word becomes a constant of the module.
+inline constexpr uint32_t kMaxPcrelTableBytes = 16384;
 struct PcrelTables {
     std::unordered_map<uint32_t, std::vector<uint32_t>> mubuf;
     std::unordered_map<uint32_t, std::vector<uint32_t>> smem;
