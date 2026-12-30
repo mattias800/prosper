@@ -729,6 +729,25 @@ void print_frame_summary(const prosper::gpu::GpuReplayFrame& replay, size_t shad
                      "[gpureplay] %zu draw binding(s) had no mapped source live; replay binds the "
                      "same all-zero fallback (capture v74 placeholders, #3807)\n",
                      unmapped_sources);
+    const auto reads_by_address = [](const auto& table) {
+        return table && std::ranges::any_of(table->resources, [](const auto& resource) {
+                   return resource.table_selector_mode ==
+                          prosper::gpu::BufferTableSelectorMode::GuestAddress;
+               });
+    };
+    const auto by_address =
+        std::ranges::count_if(replay.items,
+                              [&](const auto& item) {
+                                  return reads_by_address(item.vrt) || reads_by_address(item.prt);
+                              }) +
+        std::ranges::count_if(replay.computes,
+                              [&](const auto& item) { return reads_by_address(item.resources); });
+    if (by_address)
+        std::fprintf(
+            stderr,
+            "[gpureplay] %td operation(s) read guest memory by address. A capture does not "
+            "hold that memory: THEIR RESULTS DIFFER from what the game saw\n",
+            by_address);
     const auto history_lower_bound =
         std::find_if(m.renderer_env.begin(), m.renderer_env.end(), [](const auto& entry) {
             return entry.first == "PROSPER_CAPTURE_HISTORY_LOWER_BOUND_SUBMIT";

@@ -2,9 +2,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #include "diagnostics/env_cache.hpp"
 #include "gpu/execute/gpu_execute.hpp"
@@ -58,6 +60,29 @@ void log_draw(const char* what, const GpuState& state, const GpuState::Draw& dra
         static_cast<unsigned long long>(draw.index_base), static_cast<unsigned long long>(program));
 }
 
+// What the culling passes of the guest left to draw, as a total per second: the lines of single draws
+// end after the first few hundred, long before a scene that comes later.
+void count_draw(const Arguments& args) {
+    using Clock = std::chrono::steady_clock;
+    static std::mutex mutex;
+    static uint64_t draws = 0, empty = 0, elements = 0;
+    static const Clock::time_point start = Clock::now();
+    static Clock::time_point printed = start;
+    const std::scoped_lock lock(mutex);
+    const uint64_t drawn = uint64_t{args.count} * args.instances;
+    ++draws;
+    empty += drawn == 0;
+    elements += drawn;
+    const auto now = Clock::now();
+    if (now - printed < std::chrono::seconds(1)) return;
+    std::fprintf(stderr, "[agc-indirect] t=%.1fs draws=%llu empty=%llu elements=%llu\n",
+                 std::chrono::duration<double>(now - start).count(),
+                 static_cast<unsigned long long>(draws), static_cast<unsigned long long>(empty),
+                 static_cast<unsigned long long>(elements));
+    printed = now;
+    draws = empty = elements = 0;
+}
+
 // The registers of one draw, with the start values where the shader looks for them.
 std::shared_ptr<const GpuState> state_with_start_values(const GpuState& state,
                                                         const IndirectDrawRegisters& registers,
@@ -94,6 +119,8 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
                          static_cast<unsigned long long>(source.indirect_args_addr));
         return IndirectDrawResult::Invalid;
     }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nobody edits the environment concurrently
+    if (PROSPER_ENV_ON("PROSPER_INDIRECTLOG")) count_draw(args);
     if (!args.count || !args.instances) return IndirectDrawResult::Nothing;
     constexpr uint32_t kMaxIndirectCount = 1u << 20;
     const uint64_t element_bytes = index_elem_bytes(draw_state.index_type);
