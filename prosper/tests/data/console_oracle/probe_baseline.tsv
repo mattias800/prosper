@@ -2,6 +2,9 @@
 # so a listed probe cannot change (a builder growing a dword, one difference swapped for another) unseen, and a new
 # difference is a visible added line. A probe that now matches must be removed. Regenerate the rows from the replay's
 # '[probe-row]' lines after reviewing the differences.
+# Draw*IndirectMulti_*: without the console's register write on either side, and without a count address the packet does
+# not use (test_indirect_draw_series compares the packet itself).
+# *CopyData_*: the marker calls stop at the sixth argument, so COUNT_SEL is whatever the console had on its stack.
 agcbuild	agcbuild_AcbAcquireMem_a	92e54bbfa35e9abb
 agcbuild	agcbuild_AcbAcquireMem_b	92e54bbfa35e9abb
 agcbuild	agcbuild_AcbAcquireMem_c	92e54bbfa35e9abb
@@ -14,9 +17,9 @@ agcbuild	agcbuild_AcbAtomicMem_c	ee7202bb555ada9e
 agcbuild	agcbuild_AcbCondExec_a	ee7202bb555ada9e
 agcbuild	agcbuild_AcbCondExec_b	ee7202bb555ada9e
 agcbuild	agcbuild_AcbCondExec_c	ee7202bb555ada9e
-agcbuild	agcbuild_AcbCopyData_a	ee7202bb555ada9e
-agcbuild	agcbuild_AcbCopyData_b	ee7202bb555ada9e
-agcbuild	agcbuild_AcbCopyData_c	ee7202bb555ada9e
+agcbuild	agcbuild_AcbCopyData_a	9e63136dc50e3c3f
+agcbuild	agcbuild_AcbCopyData_b	9e63136dc50e3c3f
+agcbuild	agcbuild_AcbCopyData_c	9e63136dc50e3c3f
 agcbuild	agcbuild_AcbDispatchIndirect_a	b40075e48286b64c
 agcbuild	agcbuild_AcbDispatchIndirect_b	b40075e48286b64c
 agcbuild	agcbuild_AcbDispatchIndirect_c	b40075e48286b64c
@@ -96,9 +99,9 @@ agcbuild	agcbuild_DcbCondExec_c	ee7202bb555ada9e
 agcbuild	agcbuild_DcbContextStateOp_a	ee7202bb555ada9e
 agcbuild	agcbuild_DcbContextStateOp_b	ee7202bb555ada9e
 agcbuild	agcbuild_DcbContextStateOp_c	ee7202bb555ada9e
-agcbuild	agcbuild_DcbCopyData_a	ee7202bb555ada9e
-agcbuild	agcbuild_DcbCopyData_b	ee7202bb555ada9e
-agcbuild	agcbuild_DcbCopyData_c	ee7202bb555ada9e
+agcbuild	agcbuild_DcbCopyData_a	9e63136dc50e3c3f
+agcbuild	agcbuild_DcbCopyData_b	9e63136dc50e3c3f
+agcbuild	agcbuild_DcbCopyData_c	9e63136dc50e3c3f
 agcbuild	agcbuild_DcbDispatchIndirect_a	f5577dc2f49d095c
 agcbuild	agcbuild_DcbDispatchIndirect_b	f5577dc2f49d095c
 agcbuild	agcbuild_DcbDispatchIndirect_c	f5577dc2f49d095c
@@ -108,9 +111,9 @@ agcbuild	agcbuild_DcbDmaData_c	388d2f753279b6b1
 agcbuild	agcbuild_DcbDrawIndexAuto_a	f9c87971aebfb3bd
 agcbuild	agcbuild_DcbDrawIndexAuto_b	f9c87971aebfb3bd
 agcbuild	agcbuild_DcbDrawIndexAuto_c	f9c87971aebfb3bd
-agcbuild	agcbuild_DcbDrawIndexIndirectMulti_a	ee7202bb555ada9e
-agcbuild	agcbuild_DcbDrawIndexIndirectMulti_b	ee7202bb555ada9e
-agcbuild	agcbuild_DcbDrawIndexIndirectMulti_c	ee7202bb555ada9e
+agcbuild	agcbuild_DcbDrawIndexIndirectMulti_a	199e58f8a74ea1c1
+agcbuild	agcbuild_DcbDrawIndexIndirectMulti_b	199e58f8a74ea1c1
+agcbuild	agcbuild_DcbDrawIndexIndirectMulti_c	199e58f8a74ea1c1
 agcbuild	agcbuild_DcbDrawIndexIndirect_a	0bddaa7f9a0bbd8a
 agcbuild	agcbuild_DcbDrawIndexIndirect_b	0bddaa7f9a0bbd8a
 agcbuild	agcbuild_DcbDrawIndexIndirect_c	0bddaa7f9a0bbd8a
@@ -123,9 +126,9 @@ agcbuild	agcbuild_DcbDrawIndexOffset_c	6a3e7eb47b9c35e3
 agcbuild	agcbuild_DcbDrawIndex_a	2b0bc381b0b7f7f8
 agcbuild	agcbuild_DcbDrawIndex_b	2b0bc381b0b7f7f8
 agcbuild	agcbuild_DcbDrawIndex_c	2b0bc381b0b7f7f8
-agcbuild	agcbuild_DcbDrawIndirectMulti_a	ee7202bb555ada9e
-agcbuild	agcbuild_DcbDrawIndirectMulti_b	ee7202bb555ada9e
-agcbuild	agcbuild_DcbDrawIndirectMulti_c	ee7202bb555ada9e
+agcbuild	agcbuild_DcbDrawIndirectMulti_a	199e58f8a74ea1c1
+agcbuild	agcbuild_DcbDrawIndirectMulti_b	199e58f8a74ea1c1
+agcbuild	agcbuild_DcbDrawIndirectMulti_c	199e58f8a74ea1c1
 agcbuild	agcbuild_DcbDrawIndirect_a	0bddaa7f9a0bbd8a
 agcbuild	agcbuild_DcbDrawIndirect_b	0bddaa7f9a0bbd8a
 agcbuild	agcbuild_DcbDrawIndirect_c	0bddaa7f9a0bbd8a

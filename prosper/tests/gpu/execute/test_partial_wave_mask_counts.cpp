@@ -12,7 +12,7 @@ using namespace prosper::gpu;
 
 namespace {
 
-const std::vector<uint32_t> kCounts = {
+constexpr uint32_t kCounts[] = {
     0xd4c40006u, 0x00020094u,   // v_cmp_gt_u32 s[6:7], 20, v0
     0xd4c1000cu, 0x00020094u,   // v_cmp_lt_u32 s[12:13], 20, v0
     0xbe841006u,   // s_bcnt1_i32_b64 s4, s[6:7]
@@ -27,14 +27,15 @@ const std::vector<uint32_t> kCounts = {
     0xbf810000u,
 };
 
-std::vector<uint32_t> run(uint32_t local, const std::vector<uint32_t>& code) {
+std::vector<uint32_t> run(uint32_t local, std::span<const uint32_t> code) {
     std::vector<uint32_t> out(fixture::lanes, fixture::sentinel);
     auto resources = fixture::table();
     resources.resources.front().gpu_addr = reinterpret_cast<uint64_t>(out.data());
     ComputeItem item;
     item.code_addr = fixture::address();
     item.recompile_config = fixture::config(0, local);
-    item.spirv = fixture::compile(code, resources, item.recompile_config, item.code_addr);
+    item.spirv = fixture::compile({code.begin(), code.end()}, resources, item.recompile_config,
+                                  item.code_addr);
     EXPECT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
     if (item.spirv.empty()) return {};
     item.required_subgroup_size = compute_spirv_min_subgroup_size(item.spirv);

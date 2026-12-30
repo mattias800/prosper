@@ -4721,7 +4721,7 @@ void GpuState::apply(const Pm4Command& c) {
             if (indirect_graphics_base <= UINT64_MAX - c.indirect_offset)
                 d.indirect_args_addr = indirect_graphics_base + c.indirect_offset;
             d.command_order = command_order;
-            if (c.indirect_series.present())
+            if (c.indirect_series.present)
                 append_indirect_series(std::move(d), c.indirect_series);
             else
                 draws.push_back(std::move(d));

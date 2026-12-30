@@ -2077,6 +2077,8 @@ HLE(audio2_ctx_push) {
                     flow_tag_port(fp, context_slot, ps.type, ps.data_format);
                     ++fp.skip_fmt;
                 }
+                static thread_local A2PortState::Grain unplayed;
+                if (ended_grain) ps.ended.take(*ended_grain, unplayed);
                 continue;
             }
             have_main_stream |= ps.type == 0;

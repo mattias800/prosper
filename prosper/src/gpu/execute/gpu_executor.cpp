@@ -11129,8 +11129,13 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
                 // Most draws of a *_MULTI packet lie past the count its culling pass left; they are
-                // not work, so nothing below should look at them.
-                if (render && past_end_of_indirect_series(st.draws[operation.index])) break;
+                // not work, so nothing below should look at them. A count whose culling pass did not
+                // run says nothing: the stale-arguments check below reports those.
+                if (render &&
+                    !producer_taint.may_be_stale(st.draws[operation.index].series_count_addr,
+                                                 sizeof(uint32_t)) &&
+                    past_end_of_indirect_series(st.draws[operation.index]))
+                    break;
                 if (prepare_draw_runs && position >= draw_run_end) prepare_draw_run(position);
                 // PROSPER_DRAW_CENSUS=1 — the most basic number about a missing world, and nothing
                 // reported it: how many draws does prosper actually execute, and how many of them

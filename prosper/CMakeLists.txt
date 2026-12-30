@@ -7752,6 +7752,7 @@ endif()
                  $<TARGET_FILE:test_cached_compute_fill>)
         # The override runs share the copied buffer with the ordinary fill that follows them.
         add_test(NAME cached_compute_fill_override COMMAND ${CMAKE_COMMAND} -E env
+                 PROSPER_RUN_REPEATED_DISPATCHES=1
                  PROSPER_NO_GUEST_MEMORY_IMPORT=1
                  PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS=1
                  PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB=0

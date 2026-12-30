@@ -26,6 +26,10 @@ bool scalar_register(const Operand& operand) {
            (operand.kind == OperandKind::Special && operand.value >= 106 && operand.value <= 124);
 }
 
+bool is_vector_move(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x01;
+}
+
 class ScalarOrigins {
 public:
     explicit ScalarOrigins(const std::vector<Rdna2Inst>& ins) : program(ins) {
@@ -42,7 +46,8 @@ public:
             for_each_scalar_write(program[i], add, false);
             for (const auto& result : vector_scalar_results(program[i], false))
                 add(result.base, result.width);
-            if (program[i].fmt == Rdna2Format::VOP3 && program[i].opcode == 0x361)
+            if ((program[i].fmt == Rdna2Format::VOP3 && program[i].opcode == 0x361) ||
+                is_vector_move(program[i]))
                 spills[program[i].dst.value].push_back(i);
         }
     }
@@ -108,8 +113,7 @@ public:
                     if (scalar_register(in.src[0]))
                         for (int k = 0; k < 2; ++k)
                             open.push_back({writer, in.src[0].value + k, true});
-                    if (scalar_register(in.src[1]))
-                        open.push_back({writer, in.src[1].value, true});
+                    if (scalar_register(in.src[1])) open.push_back({writer, in.src[1].value, true});
                 } else if (in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
                            in.fmt == Rdna2Format::SOPK) {
                     for (uint32_t s = 0; s < in.n_src; ++s) {
@@ -120,35 +124,70 @@ public:
                                 {writer, in.src[s].value + static_cast<int>(k), read.of_load});
                     }
                     for (uint32_t k = 0; k < scalar_implicit_destination_read_width(in); ++k)
-                        open.push_back(
-                            {writer, in.dst.value + static_cast<int>(k), read.of_load});
+                        open.push_back({writer, in.dst.value + static_cast<int>(k), read.of_load});
                 } else if ((in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360) ||
                            (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02)) {
-                    // Any of the words that the program ever put into a lane of that register.
-                    if (const auto put = spills.find(in.src[0].value); put != spills.end())
-                        for (const uint32_t spill : put->second)
-                            if (scalar_register(program[spill].src[0]))
-                                open.push_back(
-                                    {spill, program[spill].src[0].value, read.of_load});
+                    for (const uint32_t spill : puts_into(in.src[0].value))
+                        open.push_back({spill, program[spill].src[0].value, read.of_load});
                 }
             }
         }
         return true;
     }
 
-    // The offset of the one immediate load that brings the whole descriptor on every path.
+    // Where the program puts a scalar word into some lane of that register, or of one it is copied from.
+    [[nodiscard]] std::vector<uint32_t> puts_into(int vgpr) const {
+        std::vector<uint32_t> puts;
+        std::set<int> seen{vgpr};
+        std::vector<int> open{vgpr};
+        while (!open.empty()) {
+            const auto found = spills.find(open.back());
+            open.pop_back();
+            if (found == spills.end()) continue;
+            for (const uint32_t put : found->second) {
+                const Operand& source = program[put].src[0];
+                if (scalar_register(source))
+                    puts.push_back(put);
+                else if (source.kind == OperandKind::VGPR && seen.insert(source.value).second)
+                    open.push_back(source.value);
+            }
+        }
+        return puts;
+    }
+
+    // The offset of the one immediate load that brings the whole descriptor on every path, also when
+    // the program copied it since.
     [[nodiscard]] std::optional<uint32_t> key(uint32_t at, int descriptor) const {
-        std::set<uint32_t> found;
-        for (int k = 0; k < 4; ++k) found.merge(last_writers(at, descriptor + k));
-        if (found.size() != 1) return std::nullopt;
-        const Rdna2Inst& load = program[*found.begin()];
-        const int loaded = load.opcode == 0x03 ? 8 : 4;
-        const bool immediate =
-            load.src[1].kind == OperandKind::Special && load.src[1].value == 125;
-        if (load.fmt != Rdna2Format::SMEM || (load.opcode != 0x02 && load.opcode != 0x03) ||
-            !immediate || load.dst.value > descriptor || descriptor + 4 > load.dst.value + loaded)
+        uint32_t load = 0;
+        int first = 0;   // the word of the load that the descriptor starts with
+        for (int k = 0; k < 4; ++k) {
+            uint32_t reader = at;
+            int reg = descriptor + k;
+            for (uint32_t copies = 0;; ++copies) {
+                const auto found = last_writers(reader, reg);
+                if (found.size() != 1 || copies == 8) return std::nullopt;
+                reader = *found.begin();
+                const Rdna2Inst& in = program[reader];
+                if (in.fmt != Rdna2Format::SOP1 ||
+                    (in.opcode != kSop1OpcodeMovB32 && in.opcode != kSop1OpcodeMovB64))
+                    break;
+                if (!scalar_register(in.src[0])) return std::nullopt;
+                reg = in.src[0].value + (reg - in.dst.value);
+            }
+            const int word = reg - program[reader].dst.value;
+            if (k == 0) {
+                load = reader;
+                first = word;
+            } else if (load != reader || word != first + k) {
+                return std::nullopt;
+            }
+        }
+        const Rdna2Inst& in = program[load];
+        const bool immediate = in.src[1].kind == OperandKind::Special && in.src[1].value == 125;
+        if (in.fmt != Rdna2Format::SMEM || (in.opcode != 0x02 && in.opcode != 0x03) || !immediate ||
+            first < 0 || first + 4 > (in.opcode == 0x03 ? 8 : 4))
             return std::nullopt;
-        return load.literal;
+        return in.literal;
     }
 
 private:
@@ -156,7 +195,7 @@ private:
     ir::cfg::GuestCfg cfg = ir::cfg::build_guest_cfg(program, {});
     std::vector<uint32_t> block_of = std::vector<uint32_t>(program.size(), 0);
     std::array<std::vector<uint32_t>, 128> writers;   // of each register, in order
-    std::map<int, std::vector<uint32_t>> spills;   // the V_WRITELANEs into each VGPR
+    std::map<int, std::vector<uint32_t>> spills;   // V_WRITELANE and V_MOV into each VGPR
 };
 }   // namespace
 
@@ -204,8 +243,8 @@ static bool unresolved(const AddressLoad& load, const ShaderResourceTable& resou
 
 bool has_unresolved_address_load(const std::vector<AddressLoad>& loads,
                                  const ShaderResourceTable& resources) {
-    return std::ranges::any_of(loads,
-                               [&](const AddressLoad& load) { return unresolved(load, resources); });
+    return std::ranges::any_of(
+        loads, [&](const AddressLoad& load) { return unresolved(load, resources); });
 }
 
 std::set<uint32_t>

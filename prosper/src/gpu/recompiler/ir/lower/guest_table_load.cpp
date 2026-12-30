@@ -79,7 +79,9 @@ void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote wh
 }
 
 namespace {
-// What the program or the launch left in a scalar register.
+// What the program or the launch left in a scalar register. sreg_word_may_be_fabricated is no guide
+// here: Astro Bot's cs_500571000 writes both words on every path, and they still carry its mark. An
+// address that is wrong finds no memory and is noted.
 std::optional<uint32_t> scalar_number(const RegState& rs, int reg) {
     for (const auto* words : {&rs.sreg, &rs.sreg_input})
         if (const auto value = words->find(reg); value != words->end()) return value->second;
@@ -159,7 +161,6 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
     if (!rt || !goes_by_address()) return false;
     const auto table = GuestTableReader::of(b, *rt);
     if (!table) return false;
-    const auto lo = scalar_number(rs, in.src[0].value), hi = scalar_number(rs, in.src[0].value + 1);
     std::optional<uint32_t> offset;
     if (in.src[1].kind == OperandKind::InlineInt)
         offset = b.uconst(static_cast<uint32_t>(in.src[1].value));
@@ -167,7 +168,11 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
         offset = scalar_number(rs, in.src[1].value);
     else
         offset = b.uconst(0);
-    if (!lo || !hi || !offset) return false;
+    if (!offset) return false;
+    // The base of an S_BUFFER_LOAD is a descriptor, not an address.
+    if (in.opcode >= 0x8) return through_loaded_descriptor(n, *offset);
+    const auto lo = scalar_number(rs, in.src[0].value), hi = scalar_number(rs, in.src[0].value + 1);
+    if (!lo || !hi) return false;
     const auto start = GuestAddress{*lo, *hi}
                            .plus(b, b.uconst(in.literal),
                                  b.uconst(static_cast<int32_t>(in.literal) < 0 ? ~0u : 0u))

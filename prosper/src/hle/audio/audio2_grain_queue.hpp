@@ -12,7 +12,8 @@
 namespace prosper {
 // `Samples` is whatever a port keeps for a grain. Its memory goes round: `end` gives back the
 // samples of a grain that was played.
-template <class Samples> class Audio2GrainQueue {
+template <class Samples>
+class Audio2GrainQueue {
 public:
     void end(uint64_t grain, Samples& samples) {
         ended_.push_back({grain, std::move(samples)});

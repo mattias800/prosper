@@ -332,9 +332,10 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                        (resource.cls == ResourceClass::ConstantBuffer ||
                         resource.cls == ResourceClass::VertexBuffer);
             });
-        // A pointer the program loaded itself never names the launch's first buffer.
+        // A pointer the program loaded itself never names the launch's first buffer, and what an
+        // address comes from has to be the very words.
         const bool fallback_bound =
-            fallback != rt->resources.end() &&
+            fallback != rt->resources.end() && !goes_by_address() &&
             (in.opcode >= 0x8u || !sreg_range_written(rs, in.src[0].value, 2));
         if (!fallback_bound) {
             if (by_address(n)) return true;

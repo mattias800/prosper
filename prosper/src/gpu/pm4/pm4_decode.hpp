@@ -187,7 +187,7 @@ struct Pm4Command {
     uint64_t indirect_base = 0;              // SetBase: guest argument-buffer address
     uint32_t indirect_offset = 0;            // Draw/Dispatch: byte offset from selected base
     IndirectDrawRegisters indirect_registers;   // Draw: where its start values go
-    IndirectDrawSeries indirect_series;   // Draw: present() for the *_MULTI packets
+    IndirectDrawSeries indirect_series;   // Draw: `present` for the *_MULTI packets
     // R_DISPATCH_INDIRECT_ADDR only: the argument buffer's whole 64-bit guest address, with no
     // base to add. `indirect_offset` is meaningless on that form and stays zero, so a consumer
     // that reads the wrong one gets an obviously wrong address instead of a plausible one.

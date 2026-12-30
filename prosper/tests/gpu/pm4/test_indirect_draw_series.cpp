@@ -50,8 +50,8 @@ private:
         uint32_t reserved, padding;
     };
     std::array<uint32_t, 256> ring_{};
-    Dcb dcb_{ring_.data(), ring_.data() + 256, ring_.data(), ring_.data() + 256, nullptr, nullptr,
-             0,            0};
+    Dcb dcb_{
+        ring_.data(), ring_.data() + 256, ring_.data(), ring_.data() + 256, nullptr, nullptr, 0, 0};
 };
 
 constexpr const char* kDrawIndexIndirectMulti = "ypVBz4uPKcQ";
@@ -67,8 +67,7 @@ using Words = std::vector<uint32_t>;
 TEST(IndirectDrawSeries, TheCallsBuildTheConsolesPacket) {
     CommandBufferCalls indexed;   // agcbuild_DcbDrawIndexIndirectMulti_b
     indexed.call(kDrawIndexIndirectMulti, 1, 2, 3, 0, 5);
-    EXPECT_EQ(indexed.words(),
-              (Words{0xc0083800, 1, 0x280, 0x280, 0x280, 3, 0, 0, 5, 0}));
+    EXPECT_EQ(indexed.words(), (Words{0xc0083800, 1, 0x280, 0x280, 0x280, 3, 0, 0, 5, 0}));
     CommandBufferCalls plain;   // agcbuild_DcbDrawIndirectMulti_a
     plain.call(kDrawIndirectMulti, 0x11111111, 0x22222222, 0x33333333, 0, 0x55555555);
     EXPECT_EQ(plain.words(), (Words{0xc0082c00, 0x11111111, 0x280, 0x280, 0x280, 0x33333333, 0, 0,
@@ -81,11 +80,12 @@ struct Arguments {
     uint32_t count = 0;
     Arguments() {
         for (uint32_t i = 0; i < 3; ++i) {
-            words[8 * i] = 30 + i;       // indices
-            words[8 * i + 1] = 1;        // instances
-            words[8 * i + 2] = 2 * i;    // start index
-            words[8 * i + 3] = 100 + i;  // start vertex
-            words[8 * i + 4] = 200 + i;  // start instance
+            const size_t at = size_t{8} * i;
+            words[at] = 30 + i;       // indices
+            words[at + 1] = 1;        // instances
+            words[at + 2] = 2 * i;    // start index
+            words[at + 3] = 100 + i;  // start vertex
+            words[at + 4] = 200 + i;  // start instance
         }
     }
 };
@@ -119,7 +119,7 @@ TEST(IndirectDrawSeries, EveryDrawHasItsOwnArguments) {
         ASSERT_EQ(resolve_indirect_draw_arguments(state, draw, resolved),
                   IndirectDrawResult::Ready);
         EXPECT_EQ(resolved.index_count, 30 + i);
-        EXPECT_EQ(resolved.index_addr, address_of(indices.data() + 2 * i));
+        EXPECT_EQ(resolved.index_addr, address_of(&indices[size_t{2} * i]));
         EXPECT_EQ(resolved.state->sh.at(kUserData + 4), 100 + i);
         EXPECT_EQ(resolved.state->sh.at(kUserData + 5), 200 + i);
     }
@@ -154,11 +154,11 @@ TEST(IndirectDrawSeries, TheCountInMemoryIsReadWhenTheDrawsRun) {
 }
 
 TEST(IndirectDrawSeries, TheDrawNumberReachesItsRegister) {
-    const IndirectDrawSeries series{.max_draws = 2, .stride = 20, .count_addr = 0};
+    const IndirectDrawSeries series{.present = true, .max_draws = 2, .stride = 20, .count_addr = 0};
     const IndirectDrawRegisters registers{.draw_number = kUserData + 7};
     const auto words = encode_indirect_series(0, registers, series, false);
     const auto decoded = decode_indirect_series(words, false);
-    ASSERT_TRUE(decoded);
+    if (!decoded) GTEST_FAIL();
     EXPECT_EQ(decoded->registers.draw_number, kUserData + 7);
     alignas(4) const std::array<uint32_t, 4> arguments{3, 1, 0, 0};
     GpuState::Draw draw;
@@ -202,9 +202,36 @@ TEST(CopyData, TheGpuClockIsATimestampWrite) {
     EXPECT_EQ(commands[0].kind, Pm4Command::Kind::ReleaseMem);
     EXPECT_EQ(commands[0].rel_data_sel, 3u);
     EXPECT_EQ(commands[0].rel_addr, 0x1234567890u);
-    CommandBufferCalls other;   // a copy from memory is not a clock
-    other.call(kDcbCopyData, 4, 3, 0x1234567890, 2, 3, 0x1000, 1, 0);
-    EXPECT_EQ(other.commands().at(0).kind, Pm4Command::Kind::Unknown);
+}
+
+TEST(CopyData, FromMemoryOrFromThePacketItself) {
+    CommandBufferCalls memory;
+    memory.call(kAcbCopyData, 2, 3, 0x1234567890, 2, 3, 0x9876543210, 0, 0);
+    const Pm4Command copy = memory.commands().at(0);
+    EXPECT_EQ(copy.kind, Pm4Command::Kind::DmaData);
+    EXPECT_EQ(copy.dd_dst, 0x1234567890u);
+    EXPECT_EQ(copy.dd_src, 0x9876543210u);
+    EXPECT_EQ(copy.dd_bytes, 4u);
+    EXPECT_EQ(copy.dd_sels, 0x0303u | kDmaDataAddressSource);
+    CommandBufferCalls value;
+    value.call(kDcbCopyData, 4, 3, 0x1234567890, 10, 3, 0x55667788'11223344, 1, 0);
+    const auto commands = value.commands();
+    ASSERT_EQ(commands.at(0).kind, Pm4Command::Kind::WriteData);
+    EXPECT_EQ(commands[0].wd_addr, 0x1234567890u);
+    ASSERT_EQ(commands[0].wd_num, 2u);
+    EXPECT_EQ(commands[0].wd_data[0], 0x11223344u);
+    EXPECT_EQ(commands[0].wd_data[1], 0x55667788u);
+}
+
+// Neither a count nor a stride: still no single draw.
+TEST(IndirectDrawSeries, NoDrawsAreNone) {
+    const Arguments arguments;
+    const std::array<uint16_t, 4> indices{};
+    GpuState state = state_with(arguments, indices.data());
+    CommandBufferCalls calls;
+    calls.call(kDrawIndirectMulti, 16, 2, 0, 0, 0);
+    for (const auto& command : calls.commands()) state.apply(command);
+    EXPECT_TRUE(state.draws.empty());
 }
 
 }   // namespace
