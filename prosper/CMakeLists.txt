@@ -3617,6 +3617,9 @@ if(TARGET prosper_core)
     SOURCES tests/hle/test_retrack_reservation.cpp
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_retained_destinations
+    SOURCES tests/gpu/pm4/test_retained_destinations.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_guest_memory_topology
     SOURCES tests/hle/memory/test_guest_memory_topology.cpp
     LIBRARIES prosper_core)
