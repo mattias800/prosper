@@ -60,7 +60,18 @@ inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const 
     std::tie(volume.alias, volume.alias_bytes) = volume_publication_alias(
         cache, base, surface.volume_guest_bytes,
         [](const RttSurf& other) { return cpu_rtt_guest_write_bytes(other, nullptr); },
-        unpublished_volume_may_overlap, superseded);
+        [&](uint64_t other, uint64_t other_bytes, uint64_t, uint64_t) {
+            if (unpublished_volume_may_overlap(other, other_bytes, cache.at(other), base,
+                                               surface.volume_guest_bytes)) {
+                const auto shared =
+                    cache.at(other).volume_memory.shared_with(surface.volume_memory);
+                return !shared || !shared->empty() ||
+                       live_rtt_ranges_overlap(other, other_bytes, base,
+                                               surface.volume_guest_bytes);
+            }
+            return false;
+        },
+        superseded);
     volume.depth_planes = newer_depth_planes_in(base, surface);
     volume.source.overlapping_alias =
         volume.alias != 0 ||

@@ -20,6 +20,7 @@
 #include "gpu/capture/writer_provenance.hpp"              // who last wrote a censused range
 #include "gpu/execute/renderer_volume_publication.hpp"   // #4625: a claimed volume's native layout
 #include "shared/rtt/rtt_authority.hpp"
+#include "shared/rtt/volume_memory.hpp"
 #include "shared/rtt/volume_superseded_ranges.hpp"
 #include "shared/rtt/volume_publication_source.hpp"   // #4625: claim, alias and release rules
 #include "shared/rtt/rtt_injection.hpp"
@@ -170,6 +171,7 @@ struct RttSurf {
     // What else has been written over that footprint since, and the depth-write generation at the
     // claim: a depth target written later is newer than the volume.
     prosper::frontend::VolumeSupersededRanges volume_superseded;
+    prosper::frontend::VolumeMemory volume_memory;   // what was behind the footprint at the claim
     uint64_t volume_claim_depth_generation = 0;
     prosper::frontend::OverwrittenVolumeImage overwritten_volume;
     std::shared_ptr<prosper::gpu::VolumeGuestPages>
@@ -287,16 +289,28 @@ inline bool g_ever_volume_target = false;
 // itself (the resolve copy below). See volume_target_index.hpp for why queries stay exact.
 inline prosper::frontend::VolumeTargetIndex g_volume_targets;
 
-inline bool unpublished_volume_may_overlap(uint64_t volume_base, uint64_t volume_bytes,
-                                    uint64_t address, uint64_t bytes) {
-    if (!volume_base || !volume_bytes || !address || !bytes) return false;
-    if (prosper::frontend::live_rtt_ranges_overlap(
-            volume_base, volume_bytes, address, bytes)) return true;
+// The parts of the volume's own addresses that [address, address + bytes) shares physically although
+// it has other addresses. Nullopt when that is not known.
+inline std::optional<std::vector<std::pair<uint64_t, uint64_t>>>
+volume_parts_aliased_by(const RttSurf& volume, uint64_t address, uint64_t bytes) {
+    return volume.volume_memory.shared_with(prosper::frontend::VolumeMemory::of(address, bytes));
+}
+
+// May [address, address + bytes) hold bytes of the volume, by address or by physical alias?
+// `volume_bytes` starts at `part`, which is the volume's address or one inside it.
+inline bool unpublished_volume_may_overlap(uint64_t part, uint64_t volume_bytes,
+                                           const RttSurf& volume, uint64_t address,
+                                           uint64_t bytes) {
+    if (!part || !volume_bytes || !address || !bytes) return false;
+    if (prosper::frontend::live_rtt_ranges_overlap(part, volume_bytes, address, bytes)) return true;
     // Direct-memory aliases can have disjoint VAs. Only a proven physical disjoint result
     // permits consuming ordinary guest bytes while renderer-only volume slices exist.
-    return ::prosper::guest_memory_topology_relation(
-        volume_base, volume_bytes, address, bytes) !=
-        ::prosper::GuestMemoryTopologyRelation::Disjoint;
+    const auto relation =
+        ::prosper::guest_memory_topology_relation(part, volume_bytes, address, bytes);
+    if (relation != ::prosper::GuestMemoryTopologyRelation::Unknown)
+        return relation == ::prosper::GuestMemoryTopologyRelation::Overlap;
+    const auto shared = volume_parts_aliased_by(volume, address, bytes);
+    return !shared || !shared->empty();
 }
 
 // What a renderer image at the reader's own address could serve it. The default, a reader of bytes,
@@ -343,11 +357,17 @@ inline bool unpublished_volume_blocks_read(uint64_t volume_base, const RttSurf& 
                                            uint64_t address, uint64_t bytes,
                                            const RendererImageReader& reader = {}) {
     using prosper::frontend::VolumeSupersededRanges;
-    if (!unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, address, bytes))
+    if (!unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, volume, address,
+                                        bytes))
         return false;
     if (!prosper::frontend::live_rtt_ranges_overlap(volume_base, volume.volume_guest_bytes, address,
-                                                    bytes))
-        return true;   // a possible physical alias: no address range speaks for it
+                                                    bytes)) {
+        const auto shared = volume_parts_aliased_by(volume, address, bytes);
+        return !shared || std::ranges::any_of(*shared, [&](const auto& part) {
+            const uint64_t at = volume_base + part.first;
+            return !volume.volume_superseded.cover_shared(at, part.second, at, part.second);
+        });
+    }
     if (address != volume_base &&
         ((reader.color_image_serves && volume.volume_superseded.holds_target(address)) ||
          newer_depth_target_at(address, volume.volume_claim_depth_generation, reader.w, reader.h)))
@@ -360,11 +380,11 @@ inline bool unpublished_volume_blocks_read(uint64_t volume_base, const RttSurf& 
     const uint64_t volume_end =
         VolumeSupersededRanges::end_of(volume_base, volume.volume_guest_bytes);
     return (address < volume_base &&
-            unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, address,
+            unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, volume, address,
                                            volume_base - address)) ||
            (end > volume_end &&
-            unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, volume_end,
-                                           end - volume_end));
+            unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, volume,
+                                           volume_end, end - volume_end));
 }
 
 inline bool materialize_uniform_rtt(RttSurf& surface) {
@@ -615,8 +635,14 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             // renderer-only slices valid guest bytes. The written ones are.
             it->second.volume_superseded.add(addr, size);
             // A write that only aliases the volume physically names none of its addresses.
-            const bool by_address = prosper::frontend::live_rtt_ranges_overlap(
+            bool by_address = prosper::frontend::live_rtt_ranges_overlap(
                 it->first, it->second.volume_guest_bytes, addr, size);
+            if (!by_address)
+                if (const auto shared = volume_parts_aliased_by(it->second, addr, size)) {
+                    by_address = true;
+                    for (const auto& [offset, bytes] : *shared)
+                        it->second.volume_superseded.add(it->first + offset, bytes);
+                }
             static std::atomic<int> reports{0};
             if (!by_address && it->second.gpu_valid && reports.fetch_add(1) < 32) {
                 const char* const origin = prosper::gpu::guest_gpu_write_origin();
@@ -674,9 +700,12 @@ inline void invalidate_cpu_rtt_guest_write(RttCache& cache, uint64_t addr, uint6
             if (entry.target == cache.end()) continue;
             const auto effect = prosper::frontend::live_rtt_guest_write_effect(
                 entry.address, entry.bytes, entry.metadata_address, entry.metadata_bytes, addr, size);
-            const auto actual_effect = entry.target->second.volume_guest_bytes &&
-                    unpublished_volume_may_overlap(entry.address, entry.bytes, addr, size)
-                ? prosper::frontend::LiveRttGuestWriteEffect::color_plane : effect;
+            const auto actual_effect =
+                entry.target->second.volume_guest_bytes &&
+                        unpublished_volume_may_overlap(entry.address, entry.bytes,
+                                                       entry.target->second, addr, size)
+                    ? prosper::frontend::LiveRttGuestWriteEffect::color_plane
+                    : effect;
             if (actual_effect == prosper::frontend::LiveRttGuestWriteEffect::none) continue;
             const bool volume_entry = entry.target->second.volume_guest_bytes != 0;
             const bool complete_volume_overwrite = volume_entry &&
@@ -746,10 +775,12 @@ inline void invalidate_cpu_rtt_guest_write(RttCache& cache, uint64_t addr, uint6
         const auto effect = prosper::frontend::live_rtt_guest_write_effect(
             it->first, cpu_rtt_guest_write_bytes(surface, census),
             surface.dcc_metadata_addr, surface.dcc_metadata_bytes, addr, size);
-        const auto actual_effect = surface.volume_guest_bytes &&
-                unpublished_volume_may_overlap(
-                    it->first, cpu_rtt_guest_write_bytes(surface, nullptr), addr, size)
-            ? prosper::frontend::LiveRttGuestWriteEffect::color_plane : effect;
+        const auto actual_effect =
+            surface.volume_guest_bytes &&
+                    unpublished_volume_may_overlap(
+                        it->first, cpu_rtt_guest_write_bytes(surface, nullptr), surface, addr, size)
+                ? prosper::frontend::LiveRttGuestWriteEffect::color_plane
+                : effect;
         const bool complete_volume_overwrite = surface.volume_guest_bytes &&
             surface.volume_footprint_proven &&
             prosper::frontend::live_rtt_complete_guest_overwrite(
@@ -1347,6 +1378,10 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
         surface.volume_superseded.clear();   // the volume is the newest version of its bytes again
         surface.overwritten_volume = {};
         surface.volume_claim_depth_generation = depth_write_generation();
+        surface.volume_memory =
+            surface.volume_guest_bytes
+                ? prosper::frontend::VolumeMemory::of(base, surface.volume_guest_bytes)
+                : prosper::frontend::VolumeMemory{};
         surface.volume_guest_pages.reset();
         if (surface.volume_guest_bytes) {
             surface.volume_guest_pages =
