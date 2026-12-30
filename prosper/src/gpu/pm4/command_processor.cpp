@@ -4040,6 +4040,7 @@ namespace {
 struct JumpCondition {
     uint64_t value = 0;
     bool readable = false;
+    bool effect_writes = false;   // one of the effects does
     bool awaits_effect = false;   // an earlier write to it has no value yet
 };
 
@@ -4049,7 +4050,11 @@ JumpCondition read_jump_condition(const std::vector<GpuState::MemoryEffect>& eff
     bool queued_write = false;
     if (!read_label_qword(address, &in_memory, &value, &queued_write)) return {};
     const auto result = overlay_ordered_qword(effects, address, &value);
-    return {value, true, result.overlay == OrderedQwordOverlay::Ambiguous};
+    // An effect was put aside behind a copy. What is queued may be older (another submission) or newer
+    // (written after that copy was applied), so with both the last one is not known.
+    const bool effect_writes = result.overlay != OrderedQwordOverlay::Untouched;
+    return {value, true, effect_writes,
+            result.overlay == OrderedQwordOverlay::Ambiguous || (effect_writes && queued_write)};
 }
 }   // namespace
 
@@ -4225,6 +4230,8 @@ void GpuState::apply(const Pm4Command& c) {
             const bool overlaps_effect = !ordered_memory_effects.empty() &&
                 retained_ordered_effect_destination_overlaps(
                     ordered_memory_effects, c.regs_vaddr, regs_bytes);
+            // The executor runs the retained work in its order; the fold is taken up again here.
+            if ((overlaps_dma || overlaps_effect) && pause_before(c.regs_vaddr)) break;
             if (overlaps_dma) {
                 // In-order execution (#2975): apply the retained DMAs so the reader sees the
                 // copied bytes, then proceed. Real hardware has no "rejection" — only ordering.
@@ -5138,29 +5145,38 @@ void GpuState::apply(const Pm4Command& c) {
             // and the blanket form is falsified by both titles clearing under either arm.
             const uint64_t jump_bytes =
                 c.jump_valid ? static_cast<uint64_t>(c.jump_dwords) * 4u : 0u;
-            const bool jump_reads_dma =
-                !dma_copies.empty() &&
-                ((c.jump_addr && jump_bytes &&
-                  retained_dma_destination_overlaps(dma_copies, c.jump_addr, jump_bytes)) ||
-                 (c.jump_pred && pred_cond_addr &&
-                  retained_dma_destination_overlaps(dma_copies, pred_cond_addr, 8)));
+            const bool target_awaits_copy =
+                !dma_copies.empty() && c.jump_addr && jump_bytes &&
+                retained_dma_destination_overlaps(dma_copies, c.jump_addr, jump_bytes);
+            const bool condition_awaits_copy =
+                !dma_copies.empty() && c.jump_pred && pred_cond_addr &&
+                retained_dma_destination_overlaps(dma_copies, pred_cond_addr, 8);
             const bool target_awaits_effect =
                 !ordered_memory_effects.empty() && c.jump_addr && jump_bytes &&
                 retained_ordered_effect_destination_overlaps(ordered_memory_effects, c.jump_addr,
                                                              jump_bytes);
-            if (jump_reads_dma) {
+            // The condition as the GPU would read it here: with every earlier write to it, also those
+            // that have not landed in guest memory yet. Copies and other writes are kept apart, so
+            // which of them came last is known only once they have run.
+            const bool has_condition = c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7);
+            JumpCondition condition =
+                has_condition ? read_jump_condition(ordered_memory_effects, pred_cond_addr)
+                              : JumpCondition{};
+            if (condition_awaits_copy && condition.effect_writes) condition.awaits_effect = true;
+            // When one of those writes cannot be known now, the submission stops here until the work
+            // before the jump has run.
+            if ((target_awaits_copy || target_awaits_effect || condition_awaits_copy ||
+                 condition.awaits_effect) &&
+                pause_before(target_awaits_copy || target_awaits_effect ? c.jump_addr
+                                                                        : pred_cond_addr))
+                break;
+            if (target_awaits_copy || condition_awaits_copy) {
                 // In-order execution (#2975): apply the retained DMAs so the jump target and
                 // predication reads see the copied bytes.
                 apply_retained_dma_copies(dma_copies);
             }
-            // The condition as the GPU would read it here: with every earlier write to it, also those
-            // that have not landed in guest memory yet. When one of them cannot be known now, the
-            // submission stops here until the work before the jump has run.
-            const bool has_condition = c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7);
-            const JumpCondition condition =
-                has_condition ? read_jump_condition(ordered_memory_effects, pred_cond_addr)
-                              : JumpCondition{};
-            if (condition.awaits_effect && pause_before(pred_cond_addr)) break;
+            if (condition_awaits_copy && !condition.awaits_effect)
+                condition = read_jump_condition(ordered_memory_effects, pred_cond_addr);
             if (target_awaits_effect || condition.awaits_effect) {
                 dma_execution_rejected = true;
                 static std::atomic<int> warned{0};

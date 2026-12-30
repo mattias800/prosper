@@ -1,7 +1,6 @@
 // direct_loops.cpp -- see direct_loops.hpp.
 #include "gpu/recompiler/direct_loops.hpp"
 
-#include "gpu/recompiler/ir/analysis/known_lanes.hpp"
 #include "gpu/recompiler/ir/cfg/exec_values.hpp"
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
@@ -54,9 +53,7 @@ std::optional<Flag> tested_flag(const Rdna2Inst& in) {
 class Loops {
 public:
     Loops(std::span<const Rdna2Inst> ins, uint32_t wave_size)
-        : ins_(ins),
-          wave_size_(wave_size),
-          cfg_(ir::cfg::build_guest_cfg(ins, {})),
+        : ins_(ins), wave_size_(wave_size), cfg_(ir::cfg::build_guest_cfg(ins, {})),
           values_(ir::cfg::build_exec_values(cfg_, ins,
                                              {.ancestor_relations = true,
                                               .mask_halves = wave_size == 64,
@@ -113,8 +110,10 @@ private:
     bool has_lane(uint32_t block) const {
         const uint32_t exec = values_.exec_after[cfg_.blocks[block].last];
         if (exec == kNone) return false;
-        const uint32_t launch = values_.exec_before[cfg_.blocks[0].first];
-        if (same(exec, launch)) return true;
+        // A jump back to the start brings another EXEC than the launch's.
+        const uint32_t launch =
+            cfg_.preds[0].empty() ? values_.exec_before[cfg_.blocks[0].first] : kNone;
+        if (launch != kNone && same(exec, launch)) return true;
         if (launch != kNone)
             for (const uint32_t quads : values_.whole_quads_of[values_.representative(launch)])
                 if (same(exec, quads)) return true;
@@ -175,7 +174,8 @@ private:
                                      [&](const auto& made) { return same(made.second, mask); }))
                 continue;
             const Rdna2Inst& in = ins_[i];
-            const uint32_t select = wave_size_ == 64 ? kSop2OpcodeCselectB64 : kSop2OpcodeCselectB32;
+            const uint32_t select =
+                wave_size_ == 64 ? kSop2OpcodeCselectB64 : kSop2OpcodeCselectB32;
             if (in.fmt != Rdna2Format::SOP2 || in.opcode != select ||
                 !same(values_.exec_before[i], values_.exec_before[write]))
                 return std::nullopt;

@@ -235,4 +235,21 @@ TEST(IrValueUses, ScalarWorkThatNothingUsesIsLeftOut) {
     EXPECT_TRUE(reduced(discards).empty());
 }
 
+// Whether a word is read again depends on the way taken.
+TEST(UnreadScalarWords, AreAskedForOnePlaceOfTheProgram) {
+    const std::vector<uint32_t> code{0xBF860002u,   // 0 s_cbranch_vccz 3
+                                     0x7E00026Au,   // 1 v_mov_b32 v0, vcc_lo
+                                     0xBF810000u,   // 2 s_endpgm
+                                     0xBEEA0380u,   // 3 s_mov_b32 vcc_lo, 0
+                                     0x02000080u,   // 4 v_cndmask_b32 v0, 0, v0, vcc
+                                     0xBF810000u};
+    const prosper::gpu::UnreadScalarWords unread(code.data(), code.size(), 64);
+    EXPECT_FALSE(unread.unread_from(1, 106));
+    EXPECT_TRUE(unread.unread_from(1, 107));
+    EXPECT_TRUE(unread.unread_from(3, 106)) << "written first";
+    EXPECT_FALSE(unread.unread_from(3, 107)) << "v_cndmask reads both words";
+    EXPECT_FALSE(unread.unread_from(0, 106));
+    EXPECT_TRUE(unread.unread_from(2, 106));
+}
+
 }   // namespace

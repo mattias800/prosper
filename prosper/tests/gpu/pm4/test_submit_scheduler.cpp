@@ -359,6 +359,61 @@ INSTANTIATE_TEST_SUITE_P(
                     JumpConditionCase{"ClearedByAWideWriteBehindACopy", true, 1, true, 0, false}),
     [](const auto& info) { return std::string(info.param.name); });
 
+// Copies and other writes to one condition: the last one in the stream decides, and stays in memory.
+class JumpBehindACopyOfItsCondition : public testing::Test {
+protected:
+    void SetUp() override {
+        prosper::guest_addresses_name_memory() = true;
+        block = {0, 0};
+        other = inside = after = 0;
+    }
+    void TearDown() override { prosper::guest_addresses_name_memory() = false; }
+    void expect(Buffer& before, bool runs) {
+        const auto target = Buffer{}.write(&inside, 1);
+        jump_if(before, block.data(), target).write(&after, 1);
+        submit_through_the_driver(before);
+        EXPECT_EQ(inside, runs ? 1u : 0u);
+        EXPECT_EQ(after, 1u) << "the submission was thrown away";
+        EXPECT_EQ(static_cast<uint32_t>(block[0]), runs ? 1u : 0u);
+    }
+
+    alignas(8) static inline std::array<uint64_t, 2> block;   // the condition and what follows it
+    alignas(8) static inline uint64_t zero = 0, one = 1, other = 0, inside = 0, after = 0;
+};
+
+TEST_F(JumpBehindACopyOfItsCondition, TheCopyIsLast) {
+    auto buffer = Buffer{}.copy(&other, &one).write(block.data(), 1).copy(block.data(), &zero);
+    expect(buffer, false);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, TheCopyIsLastBehindAWideWrite) {
+    auto buffer = Buffer{}
+                      .copy(&other, &one)
+                      .write_data(block.data(), {1, 0, 7, 0})
+                      .copy(block.data(), &zero);
+    expect(buffer, false);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, TheWriteIsLast) {
+    auto buffer = Buffer{}.copy(block.data(), &zero).write(block.data(), 1);
+    expect(buffer, true);
+}
+
+TEST_F(JumpBehindACopyOfItsCondition, OnlyTheCopyWritesIt) {
+    auto buffer = Buffer{}.copy(block.data(), &one);
+    expect(buffer, true);
+}
+
+// The register block is read in between, and is itself what the copy wrote.
+TEST_F(JumpBehindACopyOfItsCondition, ARegisterBlockIsReadBetweenTheWrites) {
+    alignas(8) static uint64_t registers = 0;
+    auto buffer = Buffer{}.copy(&registers, &zero).write(block.data(), 1);
+    buffer.words.insert(buffer.words.end(),
+                        {header(4, R_CX_REGS_INDIRECT), 1u, low(&registers), high(&registers)});
+    buffer.write(block.data(), 0);
+    expect(buffer, false);
+}
+
 TEST_F(SubmitSchedulerTest, AWaitNothingSatisfiesIsPassedAfterAWhile) {
     const auto buffer = Buffer{}.wait(&a, 1).write(&b, 1).wait(&a, 1).write(&c, 1);
     submit(kGraphics, {&buffer});

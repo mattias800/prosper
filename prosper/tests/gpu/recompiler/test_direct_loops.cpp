@@ -69,7 +69,16 @@ TEST(DirectLoops, TheFlagIsTheSccItWasMadeFrom) {
 TEST(DirectLoops, AnEntryThatMayFailTheTestKeepsIt) {
     EXPECT_EQ(direct(with(1, 0x7E140281u)), (Changed{{kLatch, kRound}})) << "v_mov_b32 v10, 1";
     EXPECT_EQ(direct(with(1, 0x7E140309u)), (Changed{{kLatch, kRound}})) << "v_mov_b32 v10, v9";
-    EXPECT_EQ(direct(with(0, 0xBEFE040Cu)), (Changed{{kLatch, kRound}})) << "s_mov_b64 exec, s[12:13]";
+    EXPECT_EQ(direct(with(0, 0xBEFE040Cu)), (Changed{{kLatch, kRound}}))
+        << "s_mov_b64 exec, s[12:13]";
+}
+
+// Behind the loop the program may start over, with the EXEC it has there: perhaps none.
+TEST(DirectLoops, AStartThatIsJumpedToIsNotTheLaunch) {
+    Words code = loop();
+    code.insert(code.end() - 1, {0xBF068004u,   // 23 s_cmp_eq_u32 s4, 0
+                                 0xBF85FFE7u});   // 24 s_cbranch_scc1 0
+    EXPECT_EQ(direct(code), (Changed{{kLatch, kRound}}));
 }
 
 TEST(DirectLoops, WhatIsNotThisLoopStays) {

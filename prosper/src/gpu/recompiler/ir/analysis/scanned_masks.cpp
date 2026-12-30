@@ -74,9 +74,10 @@ private:
     }
 
     // CONFIDENCE: HIGH -- a wave starts with a lane, and s_wqm takes none away (ISA 70648 12.3).
-    // Code that does not start the program may be entered with EXEC empty.
+    // Code that does not start the program may be entered with EXEC empty, as may its start by a jump.
     bool launched(uint32_t mask) const {
-        if (ins_.empty() || ins_.front().pc != 0 || cfg_.blocks.empty()) return false;
+        if (ins_.empty() || ins_.front().pc != 0 || cfg_.blocks.empty() || !cfg_.preds[0].empty())
+            return false;
         const uint32_t launch = values_.exec_before[cfg_.blocks.front().first];
         return is(launch, mask) ||
                (launch != kNone &&
