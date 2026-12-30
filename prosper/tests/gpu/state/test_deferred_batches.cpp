@@ -72,7 +72,7 @@ protected:
         std::string error;
         return readback_persistent_color_target(id, kSide, kSide, kFormat, pixels, error)
                    ? pixels[0]
-                   : -1;
+                   : (ADD_FAILURE() << id << ": " << error, -1);
     }
     static size_t running() { return deferred_backend_submissions().count.load(); }
 

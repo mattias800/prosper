@@ -8027,6 +8027,16 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         avoid_cache_eviction = backend_has_unproven_submission();
         return !avoid_cache_eviction;
     };
+    // Room for one more colour target of `bytes`. Finishing earlier batches may already make it.
+    const auto evict_color_targets_for = [&](VkDeviceSize bytes) {
+        const VkDeviceSize limit = persistent_color_target_limit();
+        const auto too_full = [&] {
+            return persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
+                   bytes > limit || persistent_color_target_bytes() > limit - bytes;
+        };
+        if (!too_full() || !may_evict()) return;
+        while (too_full() && evict_persistent_color_target(ctx, color_target_generation)) {}
+    };
     const bool persistent_color_targets_enabled =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
         !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BACKEND_PERSISTENT_COLOR_TARGETS");
@@ -8618,10 +8628,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             // budget floor: `ir.size > limit` (here) and `ir.size <= limit` (retention check) are evaluated
             // first, so the subtraction only runs when `ir.size <= limit`. Keep those operands ahead of it —
             // reordering would let a single over-budget target underflow the subtraction to a huge value.
-            while (
-                (persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
-                 ir.size > limit || persistent_color_target_bytes() > limit - ir.size) &&
-                may_evict() && evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(ir.size);
             if (ir.size <= limit && persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
                 persistent_color_target_bytes() <= limit - ir.size &&
@@ -8764,11 +8771,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         color1_allocation.allocationSize = color1_requirements.size;
         if (persistent_color1) {
             const VkDeviceSize limit = persistent_color_target_limit();
-            while (
-                (persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
-                 color1_requirements.size > limit ||
-                 persistent_color_target_bytes() > limit - color1_requirements.size) &&
-                may_evict() && evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(color1_requirements.size);
             if (color1_requirements.size <= limit &&
                 persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
@@ -8896,11 +8899,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         allocation.allocationSize = requirements.size;
         if (cached_extra[slot]) {
             const VkDeviceSize limit = persistent_color_target_limit();
-            while (
-                (persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
-                 requirements.size > limit ||
-                 persistent_color_target_bytes() > limit - requirements.size) &&
-                may_evict() && evict_persistent_color_target(ctx, color_target_generation)) {}
+            evict_color_targets_for(requirements.size);
             if (requirements.size <= limit &&
                 persistent_color_target_cache().size() <=
                     persistent_color_target_count_ceiling(avoid_cache_eviction) &&
