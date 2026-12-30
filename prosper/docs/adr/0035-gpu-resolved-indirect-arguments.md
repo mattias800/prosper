@@ -34,7 +34,8 @@ What is true on `main` (d4d43d8ed) today:
   refuses `firstInstance != 0`, counts above `1 << 20`, and unreadable addresses, each with a
   rate-limited `[agc] ... indirect draw skipped` line. Reading guest memory is correct only when
   the producer is CPU-visible at that moment; a GPU-produced record is read stale or forces a wait.
-  `IT_DRAW_INDEX_INDIRECT_MULTI` (`pm4_registers.hpp:37`) has no count-buffer route.
+  `IT_DRAW_INDEX_INDIRECT_MULTI` and `IT_DRAW_INDIRECT_MULTI` (`indirect_draw_series.hpp`) read their count
+  and their records the same way, on the CPU when the command processor gets there (2026-12-30).
 - **Predication is decided on the CPU at parse time.** `cond_indirect_buffer.cpp` reads the
   predicate from guest memory to choose a conditional branch, and refuses reserved modes (#4540);
   `SET_PREDICATION` polarity is packed by `pack_set_predication_control`
@@ -155,7 +156,7 @@ By measured skip reason, largest first:
    `indirect draw skipped` counts per frame, so the order below is evidence, not guess.
 2. Indirect dependencies on dispatches: barrier instead of skip (item 3).
 3. Indirect draws: device route with validation pre-pass (items 1-2).
-4. `DRAW_INDEX_INDIRECT_MULTI` with a count buffer.
+4. `DRAW_INDEX_INDIRECT_MULTI` with a count buffer on the device; on the CPU it works.
 5. Predication via conditional rendering (item 4).
 6. DGC, only for a measured GPU-produced multi-draw or dispatch sequence that fits its tokens.
 

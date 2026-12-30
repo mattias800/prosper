@@ -17,6 +17,13 @@ inline uint32_t hdr_len(uint32_t h) { return ((h >> 16) & 0x3fffu) + 2u; }  // d
 inline uint32_t hdr_op (uint32_t h) { return (h >> 8) & 0xffu; }
 inline uint32_t hdr_r  (uint32_t h) { return (h >> 2) & 0x3fu; }
 
+// COPY_DATA's control word: SRC_SEL (bits 0-3) 9 is the GPU clock, DST_SEL (8-11) 2 and 5 are memory
+// through the L2 and past it, and COUNT_SEL (16) set copies all 64 bits.
+constexpr bool copies_gpu_clock_to_memory(uint32_t control) {
+    const uint32_t destination = (control >> 8) & 0xfu;
+    return (control & 0xfu) == 9u && (destination == 2u || destination == 5u) &&
+           (control & (1u << 16)) != 0;
+}
 uint64_t lo_hi(const uint32_t* p) { return (uint64_t)p[0] | ((uint64_t)p[1] << 32); }
 }  // namespace
 
@@ -121,6 +128,22 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             c.indirect_offset = pl[0];
             c.indirect_registers = IndirectDrawRegisters::from_packet(pl[1], pl[2]);
             if (c.op == IT_DRAW_INDIRECT) c.indirect_registers.start_index = 0;
+        } else if ((c.op == IT_DRAW_INDIRECT_MULTI || c.op == IT_DRAW_INDEX_INDIRECT_MULTI) &&
+                   npl == kIndirectSeriesWords) {
+            // One packet, many draws. sceAgcDcbDraw*IndirectMulti builds this same hardware packet.
+            const bool indexed = c.op == IT_DRAW_INDEX_INDIRECT_MULTI;
+            const auto decoded = decode_indirect_series({pl, npl}, indexed);
+            c.kind = indexed ? K::DrawIndexIndirect : K::DrawIndirect;
+            c.indirect_offset = decoded->offset;
+            c.indirect_registers = decoded->registers;
+            c.indirect_series = decoded->series;
+        } else if (c.op == IT_COPY_DATA && npl == 5 && copies_gpu_clock_to_memory(pl[0])) {
+            // COPY_DATA whose source is the GPU clock is the timestamp a RELEASE_MEM with data
+            // selector 3 writes, without the cache work. Every caller seen (Super Meat Boy 3D and
+            // Resident Evil Requiem, all sites) asks for exactly this; other sources stay Unknown.
+            c.kind = K::ReleaseMem;
+            c.rel_data_sel = 3;
+            c.rel_addr = lo_hi(&pl[3]);
         } else if (c.op == IT_INDEX_BASE && npl == 2) {
             // Hardware PM4 INDEX_BASE (GFX10, 3 dwords): [0..1] = index buffer address lo/hi.
             c.kind = K::SetIndexBase;
@@ -164,11 +187,8 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             c.wm_ref = lo_hi(&pl[3]);
             c.wm_mask = lo_hi(&pl[5]);
             c.wm_valid = true;
-            // COND_EXEC (0x22) and DRAW_INDEX_INDIRECT_MULTI (0x38) deliberately stay Unknown.
-            // COND_EXEC skips the next EXEC_COUNT dwords when *addr == 0, which is not draw
-            // predication; MULTI issues COUNT draws (count possibly read from memory) at a stride,
-            // so mapping it to one DrawIndexIndirect draws the wrong number. Each needs its own
-            // processor support, not a relabel.
+            // COND_EXEC (0x22) deliberately stays Unknown: it skips the next EXEC_COUNT dwords when
+            // *addr == 0, which is not draw predication.
         } else if (c.op == IT_INDEX_TYPE) {
             c.kind = K::SetIndexType;
             if (npl >= 1) c.index_size = pl[0];

@@ -3463,6 +3463,12 @@ if(TARGET prosper_core)
     INCLUDES src
     LIBRARIES prosper_core)
 
+  # Which loads go by guest address: moved and spilled pointers do, tables inside the program do not.
+  prosper_add_gtest(test_address_loads
+    SOURCES tests/gpu/recompiler/test_address_loads.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
+
   # A fixed direct map replaces tracked direct memory; flexible memory and untracked ranges stay refused.
   prosper_add_gtest(test_dmem_fixed_remap
     SOURCES tests/hle/memory/test_dmem_fixed_remap.cpp
@@ -6461,6 +6467,9 @@ endif()
       LIBRARIES prosper_core)
     prosper_add_gtest(test_agc_dcb
       SOURCES tests/gpu/pm4/test_agc_dcb.cpp
+      LIBRARIES prosper_core)
+    prosper_add_gtest(test_indirect_draw_series
+      SOURCES tests/gpu/pm4/test_indirect_draw_series.cpp
       LIBRARIES prosper_core)
 
     # #1143: each sceAgc*GetSize must equal its builder's emitted dword count — drift guard.

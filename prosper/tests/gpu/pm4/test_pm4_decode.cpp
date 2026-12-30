@@ -598,7 +598,17 @@ TEST(Pm4Decode, Contract) {
         CHECK(c == 24, "consumed 24 dwords of cond/multi-draw/wait64 packets");
         CHECK(cond_ops.size() == 3, "walked 3 cond/multi-draw/wait64 packets");
         CHECK(cond_ops[0].kind == K::Unknown, "COND_EXEC stays Unknown (it is not predication)");
-        CHECK(cond_ops[1].kind == K::Unknown, "DRAW_INDEX_INDIRECT_MULTI stays Unknown");
+        CHECK(cond_ops[1].kind == K::DrawIndexIndirect, "DRAW_INDEX_INDIRECT_MULTI draws");
+        CHECK(cond_ops[1].indirect_offset == 0x19000u, "its first argument offset");
+        CHECK(cond_ops[1].indirect_series.max_draws == 19u &&
+                  cond_ops[1].indirect_series.stride == 20u &&
+                  cond_ops[1].indirect_series.count_addr == 0u,
+              "nineteen draws, five words apart, counted by the packet");
+        CHECK(cond_ops[1].indirect_registers.base_vertex == 0x98u &&
+                  cond_ops[1].indirect_registers.start_instance == 0x99u &&
+                  cond_ops[1].indirect_registers.start_index == 0u &&
+                  cond_ops[1].indirect_registers.draw_number == 0u,
+              "its start values go to the registers it names");
         CHECK(cond_ops[2].kind == K::WaitRegMem && cond_ops[2].wm_valid, "op2 is WaitRegMem");
         CHECK(cond_ops[2].wm_func == 3u, "op2 wm_func == 3");
         CHECK(cond_ops[2].wm_addr == 0x0000000c800040a8ull, "op2 wm_addr matches");

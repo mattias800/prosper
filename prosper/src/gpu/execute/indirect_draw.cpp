@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "diagnostics/env_cache.hpp"
+#include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 
@@ -86,7 +87,8 @@ void count_draw(const Arguments& args) {
 // The registers of one draw, with the start values where the shader looks for them.
 std::shared_ptr<const GpuState> state_with_start_values(const GpuState& state,
                                                         const IndirectDrawRegisters& registers,
-                                                        const Arguments& args) {
+                                                        const Arguments& args,
+                                                        uint32_t draw_number) {
     auto own = std::make_shared<GpuState>();
     own->cx = state.cx;
     own->sh = state.sh;
@@ -100,10 +102,28 @@ std::shared_ptr<const GpuState> state_with_start_values(const GpuState& state,
     if (registers.base_vertex) own->sh.set(registers.base_vertex, args.base_vertex);
     if (registers.start_index) own->sh.set(registers.start_index, args.start_index);
     if (registers.start_instance) own->sh.set(registers.start_instance, args.start_instance);
+    if (registers.draw_number) own->sh.set(registers.draw_number, draw_number);
     return own;
 }
 
 }   // namespace
+
+bool past_end_of_indirect_series(const GpuState::Draw& draw) {
+    if (draw.series_count_addr == 0) return false;
+    if (!guest_readable(draw.series_count_addr, sizeof(uint32_t))) {
+        static std::atomic<int> warned{0};
+        if (warned.fetch_add(1) < 24)
+            std::fprintf(stderr, "[agc] multi draw skipped: unreadable count at 0x%llx\n",
+                         static_cast<unsigned long long>(draw.series_count_addr));
+        if (draw.series_index == 0)
+            prosper::diagnostics::perf::drop_draw(
+                prosper::diagnostics::perf::DropReason::IndirectDrawArguments);
+        return true;
+    }
+    uint32_t count = 0;
+    std::memcpy(&count, reinterpret_cast<const void*>(draw.series_count_addr), sizeof(count));
+    return draw.series_index >= count;
+}
 
 IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
                                                    const GpuState::Draw& source,
@@ -112,6 +132,7 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
     if (!source.indirect) return IndirectDrawResult::Ready;
     static std::atomic<int> warned{0};
     constexpr int kWarnings = 24;
+    if (past_end_of_indirect_series(source)) return IndirectDrawResult::Nothing;
     Arguments args;
     if (!read_arguments(source, args)) {
         if (warned.fetch_add(1) < kWarnings)
@@ -146,7 +167,7 @@ IndirectDrawResult resolve_indirect_draw_arguments(const GpuState& draw_state,
     resolved.has_vertex_offset_override = true;
     const IndirectDrawRegisters& registers = source.indirect_registers;
     if (registers.any()) {
-        resolved.state = state_with_start_values(draw_state, registers, args);
+        resolved.state = state_with_start_values(draw_state, registers, args, source.series_index);
         // The program adds the start vertex to its vertex number, so its buffers reach that far.
         if (registers.base_vertex) resolved.delivered_base_vertex = args.base_vertex;
     }

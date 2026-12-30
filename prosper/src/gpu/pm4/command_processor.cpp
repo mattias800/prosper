@@ -4218,6 +4218,33 @@ const std::shared_ptr<const GpuState>& GpuState::refresh_state_snapshot() {
     return last_snapshot_;
 }
 
+// The draws of one *_MULTI packet, up to the most there can be. How many of them happen is read when
+// they are executed: a compute pass of the same submit usually writes that number.
+void GpuState::append_indirect_series(Draw first, const IndirectDrawSeries& series) {
+    // Far above what a scene asks for (hundreds to a few thousand); a larger count is a misread one.
+    constexpr uint32_t kMaxDraws = 1u << 16;
+    if (series.max_draws > kMaxDraws) {
+        prosper::diagnostics::perf::drop_draw(
+            prosper::diagnostics::perf::DropReason::IndirectDrawArguments);
+        static std::atomic<int> warned{0};
+        if (warned.fetch_add(1) < 8)
+            fprintf(stderr, "[agc] multi draw skipped: %u draws at 0x%llx\n", series.max_draws,
+                    (unsigned long long)first.indirect_args_addr);
+        return;
+    }
+    first.series_count_addr = series.count_addr;
+    const uint64_t arguments = first.indirect_args_addr;
+    for (uint32_t i = 0; i < series.max_draws; ++i) {
+        Draw draw = first;
+        draw.series_index = i;
+        if (arguments != 0) draw.indirect_args_addr = arguments + uint64_t{i} * series.stride;
+        // Each draw is an operation of its own to everything that orders or names operations.
+        if (i != 0) ++command_order;
+        draw.command_order = command_order;
+        draws.push_back(std::move(draw));
+    }
+}
+
 void GpuState::apply(const Pm4Command& c) {
     using K = Pm4Command::Kind;
     command_order = c.stream_order ? c.stream_order : command_order + 1;
@@ -4694,7 +4721,10 @@ void GpuState::apply(const Pm4Command& c) {
             if (indirect_graphics_base <= UINT64_MAX - c.indirect_offset)
                 d.indirect_args_addr = indirect_graphics_base + c.indirect_offset;
             d.command_order = command_order;
-            draws.push_back(std::move(d));
+            if (c.indirect_series.present())
+                append_indirect_series(std::move(d), c.indirect_series);
+            else
+                draws.push_back(std::move(d));
             break;
         }
         case K::ReleaseMem:

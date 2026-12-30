@@ -18,9 +18,16 @@ struct IndirectDrawRegisters {
     uint32_t base_vertex = 0;
     uint32_t start_index = 0;   // DRAW_INDEX_INDIRECT only
     uint32_t start_instance = 0;
+    uint32_t draw_number = 0;   // the *_MULTI packets only: which draw of the packet this one is
 
     [[nodiscard]] constexpr bool any() const {
-        return base_vertex != 0 || start_index != 0 || start_instance != 0;
+        return base_vertex != 0 || start_index != 0 || start_instance != 0 || draw_number != 0;
+    }
+
+    // The register a packet's location word names, or 0 for one outside the user registers.
+    static constexpr uint32_t user_register(uint32_t location) {
+        const uint32_t first = agc::Pm4::SPI_SHADER_USER_DATA_GS_0;
+        return location >= first && location < first + 32u ? location : 0u;
     }
 
     // From the ShaderDrawModifier sceAgcDcbDrawIndirect / sceAgcDcbDrawIndexIndirect take. Bits 0-2
@@ -44,10 +51,6 @@ struct IndirectDrawRegisters {
     // BASE_VTX_LOC and START_INDX_LOC, then START_INST_LOC and START_INDX_ENABLE. The console writes
     // 0x280 for a value nobody wants, which is outside the user registers.
     static constexpr IndirectDrawRegisters from_packet(uint32_t locations, uint32_t instance) {
-        const auto user_register = [](uint32_t location) -> uint32_t {
-            const uint32_t first = agc::Pm4::SPI_SHADER_USER_DATA_GS_0;
-            return location >= first && location < first + 32u ? location : 0u;
-        };
         constexpr uint32_t kStartIndexEnable = 1u << 28;
         return {.base_vertex = user_register(locations & 0xffffu),
                 .start_index =

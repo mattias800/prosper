@@ -297,6 +297,10 @@ struct GpuState {
         // been put there. The vertex numbers do not include it, but the program's reads do.
         IndirectDrawRegisters indirect_registers;
         uint32_t delivered_base_vertex = 0;
+        // One draw of a *_MULTI packet: its place in the packet, and where the guest keeps the number
+        // of draws that really happen (0 when the packet itself says).
+        uint32_t series_index = 0;
+        uint64_t series_count_addr = 0;
     };
     std::vector<Draw> draws;                             // one per DrawIndexAuto / DrawIndex
     // Compute dispatch + register state AT the packet. Compute is not executed yet, but retaining
@@ -456,6 +460,7 @@ struct GpuState {
     // Stops before a packet that reads `address` until the work folded so far has run.
     bool pause_before(uint64_t address);
     void apply(const Pm4Command& c);
+    void append_indirect_series(Draw first, const IndirectDrawSeries& series);
 
     // State-at-draw snapshot for the i-th draw, or the folded end state if that draw has no snapshot.
     const GpuState& state_at_draw(size_t i) const {

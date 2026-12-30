@@ -4,6 +4,7 @@
 // ONLY place the executor touches process-global state; execute_gpustate() itself (gpu_execute.hpp) stays
 // pure. No Vulkan here — the backend is a std::function injected by whoever owns a device (the runtime
 // binary at startup, or a test via render_runner.h), so prosper_core links this without Vulkan.
+#include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/resources/cube_sampling.hpp"
@@ -11127,6 +11128,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         read_points.advance();
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
+                // Most draws of a *_MULTI packet lie past the count its culling pass left; they are
+                // not work, so nothing below should look at them.
+                if (render && past_end_of_indirect_series(st.draws[operation.index])) break;
                 if (prepare_draw_runs && position >= draw_run_end) prepare_draw_run(position);
                 // PROSPER_DRAW_CENSUS=1 — the most basic number about a missing world, and nothing
                 // reported it: how many draws does prosper actually execute, and how many of them
@@ -11317,8 +11321,11 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 }
                 if (!render) break;
                 if (st.draws[operation.index].indirect &&
-                    producer_taint.may_be_stale(st.draws[operation.index].indirect_args_addr,
-                                                5u * sizeof(uint32_t))) {
+                    (producer_taint.may_be_stale(st.draws[operation.index].indirect_args_addr,
+                                                 5u * sizeof(uint32_t)) ||
+                     (st.draws[operation.index].series_count_addr != 0 &&
+                      producer_taint.may_be_stale(st.draws[operation.index].series_count_addr,
+                                                  sizeof(uint32_t))))) {
                     // The indirect latch drops this draw SILENTLY on an ordinary run -- the failure
                     // is recorded only when a capture trace happens to be active. On a title whose
                     // world is GPU-driven that is the difference between "the world is missing" and

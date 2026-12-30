@@ -125,6 +125,7 @@ constexpr uint32_t kDwDrawIndexIndirect  = 4;
 // AGC packet is inferred from the published PM4 layout rather than measured from a guest reservation.
 // CONFIDENCE: HIGH that 4 is not an overrun, which is the property #1748 makes load-bearing.
 constexpr uint32_t kDwDrawIndirect       = 4;
+constexpr uint32_t kDwCopyData = 6;   // the hardware packet, as the console builds it
 constexpr uint32_t kDwDispatch           = 6;
 constexpr uint32_t kDwDispatchIndirect   = 4;
 // The ACB form is one dword larger because it carries a whole 64-bit address where the DCB form
@@ -2804,6 +2805,14 @@ static bool is_async_compute_submit(const char* who) {
             reason, count, index);
     std::abort();
 }
+// The words at the packet the decoder stopped at, so that the abort names what is missing.
+static void report_undecoded_packet(const gpu::CommandBuffer& buffer, size_t at) {
+    fprintf(stderr, "[agc] undecoded packet at dword %zu of %zu:", at, (size_t)buffer.dwords);
+    const size_t from = at >= 8 ? at - 8 : 0;
+    for (size_t i = from; i < std::min<size_t>(at + 10, buffer.dwords); ++i)
+        fprintf(stderr, "%s%08x", i == at ? " | " : " ", buffer.data[i]);
+    fprintf(stderr, "\n");
+}
 // Folds and executes one submission up to its end or to a wait that does not hold yet.
 static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
                              const std::optional<SubmitCallStamp>& call_stamp) {
@@ -2932,14 +2941,20 @@ static uint64_t submit_dcb_buffers_here(const gpu::CommandBuffer* buffers, size_
         // decoder also owns diagnostic counters). This does not establish partial acceptance.
         for (size_t i = 0; i < buffer_count; ++i) {
             std::vector<gpu::Pm4Command> commands;
-            if (gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands) != buffers[i].dwords)
+            const size_t decoded = gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands);
+            if (decoded != buffers[i].dwords) {
+                report_undecoded_packet(buffers[i], decoded);
                 unsupported_multi_dcb("incomplete PM4 decode", buffer_count, i);
+            }
             for (const auto& command : commands)
                 // CbNop emits IT_NOP/r=0 data padding. The legacy decoder labels it Unknown,
                 // but skipping its payload is the builder's established no-op behavior.
                 if (command.kind == gpu::Pm4Command::Kind::Unknown &&
-                    !(command.op == gpu::IT_NOP && command.r == 0))
+                    !(command.op == gpu::IT_NOP && command.r == 0)) {
+                    report_undecoded_packet(
+                        buffers[i], static_cast<size_t>(command.payload - 1 - buffers[i].data));
                     unsupported_multi_dcb("unknown PM4 packet", buffer_count, i);
+                }
         }
     }
     const bool async_compute = is_async_compute_submit(who);
@@ -3738,6 +3753,74 @@ HLE(agc_dcb_draw_indirect) {
     cmd[3] = static_cast<uint32_t>(a2 >> 32u);
     return reinterpret_cast<uint64_t>(cmd);
 }
+// sceAgcDcbDrawIndexIndirectMulti / sceAgcDcbDrawIndirectMulti: (dcb, byte offset from the argument
+// base, count is in memory, count, count address, stride, ShaderDrawModifier). The first six are where
+// the console's own packets put its marker arguments (console_oracle, agcbuild_Dcb*IndirectMulti_*);
+// Resident Evil Requiem's two callers show the seventh, and set the third exactly when they pass an
+// address. Four RE Engine and Team Ninja titles draw with these, and every such draw was lost while
+// the calls were unregistered. The packet is the hardware's. The console wraps it in two writes of a
+// register that the CPU side never reads back, which are left out.
+uint64_t build_indirect_series(uint64_t dcb, uint32_t offset, bool count_in_memory, uint32_t count,
+                               uint64_t count_addr, uint32_t stride, uint64_t modifier,
+                               bool indexed) {
+    auto registers = gpu::IndirectDrawRegisters::from_modifier(modifier);
+    if (!indexed) registers.start_index = 0;
+    // Bits 3-8 and 24-28 have been zero so far. One of them must ask for the number of the draw,
+    // which a game that sets it needs. CONFIDENCE: LOW on where, so say so instead of guessing.
+    constexpr uint64_t kUnread = (0x3full << 3) | (0x1full << 24);
+    if ((modifier & kUnread) != 0) {
+        static std::atomic<int> reported{0};
+        if (reported.fetch_add(1) < 8)
+            fprintf(stderr, "[agc] multi draw: modifier 0x%llx asks for something nobody reads\n",
+                    (unsigned long long)modifier);
+    }
+    const auto words = gpu::encode_indirect_series(
+        offset, registers,
+        {.max_draws = count, .stride = stride, .count_addr = count_in_memory ? count_addr : 0},
+        indexed);
+    uint32_t* cmd;
+    const uint32_t op = indexed ? gpu::IT_DRAW_INDEX_INDIRECT_MULTI : gpu::IT_DRAW_INDIRECT_MULTI;
+    if (!begin_packet(dcb, 1u + (uint32_t)words.size(), op, 0, &cmd)) return 0;
+    std::copy(words.begin(), words.end(), cmd + 1);
+    return reinterpret_cast<uint64_t>(cmd);
+}
+HLE9(agc_dcb_draw_index_indirect_multi) {
+    (void)a7, (void)a8;
+    return build_indirect_series(a0, (uint32_t)a1, (a2 & 1u) != 0, (uint32_t)a3, a4, (uint32_t)a5,
+                                 a6, true);
+}
+HLE9(agc_dcb_draw_indirect_multi) {
+    (void)a7, (void)a8;
+    return build_indirect_series(a0, (uint32_t)a1, (a2 & 1u) != 0, (uint32_t)a3, a4, (uint32_t)a5,
+                                 a6, false);
+}
+// sceAgcDcbCopyData / sceAgcAcbCopyData: (cb, destination, its cache policy, destination address,
+// source, its cache policy, source address or value, copy 64 bits, confirm the write). The fields are
+// where the console puts its marker arguments (console_oracle, agcbuild_*CopyData_*); on the graphics
+// ring both selectors come doubled, with a low bit the console's packet does not show. The three that
+// follow the sixth are read from the callers of two games, which all ask for the GPU clock.
+// CONFIDENCE: HIGH for that use, MED for the last argument.
+uint64_t build_copy_data(uint64_t cb, uint32_t to, uint32_t to_policy, uint64_t to_addr,
+                         uint32_t from, uint32_t from_policy, uint64_t from_value, uint32_t wide,
+                         uint32_t confirm) {
+    uint32_t* cmd;
+    if (!begin_packet(cb, kDwCopyData, gpu::IT_COPY_DATA, 0, &cmd)) return 0;
+    cmd[1] = (from & 0xfu) | ((to & 0xfu) << 8) | ((from_policy & 3u) << 13) | ((wide & 1u) << 16) |
+             ((confirm & 1u) << 20) | ((to_policy & 3u) << 25);
+    cmd[2] = (uint32_t)from_value;
+    cmd[3] = (uint32_t)(from_value >> 32u);
+    cmd[4] = (uint32_t)to_addr;
+    cmd[5] = (uint32_t)(to_addr >> 32u);
+    return reinterpret_cast<uint64_t>(cmd);
+}
+HLE9(agc_dcb_copy_data) {
+    return build_copy_data(a0, (uint32_t)a1 >> 1, (uint32_t)a2, a3, (uint32_t)a4 >> 1, (uint32_t)a5,
+                           a6, (uint32_t)a7, (uint32_t)a8);
+}
+HLE9(agc_acb_copy_data) {
+    return build_copy_data(a0, (uint32_t)a1, (uint32_t)a2, a3, (uint32_t)a4, (uint32_t)a5, a6,
+                           (uint32_t)a7, (uint32_t)a8);
+}
 HLE(agc_dcb_dispatch_indirect) {
     uint32_t* cmd; if (!begin_packet(a0, kDwDispatchIndirect, IT_NOP, R_DISPATCH_INDIRECT, &cmd)) return 0;
     cmd[1] = static_cast<uint32_t>(a1);
@@ -4153,6 +4236,10 @@ void register_agc_hle() {
     RN("k3GhuSNmBLU", agc_cb_dispatch);              // sceAgcCbDispatch (dimensions x/y/z, modifier)
     RN("RmaJwLtc8rY", agc_dcb_set_base_indirect_args);       // graphics/compute indirect base
     RN("u2T2DiA5hRI", agc_dcb_stall_command_buffer_parser); // parser visibility barrier
+    RN("ypVBz4uPKcQ", agc_dcb_draw_index_indirect_multi);
+    RN("kUlvghKs-mA", agc_dcb_draw_indirect_multi);
+    RN("1rZSWUv1IRc", agc_dcb_copy_data);
+    RN("qzMN2XKGA4k", agc_acb_copy_data);
     RN("t1vNu082-jM", agc_dcb_draw_index_indirect);         // indexed indirect draw
     RN("1q1titRBL6o", agc_dcb_draw_indirect);               // sceAgcDcbDrawIndirect (#2929)
     RN("CtB+A9-VxO0", agc_dcb_dispatch_indirect);           // sceAgcDcbDispatchIndirect (offset)
