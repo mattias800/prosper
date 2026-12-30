@@ -36,6 +36,7 @@
 #include "shared/live/borrowed_seed_copy.hpp"
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/layered_image_sources.hpp"
+#include "shared/live/dispatch_repeats.hpp"
 #include "shared/live/gpu_home_copies.hpp"
 #include "shared/live/home_copy_census.hpp"
 #include "shared/live/idle_compute_memory.hpp"
@@ -636,6 +637,8 @@ struct CachedComputeBuffer {
     // `result_buffer` holds the bytes of `buffer`. Not after an upload: another dispatch may have
     // asked for it, so an unchanged source alone does not prove it.
     bool result_current = false;
+    // Names the bytes of `buffer`: another number after every change (dispatch_repeats.hpp).
+    uint64_t generation = prosper::frontend::next_buffer_generation();
     // What shaders use instead of `buffer` on a discrete GPU.
     prosper::frontend::CachedDeviceCopy device_copy;
 };
@@ -1211,6 +1214,7 @@ struct VulkanComputeContext : DispatchObjects {
     prosper::frontend::ComputeBcFormats bc_formats;
     prosper::gpu::GuestMemoryImport guest_memory;
     prosper::frontend::ResultHistory result_history;
+    prosper::frontend::RepeatedDispatches repeated_dispatches;
     // Stage 1 of the descriptor lift (#2412): true when this compute device can express an indexed
     // descriptor array. Assigned on the own-device path below, and inherited from SharedVulkanContext on
     // the adopt path -- both are real assignments. An earlier revision of this comment claimed the
@@ -2049,7 +2053,10 @@ struct VulkanComputeContext : DispatchObjects {
                 unmap_memory(cached.memory);
             }
             cached.content_valid = true;
-            if (!upload_skipped) cached.device_copy.current = cached.result_current = false;
+            if (!upload_skipped) {
+                cached.device_copy.current = cached.result_current = false;
+                cached.generation = prosper::frontend::next_buffer_generation();
+            }
             if (!key.host_data) {
                 ComputeBufferCostScope cost(timing.enabled, timing.upload_watch_ms);
                 validate_cached_buffer_source(key, upload_skipped
@@ -2153,10 +2160,21 @@ struct VulkanComputeContext : DispatchObjects {
     }
 
     // A dispatch is about to write the buffer.
-    void forget_cached_buffer_proofs(const ComputeBufferCacheKey& key) {
-        const auto found = buffer_cache.find(key);
-        if (found != buffer_cache.end())
-            found->second.uniform_fill_valid = found->second.result_current = false;
+    void forget_cached_buffer_proofs(BoundBuffer& buffer) {
+        const auto found = buffer_cache.find(buffer.cache_key);
+        if (found == buffer_cache.end()) return;
+        found->second.uniform_fill_valid = found->second.result_current = false;
+        buffer.generation_before = found->second.generation;
+        buffer.generation_written = found->second.generation =
+            prosper::frontend::next_buffer_generation();
+    }
+
+    // The dispatch wrote what was there already, and nobody has written it since.
+    void cached_buffer_kept_its_bytes(const BoundBuffer& buffer) {
+        const auto found = buffer_cache.find(buffer.cache_key);
+        if (found != buffer_cache.end() && buffer.generation_written &&
+            found->second.generation == buffer.generation_written)
+            found->second.generation = buffer.generation_before;
     }
 
     // It has completed, and refreshed every previous result it was given.
@@ -5565,6 +5583,29 @@ static void publish_in_place_output(const prosper::gpu::ComputeItem& item,
                                          item.command_order, item.code_addr);
 }
 
+// The output holds what it held before. Says so to everyone who would hear of a write.
+static void publish_unchanged_output(VulkanComputeContext& ctx,
+                                     const prosper::gpu::ComputeItem& item,
+                                     const KnownFillProof* known_fill, BoundBuffer& buffer) {
+    ComputeBufferTiming& timing = buffer.timing;
+    const prosper::gpu::ShaderResource& r = *buffer.resource;
+    if (r.gpu_addr || r.host_data) {
+        ComputeBufferCostScope cost(timing.enabled, timing.notify_ms);
+        notify_unchanged_buffer_for(known_fill, buffer);
+    }
+    if (buffer.persistent) {
+        ComputeBufferCostScope cost(timing.enabled, timing.source_validation_ms);
+        ctx.validate_cached_buffer_source(buffer.cache_key,
+                                          ComputeBufferSourceProof::PublishedUnchanged);
+    }
+    if (!r.host_data && prosper::gpu::writer_provenance_enabled()) {
+        ComputeBufferCostScope cost(timing.enabled, timing.provenance_ms);
+        prosper::gpu::record_guest_write(prosper::gpu::GuestWriterKind::ComputeBuffer, r.gpu_addr,
+                                         r.size, item.submit_no, item.dispatch_index,
+                                         item.command_order, item.code_addr);
+    }
+}
+
 struct DispatchTailState {
     VulkanComputeContext& ctx;
     const prosper::gpu::ComputeItem& item;
@@ -5608,6 +5649,7 @@ struct DispatchTailState {
     double& writeback_images_ms;
     double& writeback_prepare_ms;
     double& writeback_publish_ms;
+    std::optional<prosper::frontend::DispatchRepeat>& repeat;
 };
 
 // The completed-dispatch tail of execute_item: indirect-argument readback, buffer and image
@@ -5783,6 +5825,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                     std::memcpy(&changed, flag_bytes + j * flag_stride, sizeof(changed));
                     if (target.buffer) {
                         prosper::frontend::note_compared_result(ctx, *target.buffer, changed == 0);
+                        if (!changed) ctx.cached_buffer_kept_its_bytes(*target.buffer);
                         target.buffer->timing.gpu_compare = changed ? "changed" : "unchanged";
                     }
                     if (target.image) target.image->gpu_result_unchanged = changed == 0;
@@ -5876,22 +5919,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                  buffer.resource->binding,
                                  (unsigned long long)buffer.resource->gpu_addr,
                                  buffer.resource->size);
-                if (buffer.resource->gpu_addr || buffer.resource->host_data) {
-                    ComputeBufferCostScope cost(timing.enabled, timing.notify_ms);
-                    notify_unchanged_buffer(buffer);
-                }
-                if (buffer.persistent) {
-                    ComputeBufferCostScope cost(timing.enabled, timing.source_validation_ms);
-                    ctx.validate_cached_buffer_source(
-                        buffer.cache_key, ComputeBufferSourceProof::PublishedUnchanged);
-                }
-                if (!buffer.resource->host_data && writer_provenance_enabled()) {
-                    ComputeBufferCostScope cost(timing.enabled, timing.provenance_ms);
-                    record_guest_write(GuestWriterKind::ComputeBuffer,
-                                       buffer.resource->gpu_addr, buffer.resource->size,
-                                       item.submit_no, item.dispatch_index,
-                                       item.command_order, item.code_addr);
-                }
+                publish_unchanged_output(ctx, item, known_fill, buffer);
                 continue;
             }
             if (buffer.in_place) {
@@ -6096,6 +6124,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
         writeback_buffers_ms = std::chrono::duration<double, std::milli>(
             ComputeClock::now() - writeback_buffers_start).count();
         if (!readback_ok) return;
+        if (state.repeat) state.repeat->completed(ctx, buffers);
         const auto writeback_images_start = ComputeClock::now();
         // Storage-image writeback (#590): copy exact-width texels or pack raw uvec4 channels back
         // into the guest format, then restore its linear or 3D tiled address layout and notify the
@@ -7144,6 +7173,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     VkBuffer indirect_args_buffer = VK_NULL_HANDLE;
     VkDeviceSize indirect_args_offset = 0;
     bool device_indirect = false;
+    std::optional<prosper::frontend::DispatchRepeat> repeat;
     if (item.indirect_args_addr) {
         constexpr uint64_t kArgumentBytes = 3u * sizeof(uint32_t);
         // The executor already refused an aliasing table; a replayed or hand-built item has not been
@@ -7769,9 +7799,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         return reinterpret_cast<uint8_t*>(uintptr_t(resource->gpu_addr));
     };
 
-    const auto notify_unchanged_buffer = [&](const BoundBuffer& buffer) {
-        notify_unchanged_buffer_for(known_fill, buffer);
-    };
 
     do {
         std::vector<VkDescriptorSetLayoutBinding> layout_bindings(descriptors.size());
@@ -11658,24 +11685,35 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 notify_compute_authority_boundary({ComputeAuthorityBoundaryKind::Compute,
                     item.submit_no, item.command_order, buffer.resource->gpu_addr,
                     known_fill->written_bytes, true});
-                notify_unchanged_buffer(buffer);
             }
-            {
-                ComputeBufferCostScope cost(buffer.timing.enabled, buffer.timing.source_validation_ms);
-                ctx.validate_cached_buffer_source(buffer.cache_key, ComputeBufferSourceProof::PublishedUnchanged);
-            }
-            if (writer_provenance_enabled()) {
-                ComputeBufferCostScope cost(buffer.timing.enabled, buffer.timing.provenance_ms);
-                record_guest_write(GuestWriterKind::ComputeBuffer, buffer.resource->gpu_addr,
-                    buffer.resource->size, item.submit_no, item.dispatch_index,
-                    item.command_order, item.code_addr);
-            }
+            publish_unchanged_output(ctx, item, known_fill, buffer);
             g_cached_fill_dispatches.fetch_add(1, std::memory_order_relaxed);
             writeback_buffers_ms = std::chrono::duration<double, std::milli>(
                 ComputeClock::now() - writeback_start).count();
             phase_marks.mark_writeback();
             ok = true;
             break;
+        }
+
+        if (images.empty() && !buffers.empty() && !device_indirect && !report.texture_heap &&
+            !trace && prosper::frontend::repeated_dispatches_are_skipped()) {
+            repeat.emplace(ctx, item, spirv.id(), buffers);
+            if (repeat->repeats()) {
+                phase_marks.mark_nothing_dispatched();
+                for (auto& buffer : buffers) {
+                    if (!buffer.writable || buffer.alias_of != SIZE_MAX) continue;
+                    buffer.timing.writeback = "not-run";
+                    buffer.timing.gpu_compare = "not-recorded";
+                    ctx.result_history.seen(buffer.resource->gpu_addr, buffer.resource->size, true);
+                    notify_compute_authority_boundary(
+                        {ComputeAuthorityBoundaryKind::Compute, item.submit_no, item.command_order,
+                         buffer.resource->gpu_addr, buffer.resource->size, true});
+                    publish_unchanged_output(ctx, item, known_fill, buffer);
+                }
+                phase_marks.mark_writeback();
+                ok = true;
+                break;
+            }
         }
 
         // Layout: the buffer bindings (filled above) + one entry per image binding (#590).
@@ -12789,9 +12827,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             vkCmdPushConstants(command, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                static_cast<uint32_t>(item.user_sgprs.size() * sizeof(uint32_t)),
                                item.user_sgprs.data());
-        for (const auto& buffer : buffers)
+        for (auto& buffer : buffers)
             if (buffer.alias_of == SIZE_MAX && buffer.persistent && buffer.writable)
-                ctx.forget_cached_buffer_proofs(buffer.cache_key);
+                ctx.forget_cached_buffer_proofs(buffer);
         // PROSPER_GPU_BREADCRUMBS: a marker before and after the dispatch, so a device loss names the
         // window the GPU stopped inside rather than the submission that observed it (trap 170). The
         // site is built only when armed.
@@ -13388,7 +13426,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      .writeback_buffers_ms = writeback_buffers_ms,
                                      .writeback_images_ms = writeback_images_ms,
                                      .writeback_prepare_ms = writeback_prepare_ms,
-                                     .writeback_publish_ms = writeback_publish_ms};
+                                     .writeback_publish_ms = writeback_publish_ms,
+                                     .repeat = repeat};
         device_buffers.completed();
         ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);

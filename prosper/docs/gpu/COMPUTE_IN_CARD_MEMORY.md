@@ -31,6 +31,15 @@ memory. The output of tiling and untiling stays in device memory (#5613).
   that: a dispatch that only reads the buffer may have uploaded newer guest bytes in between.
   `result_current` in the buffer cache does.
   `PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS=1` is the control arm.
+- **A dispatch that would change nothing is not run** (`dispatch_repeats.hpp`). A shader is a function
+  of its program, its constants and the buffers it reaches. When a run left every output as it was, a
+  later one with the same program, constants, group counts and buffer contents would do so too. Outputs
+  count as contents, so a shader that adds to its output never qualifies. A buffer that the cache keeps
+  (from 1 MiB) is compared by `CachedComputeBuffer::generation`, a number that is replaced whenever its
+  bytes may have changed; smaller ones by their bytes, up to 1 MiB per dispatch. Everyone who writes to
+  a cached buffer has to give it a new number. A skipped dispatch still announces its outputs as
+  written and unchanged. Dispatches with images, loads by address, group counts read by the GPU, GDS or
+  buffers bound over guest memory always run. `PROSPER_RUN_REPEATED_DISPATCHES=1` is the control arm.
 - **An image copied to another by way of a buffer** (`bridged_image_copy.hpp`) uses a buffer on the
   card. An RTX 4090 needs 5.2 ms to write a 3200x1800 stencil plane to host memory and 0.06 ms to
   its own; a depth plane differs far less (0.88 and 0.69 ms).

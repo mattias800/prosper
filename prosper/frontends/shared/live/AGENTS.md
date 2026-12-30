@@ -28,6 +28,8 @@ found Vulkan.
   once), because per-word shader stores and atomics are very slow over PCIe (#5613).
 - `idle_compute_memory.hpp` — the allocations the compute pool keeps for reuse. The card and the PC's
   memory have a limit each.
+- `dispatch_repeats.hpp` — which dispatches would change nothing and are not run again. The decision is
+  in `shared/compute/repeated_dispatches.hpp`.
 - `bridged_image_copy.hpp` — image to image by way of a buffer, where Vulkan has no direct copy
   (stencil and depth planes, packed float texels). The buffer is in device memory on a discrete GPU.
 - `dispatch_device_buffers.hpp` — on a discrete GPU, which of a dispatch's buffers the shader sees as
