@@ -856,6 +856,36 @@ TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatStillRuns) {
     expect_colour(guest_texel(0, 0), {77, 88});
 }
 
+TEST_F(LayerWriteback, MetadataOfAnImageIsNotStoredUnderWorkThatStillRuns) {
+    constexpr size_t kBytes = 0x100;
+    auto* const memory = reinterpret_cast<uint8_t*>(guest_);
+    const prosper::frontend::StorageDccPlane plane{.data = memory, .bytes = kBytes};
+    ShaderResource image{};
+    image.metadata_addr = guest_;
+    const auto publish = [&] {
+        prosper::frontend::publish_uncompressed_storage_dcc(image, plane, ComputeItem{}, 0, false);
+    };
+    std::atomic<uint32_t> finished{0};   // stands for the GPU
+    prosper::host::set_gpu_completion_word(&finished);
+    prosper::host::note_gpu_work_submitted(1);
+    std::memset(memory, 0xff, kBytes);
+    publish();   // nothing changes, so there is nothing to wait for
+    EXPECT_FALSE(prosper::host::gpu_completion_reached(1)) << "waited until it gave up";
+    std::memset(memory, 0x00, kBytes);
+    bool too_early = false;
+    std::thread gpu([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        too_early = *reinterpret_cast<const std::atomic<uint8_t>*>(guest_) != 0;
+        finished = 1;
+    });
+    publish();
+    gpu.join();
+    prosper::host::set_gpu_completion_word(nullptr);
+    EXPECT_FALSE(too_early);
+    EXPECT_EQ(memory[0], 0xff);
+    EXPECT_EQ(memory[kBytes - 1], 0xff);
+}
+
 // Once compute numbers its work, the GPU writes small targets, and nobody waits for that.
 TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
     ASSERT_NO_FATAL_FAILURE(give_the_game_a_screen());

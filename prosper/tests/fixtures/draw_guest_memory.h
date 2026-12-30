@@ -7,7 +7,8 @@
 //
 // The GPU then reads the bytes when the draw runs, not when it is recorded, as on the console. Nothing
 // prosper does may change them in between: the executor finishes a pass before it applies the next
-// label, upload, DMA copy or CPU fill, and a dispatch on the GPU is ordered behind the pass.
+// upload, DMA copy or CPU fill, a label waits for the pass on the thread that lands it, and a dispatch
+// on the GPU is ordered behind the pass.
 //
 // Same-TU companion of render_runner.h, included inside prosper::test. The caller holds
 // BackendPersistentResourceGuard.

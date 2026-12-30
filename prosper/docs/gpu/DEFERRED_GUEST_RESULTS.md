@@ -182,7 +182,11 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   the submit thread waits for a write that is landing, and for the GPU only when a resource write is
   queued.
 - **The CPU finishes all drawing before it stores into guest memory itself**
-  (`finish_submitted_drawing`), because draws read guest memory in place.
+  (`finish_submitted_drawing`, `publish_uncompressed_storage_dcc`), because draws read guest memory
+  in place.
+- **Known limit:** a shader of the next submit that reads a label itself, or bytes of a `WRITE_DATA`
+  that overlaps one, can still see the old value, because the write lands when the GPU is done and not
+  before the next submit starts. Label waits and DMA sources do see it.
 - Work that was numbered but never ran counts as done only after everything before it
   (`gpu_work_never_ran`).
 - Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off), `PROSPER_SMALL_TARGETS_BY_CPU=1`,
@@ -197,7 +201,7 @@ off against on, switched every 3 s within one run, flips per second new / old, m
 | The same, prosper held to 8 of the 24 processor threads | 1.11, 1.04 | 6 of 6, 4 of 7 pairs |
 | Dragon Quest VII, gameplay | 1.00 | 10 of 21 pairs |
 
-Every flip still shows a picture (0.99 to 1.00 per flip in both arms). The waits in
+Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The waits in
 `finish_submitted_drawing` came to less than 1 ms per run. What remains in Kena is about 4 s of 90 s
 ahead of `WRITE_DATA` packets, which the CPU stores (`[submitted-work]`, "renderer results made guest
 bytes").

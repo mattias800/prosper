@@ -4,6 +4,7 @@
 #include "gpu/capture/writer_provenance.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/output_write_notify.hpp"
 #include <algorithm>
@@ -53,6 +54,13 @@ bool storage_dcc_plane_is_colour_clear(const StorageDccPlane& plane) {
                        [&](uint8_t code) { return code == plane.data[0]; });
 }
 
+namespace {
+bool says_uncompressed(const StorageDccPlane& plane) {
+    return std::all_of(plane.data, plane.data + plane.bytes,
+                       [](uint8_t code) { return code == 0xff; });
+}
+}   // namespace
+
 void mark_storage_dcc_uncompressed(const ShaderResource& resource, const StorageDccPlane& plane,
                                    const char* origin) {
     if (!plane.data || !plane.bytes) return;
@@ -72,6 +80,11 @@ void mark_storage_dcc_uncompressed(const ShaderResource& resource, const Storage
 void publish_uncompressed_storage_dcc(const ShaderResource& resource, const StorageDccPlane& plane,
                                       const ComputeItem& item, uint32_t binding, bool trace) {
     if (!plane.data || !plane.bytes) return;
+    if (!resource.dcc_metadata_host_data && !says_uncompressed(plane)) {
+        // Work that still runs may read those bytes in place.
+        prosper::gpu::retire_deferred_graphics();
+        prosper::host::wait_for_submitted_gpu_work();
+    }
     mark_storage_dcc_uncompressed(resource, plane, "compute-writeback(metadata-reset)");
     if (!resource.dcc_metadata_host_data && writer_provenance_enabled())
         record_guest_write(GuestWriterKind::ComputeBuffer, resource.metadata_addr, plane.bytes,

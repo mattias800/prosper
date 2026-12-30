@@ -82,7 +82,7 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
         if (!announced && waited > std::chrono::seconds(2)) {
             announced = true;
             signal_safe_message(
-                "[gpu-completion] waiting for more than 2 s for a dispatch to finish\n");
+                "[gpu-completion] waiting for more than 2 s for the GPU to finish its work\n");
         }
         // The thread that would notice a hung GPU may be this one, and a fault handler holds the
         // lock of the hidden pages, for which other threads wait 20 s (kFaultPatienceNs).
@@ -91,7 +91,7 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
             const uint64_t all = std::max(number, g_submitted.load(std::memory_order_acquire));
             uint64_t before = g_given_up.load(std::memory_order_relaxed);
             while (before < all && !g_given_up.compare_exchange_weak(before, all)) {}
-            signal_safe_message("[gpu-completion] ERROR: a dispatch did not finish in time; the "
+            signal_safe_message("[gpu-completion] ERROR: the GPU did not finish in time; the "
                                 "guest may now read memory that it had yet to write\n");
         }
     }
