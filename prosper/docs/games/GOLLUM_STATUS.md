@@ -14,6 +14,19 @@ existed before that date.
 
 ## Where it stands
 
+**Rung 2 (2026-12-30): the title screen renders in 3D** in `prosper-app` on Linux/RADV, on a default launch with
+`PROSPER_NULL_PAGE=1`, about 40 s in, and holds. The startup films play before it. What is left on that screen:
+
+- two fragment and five compute programs are refused, and one draw and one repeated dispatch take their arguments from a
+  buffer that prosper does not resolve (`[lost-draws]`, `[lost-dispatches]` and `rule=dropped-draws` at the end of a
+  run's log name them);
+- of the programs recorded from it, the refusals left are 3D views of a texture with several mips, image atomics, M0
+  in `v_movrels`, and one branch shape ("backward else").
+
+The rest of this page is the way there, from 2026-08-22 on.
+
+## Where it stood on 2026-08-22
+
 A default launch gets a long way in a short time and then stops hard:
 
 - Every module links, including the 32 Wwise plug-in `.prx`es under `prx/`.
@@ -154,11 +167,3 @@ a string in it (`P = *(void**)block`, C-string at `P+0x08`, flag at `P+0x30`) an
 put a block of its own there: `FMallocBinned3 Attempt to free an unrecognized block`, fatal. The two
 time stamps go back the same way.
 
-## What would move this to rung 1
-
-1. ~~Settle the +0x20 ownership contract~~: done, see above.
-2. Then whatever the movie pipeline wants next — every crash since the fix has moved
-   further into Electra's own logic, which is exactly the shape of progress.
-3. Failing that, establish whether Unreal's Electra has a configuration under which `PPSA06367`
-   skips its startup movies through an ordinary guest path rather than a forced one. Nothing here
-   is currently known about that, and a forced skip would not be acceptance evidence anyway.

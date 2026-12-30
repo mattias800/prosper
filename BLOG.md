@@ -19,6 +19,30 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-30
+
+### Gollum's title screen, in 3D
+
+*The Lord of the Rings: Gollum* used to end in a white frame; it now reaches its title screen ([tracker](https://github.com/mattias800/prosper/issues/2900)).
+
+![The Lord of the Rings: Gollum, title screen](assets/screenshots/gollum-title-20261230.webp)
+
+### Darksiders II's films, no longer green or too fast
+
+The opening films of *Darksiders II Deathinitive Edition* play in the right colours and at the right speed, up to the
+title screen ([tracker](https://github.com/mattias800/prosper/issues/3497)).
+
+![Darksiders II Deathinitive Edition, title screen](assets/screenshots/darksiders2-title-20261230.webp)
+
+### Dawnwalker starts a new game
+
+*The Blood of Dawnwalker* gets through its opening and begins to load the first level, where the GPU still gives up
+([tracker](https://github.com/mattias800/prosper/issues/4792)).
+
+![The Blood of Dawnwalker, the opening](assets/screenshots/dawnwalker-opening-20261230.webp)
+
+![The Blood of Dawnwalker, loading the first level](assets/screenshots/dawnwalker-loading-20261230.webp)
+
 ## 2026-12-29
 
 ### Onimusha's whole title screen, and the desk behind Requiem's menu
