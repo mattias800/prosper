@@ -8027,16 +8027,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         avoid_cache_eviction = backend_has_unproven_submission();
         return !avoid_cache_eviction;
     };
-    // Room for one more colour target of `bytes`. Finishing earlier batches may already make it.
-    const auto evict_color_targets_for = [&](VkDeviceSize bytes) {
-        const VkDeviceSize limit = persistent_color_target_limit();
-        const auto too_full = [&] {
-            return persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
-                   bytes > limit || persistent_color_target_bytes() > limit - bytes;
-        };
-        if (!too_full() || !may_evict()) return;
-        while (too_full() && evict_persistent_color_target(ctx, color_target_generation)) {}
-    };
     const bool persistent_color_targets_enabled =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
         !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BACKEND_PERSISTENT_COLOR_TARGETS");
@@ -8083,6 +8073,16 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     resource.persistent_render_target_id == volume_attempt.ids[slot])
                     return disposition.refuse(DD::VolumeFeedback, out);   // no prior snapshot
     const uint64_t color_target_generation = ++persistent_color_target_generation();
+    // Room for one more colour target of `bytes`. Finishing earlier batches may already make it.
+    const auto evict_color_targets_for = [&](VkDeviceSize bytes) {
+        const VkDeviceSize limit = persistent_color_target_limit();
+        const auto too_full = [&] {
+            return persistent_color_target_cache().size() > persistent_color_target_count_limit() ||
+                   bytes > limit || persistent_color_target_bytes() > limit - bytes;
+        };
+        if (!too_full() || !may_evict()) return;
+        while (too_full() && evict_persistent_color_target(ctx, color_target_generation)) {}
+    };
     VkInstance inst = ctx.inst; (void)inst; VkPhysicalDevice phys = ctx.phys;
     VkDevice dev = ctx.dev; VkQueue queue = ctx.queue; uint32_t qfi = ctx.qfi;
     // The command pool is acquired BEFORE any other resource (#3721). Acquisition can fail under
