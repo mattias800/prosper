@@ -453,6 +453,8 @@ struct GpuState {
 
     // Fold one decoded command into the state. Reads register arrays via their (1:1-mapped) vaddr.
     bool pause_at_wait(const Pm4Command& wait);   // false: carry on past the wait
+    // Stops before a packet that reads `address` until the work folded so far has run.
+    bool pause_before(uint64_t address);
     void apply(const Pm4Command& c);
 
     // State-at-draw snapshot for the i-th draw, or the folded end state if that draw has no snapshot.

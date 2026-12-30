@@ -4036,6 +4036,23 @@ static OrderedQwordOverlayResult overlay_ordered_qword(
             last_applied, result};
 }
 
+namespace {
+struct JumpCondition {
+    uint64_t value = 0;
+    bool readable = false;
+    bool awaits_effect = false;   // an earlier write to it has no value yet
+};
+
+JumpCondition read_jump_condition(const std::vector<GpuState::MemoryEffect>& effects,
+                                  uint64_t address) {
+    uint64_t in_memory = 0, value = 0;
+    bool queued_write = false;
+    if (!read_label_qword(address, &in_memory, &value, &queued_write)) return {};
+    const auto result = overlay_ordered_qword(effects, address, &value);
+    return {value, true, result.overlay == OrderedQwordOverlay::Ambiguous};
+}
+}   // namespace
+
 static const char* ordered_qword_overlay_name(OrderedQwordOverlay overlay) {
     switch (overlay) {
         case OrderedQwordOverlay::Untouched: return "untouched";
@@ -5127,29 +5144,33 @@ void GpuState::apply(const Pm4Command& c) {
                   retained_dma_destination_overlaps(dma_copies, c.jump_addr, jump_bytes)) ||
                  (c.jump_pred && pred_cond_addr &&
                   retained_dma_destination_overlaps(dma_copies, pred_cond_addr, 8)));
-            const bool jump_reads_effect =
-                !ordered_memory_effects.empty() &&
-                ((c.jump_addr && jump_bytes &&
-                  retained_ordered_effect_destination_overlaps(
-                      ordered_memory_effects, c.jump_addr, jump_bytes)) ||
-                 (c.jump_pred && pred_cond_addr &&
-                  retained_ordered_effect_destination_overlaps(
-                      ordered_memory_effects, pred_cond_addr, 8)));
+            const bool target_awaits_effect =
+                !ordered_memory_effects.empty() && c.jump_addr && jump_bytes &&
+                retained_ordered_effect_destination_overlaps(ordered_memory_effects, c.jump_addr,
+                                                             jump_bytes);
             if (jump_reads_dma) {
                 // In-order execution (#2975): apply the retained DMAs so the jump target and
                 // predication reads see the copied bytes.
                 apply_retained_dma_copies(dma_copies);
             }
-            if (jump_reads_effect) {
+            // The condition as the GPU would read it here: with every earlier write to it, also those
+            // that have not landed in guest memory yet. When one of them cannot be known now, the
+            // submission stops here until the work before the jump has run.
+            const bool has_condition =
+                c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7);
+            const JumpCondition condition =
+                has_condition ? read_jump_condition(ordered_memory_effects, pred_cond_addr)
+                              : JumpCondition{};
+            if (condition.awaits_effect && pause_before(pred_cond_addr)) break;
+            if (target_awaits_effect || condition.awaits_effect) {
                 dma_execution_rejected = true;
                 static std::atomic<int> warned{0};
                 const uint64_t ord = warned.fetch_add(1) + 1;
                 if (ord <= 24 || (ord & (ord - 1)) == 0)
                     fprintf(stderr,
-                            "[agc] ordered DMA submit rejected #%llu: Jump reads target/predication "
-                            "memory overlapping a retained memory-effect (target=0x%llx bytes=%llu "
-                            "cond=0x%llx order=%llu)\n",
-                            (unsigned long long)ord,
+                            "[agc] ordered DMA submit rejected #%llu: a retained memory-effect writes "
+                            "the %s of a Jump (target=0x%llx bytes=%llu cond=0x%llx order=%llu)\n",
+                            (unsigned long long)ord, target_awaits_effect ? "target" : "condition",
                             (unsigned long long)c.jump_addr, (unsigned long long)jump_bytes,
                             (unsigned long long)pred_cond_addr,
                             (unsigned long long)command_order);
@@ -5167,9 +5188,8 @@ void GpuState::apply(const Pm4Command& c) {
             // rather than inventing another.
             static const bool predlog = getenv("PROSPER_PREDLOG") != nullptr;
             bool skip = false;
-            uint64_t cond = 0;
-            if (c.jump_pred && pred_cond_addr && !(pred_cond_addr & 7) &&
-                guest_readable(pred_cond_addr, 8)) {
+            const uint64_t cond = condition.value;
+            if (condition.readable) {
                 // #3574: THIS READ HAPPENS WHILE THE STREAM IS STILL BEING FOLDED, so it cannot see
                 // anything a COMPUTE DISPATCH in this same submit produces -- compute runs at ordered
                 // realization, downstream of here. The staleness guard above covers retained DMA
@@ -5244,7 +5264,6 @@ void GpuState::apply(const Pm4Command& c) {
                                 (unsigned long long)last_cp_sync_order,
                                 (unsigned long long)last_dispatch_order);
                 }
-                memcpy(&cond, (const void*)(uintptr_t)pred_cond_addr, sizeof cond);
                 skip = predicated_jump_skips(pred_op, cond);
             } else if (c.jump_pred && pred_cond_addr) {
                 report_unreadable_predicate_condition(pred_cond_addr);
@@ -5346,9 +5365,9 @@ static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, Gpu
         trace_pm4_command(c, st.jump_depth);
         st.apply(c);
         if (st.wait_pause && st.wait_pause->wait) {
-            // The wait is folded again when the queue resumes; an enclosing jump is not.
+            // The packet that stopped is folded again when the queue resumes; a jump around it is not.
             const uint32_t* packet = c.payload - 1;
-            const uint32_t* next = c.kind == Pm4Command::Kind::WaitRegMem ? packet : packet + c.len;
+            const uint32_t* next = st.wait_pause->rest.empty() ? packet : packet + c.len;
             if (next < buf + consumed)
                 st.wait_pause->rest.push_back({next, static_cast<size_t>(buf + consumed - next)});
             break;
