@@ -842,6 +842,7 @@ TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
         // The harness reads the last target back. The CPU has those texels and stores them itself.
         DrawItem last = small_draw(kSize, kSize, tile, {1, 2});
         last.color0_base = last.color_targets[0].base += 0x100000;
+        last.color_targets[0].layer_layout.block += 0x100000;
         const DrawItem small = small_draw(9, 5, tile, {77, 88});
         (void)render_submit_items({small, last}, kSize, kSize);
         if (prosper::frontend::small_targets_written_by_gpu() == before) {

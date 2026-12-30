@@ -38,7 +38,7 @@ copies_of_texels(const prosper::gpu::TargetGuestLayout& layout, uint64_t block_b
     const uint32_t bpt = layout.bytes_per_texel;
     const uint32_t count = layout.width * layout.height;
     // One byte of the number of each texel at a time, laid out as the texels are, says where it went.
-    std::vector<uint32_t> number_at(block_bytes / bpt, 0);
+    auto number_at = std::vector<uint32_t>(block_bytes / bpt, 0);
     for (uint32_t byte = 0; byte < 2; ++byte) {
         std::vector<uint8_t> texels(size_t{count} * bpt), block(block_bytes);
         for (uint32_t i = 0; i < count; ++i)
