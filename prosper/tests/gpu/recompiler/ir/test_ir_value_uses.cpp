@@ -239,7 +239,7 @@ TEST(IrValueUses, ScalarWorkThatNothingUsesIsLeftOut) {
 TEST(UnreadScalarWords, AreAskedForOnePlaceOfTheProgram) {
     const std::vector<uint32_t> code{0xBF860002u,   // 0 s_cbranch_vccz 3
                                      0x7E00026Au,   // 1 v_mov_b32 v0, vcc_lo
-                                     0xBF810000u,   // 2 s_endpgm
+                                     0xBF820002u,   // 2 s_branch 5
                                      0xBEEA0380u,   // 3 s_mov_b32 vcc_lo, 0
                                      0x02000080u,   // 4 v_cndmask_b32 v0, 0, v0, vcc
                                      0xBF810000u};
