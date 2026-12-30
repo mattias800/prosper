@@ -4010,8 +4010,9 @@ struct LiveRenderPhase {
     // dispatch. The renderer may submit this span's graphics batch and return WITHOUT waiting for
     // its fence; the executor retires it (wait + completion bookkeeping) at the next non-dispatch
     // operation, the next render callback, or the end of the submit (retire_deferred_graphics).
-    // Never set for the final span or an authoritative-readback span. Declared last so the
-    // positional initializers above keep their meaning.
+    // Never set for an authoritative-readback span. Where the batch has a completion number
+    // (set_numbered_graphics_leaver), also set before a label and for the final span.
+    // Declared last so the positional initializers above keep their meaning.
     bool defer_batch_completion = false;
 
     bool allows_deferred_scanout_readback() const {
@@ -4025,6 +4026,9 @@ struct LiveRenderPhase {
 // later operation may observe the batch's completion from the CPU. Executor thread only.
 void set_deferred_graphics_retirer(void (*fn)());
 void retire_deferred_graphics();
+// Retires it only if it has no completion number (host/memory/gpu_completion.hpp). With one, a queued
+// completion write waits for the batch by itself, and the submit may end while the GPU still draws.
+void set_numbered_graphics_leaver(void (*fn)());
 // The same for dispatches that were submitted and not waited for (ComputeItem::may_be_chained).
 void set_chained_compute_retirer(void (*fn)());
 // Why the CPU waited for everything submitted so far; the exit report `[submitted-work]` counts by it.
@@ -4042,9 +4046,10 @@ enum class RetireReason : uint8_t {
 // Both: every GPU command submitted so far is complete. Ahead of an ordered operation whose effect
 // the guest may see, and of a store by prosper in guest order.
 void retire_submitted_work(RetireReason reason);
-// Ahead of a queued completion write, and at the end of a submit. The write waits for the compute work
-// before it by its number, so only drawing, which has no number, is waited for here.
+// Ahead of a queued completion write, and at the end of a submit. The write waits for the work before
+// it by its number, so only drawing without one is waited for here.
 void leave_submitted_work_running(RetireReason reason);
+bool numbered_graphics_may_run_on();   // so a span before such a point need not be waited for
 // On unless PROSPER_NO_COMPUTE_CHAINING, which is there for comparisons.
 bool compute_chaining_enabled();
 // Whether the ordered executor asks for deferral before a dispatch. On unless

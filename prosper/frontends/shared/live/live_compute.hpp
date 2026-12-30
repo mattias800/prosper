@@ -10,13 +10,26 @@
 #include <cstdint>
 #include <memory>
 #include <functional>
+#include <span>
 #include <vector>
+#include <vulkan/vulkan.h>
 
 namespace prosper::gpu {
 struct MipChainPlan;
 }
 
 namespace prosper::frontend {
+
+// The next completion number (host/memory/gpu_completion.hpp), recorded behind everything before it on
+// the queue that the renderer shares with live compute. The command buffer has to be submitted next.
+// 0: compute has no such queue or nothing to write numbers to. Submit thread.
+uint32_t record_gpu_completion_number(VkCommandBuffer command);
+void gpu_completion_number_failed(uint32_t number);   // it was not submitted after all
+
+// The GPU copies texels of a renderer image into guest memory [addr, addr+bytes), behind everything
+// that was submitted, and nobody waits. `texels` count from `addr`. False: nothing was done.
+bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
+                                 std::span<const VkBufferImageCopy> texels);
 
 enum class ComputeImageCacheClass : uint8_t { sampled, storage };
 

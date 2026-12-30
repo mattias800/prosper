@@ -11057,7 +11057,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     } deferred_graphics_retire_guard;
     const bool defer_graphics_wait = graphics_deferred_wait_enabled();
     auto flush_span = [&](bool authoritative_readback = false, bool before_dispatch = false,
-                          bool final_span = false) {
+                          bool final_span = false, bool before_label = false) {
         const bool has_draws = !span.empty();
         if (!render || (!has_draws && (!final_span || !result.render_spans))) return;
         if (has_draws)
@@ -11066,12 +11066,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         LiveRenderPhase saved = g_live_phase;
         g_live_phase = {result.render_spans == 0, final_span, authoritative_readback};
         g_live_phase.source_submit = submit_no;
-        // Only a span whose NEXT operation is a dispatch: the dispatch reaches renderer state
+        // A span whose NEXT operation is a dispatch: the dispatch reaches renderer state
         // through the live-target bridge, whose CPU reads submit and wait their own fence on the
         // same queue (which covers this batch), and its GPU reads are ordered by queue submission
-        // plus the batch's trailing barrier. Every other operation retires first.
-        g_live_phase.defer_batch_completion = defer_graphics_wait && before_dispatch &&
-                                              !final_span && !authoritative_readback;
+        // plus the batch's trailing barrier. Before a queued label, and at the end of the submit,
+        // the label waits for the batch's number. Every other operation retires first.
+        g_live_phase.defer_batch_completion =
+            defer_graphics_wait && !authoritative_readback &&
+            ((before_dispatch && !final_span) ||
+             ((before_label || final_span) && numbered_graphics_may_run_on()));
         // A layered depth replay becomes one item per slice here, moving the span's own items
         // (ngg_depth_slices.hpp); the registered renderer's wrapper then finds nothing to copy.
         expand_ngg_depth_slices_in_place(span);
@@ -11412,6 +11415,10 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
+                // A batch that still runs would have this draw refused.
+                if (scalar_ordering && graphics_producer_status().pending &&
+                    draw_can_take_scalar_read_point(read_state))
+                    retire_deferred_graphics();
                 auto scalar_inputs =
                     scalar_ordering
                         ? prepare_ordered_scalar_draw(read_points, submit_no,
@@ -12082,7 +12089,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 producer_epoch_ok = true;
                 break;
             case RetainedSubmitKind::MemoryEffect:
-                flush_span();
+                flush_span(false, false, false, /*before_label=*/true);
                 // #3948: a label/EOP/WRITE_DATA write tells the guest everything before it is done,
                 // so nothing before it may still be pending when it lands.
                 if (lands_at_once(st.ordered_memory_effects[operation.index].cmd))

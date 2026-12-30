@@ -109,6 +109,12 @@ inline VkFormat host_format(const RttSurf& surface) {
     return prosper::test::backend_color_format(surface.format);
 }
 
+// The renderer's texels are the guest's, or are once red and blue have changed places.
+inline bool guest_format_is_swapped_integer(const RttSurf& surface, VkFormat format) {
+    return guest_format_is_bgra_integer(surface.guest_format) && color_texel_bytes(format) == 4u &&
+           format != VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
 // The texels of a target as the guest keeps them, row by row. Null when `texels` has them, else why
 // not.
 inline const char* guest_texels(uint64_t base, RttSurf& surface, std::vector<uint8_t>& texels,
@@ -119,9 +125,7 @@ inline const char* guest_texels(uint64_t base, RttSurf& surface, std::vector<uin
         return "its pixels are gone, or a clear of it is still to be applied";
     if (surface.w != layout.width || surface.h != layout.height)
         return "the renderer keeps it at another size";
-    const bool bgra_integer = guest_format_is_bgra_integer(surface.guest_format) &&
-                              color_texel_bytes(format) == 4u &&
-                              format != VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    const bool bgra_integer = guest_format_is_swapped_integer(surface, format);
     if (!(bgra_integer || live_target_holds_guest_bits(surface.guest_format, format)) ||
         color_texel_bytes(format) != layout.bytes_per_texel)
         return "the renderer keeps it in another form";
@@ -190,6 +194,19 @@ inline std::vector<DrawnTarget*> clean_watches_of_tail(const RttCache& cache,
     return clean;
 }
 
+// After the guest bytes of `surface` were replaced by its texels, which is no change by the game.
+// `clean`: see clean_watches_of_tail, from before that.
+inline void note_layer_written(RttSurf& surface, const LayerBytes& range,
+                               const std::vector<DrawnTarget*>& clean) {
+    prosper::host::guest_write_watch_notify_host_write_done(range.begin, range.bytes);
+    prosper::gpu::note_guest_bytes_replaced(range.begin, range.bytes);
+    surface.written_back = true;
+    if (surface.drawn && surface.drawn->since_drawn && !surface.drawn->since_drawn.rearm())
+        surface.drawn->since_drawn = {};
+    for (DrawnTarget* level : clean)
+        if (!level->since_drawn.rearm()) level->since_drawn = {};
+}
+
 // Null when it was written, else why not.
 inline const char* write_back_layer(const RttCache& cache, uint64_t base, RttSurf& surface,
                                     const LayerBytes& range, SubmissionBatch* batch) {
@@ -210,14 +227,7 @@ inline const char* write_back_layer(const RttCache& cache, uint64_t base, RttSur
         prosper::host::guest_write_watch_notify_host_overwrite(range.begin, range.bytes);
     lay_out_as_guest(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(range.begin)), range.bytes,
                      texels, surface.guest_layout);
-    prosper::host::guest_write_watch_notify_host_write_done(range.begin, range.bytes);
-    prosper::gpu::note_guest_bytes_replaced(range.begin, range.bytes);
-    surface.written_back = true;
-    // This write is no change by the game.
-    if (surface.drawn && surface.drawn->since_drawn && !surface.drawn->since_drawn.rearm())
-        surface.drawn->since_drawn = {};
-    for (DrawnTarget* level : clean)
-        if (!level->since_drawn.rearm()) level->since_drawn = {};
+    note_layer_written(surface, range, clean);
     return nullptr;
 }
 

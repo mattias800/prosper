@@ -4,6 +4,7 @@
 // including test links Vulkan::Vulkan.
 #pragma once
 #include <thread>
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_write_watch.hpp"   // VA->phys for the #2932 target census
 #include "host/memory/guest_memory_map.hpp"    // mapping generation for opt-in range census
 #include "hle/memory/guest_memory_topology.hpp" // authoritative physical aliases for DS invalidation
@@ -3756,6 +3757,23 @@ inline std::atomic<BackendSubmissionBatch*>& deferred_backend_submission_slot() 
     return slot;
 }
 
+// Work on the queue is numbered (host/memory/gpu_completion.hpp), by whoever owns the word that the GPU
+// writes the numbers to. `record` puts the next number, behind everything before it, into a command
+// buffer that is submitted next; 0: there are no numbers. `failed`: that submission never ran.
+struct BackendCompletionNumbers {
+    uint32_t (*record)(VkCommandBuffer) = nullptr;
+    void (*failed)(uint32_t) = nullptr;
+};
+inline BackendCompletionNumbers& backend_completion_numbers() {
+    static BackendCompletionNumbers numbers;
+    return numbers;
+}
+// Whether the deferred batch has one. Submit thread only.
+inline bool& deferred_backend_submission_numbered() {
+    static bool numbered = false;
+    return numbered;
+}
+
 inline bool backend_submission_deferred() {
     return deferred_backend_submission_slot().load(std::memory_order_acquire) != nullptr;
 }
@@ -3781,6 +3799,10 @@ inline bool retire_deferred_backend_submission() {
     return true;
 }
 
+inline void retire_unnumbered_backend_submission() {
+    if (!deferred_backend_submission_numbered()) (void)retire_deferred_backend_submission();
+}
+
 // Submit `batch` and return without waiting for it. A trailing global memory barrier is appended
 // so every later command on the queue -- the dispatch that follows, a readback's copy -- is
 // ordered after, and sees the writes of, the whole batch: the dependency the CPU fence wait used
@@ -3798,6 +3820,8 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     bool recorded = vkBeginCommandBuffer(lease.command, &begin) == VK_SUCCESS;
+    uint32_t number = 0;
+    const BackendCompletionNumbers numbers = backend_completion_numbers();
     if (recorded) {
         // The last pass did not flush, so it did not close the batch's device envelope either
         // (the backend writes the end timestamp only into a flushing command). Close it here so
@@ -3809,9 +3833,11 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         vkCmdPipelineBarrier(lease.command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier,
                              0, nullptr, 0, nullptr);
+        if (numbers.record) number = numbers.record(lease.command);
         recorded = vkEndCommandBuffer(lease.command) == VK_SUCCESS;
     }
     if (!recorded) {
+        if (number) numbers.failed(number);
         release_render_command_pool(ctx.dev, ctx.qfi, lease);
         return false;
     }
@@ -3823,13 +3849,16 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         // A refused or failed submit finishes the batch here, and its failure cleanups touch the
         // persistent-resource domain. Same guard as retirement.
         const BackendPersistentResourceGuard guard;
+        if (number) prosper::host::note_gpu_work_submitted(number);
         if (!batch->submit_deferred(ctx.dev, ctx.queue)) {
             batch.reset();   // completes (runs cleanups) inside the guard
+            if (number) numbers.failed(number);
             return false;
         }
     }
     if (prosper::diagnostics::perf::enabled())
         prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::GpuGraphicsDeferred);
+    deferred_backend_submission_numbered() = number != 0;
     deferred_backend_submission_slot().store(batch.release(), std::memory_order_release);
     return true;
 }

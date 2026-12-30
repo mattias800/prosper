@@ -1552,6 +1552,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         fprintf(stderr, "[render] backend target-submit batching enabled (experimental)\n");
     prosper::gpu::set_deferred_graphics_retirer(
         [] { (void)prosper::test::retire_deferred_backend_submission(); });
+    prosper::test::backend_completion_numbers() = {record_gpu_completion_number,
+                                                   gpu_completion_number_failed};
+    prosper::gpu::set_numbered_graphics_leaver(prosper::test::retire_unnumbered_backend_submission);
     // Every registration shares process state; taking this reference initializes only empty slots.
     auto* const callback_state = &CallbackState::instance();
     prosper::gpu::set_submit_renderer(
