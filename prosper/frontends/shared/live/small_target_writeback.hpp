@@ -9,6 +9,7 @@
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_compute.hpp"
 
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdint>
@@ -61,6 +62,12 @@ copies_of_texels(const prosper::gpu::TargetGuestLayout& layout, uint64_t block_b
     return copies;
 }
 
+// For tests.
+inline std::atomic<uint64_t>& small_targets_written_by_gpu() {
+    static std::atomic<uint64_t> count{0};
+    return count;
+}
+
 // The GPU writes the target to guest memory itself, and labels of the submission wait for that. False:
 // nothing was done, and the CPU has to wait for the GPU and write.
 inline bool small_target_written_by_gpu(const RttCache& cache, uint64_t base, RttSurf& surface,
@@ -91,6 +98,7 @@ inline bool small_target_written_by_gpu(const RttCache& cache, uint64_t base, Rt
         return false;
     target->last_use = ++prosper::test::persistent_color_target_generation();
     note_layer_written(surface, range, clean);
+    small_targets_written_by_gpu().fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 

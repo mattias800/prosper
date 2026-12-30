@@ -10,10 +10,12 @@
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "host/image/exec_image.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "fixtures/deferred_result_mapping.hpp"
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
+#include "shared/live/small_target_writeback.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
 
 #include <gtest/gtest.h>
@@ -802,6 +804,55 @@ TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
         expect_colour(guest_texel(0, 0), {77, 88});
         expect_colour(guest_texel(8, 0), {77, 88});
     }
+}
+
+// Once compute numbers its work, the GPU writes small targets, and nobody waits for that.
+TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    (void)computed(0, faces(0));   // from here on there is a compute context
+    for (const uint32_t tile : {kTile, 0u}) {
+        SCOPED_TRACE(tile);
+        fill_guest(0xee);
+        const auto before = prosper::frontend::small_targets_written_by_gpu().load();
+        (void)render_submit_items({small_draw(9, 5, tile, {77, 88})}, 9, 5);
+        if (prosper::frontend::small_targets_written_by_gpu() == before)
+            GTEST_SKIP() << "the GPU cannot write guest memory here";
+        prosper::host::wait_for_submitted_gpu_work();
+        for (uint32_t y = 0; y < 5; ++y)
+            for (uint32_t x = 0; x < 9; ++x) expect_colour(guest_texel(x, y), {77, 88});
+        size_t changed = 0;
+        const auto* memory = reinterpret_cast<const uint32_t*>(guest_);
+        for (size_t i = 0; i < 0x4000; ++i) changed += memory[i] != 0xeeeeeeeeu;
+        EXPECT_EQ(changed, 45u) << "nothing but the texels";
+    }
+}
+
+TEST(SmallTargetTexels, EachCopyGoesWhereTheCpuWouldPutTheTexel) {
+    for (const uint32_t bytes : {1u, 2u, 4u, 8u, 16u})
+        for (const uint32_t tile : {0u, 5u, 9u, 27u}) {
+            SCOPED_TRACE(::testing::Message() << bytes << " bytes, tile mode " << tile);
+            TargetGuestLayout layout;
+            layout.block = 0x10000;
+            layout.width = 32;
+            layout.height = 8;   // 256 texels: the number of the last one needs a second byte
+            layout.tile_mode = tile;
+            layout.bytes_per_texel = bytes;
+            const uint64_t size = prosper::frontend::layer_guest_bytes(layout).bytes;
+            ASSERT_GT(size, 0u);
+            std::vector<uint8_t> texels(size_t{256} * bytes), wanted(size), written(size);
+            for (size_t i = 0; i < texels.size(); ++i)
+                texels[i] = static_cast<uint8_t>(i * 7 + (i >> 8) + 1);
+            prosper::frontend::lay_out_as_guest(wanted.data(), size, texels, layout);
+            const auto copies = prosper::frontend::copies_of_texels(layout, size);
+            EXPECT_EQ(copies.size(), 256u);
+            for (const VkBufferImageCopy& copy : copies) {
+                const size_t texel = static_cast<size_t>(copy.imageOffset.y) * layout.width +
+                                     static_cast<size_t>(copy.imageOffset.x);
+                ASSERT_LE(copy.bufferOffset + bytes, size);
+                std::memcpy(&written[copy.bufferOffset], &texels[texel * bytes], bytes);
+            }
+            EXPECT_EQ(written, wanted);
+        }
 }
 
 TEST_F(LayerWriteback, ALargerTargetStaysWithTheRenderer) {
