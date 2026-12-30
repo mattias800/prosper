@@ -147,6 +147,7 @@ FlickerFrameVerdict FlickerDetector::push(const LumaGrid& s, uint64_t now_ns) {
         clear_votes();
         history_ = 0;
         repeat_run_ = 0;
+        after_flash_ = false;
     }
     last_present_ns_ = now_ns;
     if (history_ >= 1) {
@@ -222,6 +223,10 @@ FlickerFrameVerdict FlickerDetector::push(const LumaGrid& s, uint64_t now_ns) {
             sustained_ = false;
             onset_confirmations_ = 0;
         }
+        // Near the frame two back and far from the last one: the last one is far from both.
+        v.flash =
+            !in_episode_ && !after_flash_ && v.d1 >= kFlashMinD1 && v.d2 <= kFlashMaxD2Ratio * v.d1;
+        after_flash_ = v.flash;
     }
     prev2_ = prev1_;
     prev1_ = s;
@@ -295,6 +300,11 @@ void observe_presented_frame(const uint8_t* rgba, uint32_t width, uint32_t heigh
     add(Counter::FlickerPresentedFrames);
     if (v.compared) add(Counter::FlickerComparedFrames);
     if (v.flicker) add(Counter::FlickerFrames);
+    if (v.flash) {
+        add(Counter::FlashFrames);
+        set(Gauge::FlashD1Milli, static_cast<uint64_t>(std::llround(v.d1 * 1000.0)));
+        set(Gauge::FlashReturnFlip, source_flip);
+    }
     if (v.sustained && !v.duplicate) {
         add(Counter::FlickerSustainedFrames);
         const FlickerEpisode& e = p.detector.episode();

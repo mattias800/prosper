@@ -392,6 +392,33 @@ TEST(FrameFlickerDetector, OneGlitchFrameInEightDoesNotFire) {
     EXPECT_EQ(r.sustained, 0u);
 }
 
+// ---- one broken frame ---------------------------------------------------------------------------
+
+namespace {
+// How many frames of the sequence end a flash. Each value is the brightness of a whole frame.
+int flashes(const std::vector<float>& frames) {
+    FlickerDetector d;
+    int found = 0;
+    uint64_t now = 1;
+    for (const float level : frames) {
+        LumaGrid g;
+        g.cell.fill(level);
+        found += d.push(g, now += 16'000'000ull).flash;
+    }
+    return found;
+}
+}   // namespace
+
+TEST(FrameFlash, ALoneFrameUnlikeBothNeighboursCounts) {
+    EXPECT_EQ(flashes({100, 101, 102, 60, 103, 104, 105, 106, 60, 107, 108}), 2);
+    EXPECT_EQ(flashes({100, 101, 102, 60, 60.5f, 61, 62}), 0) << "a cut";
+    EXPECT_EQ(flashes({100, 101, 102, 60, 80, 81, 82}), 0)
+        << "a frame of another scene, then a cut";
+    EXPECT_EQ(flashes({100, 101, 102, 97, 103, 104}), 0) << "too small to be a missing layer";
+    EXPECT_EQ(flashes({100, 60, 100, 60, 100}), 2) << "the odd frames of a strobe";
+    EXPECT_EQ(flashes({10, 20, 30, 40, 50, 60, 70}), 0) << "a fade";
+}
+
 // ---- the process feed -------------------------------------------------------------------------
 
 TEST(FrameFlickerProcess, ChangingSignatureSourceRestartsTheDetector) {
@@ -567,4 +594,14 @@ TEST(FlatPicture, TheFeedCountsFlatFramesAndAPictureRestartsTheLength) {
     show(black);
     EXPECT_EQ(count() - before, 3u);
     EXPECT_LT(length_ms(), 60u);
+}
+
+TEST(FrameFlashRule, FiresOnRepeatedLoneFrames) {
+    WindowSample w = flicker_window(90, 3, 0);
+    w.counters[static_cast<size_t>(Counter::FlashFrames)] = kFlashFramesPerWindow - 1;
+    EXPECT_FALSE(fired(evaluate_rules(w, RuleThresholds{}), "frame-flash"));
+    w.counters[static_cast<size_t>(Counter::FlashFrames)] = kFlashFramesPerWindow;
+    EXPECT_TRUE(fired(evaluate_rules(w, RuleThresholds{}), "frame-flash"));
+    EXPECT_TRUE(rule_has_data("frame-flash", w));
+    EXPECT_EQ(sustain_windows("frame-flash"), kFlashSustainWindows);
 }

@@ -477,3 +477,8 @@ and under `PROSPER_NO_PERF_ALARMS=1`, which also returns the GPU present path to
 sample. The next instruments are burst captures (Shift+F9, `PROSPER_SNAP_AT_FLIPS=a-b`,
 `PROSPER_FLICKER_CAPTURE_DIR`) and `PROSPER_FLICKER_TRACE` for per-frame `d1`/`d2`;
 `tools/AGENTS.md` has them next to F9.
+
+**A picture that breaks for one frame.** `frame-flash` fires when, twice or more in each of two
+windows, a presented frame differs strongly from both its neighbours (`d1 >= 8`) while those look
+alike (`d2 <= 0.35 * d1`). It shares the detector and its signature, and stays quiet inside a
+`frame-flicker` episode. *Nikoderiko*'s title did this about once every two seconds.
