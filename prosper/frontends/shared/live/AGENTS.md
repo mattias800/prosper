@@ -30,6 +30,8 @@ found Vulkan.
   memory have a limit each.
 - `dispatch_repeats.hpp` — which dispatches would change nothing and are not run again. The decision is
   in `shared/compute/repeated_dispatches.hpp`.
+- `left_images.hpp` — images that stay in the cache because the next dispatch writes them again. The
+  decision is in `src/gpu/execute/result_handover.hpp`.
 - `bridged_image_copy.hpp` — image to image by way of a buffer, where Vulkan has no direct copy
   (stencil and depth planes, packed float texels). The buffer is in device memory on a discrete GPU.
 - `dispatch_device_buffers.hpp` — on a discrete GPU, which of a dispatch's buffers the shader sees as

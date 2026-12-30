@@ -161,6 +161,35 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
 - The exit line `[compute-waits] N dispatches were not waited for. Waits later on: ...` names what was waited
   for after all, and `[kept-result-copied]` names the bindings whose kept bytes the CPU had to copy.
 
+## A run of dispatches that write one image
+
+A kept result still costs a copy of the whole image out of card memory, however little the dispatch
+stored. Kena loads its first level with 338 dispatches in a row that each store about 0.02 % of one
+256 MiB volume (#5775). So when the next dispatch writes the same image again, the image is left in the
+compute image cache, and only the last one of the run writes it to guest memory.
+
+- **The executor decides** (`src/gpu/execute/result_handover.hpp`), because it knows what comes next. It
+  prepares the next dispatch before the current one has run, and compares the two. They must be the next
+  operation of the stream, one program compiled to one module, with the image under the same descriptor.
+  No other resource of either may overlap the image, and nothing that the preparation read may be
+  something the current dispatch writes. Any other pair is prepared again in its turn, as before.
+- The two share a `ResultHandover`. The first sets `left` when it has kept an image from guest memory.
+  The second sets `taken` when it has reached the GPU, and answers for the image from there on.
+- **When the second one cannot take the image** it is refused before it reaches the GPU. The executor
+  then runs the first one again with no group at all, which writes the image to guest memory and does
+  nothing else, and gives the second one another turn.
+- Until the image is taken, its cache entry is pinned and marked `newer_than_guest_memory`. What the
+  entry knows about its contents describes guest memory, so the last dispatch may still find that its
+  result is what guest memory holds already, and copy nothing.
+- Between two dispatches of a run guest memory holds the older image. The guest cannot tell: nothing
+  has said that the first one is done.
+- Images from 1 MiB, outside a mip tail. A compressed image (Kena's volume is one) is left only while its
+  control bytes all say "not compressed" already, because a write to guest memory sets them to that.
+  Not while a frame is being captured.
+- If that write fails too, the result is lost and reported like that of any dispatch that failed. The
+  image is dropped at the next dispatch, which starts from guest memory.
+- The exit line is `[compute-left]`. `PROSPER_WRITE_BACK_EVERY_DISPATCH=1` is the control arm.
+
 ## Lifetime and memory
 
 The buffer that holds the only copy belongs to the result until its last byte has gone home or has

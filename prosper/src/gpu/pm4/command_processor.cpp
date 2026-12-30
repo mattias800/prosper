@@ -3215,6 +3215,12 @@ void publish_resource_writes_before(uint64_t command_order) {
     }
 }
 
+bool resource_writes_queued_before(uint64_t command_order) {
+    PendQueue& p = pend_q();
+    const std::scoped_lock lk(p.mx);
+    return p.inflight || p.q.has_renderer_write({t_submit_call, command_order});
+}
+
 extern "C" void prosper_gpu_drain_renderer_writes() {
     publish_resource_writes_before(UINT64_MAX);
 }

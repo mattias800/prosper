@@ -13,6 +13,7 @@
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/producer_taint.hpp"
+#include "gpu/execute/result_handover.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/indirect_draw.hpp"
 #include "gpu/execute/draw_realization_pool.hpp"
@@ -6451,6 +6452,7 @@ std::vector<SrtUse> add_compute_buffer_resources(
                 // could not look at it. Nulling it would be the same fail-visible-to-silent-zero
                 // inversion as the unsupported case below, one category over, so it declines the
                 // whole table exactly as it did before this change.
+                GuestReadLog::note(entry_addr, sizeof(words));
                 if (!guest_readable(entry_addr, static_cast<uint32_t>(sizeof(words)))) {
                     if (table_log)
                         std::fprintf(stderr,
@@ -11123,6 +11125,66 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         draw_run.prepare(st, std::move(draws), scale_x, scale_y);
     };
 
+    // The next dispatch, prepared while the one before it had not run yet, because it takes over images
+    // that the earlier one then need not write to guest memory (result_handover.hpp).
+    struct DispatchAhead {
+        size_t position = 0;
+        ComputeItem item;   // the next one
+        ComputeItem giver;   // the earlier one, in case the next one cannot take the images
+    };
+    std::optional<DispatchAhead> ahead;
+    // Per program: how often it was looked ahead in vain, in a row. Most write another image each time.
+    std::unordered_map<uint64_t, int> looked_in_vain;
+    const bool looks_ahead = compute && !capture_trace && result_handover_enabled() &&
+                             !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_TIMELINE_CAPTURE") &&
+                             !env_gpu_capture_requires_portable_compute() &&
+                             !interactive_gpu_capture_armed() &&
+                             !interactive_capture_bundle_active();
+    const auto look_ahead = [&](size_t position, const ComputeItem& item,
+                                const GraphicsRawSnapshotContext& raw_context) {
+        std::optional<DispatchAhead> found;
+        if (!looks_ahead || position + 1 >= executable.size() ||
+            executable[position + 1].kind != RetainedSubmitKind::Dispatch ||
+            !producer_taint.empty() || !may_leave_images(item))
+            return found;
+        const size_t next = executable[position + 1].index;
+        const GpuState::Dispatch& dispatch = st.dispatches[next];
+        if (dispatch.indirect || compute_dispatch_code_addr(st, dispatch) != item.code_addr ||
+            dispatch_snapshots_guest_memory(item.code_addr) ||
+            resource_writes_queued_before(executable[position + 1].command_order))
+            return found;
+        int& in_vain = looked_in_vain[item.code_addr];
+        if (in_vain >= 2) return found;
+        ++in_vain;
+        const prosper::diagnostics::perf::SuppressDispatchSkipCounting provisional;
+        const GuestReadLog read;
+        std::unique_ptr<GuestMappingLease> lease;
+        DispatchAhead candidate{.position = position + 1, .item = {}, .giver = {}};
+        if (realize_retained_compute(st, next, dispatch, submit_no, candidate.item, nullptr, &lease,
+                                     &raw_context) != RetainedComputeRealization::Realized ||
+            lease)
+            return found;
+        auto images = images_taken_over(item, candidate.item, read.ranges);
+        if (images.empty()) return found;
+        in_vain = 0;
+        candidate.item.takes = std::make_shared<ResultHandover>();
+        candidate.item.takes->images = std::move(images);
+        candidate.giver = item;
+        found = std::move(candidate);
+        return found;
+    };
+    // Writes images to guest memory that a dispatch left and the next one did not take.
+    const auto write_back_left_images = [&](const ComputeItem& giver,
+                                            const std::shared_ptr<ResultHandover>& handover) {
+        if (!handover || !handover->outstanding()) return true;
+        ComputeItem item = write_back_only(giver);
+        item.takes = handover;
+        if (compute({std::move(item)}) && handover->taken) return true;
+        producer_taint.failed(possible_dispatch_writes(*giver.resources), {giver.code_addr});
+        producer_epoch_ok = false;
+        return false;
+    };
+
     for (size_t position = 0; position < executable.size(); ++position) {
         const auto& operation = executable[position];
         read_points.advance();
@@ -11673,7 +11735,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     break;
                 }
                 DispatchWriteProbe refused;
-                if (!device_resolved)
+                std::shared_ptr<ResultHandover> taking;
+                ComputeItem giver;
+                if (ahead && ahead->position == position) {
+                    item = std::move(ahead->item);
+                    giver = std::move(ahead->giver);
+                    taking = item.takes;
+                    ahead.reset();
+                    realization = RetainedComputeRealization::Realized;
+                } else if (!device_resolved)
                     realization = realize_retained_compute(
                         st, operation.index, resolved_dispatch, submit_no, item,
                         capture_trace ? &failure : nullptr, &mapping_lease, &raw_context, &refused);
@@ -11801,6 +11871,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                                 operation.command_order,
                                 RealizationFailureReason::SuspiciousDispatchSkipped});
                         }
+                        write_back_left_images(giver, taking);
                         producer_taint.failed_unknown({current_compute_code});
                         producer_epoch_ok = false;
                         epoch_broken_deliberately = true;
@@ -11875,9 +11946,25 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // `item` may be moved into the backend below; keep what a decline dumps.
                     const uint32_t declined_dwords = item.code_dwords;
                     const std::shared_ptr<const ShaderResourceTable> bound = item.resources;
+                    auto next_ahead = look_ahead(position, item, raw_context);
+                    if (next_ahead) item.gives = next_ahead->item.takes;
                     set_compute_decline_reason(nullptr);
-                    const bool executed = capture_trace
-                        ? compute({item}) : compute({std::move(item)});
+                    bool executed = capture_trace ? compute({item}) : compute({std::move(item)});
+                    if (taking && taking->outstanding()) {
+                        // It did not come as far as the GPU. Guest memory gets what it lacks, then the
+                        // dispatch gets its turn as if nothing had been left to it.
+                        const bool landed = write_back_left_images(giver, taking);
+                        ComputeItem again;
+                        if (!executed && landed &&
+                            realize_retained_compute(st, operation.index, resolved_dispatch,
+                                                     submit_no, again, nullptr, &mapping_lease,
+                                                     &raw_context) ==
+                                RetainedComputeRealization::Realized) {
+                            again.may_be_chained = compute_chaining_enabled();
+                            executed = compute({std::move(again)});
+                        }
+                    }
+                    if (executed) ahead = std::move(next_ahead);
                     const bool deliberate = outcome.finish(executed);
                     epoch_broken_deliberately |= deliberate;
                     if (!executed) {
