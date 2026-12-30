@@ -4033,6 +4033,10 @@ void unregister_thread_stack(uint64_t tid) {
     std::lock_guard<std::mutex> lk(*g_smx);
     if (g_stacks->erase(tid) != 0) g_ended->insert(tid);
 }
+void guest_thread_begins(uint64_t tid) {
+    std::lock_guard<std::mutex> lk(*g_smx);
+    g_ended->erase(tid);
+}
 bool guest_thread_ended(uint64_t tid) {
     std::lock_guard<std::mutex> lk(*g_smx);
     return g_ended->count(tid) != 0;

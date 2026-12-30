@@ -239,6 +239,12 @@ void CaseReload::load_lane_slots() {
         if (!(e.vars.lane_words.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
             state.vgpr_lane_mask_slots[kv.first.first][kv.first.second] =
                 b.load_function(b.t_bool, kv.second);
+    const auto& partly = e.plan.storage.partly_written_spills;
+    if (block_ != UINT32_MAX && block_ < partly.size())
+        for (const auto& slot : partly[block_]) {
+            state.lost_slots.insert(slot);
+            state.lane_slot_merge_placeholder.insert(slot);
+        }
     const auto& ended = e.plan.storage.ended_spills;
     if (dispatch_ == kTerminalState || block_ == UINT32_MAX || block_ >= ended.size()) return;
     const auto end_slot = [](auto& slots, const std::pair<int, int>& slot) {

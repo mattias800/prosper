@@ -82,6 +82,8 @@ TEST(StackRegistry, AttrGetSaysThatAnEndedThreadIsGone) {
     EXPECT_EQ(ask(0x7777000), 0u) << "running";
     unregister_thread_stack(0x7777000);
     EXPECT_EQ(ask(0x7777000), 0x80020003u) << "ended";
+    guest_thread_begins(0x7777000);
+    EXPECT_EQ(ask(0x7777000), 0u) << "a new thread has the id and has not registered its stack yet";
     register_thread_stack(0x7777000, (void*)0x40000000ull, 0x8000);
     EXPECT_EQ(ask(0x7777000), 0u) << "the host gave its id to a new thread";
     unregister_thread_stack(0x7777000);

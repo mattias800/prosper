@@ -207,12 +207,13 @@ TEST_F(VolumeMemoryReuse, AnUnmappedVolumeKeepsOnlyItsOwnMemory) {
     const auto release = call("sceKernelReleaseDirectMemory");
     ASSERT_TRUE(allocate && map && unmap && release);
     uint64_t physical = 0, base = 0, alias = 0, other = 0;
-    constexpr uint64_t kBytes = 0x80000, kAlign = 0x10000;
+    // One guest page past the last whole 64 KiB.
+    constexpr uint64_t kBytes = 0x80000, kMapped = kBytes + 0x4000, kAlign = 0x10000;
     const auto address_of = [](uint64_t& word) { return reinterpret_cast<uint64_t>(&word); };
-    ASSERT_EQ(allocate(0, 0x200000000ull, 2 * kBytes, kAlign, 0, address_of(physical)), 0u);
-    ASSERT_EQ(map(address_of(base), kBytes, 2, 0, physical, kAlign), 0u);
-    ASSERT_EQ(map(address_of(alias), kBytes, 2, 0, physical, kAlign), 0u);
-    ASSERT_EQ(map(address_of(other), kBytes, 2, 0, physical + kBytes, kAlign), 0u);
+    ASSERT_EQ(allocate(0, 0x200000000ull, 3 * kBytes, kAlign, 0, address_of(physical)), 0u);
+    ASSERT_EQ(map(address_of(base), kMapped, 2, 0, physical, kAlign), 0u);
+    ASSERT_EQ(map(address_of(alias), kMapped, 2, 0, physical, kAlign), 0u);
+    ASSERT_EQ(map(address_of(other), kBytes, 2, 0, physical + 2 * kBytes, kAlign), 0u);
 
     RttSurf& volume = cache_[base];
     volume.w = volume.h = volume.volume_depth = 32;
@@ -224,7 +225,8 @@ TEST_F(VolumeMemoryReuse, AnUnmappedVolumeKeepsOnlyItsOwnMemory) {
     };
     EXPECT_FALSE(blocked(other, kBytes));
     EXPECT_TRUE(blocked(alias, kBytes));
-    ASSERT_EQ(unmap(base, kBytes, 0, 0, 0, 0), 0u);
+    ASSERT_EQ(unmap(base, kMapped, 0, 0, 0, 0), 0u);
+    EXPECT_TRUE(blocked(alias + kBytes, 0x4000)) << "the last page";
     EXPECT_FALSE(blocked(other, kBytes));
     EXPECT_TRUE(blocked(alias, kBytes)) << "the same bytes at another address";
 
@@ -235,7 +237,7 @@ TEST_F(VolumeMemoryReuse, AnUnmappedVolumeKeepsOnlyItsOwnMemory) {
     EXPECT_FALSE(blocked(alias + 0x10000, 0x10000)) << "the write is newer than the volume";
     EXPECT_TRUE(blocked(alias + 0x20000, 0x10000));
 
-    unmap(alias, kBytes, 0, 0, 0, 0);
+    unmap(alias, kMapped, 0, 0, 0, 0);
     unmap(other, kBytes, 0, 0, 0, 0);
-    release(physical, 2 * kBytes, 0, 0, 0, 0);
+    release(physical, 3 * kBytes, 0, 0, 0, 0);
 }

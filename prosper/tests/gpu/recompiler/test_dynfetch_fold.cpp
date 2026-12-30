@@ -6586,11 +6586,11 @@ int main() {
 
     // Kernels 12x: tails that rdna2_append_closed_tail_blocks decodes straight through, because it
     // follows only direct branches. An indirect transfer (s_setpc_b64) or a debug branch
-    // (s_cbranch_cdbgsys) in the tail can re-enter the window unseen, so the tail must not count
+    // (s_cbranch_cdbguser) in the tail can re-enter the window unseen, so the tail must not count
     // as closed and the fold must decline. Mutation that turns both red: drop the
     // fold_uncounted_transfer scan of the tail in shader_decode_cache.cpp.
     for (const uint32_t transfer : {0xBE802000u,   // s_setpc_b64 s[0:1]
-                                    0xBF970000u}) {   // s_cbranch_cdbgsys 0
+                                    0xBF980000u}) {   // s_cbranch_cdbguser 0
         uint32_t k12x[] = {
             0xBF860003u,   // pc=0  s_cbranch_vccz 3     -> pc=4
             0xF4300404u, 0xFA000060u,   // pc=1  s_buffer_load_dwordx16 s[16:31], s[8:11], 0x60

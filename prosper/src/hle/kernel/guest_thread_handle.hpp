@@ -95,4 +95,10 @@ inline uint64_t guest_thread_handle_live_count() { return 0; }
 
 #endif
 
+// The host's key of the thread behind a guest handle; false when there is none, or it has ended.
+// CONFIDENCE: HIGH -- Resident Evil 4 (disassembly) numbers its threads in 64 slots, and takes a slot
+// back when scePthreadAttrGet answers 0x80020003 for the thread in it. Any other answer keeps the slot
+// for good, and the 65th thread then runs without one.
+bool running_guest_thread(uint64_t handle, uint64_t* host_key);
+
 }   // namespace prosper::hle

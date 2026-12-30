@@ -25,7 +25,7 @@ struct VolumeMemory {
         VolumeMemory memory;
         if (guest_memory_mapping_slices_now(address, bytes, memory.slices, nullptr)) return memory;
         // A footprint is an upper bound and may run past what the guest mapped.
-        constexpr uint64_t kGranule = 0x10000;
+        constexpr uint64_t kGranule = 0x4000;   // the guest's page
         std::vector<GuestMemoryMappingSlice> part;
         for (uint64_t at = 0; at < bytes; at += kGranule) {
             const uint64_t count = std::min(kGranule, bytes - at);

@@ -15,7 +15,10 @@ using namespace prosper::shader_fuzz;
 void expect_pass(const std::string& text, std::span<const Target> targets) {
     std::string error;
     const auto program = parse(text, error);
-    ASSERT_TRUE(program) << error;
+    if (!program) {
+        ADD_FAILURE() << error;
+        return;
+    }
     for (const Target target : targets) {
         const Outcome result = Harness{}.run(*program, target);
         EXPECT_EQ(name(result.verdict), name(Verdict::Pass))
@@ -75,4 +78,35 @@ TEST(LaneSlotsByPath, ASlotHoldsHalfOfAMaskOnOnePathAndANumberOnTheOther) {
                 "s_cbranch_scc1 L0\n"
                 "v_add_nc_u32_e32 v3, s14, v3\n",
                 kMaskWords);
+}
+
+// A path without the spill leaves the VGPR's own word in that lane, which the slot's variable does not
+// have. Neither does it have what a lane chosen at run time wrote. Refused, or right.
+TEST(LaneSlotsByPath, ASlotThatOnlySomePathsWroteIsNotTakenForAWord) {
+    for (const bool takes_it : {false, true})
+        for (const bool dynamic : {false, true}) {
+            std::string error;
+            const auto program =
+                parse("v_mov_b32_e32 v3, 9\n" + kTest + "s_mov_b32 s21, 5\n" +
+                          (takes_it ? "s_cbranch_scc1 L0\n" : "s_cbranch_scc0 L0\n") +
+                          "v_writelane_b32 v0, 61, 5\n"
+                          "s_branch L1\n"
+                          "L0:\n" +
+                          (dynamic ? "v_writelane_b32 v0, 41, s21\n" : "") +
+                          "L1:\n"
+                          "v_readlane_b32 s24, v0, 5\n"
+                          "v_add_nc_u32_e32 v3, s24, v3\n"
+                          "v_mbcnt_lo_u32_b32 v0, -1, 0\n"
+                          "v_mbcnt_hi_u32_b32 v0, -1, v0\n",
+                      error);
+            if (!program) {
+                ADD_FAILURE() << error;
+                return;
+            }
+            for (const Target target : kWave64Targets) {
+                const Outcome result = Harness{}.run(*program, target);
+                EXPECT_FALSE(is_failure(result.verdict)) << name(target) << ": " << result.detail;
+                EXPECT_NE(name(result.verdict), name(Verdict::NoAnswer)) << result.detail;
+            }
+        }
 }

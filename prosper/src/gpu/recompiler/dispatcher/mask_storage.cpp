@@ -138,45 +138,86 @@ bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2
     return true;
 }
 
-// Which slots may a V_WRITELANE have reached at each block's entry? The others are no slots yet.
-void find_unwritten_slots(const std::vector<Rdna2Inst>& ins, const RegState& initial,
-                          const DispatchPlan& plan, MaskStorage& storage) {
-    using Slot = std::pair<int, int>;   // (VGPR, lane)
-    const auto& blocks = plan.blocks;
-    const size_t count = blocks.starts.size();
-    std::vector<std::set<Slot>> writes(count), reached(count);
+// Which slots has a V_WRITELANE reached at a block's entry: on some path, and on every path?
+struct ReachedSlots {
+    std::set<std::pair<int, int>> some, every;   // (VGPR, lane)
+};
+
+// A lane chosen at run time may be any slot of its VGPR and is certain to be none.
+std::vector<ReachedSlots> slots_written_in(const std::vector<Rdna2Inst>& ins,
+                                           const DispatchPlan& plan, const MaskStorage& storage) {
+    const auto& starts = plan.blocks.starts;
+    std::vector<ReachedSlots> writes(starts.size());
     for (const auto& in : ins) {
         if (in.is_end) break;
-        if (in.fmt != Rdna2Format::VOP3 || in.opcode != 0x361 ||
-            in.src[1].kind != OperandKind::InlineInt)
+        if (in.fmt != Rdna2Format::VOP3 || in.opcode != 0x361) continue;
+        const auto next = std::ranges::upper_bound(starts, in.pc);
+        if (next == starts.begin()) continue;
+        ReachedSlots& block = writes[static_cast<size_t>(next - starts.begin()) - 1];
+        if (in.src[1].kind == OperandKind::InlineInt) {
+            block.some.insert({in.dst.value, in.src[1].value});
+            block.every.insert({in.dst.value, in.src[1].value});
             continue;
-        const auto next = std::ranges::upper_bound(blocks.starts, in.pc);
-        if (next != blocks.starts.begin())
-            writes[static_cast<size_t>(next - blocks.starts.begin()) - 1].insert(
-                {in.dst.value, in.src[1].value});
+        }
+        for (const auto* slots : {&storage.lane_slots, &storage.mask_lane_slots})
+            for (const auto& slot : *slots)
+                if (slot.first == in.dst.value) block.some.insert(slot);
     }
+    return writes;
+}
+
+std::vector<ReachedSlots> slots_reached(const std::vector<Rdna2Inst>& ins, const RegState& initial,
+                                        const DispatchPlan& plan, const MaskStorage& storage) {
+    const std::vector<ReachedSlots> writes = slots_written_in(ins, plan, storage);
+    std::vector<ReachedSlots> reached(writes.size());
+    std::vector<bool> seen(writes.size());
     for (const auto* slots : {&initial.vgpr_lane_slots, &initial.vgpr_lane_mask_slots})
         for (const auto& [vgpr, lanes] : *slots)
-            for (const auto& lane : lanes) reached.front().emplace(vgpr, lane.first);
-    std::vector<uint32_t> pending(count);
-    for (uint32_t block = 0; block < count; ++block) pending[block] = block;
+            for (const auto& lane : lanes) reached.front().some.emplace(vgpr, lane.first);
+    reached.front().every = reached.front().some;
+    seen.front() = true;
+    std::vector<uint32_t> pending{0};
     while (!pending.empty()) {
         const uint32_t block = pending.back();
         pending.pop_back();
-        std::set<Slot> out = reached[block];
-        out.insert(writes[block].begin(), writes[block].end());
-        for (const uint32_t successor : blocks.successors[block]) {
-            const size_t before = reached[successor].size();
-            reached[successor].insert(out.begin(), out.end());
-            if (reached[successor].size() != before) pending.push_back(successor);
+        ReachedSlots out = reached[block];
+        out.some.insert(writes[block].some.begin(), writes[block].some.end());
+        out.every.insert(writes[block].every.begin(), writes[block].every.end());
+        for (const uint32_t successor : plan.blocks.successors[block]) {
+            ReachedSlots& in = reached[successor];
+            if (!seen[successor]) {
+                seen[successor] = true;
+                in = out;
+                pending.push_back(successor);
+                continue;
+            }
+            const size_t some = in.some.size(), every = in.every.size();
+            in.some.insert(out.some.begin(), out.some.end());
+            std::erase_if(in.every, [&](const auto& slot) { return !out.every.contains(slot); });
+            if (in.some.size() != some || in.every.size() != every) pending.push_back(successor);
         }
     }
-    storage.unwritten_spills.assign(count, {});
-    for (size_t block = 0; block < count; ++block)
+    return reached;
+}
+
+// A slot that no V_WRITELANE has reached is no slot yet. One that only some paths wrote is a lane of the
+// vector on the others. Where that is a genuine word for the guest, the slot's variable lacks it.
+void find_unwritten_slots(const std::vector<Rdna2Inst>& ins, const RegState& initial,
+                          DispatchPlan& plan) {
+    MaskStorage& storage = plan.storage;
+    const std::vector<ReachedSlots> reached = slots_reached(ins, initial, plan, storage);
+    storage.unwritten_spills.assign(reached.size(), {});
+    storage.partly_written_spills.assign(reached.size(), {});
+    for (size_t block = 0; block < reached.size(); ++block) {
         for (const auto* slots : {&storage.lane_slots, &storage.mask_lane_slots})
-            std::ranges::set_difference(*slots, reached[block],
+            std::ranges::set_difference(*slots, reached[block].some,
                                         std::inserter(storage.unwritten_spills[block],
                                                       storage.unwritten_spills[block].end()));
+        if (block < plan.validity.in.size() && plan.validity.in[block])
+            for (const auto& slot : plan.validity.in[block]->defined_slots)
+                if (reached[block].some.contains(slot) && !reached[block].every.contains(slot))
+                    storage.partly_written_spills[block].insert(slot);
+    }
 }
 
 }   // namespace
@@ -197,7 +238,7 @@ bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
     for (const auto& slot : storage.mask_lane_slots) storage.spill_vgprs.insert(slot.first);
     storage.terminal_invalidated_vgpr_lane_slots = initial.invalidated_vgpr_lane_slots;
     if (storage.spill_vgprs.empty()) return true;
-    find_unwritten_slots(ins, initial, plan, storage);
+    find_unwritten_slots(ins, initial, plan);
     return solve_lane_slot_invalidation(b, ins, initial, plan, storage);
 }
 
