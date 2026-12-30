@@ -506,6 +506,8 @@ TEST_F(NggLiveDraw, IndependentHalfOverflowFactPartitionsStagesWithIdenticalShel
     }
     EXPECT_EQ(owners.size(), 3u);
     EXPECT_EQ(ngg_live_draw_cache_stats().stage_compiles, 3u);
+    EXPECT_GE(ngg_live_draw_cache_stats().stage_modules, 1u);
+    EXPECT_LE(ngg_live_draw_cache_stats().stage_modules, 3u);
 }
 
 namespace {

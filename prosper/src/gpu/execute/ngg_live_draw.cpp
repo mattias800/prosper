@@ -1,6 +1,7 @@
 // ngg_live_draw.cpp -- see ngg_live_draw.hpp.
 #include "gpu/execute/ngg_live_draw.hpp"
 
+#include "diagnostics/exit_reports.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 
 #include "gpu/pm4/command_processor.hpp"
@@ -15,8 +16,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <memory>
@@ -150,11 +153,26 @@ struct Cache {
     uint64_t clock = 0;
     std::unordered_map<StageKey, std::shared_ptr<StageEntry>, StageKeyHash> stages;
     NggLiveDrawCacheStats stats;
+    std::set<uint64_t> modules;   // the hashes of all shells made
 };
 
 Cache& cache() {
     static Cache instance;
     return instance;
+}
+
+// This route is not in the [shader-compiles] summary. Many more translations than modules means that
+// the key holds something the module does not depend on (#5771).
+void report_stage_cache() {
+    const NggLiveDrawCacheStats stats = ngg_live_draw_cache_stats();
+    if (!stats.stage_compiles) return;
+    std::fprintf(stderr,
+                 "[ngg-stages] %llu draws found their stages, %llu translated them in %.0f ms "
+                 "into %llu different modules; %llu evictions of %zu entries\n",
+                 static_cast<unsigned long long>(stats.stage_hits),
+                 static_cast<unsigned long long>(stats.stage_compiles), stats.compile_ms,
+                 static_cast<unsigned long long>(stats.stage_modules),
+                 static_cast<unsigned long long>(stats.stage_evictions), kStageEntries);
 }
 
 uint64_t last_use_of(const std::shared_ptr<StageEntry>& entry) {
@@ -448,6 +466,8 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
 
     request.linked_code = key.program.data();
     request.dwords = key.program.size();
+    static std::once_flag reported;
+    std::call_once(reported, [] { diagnostics::register_exit_report(report_stage_cache); });
     Cache& c = cache();
     std::shared_ptr<StageEntry> entry;
     {
@@ -473,11 +493,17 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
             choices.set(CompilerChoice::Float32Rte, key.float32_rte);
             choices.set(CompilerChoice::FloatModeSupport, key.float_mode_support);
             CompilerChoiceScope supplied(choices);
+            using Clock = std::chrono::steady_clock;
+            const auto start = Clock::now();
             entry->stages[waves] =
                 compile_ngg_subgroup_stages(request, waves, &entry->refusal[waves]);
             entry->attempted[waves] = true;
             const std::lock_guard lock(c.mutex);
             ++c.stats.stage_compiles;
+            if (entry->stages[waves]) c.modules.insert(entry->stages[waves]->shell_hash);
+            c.stats.stage_modules = c.modules.size();
+            c.stats.compile_ms +=
+                std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         } else {
             const std::lock_guard lock(c.mutex);
             ++c.stats.stage_hits;
@@ -512,6 +538,7 @@ void reset_ngg_live_draw_cache_for_test() {
     Cache& c = cache();
     const std::lock_guard lock(c.mutex);
     c.stages.clear();
+    c.modules.clear();
     c.stats = {};
 }
 
