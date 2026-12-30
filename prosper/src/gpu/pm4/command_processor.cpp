@@ -22,6 +22,7 @@
 #include "gpu/pm4/register_watch.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/capture/writer_provenance.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "hle/sync/sync_futex.hpp"   // wake_label_waiters (shared with sceKernelWaitOnAddress's futex)
 
 // hle_graphics.cpp: perform the videoout flip for an in-stream SetFlip packet — advances the flip
@@ -2949,6 +2950,8 @@ struct PendQueue {
     uint64_t batches = 0;   // how often inflight was raised
     uint64_t queued_when_idle = 0;   // q.queued_so_far() when the last active submit ended
     int  active_submits = 0; // fence writes stay private until the import return checkpoint
+    std::vector<uint64_t> active_calls;   // PendingMemoryWrite::submit of those
+    uint64_t gpu_work_when_idle = 0;   // host::submitted_gpu_work() when the last one ended
     uint64_t scope_begins = 0, scope_ends = 0, deadline_resets = 0; // paired checkpoints, under mx
     uint64_t admission_waiters = 0; // currently blocked submit callers
     uint64_t admission_wait_count = 0;
@@ -2973,14 +2976,23 @@ void apply_pending_write(const PendWrite& write) {
                           write.fragmented ? std::span<const PendingMemoryRange>(write.ranges)
                                            : std::span<const PendingMemoryRange>{});
 }
-// Lands the oldest write, unless a submit or another drainer came first while `lk` was open.
+// A submit's own writes stay private until its import has returned (#312).
+bool pend_front_is_private(const PendQueue& p) {
+    return std::ranges::find(p.active_calls, p.q.front().submit) != p.active_calls.end();
+}
+// Whether the oldest write may land now: the guest may see it, and the GPU has done what it completes.
+bool pend_front_is_ready(const PendQueue& p) {
+    return !p.q.empty() && !pend_front_is_private(p) &&
+           host::gpu_completion_reached(p.q.front().after);
+}
+// Lands the oldest write, unless another drainer came first while `lk` was open.
 void pend_land_front(PendQueue& p, std::unique_lock<std::mutex>& lk) {
     // Own topology before becoming inflight. Taking a new reader lease AFTER pinning could
     // deadlock behind a mapping writer while another leased reader waits for this pin.
     lk.unlock();
     const GuestMappingLease lease;
     lk.lock();
-    if (p.active_submits != 0 || p.inflight > 0 || p.q.empty()) return;
+    if (p.inflight > 0 || !pend_front_is_ready(p)) return;
     PendWrite w = p.q.pop_front();
     p.inflight++;
     p.batches++;
@@ -2995,8 +3007,9 @@ void pend_land_front(PendQueue& p, std::unique_lock<std::mutex>& lk) {
     p.inflight--;
     p.cv.notify_all();   // wake both drain waiters and the pend worker
 }
-// Lands writes until `done`, asleep while a submit is active or another thread is landing one. `done`
-// is asked again after every wait: the lock was open, and a new submit may have come in.
+// Lands writes until `done`, asleep while the oldest one belongs to an active submit or completes
+// work that the GPU has not finished, or while another thread is landing one. `done` is asked again
+// after every wait: the lock was open, and a new submit may have come in.
 //
 // Writes land STRICTLY IN QUEUE ORDER.
 //
@@ -3018,8 +3031,15 @@ void pend_land_front(PendQueue& p, std::unique_lock<std::mutex>& lk) {
 template <typename Done>
 void pend_land_until(PendQueue& p, std::unique_lock<std::mutex>& lk, Done done) {
     while (!done()) {
-        if (p.active_submits == 0 && p.inflight == 0 && !p.q.empty()) {
-            pend_land_front(p, lk);
+        if (p.inflight == 0 && !p.q.empty() && !pend_front_is_private(p)) {
+            const uint64_t after = p.q.front().after;
+            if (host::gpu_completion_reached(after)) {
+                pend_land_front(p, lk);
+            } else {
+                lk.unlock();
+                host::wait_for_gpu_completion(after, host::GpuCompletionReader::Label);
+                lk.lock();
+            }
             continue;
         }
 #ifdef PROSPER_PENDING_DRAIN_TEST_CHECKPOINTS
@@ -3054,6 +3074,7 @@ void pend_enqueue(const Pm4Command& c) {
     PendWrite w;
     w.cmd = c;
     w.submit = t_submit_call;
+    w.after = host::submitted_gpu_work();
     w.queued = std::chrono::steady_clock::now();
     if (pending_memory_completion(c)) w.cmd.queued_clock = gpu_clock64();
     if (c.kind == Pm4Command::Kind::WriteData && c.wd_data && c.wd_num) {
@@ -3103,7 +3124,8 @@ std::optional<PendingWriteSnapshot> try_pending_write_snapshot() {
     return result;
 }
 
-// Returns once no submit has been active for a moment and every write queued until then has landed. The
+// Returns once no submit has been active for a moment, the GPU has done the work of the submits until
+// then, and every write queued until then has landed. The
 // EOP-event worker calls it before it posts. It does not wait for a submit that begins after that
 // moment: a game that submits back to back would hold up its own events.
 extern "C" void prosper_gpu_drain_completion_writes() {
@@ -3115,20 +3137,22 @@ extern "C" void prosper_gpu_drain_completion_writes() {
         return p.deadline_resets >= idle && p.inflight == 0 &&
                p.q.first_are_gone(std::max(queued, p.queued_when_idle));
     });
+    const uint64_t work = p.gpu_work_when_idle;   // a submit without any write counts too
+    lk.unlock();
+    host::wait_for_gpu_completion(work, host::GpuCompletionReader::Label);
 }
 
 extern "C" void prosper_gpu_submit_scope_begin() {
     PendQueue& p = pend_q();
     std::unique_lock<std::mutex> lk(p.mx);
-    // At the zero-active boundary, give the worker its existing post-return drain before
-    // accepting more work. Otherwise fast callers can keep the worker out of the zero-active
-    // boundary, retaining completed labels and starving progress (#3674). The former 1 ms grace
-    // deadline made this starvation worse by resetting after every return.
+    // Writes that are ready land before more work is accepted, or a fast caller would leave the
+    // guest waiting for labels of finished work (#3674). Those that complete work the GPU is still
+    // at land later, by the worker, while this submit runs (#3948).
     // Nested or concurrent active scopes must still be able to proceed: waiting for their own
     // private completion queue here would deadlock. No active-submit write is exposed early.
     const auto can_enter = [&] {
         return p.inflight == 0 &&
-            (t_submit_scope_depth != 0 || p.active_submits != 0 || p.q.empty());
+               (t_submit_scope_depth != 0 || p.active_submits != 0 || !pend_front_is_ready(p));
     };
     if (!can_enter()) {
         const bool retired = t_submit_scope_depth == 0 && p.active_submits == 0 && !p.q.empty();
@@ -3151,7 +3175,10 @@ extern "C" void prosper_gpu_submit_scope_begin() {
     }
     p.active_submits++;
     p.scope_begins++;
-    if (t_submit_scope_depth++ == 0) t_submit_call = p.scope_begins;
+    if (t_submit_scope_depth++ == 0) {
+        t_submit_call = p.scope_begins;
+        p.active_calls.push_back(t_submit_call);
+    }
     p.cv.notify_all();
 }
 
@@ -3163,11 +3190,16 @@ extern "C" void prosper_gpu_submit_scope_end() {
     {
         std::lock_guard<std::mutex> lk(p.mx);
         if (p.active_submits == 0) return; // defensive: preserve both counters if the invariant broke
-        t_submit_scope_depth--;
+        if (--t_submit_scope_depth == 0) {
+            // Only now: a write may be queued before the work that stands ahead of it is submitted.
+            p.q.complete_after(t_submit_call, host::submitted_gpu_work());
+            std::erase(p.active_calls, t_submit_call);
+        }
         p.scope_ends++;
         if (--p.active_submits == 0) {
             p.deadline_resets++;
             p.queued_when_idle = p.q.queued_so_far();
+            p.gpu_work_when_idle = host::submitted_gpu_work();
             p.release_after = std::chrono::steady_clock::now();
         }
     }
@@ -3571,8 +3603,7 @@ void publish_memory_effect(const Pm4Command& command) {
     // Finishing preceding GPU work does not retire an active submit import. Keep completion and
     // same-label suffix writes private, while unrelated resources remain available to the renderer.
     // GDS offsets occupy a separate domain: offset zero is valid and must reach later compute.
-    if (eop_write_sync() ||
-        (command.kind == Pm4Command::Kind::DmaData && dma_data_dst_sel(command) == kDmaSelGds)) {
+    if (lands_at_once(command)) {
         apply_deferred_effect(command);
     } else {
         pend_enqueue(command);
@@ -3584,6 +3615,11 @@ void publish_memory_effect(const Pm4Command& command) {
     }
 }
 } // namespace
+
+bool lands_at_once(const Pm4Command& command) {
+    return eop_write_sync() ||
+           (command.kind == Pm4Command::Kind::DmaData && dma_data_dst_sel(command) == kDmaSelGds);
+}
 
 void execute_ordered_memory_effect(const GpuState::MemoryEffect& effect) {
     const GraphicsExecutionActivity execution;

@@ -78,6 +78,13 @@ void retire_submitted_work(RetireReason reason) {
     if (auto* fn = g_chained_compute_retirer.load(std::memory_order_acquire)) fn();
     retire_census().add(reason, std::chrono::steady_clock::now() - began);
 }
+void leave_submitted_work_running(RetireReason reason) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
+    if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_AT_SUBMIT_END"))
+        retire_submitted_work(reason);
+    else
+        retire_deferred_graphics();
+}
 bool compute_chaining_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
     return !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_COMPUTE_CHAINING");

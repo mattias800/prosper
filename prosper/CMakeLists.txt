@@ -3708,6 +3708,10 @@ if(TARGET prosper_core)
   # #729: the synchronous (PROSPER_EOP_WRITE_SYNC=1) honor_* label writes must probe
   # guest_readable before dereferencing a guest-PM4-supplied address (own executable: the
   # env var latches process-wide on first use).
+  prosper_add_gtest(test_labels_after_gpu_work
+    SOURCES tests/gpu/pm4/test_labels_after_gpu_work.cpp
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_eop_write_sync_guard
     SOURCES tests/gpu/pm4/test_eop_write_sync_guard.cpp
     LIBRARIES prosper_core)

@@ -11053,7 +11053,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // before this submit returns, even on a path that leaves the loop early (declared after the
     // guest-write scope, so it runs first).
     struct DeferredGraphicsRetireGuard {
-        ~DeferredGraphicsRetireGuard() { retire_submitted_work(RetireReason::SubmitEnd); }
+        ~DeferredGraphicsRetireGuard() { leave_submitted_work_running(RetireReason::SubmitEnd); }
     } deferred_graphics_retire_guard;
     const bool defer_graphics_wait = graphics_deferred_wait_enabled();
     auto flush_span = [&](bool authoritative_readback = false, bool before_dispatch = false,
@@ -12083,9 +12083,12 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 break;
             case RetainedSubmitKind::MemoryEffect:
                 flush_span();
-                // #3948 stage 2: a label/EOP/WRITE_DATA write tells the guest everything before it
-                // is done, so no graphics batch may still be pending when it lands.
-                retire_submitted_work(RetireReason::MemoryEffect);
+                // #3948: a label/EOP/WRITE_DATA write tells the guest everything before it is done,
+                // so nothing before it may still be pending when it lands.
+                if (lands_at_once(st.ordered_memory_effects[operation.index].cmd))
+                    retire_submitted_work(RetireReason::MemoryEffect);
+                else
+                    leave_submitted_work_running(RetireReason::MemoryEffect);
                 {
                     const GpuState::MemoryEffect& effect =
                         st.ordered_memory_effects[operation.index];
@@ -12154,7 +12157,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 break;
         }
     }
-    retire_submitted_work(
+    leave_submitted_work_running(
         RetireReason::SubmitEnd);   // #3948 stage 2 (the guard above covers early exits)
     // Snapshot observations can split adjacent semantic draws, and later draws/dispatches can
     // refuse or do no work. Only the actual end of ordered execution is final. If the last producer

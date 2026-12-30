@@ -24,6 +24,7 @@ bool gpu_completion_reached(uint64_t number);
 // The newest number that was given to the queue, set ahead of the submit; if that fails, the caller
 // completes the number itself. The wait is for whoever destroys something that any dispatch may use.
 void note_gpu_work_submitted(uint64_t number);
+uint64_t submitted_gpu_work();
 void wait_for_submitted_gpu_work();
 
 // Who waited, for the summary: a wait that chaining did not save.
@@ -32,6 +33,7 @@ enum class GpuCompletionReader : uint8_t {
     KeptResult,   // the bytes of a kept result, read by the CPU
     Home,   // a kept result goes home to guest memory
     Retire,   // an ordered operation whose effect the guest may see
+    Label,   // a queued completion write, on the thread that lands it
     kCount
 };
 // Returns when the dispatch is complete, or when the word was taken away. Says so after 2 s and gives

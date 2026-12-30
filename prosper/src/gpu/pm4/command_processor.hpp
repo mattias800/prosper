@@ -523,6 +523,8 @@ bool execute_ordered_dma_copy(const GpuState::DmaCopy& copy,
 // Execute a retained post-DMA memory effect through the same mappedness, generation, freelist, and
 // label-wakeup guards as the legacy completion path, then invalidate renderer-owned guest caches.
 void execute_ordered_memory_effect(const GpuState::MemoryEffect& effect);
+// Whether such an effect is applied where it stands, not queued until the GPU has done what it follows.
+bool lands_at_once(const Pm4Command& command);
 
 // Decode `dwords` dwords at `buf` and apply every op to `st`. Returns the number of packets applied.
 // Folds `dwords` of PM4 into `st` and returns the number of PACKETS applied.

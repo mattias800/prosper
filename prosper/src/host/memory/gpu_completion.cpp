@@ -47,9 +47,11 @@ bool gpu_completion_reached(uint64_t number) {
 void note_gpu_work_submitted(uint64_t number) {
     g_submitted.store(number, std::memory_order_release);
 }
+uint64_t submitted_gpu_work() {
+    return g_submitted.load(std::memory_order_acquire);
+}
 void wait_for_submitted_gpu_work() {
-    wait_for_gpu_completion(g_submitted.load(std::memory_order_acquire),
-                            GpuCompletionReader::Retire);
+    wait_for_gpu_completion(submitted_gpu_work(), GpuCompletionReader::Retire);
 }
 
 void note_gpu_completion_wait(GpuCompletionReader reader, uint64_t nanoseconds) {

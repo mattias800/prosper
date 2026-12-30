@@ -4042,6 +4042,9 @@ enum class RetireReason : uint8_t {
 // Both: every GPU command submitted so far is complete. Ahead of an ordered operation whose effect
 // the guest may see, and of a store by prosper in guest order.
 void retire_submitted_work(RetireReason reason);
+// Ahead of a queued completion write, and at the end of a submit. The write waits for the compute work
+// before it by its number, so only drawing, which has no number, is waited for here.
+void leave_submitted_work_running(RetireReason reason);
 // On unless PROSPER_NO_COMPUTE_CHAINING, which is there for comparisons.
 bool compute_chaining_enabled();
 // Whether the ordered executor asks for deferral before a dispatch. On unless
