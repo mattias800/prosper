@@ -62,10 +62,28 @@ inline std::atomic<int>& submit_env_depth() {
     static std::atomic<int> depth{0};
     return depth;
 }
+// Set by a program that changes no setting while a game runs, or says so when it does.
+inline std::atomic<bool>& settings_announced() {
+    static std::atomic<bool> announced{false};
+    return announced;
+}
 }  // namespace detail
+
+// From here on every switch is read once and kept, on all threads, inside a submit and outside. A
+// game that submits 40 times a frame otherwise reads each switch 40 times a frame, at every call
+// site and on every thread: 6.5 % of the submit thread's time in Kena on Windows (#5779).
+// Whoever changes a setting afterwards calls settings_changed().
+inline void announce_setting_changes() {
+    detail::settings_announced().store(true, std::memory_order_relaxed);
+}
+inline void settings_changed() {
+    detail::submit_env_generation().fetch_add(1, std::memory_order_relaxed);
+}
 
 // The current sampling window, or 0 when no scope is open.
 inline uint64_t submit_env_window() {
+    if (detail::settings_announced().load(std::memory_order_relaxed))
+        return detail::submit_env_generation().load(std::memory_order_relaxed);
     if (detail::submit_env_depth().load(std::memory_order_relaxed) <= 0) return 0;
     return detail::submit_env_generation().load(std::memory_order_relaxed);
 }
@@ -75,7 +93,7 @@ inline uint64_t submit_env_window() {
 // which is still no weaker than the per-submit contract above.
 struct SubmitEnvScope {
     SubmitEnvScope() {
-        detail::submit_env_generation().fetch_add(1, std::memory_order_relaxed);
+        if (!detail::settings_announced().load(std::memory_order_relaxed)) settings_changed();
         detail::submit_env_depth().fetch_add(1, std::memory_order_relaxed);
     }
     ~SubmitEnvScope() { detail::submit_env_depth().fetch_sub(1, std::memory_order_relaxed); }

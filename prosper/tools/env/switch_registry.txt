@@ -817,6 +817,7 @@ PROSPER_QUEUELOG  diagnostic  # label writes and waits per guest queue
 PROSPER_READBACK_WHY  unclassified
 PROSPER_READBACK_WHY_MIN_SUBMIT  unclassified
 PROSPER_READBYTES  unclassified
+PROSPER_READ_SETTINGS_EVERY_SUBMIT  diagnostic  # prosper-app reads its switches again in every submit, as it did before, for comparisons
 PROSPER_RECORD_COMPILES  diagnostic  # writes every program a run compiles (#5607)
 PROSPER_RECTLOG  unclassified
 PROSPER_REGBLOAT  unclassified
