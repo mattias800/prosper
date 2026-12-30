@@ -77,7 +77,7 @@ protected:
     static size_t running() { return deferred_backend_submissions().count.load(); }
 
     std::vector<uint32_t> vs_;
-    prosper::gpu::VkPipelineState state_;
+    prosper::gpu::ResolvedPipelineState state_;
     std::vector<uint64_t> finished_;   // in this order
 };
 
