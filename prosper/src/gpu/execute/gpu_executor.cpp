@@ -12070,7 +12070,12 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::ParserStall:
                 flush_span();
-                retire_submitted_work(RetireReason::ParserStall);   // #3948 stage 2
+                // The stall makes counts and indices that the GPU writes safe to read. Whoever reads
+                // those here asks guest_readable, which waits for the dispatches that write them.
+                if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_AT_PARSER_STALLS"))
+                    retire_submitted_work(RetireReason::ParserStall);
+                else
+                    retire_deferred_graphics();   // #3948 stage 2
                 // Once an argument-producing epoch fails, a later empty/redundant stall cannot
                 // make the stale bytes trustworthy again. Keep the submit poisoned until it ends.
                 indirect_dependencies_ok &= producer_epoch_ok;
