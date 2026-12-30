@@ -77,6 +77,9 @@ TEST_F(ImagesTakenOver, NotWhenTheNextOneWritesElsewhereOrSeesItDifferently) {
     auto other_view = image(kImage);
     other_view.tile_mode = 27;
     EXPECT_EQ(images_taken_over(first, item({other_view}), {}), none_);
+    auto other_order = image(kImage);
+    std::swap(other_order.swizzle[0], other_order.swizzle[2]);
+    EXPECT_EQ(images_taken_over(first, item({other_order}), {}), none_);
     auto other_program = item({image(kImage)});
     other_program.code_addr = 0x8000u;
     EXPECT_EQ(images_taken_over(first, other_program, {}), none_);

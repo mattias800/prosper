@@ -46,9 +46,9 @@ bool same_image(const ShaderResource& a, const ShaderResource& b) {
                         r.linear_row_pitch_bytes, r.declared_mip_levels, r.mip_chain_element_width,
                         r.mip_chain_element_height, r.mip_chain_bytes_per_block,
                         r.mip_chain_max_level, r.mip_chain_base_level, r.layer_stride_bytes,
-                        r.layer_mip_offset_bytes, r.srgb, r.swizzle);
+                        r.layer_mip_offset_bytes, r.srgb);
     };
-    return identity(a) == identity(b);
+    return identity(a) == identity(b) && std::ranges::equal(a.swizzle, b.swizzle);
 }
 
 // The one resource of `table` that reaches `image`, or null when there are several or none.

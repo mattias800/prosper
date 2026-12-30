@@ -48,13 +48,14 @@ inline bool may_be_left(const prosper::gpu::ComputeItem& item, const BoundImage&
            std::ranges::find(item.gives->images, r.gpu_addr) != item.gives->images.end();
 }
 
-// Whether a dispatch binds all images that wait for it, so that none is read from guest memory.
+// Whether a dispatch answers for all images that wait for it: it writes each to guest memory, or leaves
+// it in turn. One that only read an image would drop the result that guest memory lacks.
 inline bool holds_left_images(const std::vector<ComputeImageCacheKey>& left,
                               const std::vector<BoundImage>& images) {
     return std::ranges::all_of(left, [&](const ComputeImageCacheKey& key) {
         return std::ranges::any_of(images, [&](const BoundImage& image) {
-            return image.storage && image.persistent && image.alias_of == SIZE_MAX &&
-                   image.cache_key == key;
+            return (image.storage_writeback || image.left_to_next) && image.persistent &&
+                   image.alias_of == SIZE_MAX && image.cache_key == key;
         });
     });
 }

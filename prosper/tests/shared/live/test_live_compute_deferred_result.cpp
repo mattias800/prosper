@@ -391,7 +391,7 @@ TEST_F(LiveComputeHandover, ADispatchThatCannotTakeTheImageDoesNotRunBeforeIt) {
     ComputeItem reader = copier(mapping_.view(0), mapping_.view(0) + kBytes);
     reader.takes = handover_;
     EXPECT_FALSE(prosper::frontend::execute_live_compute_items({reader}))
-        << "it would have read the image from guest memory, which is older";
+        << "it does not write the image, so guest memory would never get the result";
     EXPECT_TRUE(handover_->outstanding());
     ComputeItem only = write_back_only(giver);
     only.takes = handover_;
@@ -506,7 +506,8 @@ TEST_F(LiveComputeUnwaited, ARunOverOneImageIsNotWaitedFor) {
         run(item);
         if (item.gives) EXPECT_TRUE(item.gives->left) << i;
     }
-    EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 20);
+    EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 19)
+        << "only the last one is compared with what guest memory holds";
     // A later dispatch and the guest see the same.
     run(copier(mapping_.view(0), mapping_.view(0) + kBytes));
     EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, mapping_.view(1), kBytes), 0);
