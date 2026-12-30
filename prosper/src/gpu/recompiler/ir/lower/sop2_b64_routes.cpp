@@ -48,6 +48,7 @@ std::optional<bool> Sop2Lowering::route_bfm_b64() {
             rs.sreg_bool_narrowed[in.dst.value] = true;
             mask_write_clobbers_pair(rs, in.dst.value);
             record_s_bfm_b64_scalar_data(b, rs, in, width, offset, ok);
+            if (s_bfm_b64_is_a_number(in, b.wave_size)) retire_data_only_b64_mask(rs, in.dst.value);
         }
         return true;
     }

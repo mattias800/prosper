@@ -457,6 +457,22 @@ TEST(ArbitraryPlaceholderGpu, TheDispatcherBranchesOnALaneOfAPartlyLoadedRegiste
             fixture::Words(64, 7), 0x5497b05800ull);
 }
 
+// v22[0] = the low half of s_bfm_b64 s[16:17], 12, 4, read back in the next block.
+TEST(ArbitraryPlaceholderGpu, AWave32BitfieldPairComesBackFromItsSlot) {
+    ComputeShaderConfig launch;
+    launch.mask_words_retry = false;
+    launch.local_x = 64;
+    launch.wave_size = launch.native_subgroup_size = 32;
+    launch.user_sgprs.resize(12);
+    prosper::test::complete_compute_launch(launch);
+    execute({0x7e020296u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840300u, 0xbf870001u,
+             0xbf82fffdu,   // only the dispatcher takes this
+             0x9290848cu, 0xd7610016u, 0x00010010u,   // v22[0] = s16
+             0xbf820000u, 0xd7600001u, 0x00010116u, 0x7e020201u,   // v1 = v22[0]
+             0xe0702000u, 0x80020100u, 0xbf810000u},
+            fixture::Words(64, 0xfff0), 0x5497b05a00ull, launch);
+}
+
 // v22[0] holds the number 5, then the lanes that were on before a branch. Those, read back two blocks
 // later, are ANDed with the lanes above 8.
 TEST(ArbitraryPlaceholderGpu, AWave32SlotGivesBackTheMaskThatFollowedANumber) {

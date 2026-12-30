@@ -240,6 +240,42 @@ TEST(DispatchValidity, ASlotWithADwordOnOneArmAndAMaskOnTheOtherIsNotRead) {
     EXPECT_TRUE(wave32(kSpillVccLo).module.empty());
 }
 
+// Onimusha's pixel program 0x219d65ce00 spills half of an image descriptor that s_bfm_b64 made. In
+// Wave32 a lane mask is one word, so the pair is a number and comes back as one.
+TEST(DispatchValidity, AWave32BitfieldPairIsSpilledAsANumber) {
+    const auto program = [](uint32_t before_the_spill) {
+        return Words{0xbe960387u,   // s_mov_b32 s22, 7
+                     0x929aac8cu,   // s_bfm_b64 s[26:27], 12, 44
+                     0x7d840080u,   // v_cmp_eq_u32 vcc, 0, v0
+                     0xbf860003u,   // s_cbranch_vccz to the other arm
+                     0xd7610014u,      0x00010a16u,   // v_writelane_b32 v20, s22, 5
+                     0xbf820003u,   // s_branch over it
+                     before_the_spill, 0xd7610014u,    0x00010a1au,   // v_writelane_b32 v20, s26, 5
+                     0xd7600018u,      0x00010b14u,   // v_readlane_b32 s24, v20, 5
+                     v_mov(6, 24),     v_cmp(kOne, 6), kNextBlock,  kEnd};
+    };
+    constexpr uint32_t kNothing = 0xbf800000u, kMaskInS26 = 0xbe9a037eu;   // s_mov_b32 s26, exec_lo
+    const auto number = compile_region(program(kNothing), 32);
+    EXPECT_FALSE(number.module.empty()) << number.rejection;
+    EXPECT_TRUE(compile_region(program(kMaskInS26), 32).module.empty());
+}
+
+// The lowering side of the same rule: the dwords alone, or V_WRITELANE stores the mask.
+TEST(DispatchValidity, AWave32BitfieldPairHasNoMask) {
+    for (const uint32_t wave : {32u, 64u}) {
+        SCOPED_TRACE(wave);
+        bool seen = false;
+        const auto out = matrix::compile_compute(
+            {0x929aac8cu, kEnd}, {.wave = wave, .lanes = wave, .body = true}, {},   // s[26:27]
+            [&](const RegState& state) {
+                seen = true;
+                EXPECT_TRUE(state.sreg.contains(26) && state.sreg.contains(27));
+                EXPECT_EQ(state.sreg_bool.contains(26), wave == 64);
+            });
+        EXPECT_TRUE(seen) << out.rejection;
+    }
+}
+
 // The guest writes SCC before a barrier and branches on it behind one. A phase hands SCC on as a
 // value without a mark, and it is genuine only where the phase before proved it.
 TEST(DispatchValidity, AnSccWrittenBeforeABarrierDecidesABranchBehindIt) {
