@@ -29,16 +29,17 @@ enum class Arm : uint32_t {
     LoadArray,   // image_load v1, [v2, v3, v5], s[16:23] dmask:0x1 dim:2D_ARRAY
     LoadArrayA16,   // image_load v1, v[2:3], s[16:23] dmask:0x1 dim:2D_ARRAY a16
     LoadArrayA16Nsa,   // image_load v1, [v2, v5], s[16:23] dmask:0x1 dim:2D_ARRAY a16
+    PlaneA16Nsa,   // the same instruction on a texture of one layer
 };
 inline constexpr Arm kArms[] = {Arm::Load2d,       Arm::Load2dNsa,       Arm::Load2dA16,
                                 Arm::Load3dNsa,    Arm::SampleLz2dTexel, Arm::SampleLz3dTexel,
                                 Arm::Load3dA16,    Arm::Load3dA16Nsa,    Arm::LoadArray,
-                                Arm::LoadArrayA16, Arm::LoadArrayA16Nsa};
+                                Arm::LoadArrayA16, Arm::LoadArrayA16Nsa, Arm::PlaneA16Nsa};
 inline const char* name(Arm a) {
     constexpr const char* names[] = {"Load2d",       "Load2dNsa",       "Load2dA16",
                                      "Load3dNsa",    "SampleLz2dTexel", "SampleLz3dTexel",
                                      "Load3dA16",    "Load3dA16Nsa",    "LoadArray",
-                                     "LoadArrayA16", "LoadArrayA16Nsa"};
+                                     "LoadArrayA16", "LoadArrayA16Nsa", "PlaneA16Nsa"};
     return names[static_cast<uint32_t>(a)];
 }
 inline bool array(Arm a) {
@@ -68,6 +69,7 @@ inline std::vector<uint32_t> words(Arm a) {
         case Arm::Load3dA16Nsa: return {0xf0000112u, 0x40040102u, 0x00000005u};
         case Arm::LoadArray: return {0xf000012au, 0x00040102u, 0x00000503u};
         case Arm::LoadArrayA16: return {0xf0000128u, 0x40040102u};
+        case Arm::PlaneA16Nsa:
         case Arm::LoadArrayA16Nsa: return {0xf000012au, 0x40040102u, 0x00000005u};
     }
     return {};
@@ -112,7 +114,7 @@ inline LaneInputs inputs(Arm a) {
         } else if (a == Arm::Load3dA16 || a == Arm::LoadArrayA16) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = c.z | 0x5a5a0000u;   // the high half is no coordinate
-        } else if (a == Arm::Load3dA16Nsa || a == Arm::LoadArrayA16Nsa) {
+        } else if (a == Arm::Load3dA16Nsa || a == Arm::LoadArrayA16Nsa || a == Arm::PlaneA16Nsa) {
             in.s0[lane] = c.x | (c.y << 16);
             in.s1[lane] = 0xdead0000u | lane;   // unread: NSA names v5 for z
             in.s2[lane] = c.z | 0x5a5a0000u;

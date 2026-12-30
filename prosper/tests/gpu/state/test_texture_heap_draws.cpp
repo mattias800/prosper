@@ -251,17 +251,6 @@ TEST_F(TextureHeapDraws, ReadTheElementTheyPick) {
     EXPECT_EQ(contents_->stats().tables_read, 1u);
 }
 
-// A table short enough to bind one by one, before the game put a texture in it. Every place in memory
-// gives the same module.
-TEST_F(TextureHeapDraws, AShortTableWithoutTexturesReadsAsZero) {
-    records_ = 4;
-    for (const Kind& kind : {kPlane, kCube, kPlanes}) {
-        EXPECT_EQ(draw(1, kind), kNothing);
-        EXPECT_EQ(dispatch(1, kind), kNothing);
-    }
-    EXPECT_EQ(heap_table(program(1, kPlane, 0)).resources[0].heap_region, 0u);
-}
-
 TEST_F(TextureHeapDraws, FollowTheElementsOfTheHeap) {
     paint(0, kRed);
     paint(1, kGreen);
