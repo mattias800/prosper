@@ -745,8 +745,8 @@ int main() {
         split_t8[4], split_t8[5], split_t8[6],
     };
     const auto backedge_uses = split_uses(split_backedge, std::size(split_backedge));
-    CHECK(find_split(backedge_uses, 5u) == backedge_uses.end(),
-          "a backedge re-entering a descriptor producer stays unresolved");
+    CHECK(find_split(backedge_uses, 5u) != backedge_uses.end(),
+          "a load that runs again through the launch pointer reads the same words");
     const uint32_t split_pointer_write[] = {
         0xBE800300u,             // s_mov_b32 s0, s0: same value, lost entry-root identity
         split_t8[0], split_t8[1], split_t8[2], split_t8[3],
@@ -2880,8 +2880,8 @@ int main() {
     auto split_replayed_copy = split_image_code;
     split_replayed_copy.insert(split_replayed_copy.begin() + 10,
                                 0xbf84fff9u); // conditional backedge to the x8 source load
-    CHECK(!split_store(split_replayed_copy, 15, expected_atomic_t8),
-          "backedge that can replay descriptor construction remains unresolved");
+    CHECK(split_store(split_replayed_copy, 15, expected_atomic_t8),
+          "a loop that builds the descriptor again from the same words keeps its provenance");
 
     // Astro's title PS consumes a V# placed directly in s[24:27] with a scalar offset computed in
     // VCC_LO. No s_load gives that descriptor an SRT key, and AGC metadata need not publish a sharp

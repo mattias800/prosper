@@ -33,10 +33,10 @@ namespace prosper::gpu {
 // that leaves the lexical loop body to rewrite a register (#4203/#4214/#4218 reviews).
 //
 // The loaded BYTES must also be the ones the CPU snapshot read, so no instruction from which the
-// consumer is reachable may write guest memory. Two narrower contracts are kept from the interval
-// proof, because no title evidence needs them relaxed: a producer load inside a cycle is refused
-// outright, and only a pointer register that was never written counts as entry-rooted (a copy,
-// even of itself, drops that identity). A loop that re-runs a COPY is admitted when the copied
+// consumer is reachable may write guest memory. One narrower contract is kept from the interval
+// proof, because no title evidence needs it relaxed: only a pointer register that was never written
+// counts as entry-rooted (a copy, even of itself, drops that identity). A producer load inside a loop
+// is admitted: Onimusha's pixel programs load their T#s in the loop that samples them. A loop that re-runs a COPY is admitted when the copied
 // word still carries the same load tag, since a copy captures bits.
 namespace {
 
@@ -344,25 +344,12 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
         result->tags_at_use[static_cast<size_t>(lane)] =
             in_state[use][static_cast<size_t>(tbase) + static_cast<size_t>(lane)];
 
-    // A load that can run twice may read through a pointer that changed in between.
-    const auto runs_once = [&](size_t load) {
-        std::vector<uint8_t> seen(full.size());
-        std::vector<size_t> queue{load};
-        for (size_t q = 0; q < queue.size(); ++q)
-            for (size_t next : edges[queue[q]]) {
-                if (next == load) return false;
-                if (next == no_edge || seen[next]) continue;
-                seen[next] = 1;
-                queue.push_back(next);
-            }
-        return true;
-    };
     // The index in `loads` of the load at `index`, or none when it cannot be followed.
     const auto add_load = [&](size_t index) -> std::optional<size_t> {
         for (size_t i = 0; i < result->loads.size(); ++i)
             if (result->loads[i].index == index) return i;
         const Rdna2Inst& in = full[index];
-        if (!constant_offset_load(in) || !reached[index] || !runs_once(index)) return std::nullopt;
+        if (!constant_offset_load(in) || !reached[index]) return std::nullopt;
         SplitT8Structure::Load load;
         load.index = index;
         load.pc = in.pc;
@@ -379,7 +366,10 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
         if (!load) return result;
         result->lanes[lane] = *load;
     }
-    // `loads` grows as pointers are followed. No load runs twice, so no chain closes on itself.
+    // `loads` grows as pointers are followed. A load may run many times: its pointer has one tag on
+    // every path that reaches it, those of later loop iterations too, and leads back to a pointer the
+    // program never wrote. So each run reads the same address. A chain cannot close on itself: the
+    // first run of a load follows the first run of the one that supplies its pointer.
     for (size_t i = 0; i < result->loads.size(); ++i) {
         const size_t at = result->loads[i].index;
         const auto reg = static_cast<size_t>(full[at].src[0].value);
