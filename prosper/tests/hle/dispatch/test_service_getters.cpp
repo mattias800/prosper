@@ -685,8 +685,8 @@ TEST(ServiceGetters, Contract) {
 
     // Message-dialog lifecycle (#144): GetStatus must report NONE before an Open (the old handler
     // returned FINISHED unconditionally, so a guest guarding on GetStatus saw "done" at the wrong
-    // stage). Transitions: Initialize -> INITIALIZED(1); Open -> FINISHED(3, auto-dismiss); Close ->
-    // NONE(0). Registered by name; look up the NIDs.
+    // stage). Transitions: Initialize -> INITIALIZED(1); Open -> FINISHED(3, auto-dismiss); Close keeps
+    // FINISHED. Registered by name; look up the NIDs.
     {
         auto init   = Hle::lookup(nid_hash("sceMsgDialogInitialize"));
         auto open   = Hle::lookup(nid_hash("sceMsgDialogOpen"));
@@ -703,7 +703,15 @@ TEST(ServiceGetters, Contract) {
             open(0,0,0,0,0,0);
             CHECK(status(0,0,0,0,0,0) == 3, "after Open -> FINISHED(3) (auto-dismiss)");
             close(0,0,0,0,0,0);
-            CHECK(status(0,0,0,0,0,0) == 0, "after Close -> back to NONE(0)");
+            CHECK(status(0, 0, 0, 0, 0, 0) == 3, "Close leaves a finished dialog FINISHED");
+            uint32_t bar[0x22]{};
+            bar[0x38 / 4] = 2;
+            init(0, 0, 0, 0, 0, 0);
+            open(reinterpret_cast<uint64_t>(bar), 0, 0, 0, 0, 0);
+            CHECK(upd(0, 0, 0, 0, 0, 0) == 2,
+                  "a progress bar is RUNNING until the title closes it");
+            close(0, 0, 0, 0, 0, 0);
+            CHECK(upd(0, 0, 0, 0, 0, 0) == 3, "and FINISHED then");
         }
     }
 
@@ -743,7 +751,14 @@ TEST(ServiceGetters, Contract) {
             CHECK(out[0x28] == 0xAB && out[0x4f] == 0xAB,
                   "SaveDataDialog result does not overwrite its reserved tail");
             close(0,0,0,0,0,0);
-            CHECK(status(0,0,0,0,0,0) == 0, "SaveDataDialog Close -> NONE(0)");
+            CHECK(status(0, 0, 0, 0, 0, 0) == 3,
+                  "SaveDataDialog Close leaves a finished dialog FINISHED");
+            *(uint32_t*)(param + 0x34) = 5;   // a progress bar, as Dawnwalker opens it
+            open((uint64_t)(uintptr_t)param, 0, 0, 0, 0, 0);
+            CHECK(update(0, 0, 0, 0, 0, 0) == 2, "a save-data progress bar is RUNNING until Close");
+            close(0, 0, 0, 0, 0, 0);
+            CHECK(update(0, 0, 0, 0, 0, 0) == 3, "and FINISHED then");
+            term(0, 0, 0, 0, 0, 0);
         }
     }
 
