@@ -608,6 +608,8 @@ bool udprov_enabled();
 // Lands the queued uploads and clears (WRITE_DATA, immediate DMA_DATA) whose packets stand before
 // `command_order`, so the operation there reads what its stream wrote for it. Completions stay queued.
 void publish_resource_writes_before(uint64_t command_order);
+// Whether that call would land anything, or wait for another thread that does.
+bool resource_writes_queued_before(uint64_t command_order);
 
 } // namespace prosper::gpu
 

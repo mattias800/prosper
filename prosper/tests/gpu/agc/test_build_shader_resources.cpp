@@ -4,6 +4,7 @@
 // base/stride/size/format and assigns provenance (srt_offset) + bindings — the contract the recompiler
 // and pipeline consume. Pure/headless; validates the decode against hand-built descriptors.
 #include "gpu/agc/agc_shader_layout.hpp"
+#include "gpu/execute/producer_taint.hpp"
 #include "gpu/texture/tile.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include <gtest/gtest.h>
@@ -913,7 +914,11 @@ TEST(BuildShaderResources, Contract) {
         eud_ud.sharp_resource_offset[3] = eud_cbufs; eud_ud.sharp_resource_count[3] = 2;
         AgcShaderHeader eud_sh; memset(&eud_sh, 0, sizeof eud_sh);
         eud_sh.file_header = 0x34333231u; eud_sh.version = 0x18; eud_sh.type = 2; eud_sh.user_data = &eud_ud;
+        const GuestReadLog eud_reads;
         ShaderResourceTable te = build_shader_resources(eud_sh, sg, 32);
+        CHECK(std::any_of(eud_reads.ranges.begin(), eud_reads.ranges.end(),
+                          [&](const auto& r) { return r.base == eud_ptr && r.bytes == 16; }),
+              "a descriptor read from the EUD is in the read log (#5775)");
         CHECK(te.resources.size() == 1, "#375: in-bounds EUD cbuf resolves; slot past eud_size_dw skipped (no SIGSEGV)");
         const ShaderResource* re = te.by_srt_offset(0);   // EUD provenance key = eoff*4 = 0
         CHECK(re && re->gpu_addr == 0xD0000000ull, "#375: in-bounds EUD cbuf decoded from the spill buffer");

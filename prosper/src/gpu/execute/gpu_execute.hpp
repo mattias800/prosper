@@ -724,6 +724,7 @@ uint64_t compute_dispatch_code_addr(const GpuState& submit,
 struct ComputeProgramFacts;   // gpu/execute/compute_program_facts.hpp
 
 struct DispatchWriteProbe;   // producer_taint.hpp
+struct ResultHandover;   // result_handover.hpp
 struct ComputeItem {
     SpirvModule spirv;
     std::vector<uint32_t> user_sgprs;
@@ -736,6 +737,8 @@ struct ComputeItem {
     // The caller goes on without waiting for this dispatch and calls retire_submitted_work() before
     // anything whose effect the guest may see. Without it the dispatch is complete on return.
     bool may_be_chained = false;
+    // Images that this dispatch may leave to the next one, and those the one before left to it.
+    std::shared_ptr<ResultHandover> gives, takes;
     // #3656: non-zero when the DEVICE reads the workgroup counts from the 12-byte triplet at this
     // guest address (vkCmdDispatchIndirect) instead of the executor copying them on the CPU.
     // `launch.groups_*` and `launch.threads_*` are then ZERO, meaning "unknown at realization", and
