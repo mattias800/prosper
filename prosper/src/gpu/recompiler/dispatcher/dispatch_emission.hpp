@@ -8,9 +8,11 @@
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/dispatcher/written_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/unused_scalars.hpp"
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -50,6 +52,7 @@ struct DispatchEmission {
 
     RegisterVariables vars;
     uint32_t zero = 0, no = 0, yes = 0;   // constants shared by all cases
+    std::optional<UnreadScalarWords> unread;   // made at the first question
     uint32_t ptr_u32 = 0, ptr_bool = 0;   // cached Function pointer types
 
     uint32_t word_var() { return b.function_var(b.t_u32, ptr_u32); }

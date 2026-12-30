@@ -921,21 +921,27 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         // It is for the words of a mask and for the branches on them. A value that the program never
         // wrote is not its business, and in the dispatcher the reader would no longer be found.
         const auto misses_a_value = [&] {
-            const std::string why = pending_reject_reason(diagnostic.program_address);
+            std::string why = pending_reject_reason(diagnostic.program_address);
+            // Of the last attempt only: the reasons of the failed ones stand behind each other.
+            if (const size_t last = why.rfind("retry="); last != std::string::npos)
+                why.erase(0, last);
             return why.find("fabricated-fresh-mask-source") != std::string::npos ||
                    why.find("fabricated on the back edge") != std::string::npos ||
                    why.find("hard-placeholder") != std::string::npos ||
                    why.find("launch-system-word") != std::string::npos;
         };
-        if (module.empty() && !wave32 && !mask_words_off && !misses_a_value() &&
-            retry("mask-words-by-ballot", InterpolationWordUse::Observed, BranchRoute::MaskWords))
-            return module;
+        const auto by_ballot = [&](const char* name) {
+            return !wave32 && !mask_words_off && !misses_a_value() &&
+                   retry(name, InterpolationWordUse::Observed, BranchRoute::MaskWords);
+        };
+        if (module.empty() && by_ballot("mask-words-by-ballot")) return module;
         if (module.empty() && pcrel_dispatch_target == UINT32_MAX) {
             const auto useful = reduced_program(code, dwords, wave32 ? 32u : 64u);
             if (!useful.empty()) {
                 const auto original = std::exchange(program, useful);
                 const bool compiled = retry("without-unused-scalars",
-                                            InterpolationWordUse::Observed, BranchRoute::Usual);
+                                            InterpolationWordUse::Observed, BranchRoute::Usual) ||
+                                      by_ballot("without-unused-scalars-by-ballot");
                 program = original;
                 if (compiled) return module;
             }

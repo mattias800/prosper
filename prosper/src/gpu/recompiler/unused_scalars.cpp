@@ -2,12 +2,13 @@
 #include "gpu/recompiler/unused_scalars.hpp"
 
 #include "gpu/recompiler/decided_branches.hpp"
-#include "gpu/recompiler/ir/analysis/value_uses.hpp"
+#include "gpu/recompiler/direct_loops.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <optional>
+#include <utility>
 
 namespace prosper::gpu {
 namespace {
@@ -68,17 +69,19 @@ void translate_programs_as_written() noexcept {
     as_written.store(true, std::memory_order_relaxed);
 }
 
-bool scalar_word_is_dead_after(const uint32_t* code, size_t dwords, uint32_t wave_size, uint32_t pc,
-                               uint32_t word) {
+UnreadScalarWords::UnreadScalarWords(const uint32_t* code, size_t dwords, uint32_t wave_size) {
     std::vector<Rdna2Inst> ins;
     if (code) rdna2_walk(code, dwords, ins);
     if (ins.empty() || !ins.back().is_end || leaves_the_walk(ins, code, dwords) ||
         std::ranges::any_of(ins, rdna2_escapes_decoded_effects))
-        return false;
-    const auto at = std::ranges::find(ins, pc, &Rdna2Inst::pc);
-    if (at == ins.end()) return false;
+        return;
     const ir::analysis::ValueUses uses(ins, {.wave_size = wave_size}, ir::analysis::Use::AnyRead);
-    return !uses.live_after(static_cast<uint32_t>(at - ins.begin())).test(word);
+    for (uint32_t i = 0; i < ins.size(); ++i) read_.emplace(ins[i].pc, uses.live_before(i));
+}
+
+bool UnreadScalarWords::unread_from(uint32_t pc, uint32_t word) const {
+    const auto at = read_.find(pc);
+    return at != read_.end() && word < at->second.size() && !at->second.test(word);
 }
 
 std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords,
@@ -111,11 +114,17 @@ std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords
 
 std::vector<uint32_t> reduced_program(const uint32_t* code, size_t dwords, uint32_t wave_size) {
     if (as_written.load(std::memory_order_relaxed)) return {};
-    std::vector<uint32_t> decided = with_decided_branches(code, dwords);
-    std::vector<uint32_t> useful =
-        decided.empty() ? without_unused_scalars(code, dwords, wave_size)
-                        : without_unused_scalars(decided.data(), decided.size(), wave_size);
-    return useful.empty() ? decided : useful;
+    std::vector<uint32_t> program;
+    const auto apply = [&](const auto& pass) {
+        std::vector<uint32_t> next =
+            program.empty() ? pass(code, dwords) : pass(program.data(), program.size());
+        if (!next.empty()) program = std::move(next);
+    };
+    apply([&](const uint32_t* from, size_t n) { return with_direct_loops(from, n, wave_size); });
+    apply(with_decided_branches);
+    apply(
+        [&](const uint32_t* from, size_t n) { return without_unused_scalars(from, n, wave_size); });
+    return program;
 }
 
 }   // namespace prosper::gpu

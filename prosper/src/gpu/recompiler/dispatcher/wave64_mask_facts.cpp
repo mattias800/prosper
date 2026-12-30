@@ -121,7 +121,8 @@ private:
     // A mask counts as its two dwords as well (mask_gives_words). A pair that is a mask here and two
     // dwords there then has one form after the join, and a spilled half is a plain dword.
     const bool mask_words = mask_gives_words(b);
-    const bool unloaded_words_flow = b.is_compute && arbitrary_placeholder_retry_active();
+    const bool unloaded_words_flow =
+        (b.is_compute || (b.is_fragment && mask_words)) && arbitrary_placeholder_retry_active();
     const bool track_spilled_halves =
         b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64 && !mask_words;
     std::unordered_map<uint32_t, uint32_t> instance_half_readlane_pcs;

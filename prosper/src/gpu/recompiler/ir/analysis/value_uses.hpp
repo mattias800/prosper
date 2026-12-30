@@ -49,6 +49,8 @@ public:
     bool has_effect(uint32_t inst) const;
     // The words whose value after `inst` can reach a use.
     const ScalarWords& live_after(uint32_t inst) const { return after_[inst]; }
+    // The same before `inst`.
+    ScalarWords live_before(uint32_t inst) const;
 
 private:
     struct Effect {
