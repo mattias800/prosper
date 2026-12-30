@@ -19,7 +19,7 @@ bool scalar_buffer_load(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SMEM && in.opcode >= 0x08 && in.opcode <= 0x0c;
 }
 bool vector_buffer_load(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x0c && in.opcode <= 0x0f;
+    return in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x08 && in.opcode <= 0x0f;
 }
 bool scalar_register(const Operand& operand) {
     return operand.kind == OperandKind::SGPR ||
