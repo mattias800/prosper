@@ -4,12 +4,15 @@
 #include "diagnostics/exit_census.hpp"
 #include "diagnostics/perf/submit_stages.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/memory/in_place_use.hpp"
 #include "host/memory/gpu_completion.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <optional>
+#include <vector>
 
 namespace prosper::gpu {
 namespace {
@@ -83,6 +86,33 @@ void retire_submitted_work(RetireReason reason) {
     const diagnostics::perf::GpuWaitReason waits(kRetireReasons[static_cast<size_t>(reason)]);
     retire_deferred_graphics();
     if (auto* fn = g_chained_compute_retirer.load(std::memory_order_acquire)) fn();
+    retire_census().add(reason, std::chrono::steady_clock::now() - began);
+}
+namespace {
+// Completion numbers cover all drawing that was submitted.
+bool only_numbered_drawing_runs() {
+    auto* const leave = g_numbered_graphics_leaver.load(std::memory_order_acquire);
+    if (leave) leave();
+    return leave != nullptr;
+}
+}   // namespace
+void settle_in_place_use() {
+    if (in_place_use().has_open_marks() && only_numbered_drawing_runs())
+        in_place_use().settle(host::submitted_gpu_work());
+}
+void retire_work_that_uses(uint64_t address, uint64_t bytes, RetireReason reason) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per call, so that a test can set it
+    const bool for_all = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_CPU_STORES_WAIT_FOR_ALL");
+    const auto runs =
+        for_all ? std::vector<host::DirectMemoryRun>{} : direct_memory_behind(address, bytes);
+    const auto number =
+        !runs.empty() && only_numbered_drawing_runs() ? in_place_use().newest(runs) : std::nullopt;
+    if (!number) return retire_submitted_work(reason);
+    const auto began = std::chrono::steady_clock::now();
+    if (!host::gpu_completion_reached(*number)) {
+        const diagnostics::perf::GpuWaitReason waits(kRetireReasons[static_cast<size_t>(reason)]);
+        host::wait_for_gpu_completion(*number, host::GpuCompletionReader::Retire);
+    }
     retire_census().add(reason, std::chrono::steady_clock::now() - began);
 }
 namespace {

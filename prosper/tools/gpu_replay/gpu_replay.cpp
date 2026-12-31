@@ -947,9 +947,14 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
             // rectangle's synthesized fourth corner; see realize_draw_item's rect_list expansion), so
             // vertex_count == raw+1 is benign and must not flag. After #1163 that +1 is the only correct
             // realized>raw case; any larger excess is a real over-draw (the #1163 pool inflation was ~170x).
+            // Rectangles whose corner the geometry stage adds are drawn whole, three vertices each.
+            const bool whole_rects = !d.gs.empty() && d.ps.topology == 3u;
             std::snprintf(rawtag, sizeof rawtag, " raw=%u%s", d.raw_draw_count,
                           d.vertex_count > d.raw_draw_count + 1 ? " [INFLATED]"
-                          : d.vertex_count < d.raw_draw_count   ? " [DIVERGENT]" : "");
+                          : d.vertex_count <
+                                  (whole_rects ? d.raw_draw_count / 3u * 3u : d.raw_draw_count)
+                              ? " [DIVERGENT]"
+                              : "");
         }
         std::printf("draw[%llu] item=%zu target=%016llx extent=%ux%u fmt=%u cwm=%x "
                     "target1=%016llx extent1=%ux%u fmt1=%u cwm1=%x vcount=%u indices=%zu voffset=%d modifier=%016llx topo=%u%s "

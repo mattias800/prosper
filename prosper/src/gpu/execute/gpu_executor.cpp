@@ -10999,6 +10999,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         expand_ngg_depth_slices_in_place(span);
         RenderedFrame rendered = render(span, width, height);
         g_live_phase = saved;
+        settle_in_place_use();
         if (!rendered.empty()) result.frame = std::move(rendered);
         if (has_draws) {
             span.clear();
@@ -11111,6 +11112,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     for (size_t position = 0; position < executable.size(); ++position) {
         const auto& operation = executable[position];
         read_points.advance();
+        settle_in_place_use();
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
                 // Most draws of a *_MULTI packet lie past the count its culling pass left; they are

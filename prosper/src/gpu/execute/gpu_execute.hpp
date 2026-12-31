@@ -1815,12 +1815,16 @@ inline uint32_t resolve_nonindexed_vertex_count(uint32_t draw_count, uint32_t vb
     return draw_count ? draw_count : vb_records;
 }
 
+// Whether a geometry stage adds the fourth corner. Three vertices make a rectangle, and the ones left
+// over make none: Unreal draws its screen tiles as instances of four (Beast of Reincarnation, whose
+// skin was painted on half of each tile). Three vertices without a buffer are drawn as a strip of four
+// instead (realize_draw_item).
 inline bool needs_rect_list_synthesis(uint32_t primitive_type, bool indexed,
                                       uint32_t draw_count,
                                       const ShaderResourceTable* vertex_resources) {
-    if ((primitive_type != 7u && primitive_type != 17u) || indexed || draw_count != 3u ||
-        !vertex_resources)
-        return false;
+    if ((primitive_type != 7u && primitive_type != 17u) || indexed || draw_count < 3u) return false;
+    if (draw_count != 3u) return true;
+    if (!vertex_resources) return false;
     return std::any_of(
         vertex_resources->resources.begin(), vertex_resources->resources.end(),
         [](const ShaderResource& resource) {
@@ -3491,6 +3495,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         return false;
     }
     if (out.indices.empty()) vertex_count = resolve_nonindexed_vertex_count(vcount_hint, vb_entries);
+    if (rect_list_synthesis) {
+        vertex_count -= vertex_count % 3u;
+        ps.topology = 3u;   // VkTopology::TriangleList, for each is on its own
+    }
     // An indexed merged-NGG draw carries no index buffer (its indices are in the launch records),
     // but its vertex buffers must still span the vertices those indices address (#3135 P6).
     if (ngg_subgroup && draw && draw->indexed) vertex_count = ngg_vertex_range;
@@ -3500,7 +3508,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // no vertex-buffer inputs, and submits count=3; invoke index 3 and render the four results as a
     // triangle strip. Restrict the expansion to that observed no-VB form: a general VB-backed RectList
     // needs post-VS fourth-vertex synthesis and must not speculatively fetch a fourth input record.
-    if (rect_list && out.indices.empty() && vertex_count == 3u && vb_entries == 0u) {
+    if (rect_list && !rect_list_synthesis && out.indices.empty() && vertex_count == 3u &&
+        vb_entries == 0u) {
         vertex_count = 4u;
         if (log) fprintf(stderr, "[exec] RectList: expanded procedural 3-vertex rectangle to 4-vertex strip\n");
     }
@@ -4046,6 +4055,12 @@ enum class RetireReason : uint8_t {
 // Both: every GPU command submitted so far is complete. Ahead of an ordered operation whose effect
 // the guest may see, and of a store by prosper in guest order.
 void retire_submitted_work(RetireReason reason);
+// Ahead of a store by prosper into `bytes` at `address`: only what uses that memory where it is has to
+// be complete (gpu/memory/in_place_use.hpp). Where that is not known, everything.
+void retire_work_that_uses(uint64_t address, uint64_t bytes, RetireReason reason);
+// Between two ordered operations, where nothing is recorded and not submitted: gives the memory bound
+// since the last call the number of the newest work.
+void settle_in_place_use();
 // Ahead of a queued completion write, and at the end of a submit. The write waits for the work before
 // it by its number, so only drawing without one is waited for here.
 void leave_submitted_work_running(RetireReason reason);

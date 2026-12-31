@@ -21,6 +21,14 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-31
 
+### Beast of Reincarnation has a face
+
+The title screen of *Beast of Reincarnation* is complete: the traveller, the flower in the braid and the white beast ([tracker](https://github.com/mattias800/prosper/issues/2916)).
+
+![Beast of Reincarnation, title screen](assets/screenshots/beast-of-reincarnation-title-20261231.webp)
+
+Skin and leaves were solid white. The game lights them in small square tiles, and prosper drew only half of every square, so other Unreal games may gain from this too.
+
 ### Nikoderiko's islands, and no more black flashes
 
 *Nikoderiko*'s title screen now has its whole world behind the logo, where there used to be nothing ([tracker](https://github.com/mattias800/prosper/issues/1885)).

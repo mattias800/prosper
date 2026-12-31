@@ -27,6 +27,7 @@
 #include "gpu/recompiler/ngg_raster_commit.hpp"
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/state/vk_translate.hpp"
 #include "hle/dispatch/dispatch.hpp"
 
 #include <gtest/gtest.h>
@@ -787,7 +788,7 @@ TEST_F(NggIndexedRealize, AVsOnlyNggDrawIsRealizedThroughTheSubgroupPath) {
 // subgroup path although the ordinary path synthesizes rectangles too, and its raster stages carry
 // the rect geometry stage; the same draw as a triangle list carries none.
 TEST_F(NggIndexedRealize, AVsOnlyRectListIsRealizedWithTheRectGeometryStage) {
-    const auto draw_auto = [&](uint32_t prim, DrawItem& out) {
+    const auto draw_auto = [&](uint32_t prim, DrawItem& out, uint32_t vertex_count = 3) {
         GpuState st = vs_only_state();
         set_pgm(st, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, kVsOnlyFetches);
         st.sh[P::SPI_SHADER_PGM_RSRC2_GS] = 4u << 1;   // USER_SGPR 4: the vertex buffer
@@ -798,11 +799,17 @@ TEST_F(NggIndexedRealize, AVsOnlyRectListIsRealizedWithTheRectGeometryStage) {
         st.sh[P::SPI_SHADER_USER_DATA_GS_0 + 2] = 4u;
         st.uc[P::VGT_PRIMITIVE_TYPE] = prim;
         GpuState::Draw draw;
-        draw.index_count = 3;
+        draw.index_count = vertex_count;
         draw.instance_count = 1;
         st.draws.push_back(draw);
-        return realize_draw_item(st, &st.draws[0], 3, 0x10000u, /*log*/ false, out);
+        return realize_draw_item(st, &st.draws[0], vertex_count, 0x10000u, /*log*/ false, out);
     };
+    // Unreal's screen tiles have a fourth vertex, which belongs to no rectangle.
+    DrawItem tile;
+    ASSERT_TRUE(draw_auto(17u, tile, 4));
+    EXPECT_TRUE(tile.rect_list_synthesis);
+    EXPECT_EQ(tile.vertex_count, 3u);
+    EXPECT_EQ(tile.ps.topology, static_cast<uint32_t>(VkTopology::TriangleList));
     for (uint32_t prim : {7u, 17u}) {
         DrawItem rect;
         ASSERT_TRUE(draw_auto(prim, rect)) << "prim " << prim;

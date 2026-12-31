@@ -1196,6 +1196,17 @@ int main() {
         CHECK(made_rect && rect_item.vertex_count == 4u &&
               rect_item.ps.topology == static_cast<uint32_t>(VkTopology::TriangleStrip),
               "PS5 procedural RectList expands three vertices to a four-corner Vulkan strip");
+        DrawItem rects_item;
+        CHECK(realize_draw_item(rect, nullptr, /*vcount_hint*/ 7u, 0x10000u, /*log*/ false,
+                                rects_item) &&
+                  rects_item.vertex_count == 6u && !rects_item.gs.empty() &&
+                  rects_item.ps.topology == static_cast<uint32_t>(VkTopology::TriangleList),
+              "seven procedural RectList vertices are two rectangles from the geometry stage");
+        DrawItem tile_item;
+        CHECK(realize_draw_item(rect, nullptr, /*vcount_hint*/ 4u, 0x10000u, /*log*/ false,
+                                tile_item) &&
+                  tile_item.vertex_count == 3u && !tile_item.gs.empty(),
+              "four procedural RectList vertices are one rectangle of the first three");
 
         ShaderResourceTable rect_vrt;
         ShaderResource rect_vb;
@@ -1207,9 +1218,15 @@ int main() {
               needs_rect_list_synthesis(17u, false, 3u, &rect_vrt),
               "GFX10 and standard VB-backed RectList forms request post-VS fourth-corner synthesis");
         CHECK(!needs_rect_list_synthesis(7u, true, 3u, &rect_vrt) &&
-              !needs_rect_list_synthesis(7u, false, 6u, &rect_vrt) &&
-              !needs_rect_list_synthesis(6u, false, 3u, &rect_vrt),
-              "RectList synthesis does not alter indexed, non-three-vertex, or ordinary strip draws");
+                  !needs_rect_list_synthesis(7u, false, 2u, &rect_vrt) &&
+                  !needs_rect_list_synthesis(7u, false, 3u, nullptr) &&
+                  !needs_rect_list_synthesis(6u, false, 3u, &rect_vrt),
+              "RectList synthesis does not alter indexed, incomplete, procedural three-vertex, or "
+              "ordinary strip draws");
+        CHECK(needs_rect_list_synthesis(17u, false, 4u, &rect_vrt) &&
+                  needs_rect_list_synthesis(17u, false, 4u, nullptr) &&
+                  needs_rect_list_synthesis(7u, false, 6u, &rect_vrt),
+              "a RectList of more than three vertices is one rectangle per three of them");
     }
 
     // #1163: a non-indexed DrawIndexAuto count is the AUTHORITATIVE hardware vertex count. The bound VB's

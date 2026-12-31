@@ -69,6 +69,8 @@ public:
     // Whether renderer_writes() would return anything. A write whose bytes a queued completion
     // writes as well, before or after it, stays in the queue and is not looked at again.
     bool renderer_write_can_land(const GuestMappingLease& lease, PendingMemoryPlace place);
+    // What renderer_writes() may write, and maybe more.
+    std::vector<PendingMemorySpan> renderer_write_spans(PendingMemoryPlace place) const;
     std::vector<PendingMemoryRange> private_ranges(const GuestMappingLease& lease,
                                                    const PendingMemoryGeometry& geometry);
     std::vector<PendingMemorySourceOverlay> source_overlays(const GuestMappingLease& lease,

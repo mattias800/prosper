@@ -20,13 +20,6 @@ namespace prosper::frontend {
 
 using SubmissionBatch = prosper::test::BackendSubmissionBatch;
 
-// Drawing that still runs may read guest memory in place, so it is finished before the CPU stores
-// there. What a batch has only recorded is not: complete_batch.
-inline void finish_submitted_drawing() {
-    prosper::test::retire_unnumbered_backend_submission();
-    prosper::host::wait_for_submitted_gpu_work();
-}
-
 // Submits what `batch` holds and waits for it. False: something did not complete.
 inline bool complete_batch(SubmissionBatch* batch) {
     if (!batch || !batch->pending()) return true;

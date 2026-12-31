@@ -5013,8 +5013,9 @@ std::optional<bool> execute_cpu_broadcast_fill(const prosper::gpu::ComputeItem& 
 
     notify_compute_authority_boundary({ComputeAuthorityBoundaryKind::Compute,
         item.submit_no, item.command_order, target->gpu_addr, bytes, true});
-    // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
-    prosper::gpu::retire_submitted_work(prosper::gpu::RetireReason::ComputeFill);
+    // This fill runs now, on the CPU: the draws before it that read the bytes in place come first.
+    prosper::gpu::retire_work_that_uses(reinterpret_cast<uintptr_t>(destination), bytes,
+                                        prosper::gpu::RetireReason::ComputeFill);
     prosper::host::guest_write_watch_notify_host_overwrite(reinterpret_cast<uintptr_t>(destination),
                                                            static_cast<size_t>(bytes));
     if (!value) {
@@ -5167,8 +5168,9 @@ std::optional<bool> execute_cpu_fast_path(const prosper::gpu::ComputeItem& item,
 
     prepared.address = reinterpret_cast<uintptr_t>(destination);
     prepared.bytes = written_bytes;
-    // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
-    prosper::gpu::retire_submitted_work(prosper::gpu::RetireReason::ComputeFill);
+    // This fill runs now, on the CPU: the draws before it that read the bytes in place come first.
+    prosper::gpu::retire_work_that_uses(prepared.address, prepared.bytes,
+                                        prosper::gpu::RetireReason::ComputeFill);
     prosper::host::guest_write_watch_notify_host_overwrite(prepared.address, prepared.bytes);
     const uint32_t pattern[4] = {
         item.user_sgprs[4], item.user_sgprs[5], item.user_sgprs[6], item.user_sgprs[7]};
@@ -8642,21 +8644,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 (prosper::frontend::seed_from_claimed_volume(bi, *r, image_descriptors[i],
                                                              native_storage_format, ctx.device) ||
                  prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
-            if (const char* why =
-                    volume_seed ? nullptr
-                                : compute_renderer_volume_refusal(
-                                      r->gpu_addr, resource_bytes,
-                                      dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned)) {
-                const auto& access = image_descriptors[i];
-                const bool write_only =
-                    bi.storage && access.writable && !access.readable && !access.atomic_access;
-                const char* gap =
-                    write_only ? prosper::gpu::compute_item_full_image_store_gap(item, r->binding)
-                               : "the program can read the image";
-                if (gap) {
+            const bool volume_bytes_needed =
+                !volume_seed && (dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned);
+            if (const char* why = compute_renderer_volume_refusal(r->gpu_addr, resource_bytes,
+                                                                  volume_bytes_needed)) {
+                if (const char* gap = prosper::frontend::full_overwrite_gap(
+                        item, bi.storage, image_descriptors[i], r->binding)) {
                     skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
                     break;
                 }
+            } else if (renderer_owned && volume_bytes_needed) {
+                // A volume there may just have gone to guest memory, which owns the bytes from then
+                // on. Beast of Reincarnation reuses its memory for a flat image.
+                renderer_owned = is_live_render_target(r->gpu_addr);
             }
             // Exact write-only storage aliases already have a fully prepared canonical image.
             // Fold before requesting a second RTT snapshot: the owner supplies current inputs

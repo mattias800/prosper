@@ -138,6 +138,17 @@ bool PendingMemoryQueue::renderer_write_can_land(const GuestMappingLease& lease,
     return false;
 }
 
+std::vector<PendingMemorySpan>
+PendingMemoryQueue::renderer_write_spans(PendingMemoryPlace place) const {
+    std::vector<PendingMemorySpan> spans;
+    for (size_t i = screened_; i < writes_.size(); ++i) {
+        if (!renderer_write(writes_[i])) continue;
+        if (!place.follows(writes_[i])) break;
+        spans.push_back(pending_memory_span(writes_[i].cmd));
+    }
+    return spans;
+}
+
 std::vector<PendingMemoryWrite> PendingMemoryQueue::renderer_writes(const GuestMappingLease& lease,
                                                                     bool batch,
                                                                     PendingMemoryPlace place) {

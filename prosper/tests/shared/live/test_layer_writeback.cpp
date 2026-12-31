@@ -1,5 +1,6 @@
 // A cube rendered face by face and level by level, then read as one layered texture (#1890): a reader
 // of all faces, or of a level in the packed mip tail, must see what was drawn.
+#include "gpu/memory/in_place_use.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
@@ -835,25 +836,33 @@ TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
 }
 
 // The harness reads the target back, so the CPU has its texels and waits for no picture.
-TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatStillRuns) {
+TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatUsesTheMemory) {
     const DrawItem small = small_draw(9, 1, kTile, {77, 88});
     (void)render_submit_items({small}, 9, 1);   // the pipeline is there from now on
-    fill_guest(0xee);
-    std::atomic<uint32_t> finished{0};   // stands for the GPU: its first piece of work still runs
-    prosper::host::set_gpu_completion_word(&finished);
-    prosper::host::note_gpu_work_submitted(1);
-    bool too_early = false;
-    std::thread gpu([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
-        const auto* memory = reinterpret_cast<const std::atomic<uint32_t>*>(guest_);
-        for (size_t i = 0; i < 0x4000; ++i) too_early |= memory[i] != 0xeeeeeeeeu;
-        finished = 1;
-    });
-    (void)render_submit_items({small}, 9, 1);
-    gpu.join();
-    prosper::host::set_gpu_completion_word(nullptr);
-    EXPECT_FALSE(too_early);
-    expect_colour(guest_texel(0, 0), {77, 88});
+    // Whether the texels were stored while the first piece of work still ran.
+    const auto stored_early = [&](bool uses_the_memory) {
+        fill_guest(0xee);
+        std::atomic<uint32_t> finished{1};   // stands for the GPU, which has work 2 left
+        prosper::host::set_gpu_completion_word(&finished);
+        prosper::host::note_gpu_work_submitted(2);
+        if (uses_the_memory)
+            prosper::gpu::in_place_use().note(prosper::gpu::direct_memory_behind(guest_, 0x10000));
+        prosper::gpu::in_place_use().settle(2);
+        bool early = false;
+        std::thread gpu([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            const auto* memory = reinterpret_cast<const std::atomic<uint32_t>*>(guest_);
+            for (size_t i = 0; i < 0x4000; ++i) early |= memory[i] != 0xeeeeeeeeu;
+            finished = 2;
+        });
+        (void)render_submit_items({small}, 9, 1);
+        gpu.join();
+        prosper::host::set_gpu_completion_word(nullptr);
+        expect_colour(guest_texel(0, 0), {77, 88});
+        return early;
+    };
+    EXPECT_TRUE(stored_early(false)) << "waited for work that does not use the memory";
+    EXPECT_FALSE(stored_early(true));
 }
 
 TEST_F(LayerWriteback, MetadataOfAnImageIsNotStoredUnderWorkThatStillRuns) {
