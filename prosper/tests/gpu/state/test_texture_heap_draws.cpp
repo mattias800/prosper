@@ -122,8 +122,16 @@ protected:
         const uint64_t heap = address(0);
         const std::array<uint32_t, 16> user{static_cast<uint32_t>(heap),
                                             static_cast<uint32_t>(heap >> 32u) | kStride << 16u,
-                                            records_, 0x00004facu, 0u, 0u, 0u, 0u,
-                                            sampler_[0], 0u, sampler_[1], 0u};
+                                            records_,
+                                            0x00004facu,
+                                            0u,
+                                            0u,
+                                            0u,
+                                            0u,
+                                            sampler_[0],
+                                            0u,
+                                            sampler_[1],
+                                            0u};
         std::vector<SrtUse> uses;
         (void)resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
         ShaderResourceTable table;
