@@ -20,8 +20,8 @@ bool scalar_buffer_load(const Rdna2Inst& in) {
 }
 // buffer_load_ubyte .. _dwordx3 and buffer_store_dword .. _dwordx3
 bool vector_buffer_access(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::MUBUF && ((in.opcode >= 0x08 && in.opcode <= 0x0f) ||
-                                            (in.opcode >= 0x1c && in.opcode <= 0x1f));
+    return in.fmt == Rdna2Format::MUBUF &&
+           ((in.opcode >= 0x08 && in.opcode <= 0x0f) || (in.opcode >= 0x1c && in.opcode <= 0x1f));
 }
 bool scalar_register(const Operand& operand) {
     return operand.kind == OperandKind::SGPR ||
@@ -205,10 +205,9 @@ std::vector<AddressLoad> address_loads(const std::vector<Rdna2Inst>& program) {
     std::vector<AddressLoad> loads;
     for (const Rdna2Inst& in : program) {
         const FlatAccessInfo access = flat_access_info(in.opcode);
-        if (in.fmt == Rdna2Format::FLAT
-                ? in.flat_segment != 1u && access.valid && !in.flat_lds &&
-                      (!access.store || access.bits == 32u)
-                : rdna2_mimg_is_bvh(in))
+        if (in.fmt == Rdna2Format::FLAT ? in.flat_segment != 1u && access.valid && !in.flat_lds &&
+                                              (!access.store || access.bits == 32u)
+                                        : rdna2_mimg_is_bvh(in))
             loads.push_back({.pc = in.pc});
     }
     const auto candidate = [](const Rdna2Inst& in) {

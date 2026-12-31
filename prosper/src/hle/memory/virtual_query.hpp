@@ -43,8 +43,8 @@ VirtualRegion virtual_region_of(const Mapping& mapping) {
 // the start of the first one above it (0: none), and `host(address, start, end, prot)` what the host
 // has there: module images and thread stacks are mapped without a record.
 template <class Mapping, class Tracked, class Next, class Host>
-bool find_virtual_region(uint64_t address, bool find_next, Tracked&& tracked, Next&& next, Host&& host,
-                         VirtualRegion& region) {
+bool find_virtual_region(uint64_t address, bool find_next, Tracked&& tracked, Next&& next,
+                         Host&& host, VirtualRegion& region) {
     Mapping mapping{};
     if (tracked(address, mapping)) {
         region = virtual_region_of(mapping);

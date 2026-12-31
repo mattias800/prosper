@@ -17,6 +17,7 @@
 #include <cstring>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -115,13 +116,22 @@ public:
     // binds a window again without asking for it notes that itself.
     std::span<const host::DirectMemoryRun> last_runs() const { return runs_; }
 
-    enum class Refusal : uint8_t { None, NotDirect, TooLarge, NotImportable, Misaligned, Pieces };
+    enum class Refusal : uint8_t {
+        None,
+        NotDirect,
+        TooLarge,
+        OverLimit,
+        NotImportable,
+        Misaligned,
+        Pieces
+    };
     Refusal last_refusal() const { return refusal_; }   // why the latest window was empty
     const char* last_refusal_name() const {
         switch (refusal_) {
             case Refusal::NotDirect: return "it is not direct memory";
             case Refusal::Pieces: return "it is direct memory in several pieces";
             case Refusal::TooLarge: return "it is too large";
+            case Refusal::OverLimit: return "the driver has room for no more guest memory";
             case Refusal::NotImportable: return "its memory cannot be imported";
             case Refusal::Misaligned: return "it is misaligned";
             case Refusal::None: break;
@@ -137,7 +147,7 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint32_t memory_type = 0;
     };
-    const Import* import_for(uint64_t phys, uint64_t bytes);
+    const Import* import_for(uint64_t phys, uint64_t bytes);   // null sets refusal_
     GuestMemoryWindow mirrored_window(uint64_t addr, uint64_t bytes);
     static constexpr uint64_t kGuestPage = 16384;   // the guest maps nothing smaller
     static constexpr size_t kMostRuns = 512;
@@ -155,6 +165,7 @@ private:
     VkPhysicalDeviceMemoryProperties memory_{};
     VkDeviceSize offset_alignment_ = 0, largest_binding_ = 0;
     uint64_t imported_bytes_ = 0, import_limit_ = 0;
+    bool limit_reported_ = false;
     std::vector<Import> imports_;
     GuestMemoryMirror mirror_;
     static constexpr size_t kMostRefusals = 32;   // then nothing more is asked for
@@ -222,7 +233,9 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
         if (memory_.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
             system_heap =
                 std::max(system_heap, memory_.memoryHeaps[memory_.memoryTypes[i].heapIndex].size);
-    import_limit_ = system_heap / 2;
+    // A game may map more than 10 GiB, and a program that uses addresses needs all of it. The pages are
+    // the guest's own, so an import takes no memory, only the driver's allowance.
+    import_limit_ = system_heap / 4 * 3;
     // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
     if (fd_properties_ && !copies_only_ && !PROSPER_ENV_ON("PROSPER_NO_GUEST_MEMORY_MIRROR"))
         mirror_.init(physical, device, mirror_queue_family, guest_memory_import_detail::kUsage,
@@ -327,6 +340,7 @@ inline bool GuestMemoryImport::create(Import& import) {
 
 inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t phys,
                                                                       uint64_t bytes) {
+    refusal_ = Refusal::NotImportable;
     const host::DirectMemoryBacking backing = host::direct_memory_backing();
     if (backing.fd == host::kNoBacking || phys < backing.first) return nullptr;
     for (const Import& import : imports_)
@@ -338,7 +352,16 @@ inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t p
     import.serial = backing.serial;
     import.phys = std::max(phys / step * step, backing.first);
     import.bytes = std::min(backing.bytes, (phys + bytes + step - 1) / step * step) - import.phys;
-    if (import.bytes > import_limit_ - std::min(import_limit_, imported_bytes_)) return nullptr;
+    if (import.bytes > import_limit_ - std::min(import_limit_, imported_bytes_)) {
+        if (!std::exchange(limit_reported_, true))
+            std::fprintf(
+                stderr,
+                "[guest-import] %llu MiB of guest memory are bound and no more may be: what "
+                "lies elsewhere is copied, and programs that use addresses cannot run\n",
+                static_cast<unsigned long long>(imported_bytes_ >> 20));
+        refusal_ = Refusal::OverLimit;
+        return nullptr;
+    }
     for (const Import& refused : refused_)
         if (refused.serial == import.serial && refused.phys == import.phys &&
             refused.bytes == import.bytes)
@@ -406,7 +429,7 @@ inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t 
             const uint64_t phys = run.phys + done;
             const uint64_t held = std::min(run.bytes - done, step - phys % step);
             const Import* import = import_for(phys, held);
-            if (!import) return refuse(Refusal::NotImportable);
+            if (!import) return refuse(refusal_);
             if (scattered.pieces.empty())
                 scattered = {import->buffer, import->memory, phys - import->phys};
             scattered.pieces.push_back(
@@ -423,7 +446,7 @@ inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint6
     if (!device_ || !bytes) return refuse(Refusal::None);
     if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
     const Import* import = import_for(phys, bytes);
-    if (!import) return refuse(Refusal::NotImportable);
+    if (!import) return refuse(refusal_);
     if ((phys - import->phys) % offset_alignment_) return refuse(Refusal::Misaligned);
     runs_.assign(1, {.addr = 0, .bytes = bytes, .phys = phys});
     in_place_use().note(runs_);

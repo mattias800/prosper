@@ -591,7 +591,8 @@ TEST_F(GuestMemoryLoads, StoreThroughADescriptorThatTheProgramBuilt) {
     // Both views of the two blocks of 4 KiB are announced, and nothing else.
     std::set<uint64_t> expected;
     for (int view : {0, 1})
-        for (const uint64_t at : {kPage * 3 - 0x1000, kPage * 3}) expected.insert(address(at, view));
+        for (const uint64_t at : {kPage * 3 - 0x1000, kPage * 3})
+            expected.insert(address(at, view));
     EXPECT_EQ(announced, expected);
 }
 

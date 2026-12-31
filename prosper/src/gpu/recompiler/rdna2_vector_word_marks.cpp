@@ -370,8 +370,8 @@ bool relative_constant_offset(const SpirvCompute& b, uint32_t value, uint32_t& o
 
 bool vector_write_completes_active_word(const Rdna2Inst& in) {
     return complete_full_word_write(in) ||
-           (in.fmt == Rdna2Format::FLAT && in.opcode >= 0x08 && in.opcode <= 0x0f &&
-            !in.flat_lds && in.src[0].kind == OperandKind::VGPR && in.src[0].value >= 0 && in.src[0].value < 255 &&
+           (in.fmt == Rdna2Format::FLAT && in.opcode >= 0x08 && in.opcode <= 0x0f && !in.flat_lds &&
+            in.src[0].kind == OperandKind::VGPR && in.src[0].value >= 0 && in.src[0].value < 255 &&
             in.src[1].kind == OperandKind::Special && in.src[1].value == 125);
 }
 

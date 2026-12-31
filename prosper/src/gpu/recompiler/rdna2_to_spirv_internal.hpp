@@ -598,7 +598,7 @@ inline StaticScratchLayout analyze_static_scratch(const std::vector<Rdna2Inst>& 
         if (in.is_end) break;
         if (in.fmt != Rdna2Format::FLAT) continue;
         if (in.flat_segment == 2u) continue;   // global memory cannot name scratch
-        if (in.flat_segment == 0u) {           // an address in the scratch window does
+        if (in.flat_segment == 0u) {   // an address in the scratch window does
             out.dynamic = true;
             continue;
         }

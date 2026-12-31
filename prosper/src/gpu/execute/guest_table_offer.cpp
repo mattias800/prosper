@@ -17,7 +17,8 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
             stderr,
             "[guest-table-miss] a shader %s 0x%llx at pc=%u; the last program that works by "
             "address was 0x%llx\n",
-            miss.what == GuestTableNote::NoMemory ? "used an address where no direct memory is mapped:"
+            miss.what == GuestTableNote::NoMemory
+                ? "used an address where no direct memory is mapped:"
             : miss.what == GuestTableNote::SwizzledBuffer
                 ? "did nothing through a loaded descriptor that swizzles, buffer"
                 : "tested a ray through a descriptor that is not translated, node",

@@ -660,6 +660,34 @@ bool guest_pages_hide_results(uint64_t addr, uint64_t bytes) {
     return hides;
 }
 
+namespace {
+// Names the copies for physical [here, end), which the guest sees from `addr` on (0: nobody asked).
+void plan_pages_home(State& s, uint64_t addr, uint64_t here, uint64_t end,
+                     std::span<GuestResultHomeCopy> copies, uint32_t& count) {
+    const uint64_t begin = here;
+    for (uint64_t next = here; here < end; here = next) {
+        next = here + kPage;
+        const Page first = *page_of(s, here);
+        if (!first.slot || first.copied) continue;
+        for (; next < end; next += kPage) {
+            const Page& page = *page_of(s, next);
+            if (page.slot != first.slot || page.copied ||
+                page.index != first.index + (next - here) / kPage)
+                break;
+        }
+        const Slot& slot = s.slots[first.slot];
+        if (!slot.made.gpu_handle || count == copies.size()) {
+            bring_home(s, here, next - here, GuestResultReader::Compute);
+            continue;
+        }
+        const uint64_t offset = slot.first_page_offset + first.index * kPage;
+        copies[count++] = {addr ? addr + (here - begin) : 0, next - here,     slot.made.gpu_handle,
+                           slot.made.gpu_offset + offset,    slot.made.owner, here,
+                           slot.made.source + offset,        first.slot,      first.index};
+    }
+}
+}   // namespace
+
 uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
                                  std::span<GuestResultHomeCopy> copies) {
     const auto [addr, bytes, written] = range;
@@ -667,36 +695,30 @@ uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
     uint32_t count = 0;
     const Locked locked;
     State& s = state();
-    for_guest_range(s, addr, addr + bytes,
-                    [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
-                        const uint64_t end = std::min(phys + size, s.backing_bytes);
-                        for (uint64_t here = phys, next = phys; here < end; here = next) {
-                            next = here + kPage;
-                            const Page first = *page_of(s, here);
-                            if (!first.slot || first.copied) continue;
-                            for (; next < end; next += kPage) {
-                                const Page& page = *page_of(s, next);
-                                if (page.slot != first.slot || page.copied ||
-                                    page.index != first.index + (next - here) / kPage)
-                                    break;
-                            }
-                            const Slot& slot = s.slots[first.slot];
-                            if (!slot.made.gpu_handle || count == copies.size()) {
-                                bring_home(s, here, next - here, GuestResultReader::Compute);
-                                continue;
-                            }
-                            const uint64_t offset = slot.first_page_offset + first.index * kPage;
-                            copies[count++] = {at + (here - phys),
-                                               next - here,
-                                               slot.made.gpu_handle,
-                                               slot.made.gpu_offset + offset,
-                                               slot.made.owner,
-                                               here,
-                                               slot.made.source + offset,
-                                               first.slot,
-                                               first.index};
-                        }
-                    });
+    for_guest_range(
+        s, addr, addr + bytes, [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
+            plan_pages_home(s, at, phys, std::min(phys + size, s.backing_bytes), copies, count);
+        });
+    return count;
+}
+
+uint32_t plan_all_guest_results_home(std::span<GuestResultHomeCopy> copies) {
+    uint32_t count = 0;
+    for (uint32_t i = 1; i <= kSlots && !nothing_hidden(); ++i) {
+        const Locked locked;
+        State& s = state();
+        const Slot& slot = s.slots[i];
+        // A page belongs to one slot, so what another slot's span shares with this one is planned once.
+        for (uint32_t k = 0; k < slot.span_count && slot.live_pages; ++k) {
+            const uint64_t first = slot.spans[k].phys;
+            for (uint64_t at = first, end = first + slot.spans[k].bytes; at < end;) {
+                uint64_t next = at;
+                while (next < end && page_of(s, next)->slot == i) next += kPage;
+                if (next != at) plan_pages_home(s, 0, at, next, copies, count);
+                at = next + kPage;
+            }
+        }
+    }
     return count;
 }
 

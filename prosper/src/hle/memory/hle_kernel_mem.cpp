@@ -2126,7 +2126,8 @@ HLE(k_map_dmem) {
 // sceKernelVirtualQuery(const void* addr, int flags, SceKernelVirtualQueryInfo* info, size_t infoSize)
 //   0x00 start; 0x08 end; 0x10 offset; 0x18 i32 prot; 0x1C i32 memType;
 //   0x20 u8 classification; 0x21 name[32]
-static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end, uint32_t& out_prot);
+static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end,
+                               uint32_t& out_prot);
 HLE(k_virtual_query) {
     if (!a2) return 0x80020016ull;   // EINVAL (null out-param)
     VirtualRegion region;
@@ -7557,7 +7558,8 @@ HLE(k_batch_map) {
 
 // sceKernelVirtualQuery(addr, flags, info*, infoSize): 0x00 start; 0x08 end; 0x10
 // physical offset; 0x18 protection; 0x1c memory type; 0x20 u8 classification; 0x21 name[32].
-static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end, uint32_t& out_prot);
+static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end,
+                               uint32_t& out_prot);
 HLE(k_virtual_query) {
     if (!a2) return 0x80020016ull;   // EINVAL (null out-param)
     VirtualRegion region;

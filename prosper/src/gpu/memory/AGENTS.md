@@ -53,8 +53,10 @@ the guest maps elsewhere later is bound anew before the next use, and the CPU wa
 Without it such a range was copied for every draw, or a dispatch that stores there was skipped.
 
 `guest_memory_table` is all of direct memory for one shader (ADR 0042): a directory from guest page to
-physical block and page, and the blocks as one array of buffers. It is for loads whose address is itself
-data; a load with a known allocation keeps its own window. The shader half is
+physical block and page, and the blocks as one array of buffers. It is for loads, and in a dispatch for
+stores, whose address is itself data; an access with a known allocation keeps its own window. A store marks
+its page in a fourth buffer, and `take_guest_table_writes` announces those pages when the dispatch is done.
+The shader half is
 `../recompiler/ir/lower/guest_table_load.cpp`, and the layout struct is shared by both.
 
 `device_memory_recycler` is the layer below every pool and cache: GPU-only memory that anyone frees is

@@ -161,6 +161,18 @@ TEST(InPlaceWindows, OnlyACompressedImageMayBeACopyBesideLoadsByAddress) {
     EXPECT_FALSE(missed(image));
     image.compression_enabled = false;
     EXPECT_TRUE(missed(image)) << "no window can be had here";
+    // The array of all memory is not an output that works on a copy, also where a part has no window.
+    const std::array<prosper::host::DirectMemoryRun, 1> run = {
+        {{0x4000'0000, prosper::host::kDirectMemoryExportStep, 0}}};
+    prosper::gpu::ShaderResourceTable table;
+    prosper::gpu::add_guest_memory_table(
+        table, *prosper::gpu::build_guest_memory_table(run, run[0].bytes));
+    prosper::gpu::ShaderResource element =
+        *prosper::gpu::guest_table_resource(table, prosper::gpu::GuestTableResource::Memory);
+    element.gpu_addr = element.table_entries[0].gpu_addr;
+    element.size = element.table_entries[0].size;
+    ASSERT_TRUE(prosper::gpu::guest_table_element(element));
+    EXPECT_FALSE(missed(element));
 }
 
 // Across a bus a window saves something for an output and for an input that is still being written.

@@ -77,15 +77,16 @@ void GuestTableReader::store(const RegState& rs, const Place& place, uint32_t wh
     const uint32_t wanted = b.land(when, place.present);
     const uint32_t happens = rs.exec_narrowed ? b.land(rs.exec, wanted) : wanted;
     // The bit says "written", so it is set whoever else sets it.
+    if (!written) return;   // a program without it is refused before this
     const uint32_t block =
         b.ibin(Op_BitwiseOr,
                b.ibin(Op_ShiftLeftLogical, place.element,
                       b.uconst(Layout::kElementBytesShift - Layout::kWrittenShift)),
                b.ibin(Op_ShiftRightLogical, place.index, b.uconst(Layout::kWrittenShift - 2)));
-    b.cbuf_atomic_rtn(Op_AtomicOr, b.ibin(Op_ShiftRightLogical, block, b.uconst(5)),
-                      b.ibin(Op_ShiftLeftLogical, b.uconst(1),
-                             b.ibin(Op_BitwiseAnd, block, b.uconst(31))),
-                      *written, true, happens, b.uconst(0));
+    b.cbuf_atomic_rtn(
+        Op_AtomicOr, b.ibin(Op_ShiftRightLogical, block, b.uconst(5)),
+        b.ibin(Op_ShiftLeftLogical, b.uconst(1), b.ibin(Op_BitwiseAnd, block, b.uconst(31))),
+        *written, true, happens, b.uconst(0));
     b.cbuf_store_in_element(place.element, place.index, value, memory, happens, coherent);
 }
 
@@ -395,8 +396,7 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
                 read_vector_for_arbitrary_retry(b, rs, in, in.dst.value + static_cast<int>(c), ok);
             missed = b.lor(missed, b.land(in_guest_memory, b.logical_not(place.present)));
             table->store(rs, place, in_guest_memory, value, in.flat_glc || in.flat_dlc);
-            if (scratch)
-                b.guest_scratch_store_at(word_index(at), value, b.land(rs.exec, scratch));
+            if (scratch) b.guest_scratch_store_at(word_index(at), value, b.land(rs.exec, scratch));
             if (shared) b.lds_store(word_index(at), value, true, b.land(rs.exec, shared));
             continue;
         }

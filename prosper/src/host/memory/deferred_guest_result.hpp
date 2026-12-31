@@ -124,6 +124,9 @@ struct GuestPagesInPlace {
 };
 uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
                                  std::span<GuestResultHomeCopy> copies);
+// The same for every page that hides a result, for a dispatch that may read any of guest memory. The
+// copies name physical pages; their `addr` is zero.
+uint32_t plan_all_guest_results_home(std::span<GuestResultHomeCopy> copies);
 bool promise_guest_results_home(std::span<const GuestPagesInPlace> ranges,
                                 std::span<const GuestResultHomeCopy> copies, uint64_t number);
 void put_guest_results_home(std::span<const GuestResultHomeCopy> copies);

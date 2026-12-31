@@ -43,6 +43,7 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
     InPlaceBinding binding{r.gpu_addr, r.size, descriptor.writable, {}, ""};
     if (const auto phys = prosper::gpu::guest_table_element(r)) {
         binding.window = memory.physical_window(*phys, r.size);
+        if (!binding.window) binding.why_copied = memory.last_refusal_name();
         return binding;
     }
     if (descriptor.atomic_access && prosper::gpu::shader_resource_supports_atomic_image_buffer(r)) {
@@ -88,7 +89,7 @@ output_loads_would_miss(const std::vector<InPlaceBinding>& bindings,
     for (size_t k = 0; k < bindings.size(); ++k) {
         const InPlaceBinding& output = bindings[k];
         if (output.writable && !output.window && !output.compressed && output.addr &&
-            !resources[k].host_data)
+            !resources[k].host_data && !prosper::gpu::guest_table_element(resources[k]))
             return &output;
     }
     return nullptr;

@@ -41,9 +41,10 @@ A module may declare the *guest memory table*: read access to all guest direct m
   read from its words.
 - **Use.** Only a load that has no proven window uses the table. A proven window stays cheaper: no lookup,
   and the resource is known to the dependency tracking.
-- **Ordering.** Before such a dispatch, results that prosper still keeps on the GPU side go home
-  (`bring_all_guest_results_home`), and earlier work has completed. What it can read
-  is unknown, so everything counts as read.
+- **Ordering.** Before such a dispatch, results that prosper still keeps on the GPU side go home, and
+  earlier work has completed. What it can read is unknown, so everything counts as read. Since 2026-12-31
+  the GPU copies them (`plan_all_guest_results_home`), ahead of the dispatch in the same submit. On the CPU
+  those copies took 40 % of *Metal Gear Solid Delta*'s time: its language menu went from 4.2 to 7.8 fps.
 - **Its own outputs.** A program may load what it stored. So every guest buffer that it writes must be
   bound in place too; when one works on a copy, the dispatch is declined. Storage images are not
   checked: they reach guest memory only after the dispatch.
@@ -96,6 +97,12 @@ or address only the GPU knows. Such dispatches were dropped.
 - **Cost.** The host reads the bits, so the dispatch is waited for. Its other rules are those of a
   dispatch that loads by address.
 - **Compute only.** A draw's table has no such buffer, and a draw that stores by address stays refused.
+- **Scratch and shared memory behind a flat address.** Unreal's ray traversal keeps its stack in shared
+  memory and, for long rays, in scratch. It pushes with one `flat_store_dword`, whose high dword picks the
+  window: `0x80000000` for shared memory, `0x70000000` for scratch. It pops with `ds_read_b32` or with
+  `scratch_load_dword` at a computed offset. Both windows are served in the shader itself, before the table.
+  A lane's scratch is an array of its own, 4 KiB where offsets are computed
+  (`StaticScratchLayout::dynamic`).
 
 ## Alternatives
 
@@ -112,6 +119,8 @@ or address only the GPU knows. Such dispatches were dropped.
 
 - One load costs two table reads and a non-uniform buffer index. The compute programs run a few times a
   frame; a pixel program pays it per pixel.
-- Importing a step pins its 64 MiB. Only steps with a mapping are imported.
+- Importing a step pins its 64 MiB. Only steps with a mapping are imported, up to three quarters of the
+  driver's system heap. *Uncharted* maps more than 10 GiB, and past the limit a program that uses addresses
+  cannot run at all; `[guest-import]` says so.
 - Dependency tracking treats the dispatch as reading everything. If a title runs many of them, that drain
   is the first cost to look at.

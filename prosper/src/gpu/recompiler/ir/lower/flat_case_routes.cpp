@@ -215,20 +215,21 @@ bool FlatCaseRoutes::computed_scratch() {
     if (vector) address = b.ibin(Op_IAdd, address, val(in.src[0]));
     if (scalar) address = b.ibin(Op_IAdd, address, val(in.src[1]));
     const uint32_t first = b.ibin(Op_ShiftRightLogical, address, b.uconst(2));
-    const uint32_t shift = b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, address, b.uconst(3)),
-                                  b.uconst(3));
+    const uint32_t shift =
+        b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, address, b.uconst(3)), b.uconst(3));
     for (uint32_t c = 0; c < access.components; ++c) {
         const uint32_t index = c ? b.ibin(Op_IAdd, first, b.uconst(c)) : first;
         const int reg = in.dst.value + static_cast<int>(c);
         if (access.store) {
             uint32_t value = read_vector_for_arbitrary_retry(b, rs, in, reg, ok);
             if (access.bits != 32) {
-                const uint32_t mask = b.ibin(Op_ShiftLeftLogical,
-                                             b.uconst((1u << access.bits) - 1u), shift);
-                value = b.ibin(Op_BitwiseOr,
-                               b.ibin(Op_BitwiseAnd, b.guest_scratch_load_at(index),
-                                      b.ibin(Op_BitwiseXor, mask, b.uconst(~0u))),
-                               b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftLeftLogical, value, shift), mask));
+                const uint32_t mask =
+                    b.ibin(Op_ShiftLeftLogical, b.uconst((1u << access.bits) - 1u), shift);
+                value =
+                    b.ibin(Op_BitwiseOr,
+                           b.ibin(Op_BitwiseAnd, b.guest_scratch_load_at(index),
+                                  b.ibin(Op_BitwiseXor, mask, b.uconst(~0u))),
+                           b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftLeftLogical, value, shift), mask));
             }
             b.guest_scratch_store_at(index, value, rs.exec);
             continue;

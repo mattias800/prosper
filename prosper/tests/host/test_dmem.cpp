@@ -1384,18 +1384,20 @@ TEST(Dmem, Contract) {
             return (uint32_t)vquery(address, flags, (uint64_t)(uintptr_t)info, 0x48, 0, 0);
         };
         const uint64_t top = 0x7ffffffff000ull;   // above everything the test has mapped
-        CHECK(ask(top, 1) == 0x8002000du, "VirtualQuery find-next above the last mapping -> EACCES");
-        CHECK(ask(0x10000, 0) == 0x8002000du, "VirtualQuery of an unmapped address -> EACCES");
+        CHECK(ask(top, 1) == 0x8002000du,
+              "VirtualQuery find-next above the last mapping -> EACCES");
         CHECK(ask((uint64_t)(uintptr_t)&vquery, 0) == 0, "VirtualQuery of the caller's stack");
         CHECK(info[0] <= (uint64_t)(uintptr_t)&vquery && info[1] > (uint64_t)(uintptr_t)&vquery,
               "VirtualQuery names the range of the stack");
         uint64_t mapped = 0;
         auto map_flexible = Hle::lookup(nid_hash("sceKernelMapFlexibleMemory"));
-        CHECK(map_flexible &&
-                  map_flexible((uint64_t)(uintptr_t)&mapped, 0x8000, 2, 0, 0, 0) == 0 && mapped,
+        CHECK(map_flexible && map_flexible((uint64_t)(uintptr_t)&mapped, 0x8000, 2, 0, 0, 0) == 0 &&
+                  mapped,
               "map flexible memory for VirtualQuery");
         CHECK(ask(mapped + 0x4010, 1) == 0 && info[0] == mapped && info[1] == mapped + 0x8000,
               "VirtualQuery inside a mapping gives the mapping");
+        CHECK(ask(0x10000, 0) == 0x8002000du,
+              "VirtualQuery of an unmapped address says so although a mapping follows");
         CHECK(ask(0x10000, 1) == 0 && info[0] > 0x10000 && (info[4] & 0xff) != 0,
               "VirtualQuery find-next gives a mapping, not the hole before it");
         CHECK(unmap(mapped, 0x8000, 0, 0, 0, 0) == 0, "unmap it again");

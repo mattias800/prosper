@@ -6,6 +6,7 @@
 #include "gpu/capture/gpu_capture_bundle.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/result_handover.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -505,6 +507,92 @@ TEST_F(LiveComputeUnwaited, EachDispatchReadsItsOwnInputs) {
         write_image(one, two);
     }
     check_images();
+}
+
+// A program that takes its addresses from memory may read any result that is kept. It is waited for, and
+// yet the GPU copies them home ahead of it: Metal Gear Solid Delta spent 40 % of its time on copies by
+// the CPU. What the program stores lands in pages that are still closed.
+TEST_F(LiveComputeUnwaited, AProgramThatUsesAddressesFindsEveryKeptResult) {
+    constexpr uint32_t kLanes = 64, kImages = 3;
+    constexpr uint32_t kProgram[] = {
+        0xe0342000u, 0x80000200u,   // buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0xdc308000u, 0x047d0002u,   // global_load_dword v4, v[2:3], off
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0xe0702000u, 0x80020400u,   // buffer_store_dword v4, v0, s[8:11], 0 idxen
+        0xdc708004u, 0x007d0002u,   // global_store_dword v[2:3], v0, off offset:4
+        0xbf810000u,
+    };
+    std::vector<uint32_t> one(16), two(16);
+    for (uint32_t i = 0; i < kImages; ++i) {
+        store(one, (i + 1) << 24);
+        write_image(one, two);
+    }
+    uint8_t* const pointers = mapping_.view(0) + 14 * kBytes;
+    uint8_t* const results = mapping_.view(0) + 15 * kBytes;
+    const auto offset = [](uint32_t lane) { return lane % kImages * kBytes + lane * 0x200ull; };
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        const uint64_t at = reinterpret_cast<uint64_t>(mapping_.view(1)) + offset(lane);
+        std::memcpy(pointers + lane * 8, &at, 8);
+    }
+    const auto buffer = [](uint8_t* at, uint32_t sgpr, uint32_t stride) {
+        ShaderResource r{};
+        r.cls = ResourceClass::ConstantBuffer;
+        r.sgpr_base = sgpr;
+        r.format = DataFormat::Uint32;
+        r.num_components = 1;
+        r.stride = stride;
+        r.size = kLanes * stride;
+        r.gpu_addr = reinterpret_cast<uint64_t>(at);
+        return r;
+    };
+    ShaderResourceTable table;
+    table.resources = {buffer(pointers, 0, 8), buffer(results, 8, 4)};
+    const auto memory = current_guest_memory_table();
+    if (!memory) GTEST_SKIP() << "guest memory cannot be exported here";
+    add_guest_memory_table(table, *memory);
+    for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = i;
+    ComputeShaderConfig config;
+    config.local_x = kLanes;
+    config.user_sgprs.assign(16, 0);
+    ComputeItem item;
+    item.spirv = recompile_compute(kProgram, std::size(kProgram), &table, config);
+    ASSERT_FALSE(item.spirv.empty());
+    item.user_sgprs = config.user_sgprs;
+    item.code_addr = 0x4243;
+    item.resources = std::make_shared<ShaderResourceTable>(table);
+    item.launch.threads_x = item.launch.local_x = kLanes;
+    item.launch.threads_y = item.launch.threads_z = 1;
+    item.launch.local_y = item.launch.local_z = 1;
+    item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    item.may_be_chained = true;
+    const auto before = deferred_guest_result_stats();
+    const uint64_t bound = prosper::frontend::live_compute_in_place_buffers();
+    const bool ran = prosper::frontend::execute_live_compute_items({item});
+    if (prosper::frontend::live_compute_in_place_buffers() == bound)
+        GTEST_SKIP() << "this device does not import guest memory";
+    ASSERT_TRUE(ran);
+    const auto after = deferred_guest_result_stats();
+    EXPECT_GE(after.home_by_gpu_bytes - before.home_by_gpu_bytes, kImages * kBytes);
+    EXPECT_EQ(after.home_bytes, before.home_bytes) << "the CPU copied a result";
+    for (uint32_t i = 0; i < kImages; ++i) {
+        GuestResultView kept;
+        EXPECT_FALSE(find_deferred_guest_result(
+            reinterpret_cast<uint64_t>(mapping_.view(0)) + i * kBytes, kBytes, kept))
+            << "image " << i << " would be read without what the program stored";
+    }
+
+    std::vector<std::vector<uint8_t>> expected;
+    for (const uint32_t key : keys_) expected.push_back(tiled(key));
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        const uint32_t image = lane % kImages;
+        EXPECT_EQ(std::memcmp(results + lane * 4, expected[image].data() + lane * 0x200, 4), 0)
+            << "lane " << lane;
+        std::memcpy(expected[image].data() + lane * 0x200 + 4, &lane, 4);
+    }
+    for (uint32_t i = 0; i < kImages; ++i)
+        EXPECT_EQ(std::memcmp(mapping_.view(0) + i * kBytes, expected[i].data(), kBytes), 0)
+            << "image " << i << " with what the program stored";
 }
 
 // The metadata says "uncompressed" before the GPU is done, and whoever reads the texels then waits.
