@@ -22,7 +22,12 @@
 namespace prosper { namespace agc {
 
 struct ShaderRegister { uint32_t offset; uint32_t value; };
-struct RegisterDefaultInfo { uint32_t type; ShaderRegister reg[16]; };
+// A game copies an entry by the size its own SDK gives it, so an entry that is too short hands the
+// game the start of the next one: that key then arrives as a register number in a command stream.
+struct RegisterDefaultInfo {
+    uint32_t type;
+    ShaderRegister reg[17];
+};
 struct RegisterDefaults {
     ShaderRegister** tbl0       = nullptr;
     ShaderRegister** tbl1       = nullptr;
@@ -36,12 +41,12 @@ static_assert(offsetof(RegisterDefaults, count) == 0x38, "AGC RegisterDefaults l
 
 static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 0 */ {0xE24F806D, {{Pm4::CB_COLOR_CONTROL, 0x00cc0010}}},
-    /* 1 */ {0xF6C28182, {{Pm4::CB_DCC_CONTROL, 0x00000000}}},
+    /* 1 */ {0xF6C28182, {{Pm4::CB_DCC_CONTROL, 0x00000008}}},
     /* 2 */ {0x6F6E55A5, {{Pm4::CB_RMI_GL2_CACHE_CONTROL, 0x00000000}}},
     /* 3 */ {0x0BC65DA4, {{Pm4::CB_SHADER_MASK, 0x00000000}}},
     /* 4 */ {0x9E5AD592, {{Pm4::CB_TARGET_MASK, 0x0000000F}}},
     /* 5 */ {0xBB513B98, {{Pm4::DB_ALPHA_TO_MASK, 0x0000aa00}}},
-    /* 6 */ {0xAB64B23B, {{Pm4::DB_COUNT_CONTROL, 0x00000000}}},
+    /* 6 */ {0xAB64B23B, {{Pm4::DB_COUNT_CONTROL, 0x11000100}}},
     /* 7 */ {0x53C39964, {{Pm4::DB_DEPTH_CONTROL, 0x00000000}}},
     /* 8 */ {0x01396B11, {{Pm4::DB_EQAA, 0x00000000}}},
     /* 9 */ {0x7D42019A, {{Pm4::DB_RENDER_CONTROL, 0x00000000}}},
@@ -59,16 +64,16 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 21 */ {0x09AFDDAF, {{Pm4::PA_CL_VTE_CNTL, 0x0000043f}}},
     /* 22 */ {0x367D63CF, {{Pm4::PA_SC_AA_CONFIG, 0x00000000}}},
     /* 23 */ {0x43707DB8, {{Pm4::PA_SC_CLIPRECT_RULE, 0x0000ffff}}},
-    /* 24 */ {0xF6AE26BA, {{Pm4::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL, 0x00000000}}},
+    /* 24 */ {0xF6AE26BA, {{Pm4::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL, 0x00006000}}},
     /* 25 */ {0x1B917652, {{Pm4::PA_SC_FSR_ENABLE, 0x00000000}}},
     /* 26 */ {0x94B1E4F7, {{Pm4::PA_SC_HORIZ_GRID, 0x00000000}}},
     /* 27 */ {0xE3661B6C, {{Pm4::PA_SC_LEFT_VERT_GRID, 0x00000000}}},
     /* 28 */ {0x1EB8D73A, {{Pm4::PA_SC_MODE_CNTL_0, 0x00000002}}},
-    /* 29 */ {0x15051FA3, {{Pm4::PA_SC_MODE_CNTL_1, 0x00000000}}},
+    /* 29 */ {0x15051FA3, {{Pm4::PA_SC_MODE_CNTL_1, 0x06020000}}},
     /* 30 */ {0x9C51A7F1, {{Pm4::PA_SC_RIGHT_VERT_GRID, 0x00000000}}},
     /* 31 */ {0xA20EFC70, {{Pm4::PA_SC_WINDOW_OFFSET, 0x00000000}}},
     /* 32 */ {0x0EC09F6E, {{Pm4::PA_STATE_STEREO_X, 0x00000000}}},
-    /* 33 */ {0x34A7D6D3, {{Pm4::PA_STEREO_CNTL, 0x00000000}}},
+    /* 33 */ {0x34A7D6D3, {{Pm4::PA_STEREO_CNTL, 0x04000000}}},
     /* 34 */ {0xCE831B94, {{Pm4::PA_SU_HARDWARE_SCREEN_OFFSET, 0x00000000}}},
     /* 35 */ {0x5CC72A74, {{Pm4::PA_SU_LINE_CNTL, 0x00000008}}},
     /* 36 */ {0x3B77713C, {{Pm4::PA_SU_POINT_MINMAX, 0xffff0000}}},
@@ -76,7 +81,7 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 38 */ {0x69441268, {{Pm4::PA_SU_POLY_OFFSET_CLAMP, 0x00000000}}},
     /* 39 */ {0x2E418B83, {{Pm4::PA_SU_POLY_OFFSET_DB_FMT_CNTL, 0x000001e9}}},
     /* 40 */ {0xA00D0C8D, {{Pm4::PA_SU_SC_MODE_CNTL, 0x00000240}}},
-    /* 41 */ {0xB1289FB3, {{Pm4::PA_SU_SMALL_PRIM_FILTER_CNTL, 0x00000001}}},
+    /* 41 */ {0xB1289FB3, {{Pm4::PA_SU_SMALL_PRIM_FILTER_CNTL, 0x00000021}}},
     /* 42 */ {0x144832FB, {{Pm4::PA_SU_VTX_CNTL, 0x0000002d}}},
     /* 43 */ {0x9890D9FA, {{Pm4::SPI_TMPRING_SIZE, 0x00000000}}},
     /* 44 */ {0x9016FAF1, {{Pm4::VGT_DRAW_PAYLOAD_CNTL, 0x00000000}}},
@@ -86,7 +91,7 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 48 */ {0x6CF4F543, {{Pm4::VGT_PRIMITIVEID_RESET, 0xffffffff}}},
     /* 49 */ {0x5FB86CCB, {{Pm4::VGT_PRIMITIVEID_EN, 0x00000000}}},
     /* 50 */ {0xEDEFA188, {{Pm4::VGT_REUSE_OFF, 0x00000000}}},
-    /* 51 */ {0xD0DE9EE6, {{Pm4::VGT_SHADER_STAGES_EN, 0x00000000}}},
+    /* 51 */ {0xD0DE9EE6, {{Pm4::VGT_SHADER_STAGES_EN, 0x00002000}}},
     /* 52 */ {0xC5831803, {{Pm4::VGT_TESS_DISTRIBUTION, 0x88101000}}},
     /* 53 */ {0x8E6DE84B, {{Pm4::VGT_TF_PARAM, 0x00000000}}},
     /* 54 */
@@ -139,8 +144,8 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 64 */
     {0x67096014,
      {
-         {Pm4::DB_Z_INFO, 0x80000000},
-         {Pm4::DB_STENCIL_INFO, 0x20000000},
+         {Pm4::DB_Z_INFO, 0x80000180},
+         {Pm4::DB_STENCIL_INFO, 0x20000180},
          {Pm4::DB_Z_READ_BASE, 0x00000000},
          {Pm4::DB_STENCIL_READ_BASE, 0x00000000},
          {Pm4::DB_Z_WRITE_BASE, 0x00000000},
@@ -160,7 +165,7 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     {0x88F5E915,
      {
          {Pm4::PA_SC_FOV_WINDOW_LR, 0xff00ff00},
-         {Pm4::PA_SC_FOV_WINDOW_TB, 0x00000000},
+         {Pm4::PA_SC_FOV_WINDOW_TB, 0x00010000},
      }},
     /* 66 */
     {0x033F1EFF,
@@ -177,10 +182,10 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 68 */
     {0x95F0E7AC,
      {
-         {Pm4::PA_CL_GB_VERT_CLIP_ADJ, 0x4e7e0000},
-         {Pm4::PA_CL_GB_VERT_DISC_ADJ, 0x4e7e0000},
-         {Pm4::PA_CL_GB_HORZ_CLIP_ADJ, 0x4e7e0000},
-         {Pm4::PA_CL_GB_HORZ_DISC_ADJ, 0x4e7e0000},
+         {Pm4::PA_CL_GB_VERT_CLIP_ADJ, 0x3f800000},
+         {Pm4::PA_CL_GB_VERT_DISC_ADJ, 0x3f800000},
+         {Pm4::PA_CL_GB_HORZ_CLIP_ADJ, 0x3f800000},
+         {Pm4::PA_CL_GB_HORZ_DISC_ADJ, 0x3f800000},
      }},
     /* 69 */
     {0xB48CBAB2,
@@ -218,7 +223,7 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
          {Pm4::CB_COLOR0_FMASK_BASE_EXT, 0x00000000},
          {Pm4::CB_COLOR0_DCC_BASE_EXT, 0x00000000},
          {Pm4::CB_COLOR0_ATTRIB2, 0x00000000},
-         {Pm4::CB_COLOR0_ATTRIB3, 0x0006c000},
+         {Pm4::CB_COLOR0_ATTRIB3, 0x08c6c000},
      }},
     /* 73 */
     {0x0B177B43,
@@ -238,9 +243,9 @@ static RegisterDefaultInfo g_cx_reg_info1[] = {
     /* 76 */
     {0x7690AF6F,
      {
-         {Pm4::PA_CL_VPORT_XSCALE, 0x4e7e0000},
-         {Pm4::PA_CL_VPORT_YSCALE, 0x4e7e0000},
-         {Pm4::PA_CL_VPORT_ZSCALE, 0x4e7e0000},
+         {Pm4::PA_CL_VPORT_XSCALE, 0x3f800000},
+         {Pm4::PA_CL_VPORT_YSCALE, 0x3f800000},
+         {Pm4::PA_CL_VPORT_ZSCALE, 0x3f800000},
          {Pm4::PA_CL_VPORT_XOFFSET, 0x00000000},
          {Pm4::PA_CL_VPORT_YOFFSET, 0x00000000},
          {Pm4::PA_CL_VPORT_ZOFFSET, 0x00000000},
@@ -514,12 +519,40 @@ static RegisterDefaultInfo g_public_cx_extra[] = {
     {0xA6D12629, {{Pm4::CB_BLEND0_CONTROL, 0x20010001}}},
 };
 
+// The depth target entry of SDK 13. It has 17 registers: DB_HTILE_SURFACE stands between the HTILE
+// base and the depth size. Older SDKs have the 16 of the table above. Hades II's own code shows the
+// order: it copies 0x88 bytes, sets bits 19-20 (VRS_HTILE_ENCODING) of pair 13 and the 14-bit
+// width and height of pair 14. Over 85 installed games, every one that asks for SDK 13 copies 17
+// pairs and every older one 16. With the short entry the size went to DB_DEPTH_CLEAR and the depth
+// clear value to DB_STENCIL_CLEAR.
+static RegisterDefaultInfo g_depth_target_sdk13 = {
+    0x67096014,
+    {
+        {Pm4::DB_Z_INFO, 0x80000180},
+        {Pm4::DB_STENCIL_INFO, 0x20000180},
+        {Pm4::DB_Z_READ_BASE, 0x00000000},
+        {Pm4::DB_STENCIL_READ_BASE, 0x00000000},
+        {Pm4::DB_Z_WRITE_BASE, 0x00000000},
+        {Pm4::DB_STENCIL_WRITE_BASE, 0x00000000},
+        {Pm4::DB_Z_READ_BASE_HI, 0x00000000},
+        {Pm4::DB_STENCIL_READ_BASE_HI, 0x00000000},
+        {Pm4::DB_Z_WRITE_BASE_HI, 0x00000000},
+        {Pm4::DB_STENCIL_WRITE_BASE_HI, 0x00000000},
+        {Pm4::DB_HTILE_DATA_BASE_HI, 0x00000000},
+        {Pm4::DB_DEPTH_VIEW, 0x00000000},
+        {Pm4::DB_HTILE_DATA_BASE, 0x00000000},
+        {Pm4::DB_HTILE_SURFACE, 0x00040000},   // PIPE_ALIGNED
+        {Pm4::DB_DEPTH_SIZE_XY, 0x00000000},
+        {Pm4::DB_DEPTH_CLEAR, 0x00000000},
+        {Pm4::DB_STENCIL_CLEAR, 0x00000000},
+    }};
+
 struct PublicTables {
     std::array<ShaderRegister*, std::size(g_tbl_cx1) + std::size(g_public_cx_extra)> cx{};
     std::array<uint32_t, std::size(g_tbl_index1) + 3 * std::size(g_public_cx_extra)> types{};
     RegisterDefaults defaults{};
 
-    PublicTables() {
+    explicit PublicTables(bool sdk13_depth_target) {
         std::copy(std::begin(g_tbl_cx1), std::end(g_tbl_cx1), cx.begin());
         std::copy(std::begin(g_tbl_index1), std::end(g_tbl_index1), types.begin());
 
@@ -533,16 +566,21 @@ struct PublicTables {
             types[out + 2] = 0;
         }
 
+        if (sdk13_depth_target)
+            for (std::size_t i = 0; i < std::size(g_tbl_cx1); ++i)
+                if (g_cx_reg_info1[i].type == g_depth_target_sdk13.type)
+                    cx[i] = g_depth_target_sdk13.reg;
+
         defaults = {cx.data(), g_tbl_sh1, g_tbl_uc1, nullptr, {0, 0}, types.data(),
                     static_cast<uint32_t>(types.size() / 3)};
     }
 };
 
-static RegisterDefaults* public_defaults() {
-    static PublicTables tables;
-    return &tables.defaults;
+static RegisterDefaults* public_defaults(unsigned int version) {
+    static PublicTables older(false);
+    static PublicTables sdk13(true);
+    return version >= 13 ? &sdk13.defaults : &older.defaults;
 }
-
 } } // namespace prosper::agc
 
 // Returned by the sceAgcGetRegisterDefaults2 HLE thunk.
@@ -552,9 +590,10 @@ extern "C" void* prosper_agc_reg_defaults(unsigned int version) {
     static std::atomic<bool> announced{false};
     if (!announced.exchange(true))
         std::fprintf(stderr, "[agc] register defaults requested for SDK version %u\n", version);
-    // The table's register keys are independent of this version. Completion ownership is
+    // The table's register keys are independent of this version; the depth target's registers are not
+    // (g_depth_target_sdk13). Completion ownership is
     // established at submit entry, including before any table query (#2220), not by the SDK.
-    return prosper::agc::public_defaults();
+    return prosper::agc::public_defaults(version);
 }
 extern "C" void* prosper_agc_reg_defaults_internal(unsigned int /*version*/) {
     return &prosper::agc::g_reg_defaults2;

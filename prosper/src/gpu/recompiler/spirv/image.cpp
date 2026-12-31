@@ -420,8 +420,7 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
     unpack_texture_result(binding, res, out);
     }
 
-    void SpirvCompute::image_fetch_2d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
-                                               uint32_t lod_bits, uint32_t out[4]) {
+    SpirvCompute::HeldLevel SpirvCompute::image_held_level(uint32_t binding, uint32_t lod_bits) {
         if (!declared_image_query) {
             put(caps, Op_Capability, {Cap_ImageQuery});
             declared_image_query = true;
@@ -431,9 +430,25 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
         const uint32_t levels = id();
         put(code, Op_ImageQueryLevels, {t_i32, levels, img});
         const uint32_t held = uext2(Glsl_UMin, lod_bits, ibin(Op_ISub, i2u(levels), uconst(1)));
-        const uint32_t missing = ibin(Op_ISub, lod_bits, held);
-        image_fetch_2d_lod(binding, ibin(Op_ShiftLeftLogical, x_bits, missing),
-                           ibin(Op_ShiftLeftLogical, y_bits, missing), held, out);
+        return {held, ibin(Op_ISub, lod_bits, held)};
+    }
+
+    void SpirvCompute::image_fetch_2d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                               uint32_t lod_bits, uint32_t out[4]) {
+        const auto [held, missing] = image_held_level(binding, lod_bits);
+        const uint32_t x = ibin(Op_ShiftLeftLogical, x_bits, missing);
+        const uint32_t y = ibin(Op_ShiftLeftLogical, y_bits, missing);
+        image_fetch_2d_lod(binding, x, y, held, out);
+    }
+
+    void SpirvCompute::image_fetch_3d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                               uint32_t z_bits, uint32_t lod_bits,
+                                               uint32_t out[4]) {
+        const auto [held, missing] = image_held_level(binding, lod_bits);
+        const uint32_t x = ibin(Op_ShiftLeftLogical, x_bits, missing);
+        const uint32_t y = ibin(Op_ShiftLeftLogical, y_bits, missing);
+        const uint32_t z = ibin(Op_ShiftLeftLogical, z_bits, missing);
+        image_fetch_3d(binding, x, y, z, out, held);
     }
 
     void SpirvCompute::image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
@@ -449,13 +464,16 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
         unpack_texture_result(binding, res, out);
     }
 
-void SpirvCompute::image_fetch_3d(uint32_t binding, uint32_t x_bits, uint32_t y_bits, uint32_t z_bits, uint32_t out[4]) {
+    void SpirvCompute::image_fetch_3d(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                      uint32_t z_bits, uint32_t out[4], uint32_t lod_bits) {
         uint32_t simg  = tex_binding_simg[binding];
         uint32_t t_img3 = tex_binding_img[binding];   // OpImage's result type must be the pair's Image type
         uint32_t si = load_sampled_image(binding);
         const uint32_t img = image_of(t_img3, si);
         uint32_t coord = id(); put(code, Op_CompositeConstruct, {t_v3u_fetch(), coord, x_bits, y_bits, z_bits});
-        uint32_t res   = id(); put(code, Op_ImageFetch, {texture_vec4(binding), res, img, coord, ImgOp_Lod, uconst(0)});
+        uint32_t res = id();
+        put(code, Op_ImageFetch,
+            {texture_vec4(binding), res, img, coord, ImgOp_Lod, lod_bits ? lod_bits : uconst(0)});
         unpack_texture_result(binding, res, out);
     }
 

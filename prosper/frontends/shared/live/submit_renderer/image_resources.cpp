@@ -1498,7 +1498,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // The guest's own levels of a sampled 3D texture (#5561).
               const prosper::gpu::MipChainPlan volume_chain_plan =
                   is_volume && !fr.is_storage_image && !has_live_rtt_authority && !has_ds_live
-                      ? uploaded_volume_chain(r)
+                      ? uploaded_volume_chain(r, integer_sampled_format(r, *reflected_binding))
                       : prosper::gpu::MipChainPlan{};
               const uint32_t volume_chain_levels =
                   volume_chain_plan.valid ? volume_chain_plan.level_count : 0u;
@@ -1557,7 +1557,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   // An array gets here with one layer (plain_storage_image).
                   ((reflected_binding->image_dim == 1u && r.img_dim == 1u) ||
                    (reflected_binding->image_dim == 2u && !reflected_binding->image_arrayed &&
-                    r.img_dim == 2u && r.depth != 0u));
+                    r.img_dim == 2u && r.depth != 0u && !shader_resource_in_volume_chain(r)));
               // A storage-image contract failure does not skip one binding -- the backend
               // returns an EMPTY batch, dropping every draw submitted with it
               // (render_runner.h, `return out;` in the pre-Vulkan validation loop). So
@@ -4913,7 +4913,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   r.num_components == 1 && r.cls == RC::Texture)
                   std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
               if (volume_chain_levels && !fr.tex_rgba && !fr.gpu_detile && !rtt_hit &&
-                  (fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM ||
+                  (fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM || native_uint_sampled ||
                    fr.texture_format == VK_FORMAT_R8G8B8A8_SRGB) &&
                   texture_pixels.size() == nb &&
                   append_volume_chain_levels(texture_pixels, volume_chain_plan, r, copy_resource)) {

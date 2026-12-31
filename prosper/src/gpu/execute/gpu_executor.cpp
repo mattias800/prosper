@@ -1562,7 +1562,9 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.num_components = resource.num_components;
         compiled.width = (atomic_extent || normalize_unnormalized) ? resource.width : 0u;
         compiled.height = (atomic_extent || normalize_unnormalized) ? resource.height : 0u;
-        compiled.atomic_guest_tile_mode = atomic_extent ? resource.tile_mode : 0u;
+        // A level between the others of its chain is indexed in linear order (atomic_image_staging).
+        compiled.atomic_guest_tile_mode =
+            atomic_extent && !shader_resource_in_volume_chain(resource) ? resource.tile_mode : 0u;
         compiled.depth = (storage_image || normalize_unnormalized) ? resource.depth : 0u;
         compiled.img_dim = (texture || storage_image) ? resource.img_dim : 0u;
         compiled.sample_count = (texture || storage_image) ? resource.sample_count : 1u;
@@ -4789,6 +4791,24 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1),
                          live_sbase_vsharp, word_source_at(sbase + 2), word_source_at(sbase + 3)});
                 for (uint32_t k = 0; k < n; k++) set_value(sdst + (int)k, mem[k]);
+                // A slot of a texture heap that holds no texture, such as the one its index 0
+                // names. The heap knows what that reads.
+                if (srt_uses && n == 8u && is_buffer && live_sbase_vsharp_known &&
+                    live_sbase_descriptor.size_bytes / sizeof(TextureWords) >
+                        kMaxTextureTableElements &&
+                    valid_reg(sdst) && valid_reg(sdst + 7)) {
+                    TextureWords words;
+                    for (uint32_t k = 0; k < n; ++k) words[k] = val[(size_t)sdst + k];
+                    const auto heap =
+                        image_descriptor_reject_reason(decode_image_descriptor(words.data()))
+                            ? fold_texture_table(ins, instruction_index, live_sbase_descriptor.base,
+                                                 &live_sbase_descriptor, wave32)
+                            : std::nullopt;
+                    if (heap && heap->whole_records > kMaxTextureTableElements) {
+                        table_source[(size_t)sdst] = *heap;
+                        table_source_known.set((size_t)sdst);
+                    }
+                }
                 if (trc) {
                     // Report the consumed fold value; reading mem[k] again would reread the guest.
                     for (uint32_t k = 0; k < n; ++k) {
@@ -5286,12 +5306,18 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         }
                         srt_uses->push_back(u);
                     };
+                    const bool from_table = valid_reg(tbase) &&
+                                            table_source_known.test((size_t)tbase) &&
+                                            table_source[(size_t)tbase].textures &&
+                                            !rdna2_instruction_may_write_memory(in);
+                    // A known slot of a heap: what it holds may be no texture.
+                    const bool no_texture =
+                        t8 && from_table &&
+                        image_descriptor_reject_reason(decode_image_descriptor(t8->data()));
                     if (t8) publish_image(*t8, t8_source_addr, tkey, in.pc);
+                    if (no_texture) srt_uses->back().heap_answers = true;
                     // One of a table's textures: each gets a use of its own (texture_table.hpp).
-                    if (!live_t8_known && valid_reg(tbase) &&
-                        table_source_known.test((size_t)tbase) &&
-                        table_source[(size_t)tbase].textures &&
-                        !rdna2_instruction_may_write_memory(in)) {
+                    if (from_table && (!t8 || no_texture)) {
                         const auto read = [&](uint64_t addr) -> std::optional<TextureWords> {
                             if (!readable(addr, sizeof(TextureWords))) return std::nullopt;
                             const FoldWords mem(reader, in.pc, addr);
@@ -5300,11 +5326,14 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             return words;
                         };
                         const FoldTableSource& table = table_source[(size_t)tbase];
-                        const TextureTableContents found = read_texture_table(table, read);
-                        for (const auto& [element, words] : found.textures)
-                            publish_image(words, 0, UINT32_MAX,
-                                          texture_table_element_pc(in.pc, element));
-                        note_texture_table(uint64_t(uintptr_t(code)), in.pc, found.what);
+                        TextureTableContents found;
+                        if (!no_texture) {
+                            found = read_texture_table(table, read);
+                            for (const auto& [element, words] : found.textures)
+                                publish_image(words, 0, UINT32_MAX,
+                                              texture_table_element_pc(in.pc, element));
+                            note_texture_table(uint64_t(uintptr_t(code)), in.pc, found.what);
+                        }
                         if (table.whole_records > kMaxTextureTableElements) {
                             // One stand-in for all elements, with the instruction's own sampler.
                             publish_image(TextureWords{0u, 56u << 20u, 0u, (9u << 28u) | 0xfacu}, 0,
@@ -5314,7 +5343,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             heap.table_base = table.base;
                             heap.table_entry_stride = table.stride;
                             heap.table_record_count = table.whole_records;
-                        } else if (found.none) {
+                        } else if (found.none && !no_texture) {
                             // Every element reads as zeros, so the instruction's texture is a null one.
                             publish_image(TextureWords{}, 0, UINT32_MAX, in.pc);
                         }
@@ -7862,8 +7891,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     // Same storage hazard as the header builder's equivalent arm: a 3D tail
                     // view shares its block, and neither the storage seed nor the writeback
                     // addresses it through the tail origin.
+                    const bool several_levels = view.volume_chain && d.base_level != d.last_level;
                     if (wanted == ResourceClass::StorageImage && d.type == 10 &&
-                        (view.in_mip_tail || view.volume_chain)) {
+                        (view.in_mip_tail || several_levels)) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8,
                                                       view.volume_chain
                                                           ? "3d-mip-chain-storage-unproven"
@@ -8542,8 +8572,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                                                    : ResourceClass::Texture;
                     // A tail level is stored through its place in the shared block. One slice alone
                     // would be stored as a 2D surface, and nothing stores a chain.
+                    const bool several_levels = view.volume_chain && d.base_level != d.last_level;
                     if (wanted == ResourceClass::StorageImage && d.type == 10 &&
-                        (view.volume_chain || (view.in_mip_tail && view.depth <= 1u))) {
+                        (several_levels || (view.in_mip_tail && view.depth <= 1u))) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8,
                                                       view.volume_chain
                                                           ? "3d-mip-chain-storage-unproven"
@@ -9063,7 +9094,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         item.spirv = compile(config);
         // A group of several waves gets the portable lowering unless its program is known to gain
         // from exact subgroups. What that lowering refuses may still have an exact one: it cannot
-        // reduce a Wave32 lane mask to SCC, for one. No module accepted today changes.
+        // reduce a Wave32 lane mask to SCC, for one. No module accepted today changes. The same goes
+        // for a group that fills part of one wave: Resident Evil Village's ray-tracing library has
+        // 32 threads in Wave64.
         // The other way round, the lowering for subgroups of any size holds masks as words and takes
         // programs that the exact one cannot.
         ComputeShaderConfig other = config;
@@ -9071,7 +9104,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             other.native_subgroup_size = 0;
         else if (item.spirv.empty() && !config.wave64_exchange_width)
             other.native_subgroup_size = select_native_compute_subgroup_size(
-                shared_vulkan, config, true, native_subgroup_disabled || native_multiwave_disabled);
+                shared_vulkan, config, true, native_subgroup_disabled || native_multiwave_disabled,
+                true);
         if (other.native_subgroup_size != config.native_subgroup_size) {
             RecompileDiagnosticAttempt other_attempt;
             item.spirv = compile(other);
@@ -12335,7 +12369,8 @@ SharedVulkanContext shared_vulkan_context() { return g_shared_vulkan; }
 
 uint32_t select_native_compute_subgroup_size(const SharedVulkanContext& context,
                                              const ComputeShaderConfig& config,
-                                             bool allow_multiwave, bool disabled) {
+                                             bool allow_multiwave, bool disabled,
+                                             bool allow_part_wave) {
     const bool adoptable = context.valid() && context.compute_queue_supported &&
         context.storage_image_read_without_format &&
         context.storage_image_write_without_format;
@@ -12355,7 +12390,10 @@ uint32_t select_native_compute_subgroup_size(const SharedVulkanContext& context,
     // rule explicit. Keep the multiplication and maxComputeWorkgroupSubgroups bound overflow-safe.
     const uint64_t xy = static_cast<uint64_t>(config.local_x) * config.local_y;
     if (xy > UINT64_MAX / config.local_z) return 0;
-    const uint64_t local_invocations = xy * config.local_z;
+    const uint64_t guest_invocations = xy * config.local_z;
+    const uint64_t local_invocations = allow_part_wave
+                                           ? std::max<uint64_t>(guest_invocations, config.wave_size)
+                                           : guest_invocations;
     const uint64_t subgroup_capacity = static_cast<uint64_t>(config.wave_size) *
         context.max_compute_workgroup_subgroups;
     // One guest wave removes the portable shell without adding inter-subgroup coordinate recovery.

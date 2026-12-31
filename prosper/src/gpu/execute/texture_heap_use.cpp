@@ -53,6 +53,7 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
 
 bool texture_heap_serves(const ShaderResourceTable& table, const SrtUse& use) {
     if (use.kind == kTextureHeapUse) return true;
+    if (use.heap_answers) return has_heap(table, use.use_pc);
     return use.kind == 0 && use.use_pc != UINT32_MAX && use.use_pc >> 31 &&
            has_heap(table, use.use_pc & 0xfffffu);
 }

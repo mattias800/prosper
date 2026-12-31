@@ -1,14 +1,13 @@
 // One guest depth surface, opened at two sizes.
 //
-// Games program DB_DEPTH_SIZE_XY as 0 (every title captured so far), so a pass has to infer the
-// extent of the depth surface it attaches: a colour pass takes its colour target's, a depth-only
-// pass its viewport's. Under dynamic resolution those differ -- Super Meat Boy 3D lays down depth
+// A pass opens its depth surface at an extent of its own: a colour pass at its colour target's, a
+// depth-only pass at the size the guest programs, or at its viewport's when that is 0. Under dynamic resolution those differ -- Super Meat Boy 3D lays down depth
 // through a 2304x1296 viewport and then shades into 3840x2160 targets with the same depth surface --
 // and the extent is part of the identity a retained image is kept under. The shading pass therefore
 // tested against an image nothing had been drawn into, and whatever came last covered the level.
 //
-// The planes, HTILE, format and slice name the surface; the extent is our guess. So a pass that
-// opens it at one extent takes over what was last drawn into it at another. Pixel (x, y) means the
+// The planes, HTILE, format, slice and programmed size name the surface; the pass's extent does not.
+// So a pass that opens it at one extent takes over what was last drawn into it at another. Pixel (x, y) means the
 // same texel in both: the surface has one pitch, whichever part of it a pass covers.
 //
 // Included by render_runner.h after the cache it reads; not a header to include on its own.
@@ -28,7 +27,9 @@ struct PersistentDsCarry {
 };
 
 // The newest image of this surface decides, plane by plane; an older one has nothing to add.
-inline PersistentDsCarry find_persistent_ds_carry(const PersistentDsKey& key) {
+// `size_xy` is DB_DEPTH_SIZE_XY of the pass. Two different sizes at one address are two surfaces;
+// 0 says nothing.
+inline PersistentDsCarry find_persistent_ds_carry(const PersistentDsKey& key, uint32_t size_xy) {
     PersistentDsCarry carry;
     const auto& cache = persistent_ds_cache();
     const auto own = cache.find(key);
@@ -38,6 +39,7 @@ inline PersistentDsCarry find_persistent_ds_carry(const PersistentDsKey& key) {
     for (const auto& [other, image] : cache) {
         if (other == key || !same_ds_surface(other, key)) continue;
         if (!image.image || !image.layout_initialized) continue;
+        if (size_xy && image.programmed_size_xy && size_xy != image.programmed_size_xy) continue;
         const bool depth = image.depth_valid && image.last_depth_write > own_depth;
         const bool stencil = image.stencil_valid && image.last_stencil_write > own_stencil;
         const uint64_t age =

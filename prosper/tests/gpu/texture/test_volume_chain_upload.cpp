@@ -372,7 +372,7 @@ TEST(VolumeMipLayout, SingleLevelVolumeHasNoTail) {
 }
 
 TEST(VolumeMipLayout, Refusals) {
-    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 27, 2, 0).supported) << "render swizzle";
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 24, 2, 0).supported) << "depth swizzle";
     EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 0, 2, 0).supported) << "linear";
     EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 3, 5, 2, 0).supported) << "3-byte texel";
     EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 5, 2, 3).supported) << "level past the end";
@@ -406,6 +406,151 @@ ShaderResource gta_resource() {
     return r;
 }
 }   // namespace
+
+// A 200x90x5 volume of 4-byte texels with 4 levels in SW_64KB_R_X.
+namespace {
+constexpr uint32_t kRx = 27, kRxW = 200, kRxH = 90, kRxD = 5, kRxMax = 3;
+TiledVolumeMipLayout rx_level(uint32_t level) {
+    return tiled_volume_mip_layout(kRxW, kRxH, kRxD, 4, kRx, kRxMax, level);
+}
+}   // namespace
+
+// The slice on its own is a 2D chain: slice 0, whose z adds nothing, must read as that chain does.
+TEST(SlicedVolumeMipLayout, SliceZeroIsTheTwoDimensionalChain) {
+    const uint64_t bytes = rx_level(0).allocation_bytes;
+    const std::vector<uint8_t> source = self_addressed(bytes);
+    for (uint32_t level = 0; level <= kRxMax; ++level) {
+        SCOPED_TRACE(level);
+        const uint32_t w = kRxW >> level, h = kRxH >> level;
+        const TiledVolumeMipLayout layout = rx_level(level);
+        ASSERT_TRUE(layout.supported);
+        EXPECT_EQ(layout.allocation_bytes, layout.slab_bytes * kRxD);
+        const TiledMipLevelLayout plane = tiled_mip_level_layout(kRxW, kRxH, 4, kRx, kRxMax, level);
+        ASSERT_TRUE(plane.supported);
+        std::vector<uint8_t> volume(size_t{w} * h * 4u), flat(volume.size());
+        ASSERT_TRUE(detile_volume_mip_level(volume.data(), source.data(), source.size(), w, h, 1,
+                                            kRx, 4, layout));
+        const uint8_t* const from = source.data() + (plane.in_tail ? 0 : plane.byte_offset);
+        detile_surface_level(flat.data(), from, layout.slab_bytes, w, h, kRx, 4, plane.tail_x,
+                             plane.tail_y);
+        EXPECT_EQ(volume, flat);
+    }
+}
+
+// With one level the slices are those of the plain volume, z bits included.
+TEST(SlicedVolumeMipLayout, OneLevelIsThePlainVolume) {
+    const auto layout = tiled_volume_mip_layout(kRxW, kRxH, 18, 4, kRx, 0, 0);
+    ASSERT_TRUE(layout.supported);
+    ASSERT_EQ(layout.allocation_bytes, tiled_volume_bytes(kRxW, kRxH, 18, kRx, 4));
+    const std::vector<uint8_t> source = self_addressed(layout.allocation_bytes);
+    std::vector<uint8_t> chain(size_t{kRxW} * kRxH * 18u * 4u), plain(chain.size());
+    ASSERT_TRUE(detile_volume_mip_level(chain.data(), source.data(), source.size(), kRxW, kRxH, 18,
+                                        kRx, 4, layout));
+    ASSERT_TRUE(detile_volume(plain.data(), source.data(), source.size(), kRxW, kRxH, 18, kRx, 4));
+    EXPECT_EQ(chain, plain);
+}
+
+// Every level written in turn: none disturbs another, and each comes back.
+TEST(SlicedVolumeMipLayout, WritingALevelLeavesTheOthers) {
+    for (const uint32_t tile : {kRx, kGtaTile}) {
+        SCOPED_TRACE(tile);
+        const uint32_t size = 64, depth = 32, max_mip = 2;
+        const auto layout = [&](uint32_t level) {
+            return tiled_volume_mip_layout(size, size, depth, 4, tile, max_mip, level);
+        };
+        ASSERT_TRUE(layout(0).supported);
+        std::vector<uint8_t> guest(layout(0).allocation_bytes, 0xee);
+        const auto texels = [&](uint32_t level) {
+            std::vector<uint8_t> out((size_t{size} * size * depth * 4u) >> (3u * level));
+            for (size_t i = 0; i < out.size(); ++i)
+                out[i] = static_cast<uint8_t>(i * 7u + (i >> 8u) * 13u + size_t{level} * 50u);
+            return out;
+        };
+        size_t written = 0;
+        for (uint32_t level = 0; level <= max_mip; ++level) {
+            const auto from = texels(level);
+            written += from.size();
+            ASSERT_TRUE(tile_volume_mip_level(guest.data(), guest.size(), from.data(),
+                                              size >> level, size >> level, depth >> level, tile, 4,
+                                              layout(level)));
+        }
+        for (uint32_t level = 0; level <= max_mip; ++level) {
+            std::vector<uint8_t> back(texels(level).size());
+            ASSERT_TRUE(detile_volume_mip_level(back.data(), guest.data(), guest.size(),
+                                                size >> level, size >> level, depth >> level, tile,
+                                                4, layout(level)));
+            EXPECT_EQ(back, texels(level)) << "level " << level;
+        }
+        EXPECT_GE(static_cast<size_t>(std::count(guest.begin(), guest.end(), 0xee)),
+                  guest.size() - written)
+            << "padding is not written";
+    }
+}
+
+// Gollum's 64x64x64 R32_UINT volume with six levels: one view of level 1, one of them all.
+TEST(SlicedVolumeMipLayout, ViewsOfOneLevelKeepTheAllocationBase) {
+    const uint32_t words[8] = {0x508a0900u, 0xc1400000u, 0x000fc00fu, 0xa1b11204u,
+                               0x0000003fu, 0x00700050u, 0x002b0000u, 0x0050a6d9u};
+    DecodedImageDescriptor d = decode_image_descriptor(words);
+    ASSERT_TRUE(d.type == 10u && d.tile_mode == kRx && d.max_mip == 5u && d.base_level == 1u &&
+                d.last_level == 1u);
+    Gen5ImageFormatInfo format;
+    ASSERT_TRUE(gen5_image_format(d.format, &format));
+    const DecodedImageView one = image_base_level_view(d, format);
+    EXPECT_TRUE(one.supported && one.volume_chain && !one.in_mip_tail);
+    EXPECT_EQ(one.base, d.base);
+    EXPECT_EQ(one.mip_offset, 0u);
+    EXPECT_EQ(one.width, 32u);
+    EXPECT_EQ(one.height, 32u);
+    EXPECT_EQ(one.depth, 32u);
+    EXPECT_EQ(one.chain_base_level, 1u);
+    EXPECT_EQ(one.chain_element_width, 64u);
+    d.base_level = 0;
+    d.last_level = 5;
+    const DecodedImageView all = image_base_level_view(d, format);
+    EXPECT_TRUE(all.supported && all.volume_chain);
+    EXPECT_EQ(all.width, 64u);
+    EXPECT_EQ(all.chain_base_level, 0u);
+}
+
+// The same volume as a texture: even its level zero is in the tail block of every slice.
+TEST(SlicedVolumeMipLayout, AChainThatIsWhollyInTheTailIsPlanned) {
+    ShaderResource r = gta_resource();
+    r.format = DataFormat::Uint32;
+    r.num_components = 1;
+    r.width = r.height = r.depth = r.mip_chain_element_width = r.mip_chain_element_height = 64;
+    r.tile_mode = kRx;
+    r.declared_mip_levels = 6;
+    r.mip_chain_max_level = 5;
+    const MipChainPlan plan = shader_resource_mip_chain_plan(r);
+    ASSERT_TRUE(plan.valid);
+    EXPECT_EQ(shader_resource_compute_mip_chain_levels(r), 6u);
+    EXPECT_EQ(plan.allocation_bytes, 64u << 16u);
+    std::vector<uint8_t> guest(plan.allocation_bytes);
+    const auto texel = [](uint32_t level, size_t i) {
+        return static_cast<uint32_t>(level << 24u | i);
+    };
+    const VolumeChainStaging staging = volume_chain_staging_layout(plan, 4, 4);
+    ASSERT_EQ(staging.offsets.size(), 6u);
+    for (uint32_t level = 0; level < 6; ++level) {
+        const uint32_t side = 64u >> level;
+        std::vector<uint32_t> texels(size_t{side} * side * side);
+        for (size_t i = 0; i < texels.size(); ++i) texels[i] = texel(level, i);
+        ASSERT_TRUE(tile_volume_mip_level(guest.data(), guest.size(),
+                                          reinterpret_cast<const uint8_t*>(texels.data()), side,
+                                          side, side, kRx, 4, plan.levels[level].volume));
+    }
+    std::vector<uint8_t> upload(staging.total_bytes);
+    ASSERT_TRUE(upload_volume_chain_levels(plan, guest.data(), guest.size(), kRx, 4, 4, false,
+                                           upload.data(), upload.size(), staging.offsets.data(),
+                                           staging.offsets.size()));
+    for (uint32_t level = 1; level < 6; ++level)
+        for (size_t i = 0; i < size_t{64u >> level} * (64u >> level) * (64u >> level); ++i) {
+            uint32_t value = 0;
+            std::memcpy(&value, upload.data() + staging.offsets[level] + i * 4u, 4u);
+            ASSERT_EQ(value, texel(level, i)) << "level " << level;
+        }
+}
 
 TEST(VolumeChainUpload, InterleavedPlanUploadsEveryLevel) {
     const ShaderResource r = gta_resource();

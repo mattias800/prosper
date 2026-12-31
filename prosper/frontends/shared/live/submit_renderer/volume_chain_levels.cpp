@@ -3,6 +3,7 @@
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/tile.hpp"
+#include "shared/live/submit_renderer/native_texel_format.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -64,10 +65,11 @@ bool append_volume_chain_levels(
     std::vector<uint8_t>& pixels, const prosper::gpu::MipChainPlan& plan,
     const prosper::gpu::ShaderResource& resource,
     const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest) {
-    constexpr uint32_t kTexelBytes =
-        4u;   // RGBA8 in the backend, and in the guest unless in blocks
+    // The same in the backend and in the guest, unless that is in blocks.
+    const uint32_t texel_bytes =
+        prosper::gpu::bc_block_bytes(resource.format) ? 4u : guest_texel_bytes(resource);
     const size_t level_zero_bytes = pixels.size();
-    const auto staging = prosper::gpu::volume_chain_staging_layout(plan, kTexelBytes, kTexelBytes);
+    const auto staging = prosper::gpu::volume_chain_staging_layout(plan, texel_bytes, texel_bytes);
     const char* failure = nullptr;
     if (staging.offsets.size() < 2u || staging.offsets[1] != level_zero_bytes) {
         failure = "level layout does not match the decoded level zero";
@@ -83,12 +85,12 @@ bool append_volume_chain_levels(
                     const auto& size = plan.levels[level];
                     complete = prosper::gpu::decode_volume_chain_level(
                         pixels.data() + staging.offsets[level],
-                        size_t{size.width} * size.height * size.depth * kTexelBytes, plan, level,
+                        size_t{size.width} * size.height * size.depth * texel_bytes, plan, level,
                         guest.data(), guest.size(), resource.tile_mode, resource.format);
                 }
             } else {
                 complete = prosper::gpu::upload_volume_chain_levels(
-                    plan, guest.data(), guest.size(), resource.tile_mode, kTexelBytes, kTexelBytes,
+                    plan, guest.data(), guest.size(), resource.tile_mode, texel_bytes, texel_bytes,
                     false, pixels.data(), pixels.size(), staging.offsets.data(),
                     staging.offsets.size());
             }
@@ -129,14 +131,17 @@ void report_volume_chain_level_zero_only(const prosper::gpu::ShaderResource& r) 
 
 } // namespace
 
-prosper::gpu::MipChainPlan uploaded_volume_chain(const prosper::gpu::ShaderResource& r) {
+prosper::gpu::MipChainPlan uploaded_volume_chain(const prosper::gpu::ShaderResource& r,
+                                                 VkFormat integer_format) {
     if (r.declared_mip_levels < 2u) return {};
     const uint32_t block_bytes = prosper::gpu::bc_block_bytes(r.format);
     prosper::gpu::MipChainPlan plan =
         block_bytes ? prosper::gpu::shader_resource_block_mip_chain_plan(r, block_bytes)
                     : prosper::gpu::shader_resource_mip_chain_plan(r);
     if (!plan.valid) return {};
-    if (block_bytes || (r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 4u))
+    if (block_bytes || (r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 4u) ||
+        (integer_format != VK_FORMAT_UNDEFINED &&
+         r.format != prosper::gpu::DataFormat::Uint10_11_11))
         return plan;
     report_volume_chain_level_zero_only(r);
     return {};

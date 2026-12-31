@@ -1447,11 +1447,12 @@ bool rdna2_mimg_dynamic_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr) {
     if (in.mimg_r128 || in.mimg_tfe || in.mimg_lwe || in.mimg_a16 || in.mimg_d16 ||
         in.mimg_reserved)
         return false;
-    if (in.mimg_dim != 1u && in.mimg_dim != 5u) return false;
+    if (in.mimg_dim != 1u && in.mimg_dim != 2u && in.mimg_dim != 5u) return false;
     if (in.src[0].kind != OperandKind::VGPR || in.src[0].value < 0) return false;
     // IMAGE_LOAD_MIP's address vector is the dimension's coordinates followed by the mip selector,
-    // so the mip is always the LAST address: 2D = [x, y, mip], 2D_ARRAY = [x, y, slice, mip].
-    const uint32_t address_count = in.mimg_dim == 5u ? 4u : 3u;
+    // so the mip is always the LAST address: 2D = [x, y, mip], 3D = [x, y, z, mip], 2D_ARRAY =
+    // [x, y, slice, mip].
+    const uint32_t address_count = in.mimg_dim == 1u ? 3u : 4u;
     uint32_t reg = 0;
     if (in.mimg_nsa == 0u) {
         // Consecutive encoding: every address is VADDR + its index.

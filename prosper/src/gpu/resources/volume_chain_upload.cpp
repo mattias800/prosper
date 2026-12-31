@@ -7,13 +7,14 @@ namespace prosper::gpu {
 
 namespace {
 
-// Placed as a slab-interleaved chain by image_base_level_view, which publishes the provenance.
-TiledVolumeMipLayout interleaved_level_zero(const ShaderResource& r, uint32_t bytes_per_texel) {
-    if (r.in_mip_tail || r.declared_mip_levels < 2u || !r.mip_chain_max_level ||
-        r.mip_chain_base_level || r.mip_chain_bytes_per_block != bytes_per_texel)
+// The first level of the view, if image_base_level_view placed it in a slab-interleaved chain. The
+// slabs are as many as this level needs.
+TiledVolumeMipLayout interleaved_level(const ShaderResource& r, uint32_t bytes_per_texel) {
+    if (!shader_resource_in_volume_chain(r) || r.mip_chain_bytes_per_block != bytes_per_texel)
         return {};
     return tiled_volume_mip_layout(r.mip_chain_element_width, r.mip_chain_element_height, r.depth,
-                                   bytes_per_texel, r.tile_mode, r.mip_chain_max_level, 0u);
+                                   bytes_per_texel, r.tile_mode, r.mip_chain_max_level,
+                                   r.mip_chain_base_level);
 }
 
 bool detile_chain_level(uint8_t* dst, const uint8_t* src, size_t src_bytes,
@@ -28,7 +29,7 @@ bool detile_chain_level(uint8_t* dst, const uint8_t* src, size_t src_bytes,
 } // namespace
 
 size_t volume_source_bytes(const ShaderResource& r, uint32_t bytes_per_texel) {
-    if (const auto chain = interleaved_level_zero(r, bytes_per_texel); chain.supported)
+    if (const auto chain = interleaved_level(r, bytes_per_texel); chain.supported)
         return chain.allocation_bytes;
     return tiled_volume_bytes(r.width, r.height, r.depth, r.tile_mode, bytes_per_texel);
 }
@@ -41,7 +42,7 @@ ShaderResource blocks_as_texels(ShaderResource resource) {
 
 bool volume_layout_applies(const ShaderResource& r, uint32_t bytes_per_texel) {
     return r.img_dim == 2u &&
-           (r.depth > 1u || r.in_mip_tail || interleaved_level_zero(r, bytes_per_texel).supported);
+           (r.depth > 1u || r.in_mip_tail || interleaved_level(r, bytes_per_texel).supported);
 }
 
 bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
@@ -49,7 +50,7 @@ bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
     if (r.in_mip_tail)
         return detile_volume_tail_level(dst, src, src_bytes, r.width, r.height, r.depth,
                                         r.tile_mode, bytes_per_texel, r.mip_tail_x, r.mip_tail_y);
-    if (const auto chain = interleaved_level_zero(r, bytes_per_texel); chain.supported)
+    if (const auto chain = interleaved_level(r, bytes_per_texel); chain.supported)
         return detile_volume_mip_level(dst, src, src_bytes, r.width, r.height, r.depth, r.tile_mode,
                                        bytes_per_texel, chain);
     return detile_volume(dst, src, src_bytes, r.width, r.height, r.depth, r.tile_mode,
@@ -61,7 +62,9 @@ bool tile_volume_source(uint8_t* dst, size_t dst_bytes, const uint8_t* src, cons
     if (r.in_mip_tail)
         return tile_volume_tail_level(dst, dst_bytes, src, r.width, r.height, r.depth, r.tile_mode,
                                       bytes_per_texel, r.mip_tail_x, r.mip_tail_y);
-    if (interleaved_level_zero(r, bytes_per_texel).supported) return false;
+    if (const auto chain = interleaved_level(r, bytes_per_texel); chain.supported)
+        return tile_volume_mip_level(dst, dst_bytes, src, r.width, r.height, r.depth, r.tile_mode,
+                                     bytes_per_texel, chain);
     return tile_volume(dst, dst_bytes, src, r.width, r.height, r.depth, r.tile_mode,
                        bytes_per_texel);
 }

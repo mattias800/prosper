@@ -446,8 +446,14 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
             std::printf(" image=%ux%ux%u dim=%u format=%u components=%u tile=%u levels=%u%s%s%s",
                         r.width, r.height, r.depth, r.img_dim, static_cast<unsigned>(r.format),
                         r.num_components, r.tile_mode, r.declared_mip_levels,
-                        r.compression_enabled ? " compressed" : "",
+                        r.compression_enabled ? " compressed"
+                        : r.metadata_addr     ? " metadata"
+                                              : "",
                         r.in_mip_tail ? " mip-tail" : "", r.depth_compare ? " depth" : "");
+        if (r.mip_chain_max_level)
+            std::printf(" chain=%ux%u/%u+%u of %u", r.mip_chain_element_width,
+                        r.mip_chain_element_height, r.mip_chain_bytes_per_block,
+                        r.mip_chain_base_level, r.mip_chain_max_level + 1u);
         std::printf("\n");
     }
     const auto line = [](const char* label, const RefusedShaderReplay& r) {
@@ -464,6 +470,16 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                 live_compiled ? "" : printable(inputs.live_reject).c_str());
     const RefusedShaderReplay replay = [&] {
         const MissingRegisterReadCapture reads;
+        // As the executor does: a group that is part of one wave gets the lowering for subgroups of
+        // any size, and an exact one only where that refuses.
+        const ComputeShaderConfig& c = inputs.compute;
+        if (!inputs.graphics && c.native_subgroup_size &&
+            uint64_t{c.local_x} * c.local_y * c.local_z < c.wave_size) {
+            RefusedShaderInputs any = inputs;
+            any.compute.native_subgroup_size = 0;
+            auto first = replay_refused_shader_inputs(words, any, true);
+            if (first.produced) return first;
+        }
         auto result = replay_refused_shader_inputs(words, inputs, true);
         if (missing_reads) prosper::tools::print_missing_reads(inputs, reads);
         return result;

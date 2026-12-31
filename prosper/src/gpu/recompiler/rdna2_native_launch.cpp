@@ -28,20 +28,24 @@ bool native_compute_launches_full_waves(const SpirvCompute& b) {
 
 bool native_compute_knows_entry_exec(const SpirvCompute& b) {
     if (native_compute_launches_full_waves(b)) return true;
-    // CONFIDENCE: HIGH -- a dispatch sized in threads: the last group has the threads that are left,
-    // and the shell runs the program in no other invocation (guard_invocation_extent), so what the
-    // host subgroup has is what the guest wave starts with.
+    // CONFIDENCE: HIGH -- the shell runs the program in no other invocation (guard_invocations), so
+    // what the host subgroup has is what the guest wave starts with: in a dispatch sized in threads,
+    // whose last group has the threads that are left, and in a group that is part of one wave.
     const auto& launch = b.guest_compute_launch;
     constexpr uint64_t kThreadDimensions = 1u << 5;
     const uint64_t count = uint64_t{launch.local[0]} * launch.local[1] * launch.local[2];
-    return b.is_compute && b.guest_stage == GuestShaderStage::Compute &&
-           b.physical_domain == PhysicalExecutionDomain::Workgroup && !b.ngg_workgroup_shell &&
-           !b.ngg_one_lane && b.wave_size && b.native_subgroup_size == b.wave_size &&
-           launch.wave_size == b.wave_size && launch.local == b.guest_local_size && count &&
-           count % b.wave_size == 0 && count == b.local_count && launch.exact_thread_extent &&
-           (launch.launch.known & ComputeDispatchLaunchState::kInitiator) &&
-           (launch.launch.initiator & kThreadDimensions) && launch.threads[0] &&
-           launch.threads[1] && launch.threads[2];
+    if (!b.is_compute || b.guest_stage != GuestShaderStage::Compute ||
+        b.physical_domain != PhysicalExecutionDomain::Workgroup || b.ngg_workgroup_shell ||
+        b.ngg_one_lane || !b.wave_size || b.native_subgroup_size != b.wave_size ||
+        launch.wave_size != b.wave_size || launch.local != b.guest_local_size || !count ||
+        count != b.local_count)
+        return false;
+    const bool in_threads = launch.exact_thread_extent &&
+                            (launch.launch.known & ComputeDispatchLaunchState::kInitiator) &&
+                            (launch.launch.initiator & kThreadDimensions) && launch.threads[0] &&
+                            launch.threads[1] && launch.threads[2];
+    if (count < b.wave_size) return in_threads || compute_launch_has_complete_local_groups(launch);
+    return count % b.wave_size == 0 && in_threads;
 }
 
 bool native_compute_has_complete_entry(const SpirvCompute& b) {

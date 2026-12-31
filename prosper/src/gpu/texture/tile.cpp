@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -2304,14 +2305,82 @@ TiledVolumeTailLayout tiled_volume_tail_layout(uint32_t width, uint32_t height, 
     return result;
 }
 
+namespace {
+// The block of a tiled volume and the coordinates that make up each address bit in it.
+struct VolumeSwizzle {
+    uint32_t width = 0, height = 0, depth = 0, bits = 0, element_log2 = 0;
+    std::array<PatBit3, 16> bit{};
+};
+std::optional<VolumeSwizzle> volume_swizzle(uint32_t tile_mode, uint32_t bytes_per_texel) {
+    VolumeSwizzle out;
+    out.element_log2 = sw64kb_elem_log2(bytes_per_texel);
+    if (out.element_log2 == UINT32_MAX) return {};
+    out.bits = 16;
+    if (tile_mode == static_cast<uint32_t>(TileMode::Sw64KbRX)) {
+        if (sw64kb_rx_pipes_log2() != 4) return {};
+        sw64kb_dims(out.element_log2, out.width, out.height);
+        out.depth = 1;
+        for (uint32_t i = 0; i < 16u; ++i) {
+            const PatBit& plane = kSw64kRX[4][out.element_log2][i];
+            out.bit[i] = {plane.x, plane.y, kSw64kbRXVolumeZ[i]};
+        }
+        return out;
+    }
+    const bool small = tile_mode == static_cast<uint32_t>(TileMode::Sw4KbS);
+    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return {};
+    const uint32_t* const block =
+        small ? kSw4kbS3Dims[out.element_log2] : kSw64kbS3Dims[out.element_log2];
+    out.width = block[0], out.height = block[1], out.depth = block[2];
+    if (small) out.bits = kSw4kbS3Bits;
+    std::copy_n(kSw64kbS3[out.element_log2], 16, out.bit.begin());
+    return out;
+}
+
+// A slice of an SW_64KB_R_X volume is a slab: it lies as one 2D surface with all its levels.
+TiledVolumeMipLayout sliced_volume_mip_layout(uint32_t width, uint32_t height, uint32_t depth,
+                                              uint32_t bytes_per_texel, uint32_t max_mip,
+                                              uint32_t mip_level) {
+    constexpr auto kMode = static_cast<uint32_t>(TileMode::Sw64KbRX);
+    const auto swizzle = volume_swizzle(kMode, bytes_per_texel);
+    const auto first = tiled_mip_level_layout(width, height, bytes_per_texel, kMode, max_mip, 0);
+    const auto level =
+        tiled_mip_level_layout(width, height, bytes_per_texel, kMode, max_mip, mip_level);
+    if (!swizzle || !first.supported || !level.supported) return {};
+    TiledVolumeMipLayout result;
+    const auto blocks_of = [](uint32_t extent, uint32_t unit) {
+        return (extent + unit - 1) / unit;
+    };
+    // Level 0 comes last.
+    result.slab_bytes =
+        first.in_tail
+            ? uint64_t{1} << 16
+            : first.byte_offset +
+                  ((uint64_t{blocks_of(width, swizzle->width)} * blocks_of(height, swizzle->height))
+                   << 16);
+    result.allocation_bytes = result.slab_bytes * depth;
+    result.in_tail = level.in_tail;
+    if (level.in_tail) {
+        result.pitch_blocks = 1;
+        result.tail_x = level.tail_x, result.tail_y = level.tail_y;
+    } else {
+        result.level_offset = level.byte_offset;
+        result.pitch_blocks = blocks_of(mip_level_elements(width, mip_level), swizzle->width);
+    }
+    result.supported = true;
+    return result;
+}
+}   // namespace
+
 TiledVolumeMipLayout tiled_volume_mip_layout(uint32_t width, uint32_t height, uint32_t depth,
                                              uint32_t bytes_per_texel, uint32_t tile_mode,
                                              uint32_t max_mip, uint32_t mip_level) {
     const bool small = tile_mode == static_cast<uint32_t>(TileMode::Sw4KbS);
-    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return {};
     if (!width || !height || !depth || !bytes_per_texel) return {};
     if (width > 16384u || height > 16384u || depth > 8192u) return {};
     if (mip_level > max_mip || max_mip >= 16u) return {};
+    if (tile_mode == static_cast<uint32_t>(TileMode::Sw64KbRX))
+        return sliced_volume_mip_layout(width, height, depth, bytes_per_texel, max_mip, mip_level);
+    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return {};
     const uint32_t el = sw64kb_elem_log2(bytes_per_texel);
     if (el == UINT32_MAX) return {};
     const uint32_t* const block = small ? kSw4kbS3Dims[el] : kSw64kbS3Dims[el];
@@ -2366,54 +2435,76 @@ TiledVolumeMipLayout tiled_volume_mip_layout(uint32_t width, uint32_t height, ui
     return result;
 }
 
-bool detile_volume_mip_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
-                             uint32_t height, uint32_t depth, uint32_t tile_mode,
-                             uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout) {
-    tile_census_note("detile_volume_mip_level", width, census_rows(height, depth), bytes_per_texel,
-                     tile_mode);
-    const bool small = tile_mode == static_cast<uint32_t>(TileMode::Sw4KbS);
-    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return false;
-    if (!layout.supported || !dst || !src || src_bytes < layout.allocation_bytes) return false;
+namespace {
+// `linear` has the level's texels alone, `tiled` is the base of the allocation.
+template <bool ToTiled, typename Linear, typename Tiled>
+bool volume_mip_level_copy(Linear* linear, Tiled* tiled, size_t tiled_bytes, uint32_t width,
+                           uint32_t height, uint32_t depth, uint32_t tile_mode,
+                           uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout) {
+    if (!layout.supported || !linear || !tiled || tiled_bytes < layout.allocation_bytes)
+        return false;
     if (!width || !height || !depth) return false;
-    const uint32_t el = sw64kb_elem_log2(bytes_per_texel);
-    if (el == UINT32_MAX) return false;
-    const uint32_t* const block = small ? kSw4kbS3Dims[el] : kSw64kbS3Dims[el];
-    const uint32_t bits = small ? kSw4kbS3Bits : 16u;
+    const auto swizzle = volume_swizzle(tile_mode, bytes_per_texel);
+    if (!swizzle) return false;
+    const VolumeSwizzle& block = *swizzle;
     const uint64_t blocks_x = layout.pitch_blocks;
-    const uint64_t blocks_y = (height + block[1] - 1u) / block[1];
-    const uint64_t slabs = (depth + block[2] - 1u) / block[2];
-    if (blocks_x * block[0] < width) return false;
-    if (layout.in_tail && (layout.tail_x + width > block[0] || layout.tail_y + height > block[1]))
+    const uint64_t blocks_y = (height + block.height - 1u) / block.height;
+    const uint64_t slabs = (depth + block.depth - 1u) / block.depth;
+    if (blocks_x * block.width < width) return false;
+    if (layout.in_tail &&
+        (layout.tail_x + width > block.width || layout.tail_y + height > block.height))
         return false;
     // Every address below stays inside the allocation.
-    if (layout.level_offset + ((blocks_x * blocks_y) << bits) > layout.slab_bytes ||
+    if (layout.level_offset + ((blocks_x * blocks_y) << block.bits) > layout.slab_bytes ||
         slabs * layout.slab_bytes > layout.allocation_bytes)
         return false;
-    const PatBit3* const pattern = kSw64kbS3[el];
     const auto spread = [&](uint32_t extent, uint32_t origin, auto mask) {
         std::vector<uint16_t> out(extent);
         for (uint32_t i = 0; i < extent; ++i)
-            for (uint32_t bit = el; bit < bits; ++bit)
+            for (uint32_t bit = block.element_log2; bit < block.bits; ++bit)
                 out[i] = static_cast<uint16_t>(
-                    out[i] | (std::popcount((i + origin) & mask(pattern[bit])) & 1) << bit);
+                    out[i] | (std::popcount((i + origin) & mask(block.bit[bit])) & 1) << bit);
         return out;
     };
     const auto fx = spread(width, layout.tail_x, [](const PatBit3& p) { return uint32_t{p.x}; });
     const auto fy = spread(height, layout.tail_y, [](const PatBit3& p) { return uint32_t{p.y}; });
     const auto fz = spread(depth, 0u, [](const PatBit3& p) { return uint32_t{p.z}; });
     for (uint32_t z = 0; z < depth; ++z) {
-        const uint8_t* const slab = src + (z / block[2]) * layout.slab_bytes + layout.level_offset;
+        Tiled* const slab = tiled + (z / block.depth) * layout.slab_bytes + layout.level_offset;
         for (uint32_t y = 0; y < height; ++y) {
-            const uint64_t row = (y / block[1]) * blocks_x;
+            const uint64_t row = (y / block.height) * blocks_x;
             const uint32_t yz = static_cast<uint32_t>(fy[y] ^ fz[z]);
             for (uint32_t x = 0; x < width; ++x) {
-                std::memcpy(dst, slab + (((row + x / block[0]) << bits) | (fx[x] ^ yz)),
-                            bytes_per_texel);
-                dst += bytes_per_texel;
+                Tiled* const texel =
+                    slab + (((row + x / block.width) << block.bits) | (fx[x] ^ yz));
+                if constexpr (ToTiled)
+                    std::memcpy(texel, linear, bytes_per_texel);
+                else
+                    std::memcpy(linear, texel, bytes_per_texel);
+                linear += bytes_per_texel;
             }
         }
     }
     return true;
+}
+}   // namespace
+
+bool detile_volume_mip_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
+                             uint32_t height, uint32_t depth, uint32_t tile_mode,
+                             uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout) {
+    tile_census_note("detile_volume_mip_level", width, census_rows(height, depth), bytes_per_texel,
+                     tile_mode);
+    return volume_mip_level_copy<false>(dst, src, src_bytes, width, height, depth, tile_mode,
+                                        bytes_per_texel, layout);
+}
+
+bool tile_volume_mip_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, uint32_t width,
+                           uint32_t height, uint32_t depth, uint32_t tile_mode,
+                           uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout) {
+    tile_census_note("tile_volume_mip_level", width, census_rows(height, depth), bytes_per_texel,
+                     tile_mode);
+    return volume_mip_level_copy<true>(src, dst, dst_bytes, width, height, depth, tile_mode,
+                                       bytes_per_texel, layout);
 }
 
 namespace {

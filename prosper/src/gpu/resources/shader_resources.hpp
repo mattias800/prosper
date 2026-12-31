@@ -892,6 +892,11 @@ constexpr bool shader_resource_has_one_dcc_plane(const ShaderResource& resource)
     return resource.metadata_addr && resource.img_dim == 1u && resource.depth == 1u &&
            resource.sample_count <= 1u && resource.declared_mip_levels <= 1u;
 }
+// A 3D texture, or one level of it, whose levels lie interleaved (tiled_volume_mip_layout). Its address
+// is that of the whole allocation.
+constexpr bool shader_resource_in_volume_chain(const ShaderResource& resource) {
+    return resource.img_dim == 2u && !resource.in_mip_tail && resource.mip_chain_max_level != 0u;
+}
 constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource& resource) {
     return resource.cls == ResourceClass::StorageImage && resource.format == DataFormat::Uint32 &&
            resource.num_components <= 2u &&

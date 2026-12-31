@@ -373,7 +373,10 @@ inline DecodedImageView unmapped_format_image_view(const DecodedImageDescriptor&
 inline bool shader_resource_mip_chain_provenance_matches(const ShaderResource& a,
                                                          const ShaderResource& b) {
     // No chain on either side: the provenance describes nothing, so it cannot distinguish them.
-    if (a.declared_mip_levels < 2u && b.declared_mip_levels < 2u) return true;
+    // The levels of an interleaved volume have one address, so there it is all that does.
+    if (a.declared_mip_levels < 2u && b.declared_mip_levels < 2u &&
+        !shader_resource_in_volume_chain(a) && !shader_resource_in_volume_chain(b))
+        return true;
     return a.mip_chain_element_width == b.mip_chain_element_width &&
            a.mip_chain_element_height == b.mip_chain_element_height &&
            a.mip_chain_bytes_per_block == b.mip_chain_bytes_per_block &&

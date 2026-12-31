@@ -110,6 +110,28 @@ TEST(VertexSavedMasks, ExecSurvivesTheLanesItWasSpilledTo) {
     expect_a_covered_target(exec_spill_program(0, 1));
 }
 
+// The two reloads of the last pair change places: first s1, then s0.
+std::vector<uint32_t> high_half_first(std::vector<uint32_t> code) {
+    const uint32_t low = 0xd7600000u;
+    const auto at = std::ranges::find(code, low);
+    EXPECT_TRUE(at != code.end() && at[2] == 0xd7600001u);
+    std::swap_ranges(at, at + 2, at + 2);
+    return code;
+}
+
+TEST(VertexSavedMasks, TheHighHalfMayComeFirst) {
+    expect_a_covered_target(high_half_first(vertex_program(2, 3)));
+    expect_a_covered_target(high_half_first(exec_spill_program(0, 1)));
+    // The halves of two masks, and a use of the pair before the low half is there.
+    for (const auto& code :
+         {high_half_first(vertex_program(2, 1)), high_half_first(vertex_program(0, 3))})
+        EXPECT_TRUE(recompile_vertex(code.data(), code.size()).empty());
+    auto early = high_half_first(exec_spill_program(0, 1));
+    const auto low = std::ranges::find(early, 0xd7600000u);
+    std::rotate(low, low + 2, low + 3);   // s_mov_b64 exec, s[0:1] before it
+    EXPECT_TRUE(recompile_vertex(early.data(), early.size()).empty());
+}
+
 TEST(VertexSavedMasks, AReloadIntoVccEndsTheComparisonThatWasThere) {
     for (const bool both_halves : {false, true}) {
         const auto code = vcc_reload_program(both_halves);

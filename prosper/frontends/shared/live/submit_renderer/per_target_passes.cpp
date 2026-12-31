@@ -9,6 +9,7 @@
 #include "shared/live/submit_renderer/mrt_slots.hpp"        // color_binding, active_format, active_color(_count) (#3892)
 #include "shared/rtt/volume_producer_shape.hpp"   // each volume slot's guest claim (#4643)
 #include "shared/rtt/retained_color_clear.hpp"
+#include "gpu/state/depth_level_size.hpp"
 #include <array>
 #include <memory>
 #include <vector>
@@ -261,11 +262,11 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
         // measurement void: the handles existed, their contents did not correspond to
         // six guest faces.
         auto ds_identity = [](const prosper::gpu::DrawItem& draw) {
-            return std::tuple(draw.ps.depth_read_base, draw.ps.depth_write_base,
-                              draw.ps.stencil_read_base, draw.ps.stencil_write_base,
-                              draw.ps.htile_data_base, draw.ps.db_depth_size_xy,
-                              prosper::test::ds_depth_view_slice_start(
-                                  draw.ps.db_depth_view));
+            return std::tuple(
+                draw.ps.depth_read_base, draw.ps.depth_write_base, draw.ps.stencil_read_base,
+                draw.ps.stencil_write_base, draw.ps.htile_data_base,
+                prosper::gpu::depth_level_size_xy(draw.ps.db_depth_size_xy, draw.ps.db_depth_view),
+                prosper::test::ds_depth_view_slice_start(draw.ps.db_depth_view));
         };
         const prosper::gpu::DrawItem& pass_head = items[pass_i];
         const auto ds0 = ds_identity(pass_head);
@@ -432,8 +433,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
              depth_state->stencil_read_base || depth_state->stencil_write_base) &&
             depth_state->db_depth_size_xy != 0;
         if (explicit_depth_extent) {
-            native_w = PM4_FIELD(depth_state->db_depth_size_xy, DB_DEPTH_SIZE_XY, X_MAX) + 1u;
-            native_h = PM4_FIELD(depth_state->db_depth_size_xy, DB_DEPTH_SIZE_XY, Y_MAX) + 1u;
+            const uint32_t size_xy = prosper::gpu::depth_level_size_xy(
+                depth_state->db_depth_size_xy, depth_state->db_depth_view);
+            native_w = PM4_FIELD(size_xy, DB_DEPTH_SIZE_XY, X_MAX) + 1u;
+            native_h = PM4_FIELD(size_xy, DB_DEPTH_SIZE_XY, Y_MAX) + 1u;
             // All color writes are disabled. The backend still needs a dummy color
             // attachment, but resizing it to the depth extent must not create or
             // publish a new color authority under an inactive guest CB address.

@@ -69,7 +69,7 @@ bool holds_doubted_resource(const RegState& rs, const Rdna2Inst& in) {
 }   // namespace
 
 void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
-                                      const Rdna2Inst& in, const ScalarSourceMarks& source) {
+                                      const Rdna2Inst& in, const ScalarSourceMarks& operands) {
     const auto* p = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                   : b.placeholder_origin_program.get();
     if (!p || !p->observations) return;
@@ -77,6 +77,13 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
                         in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF ||
                         in.fmt == Rdna2Format::MIMG || in.fmt == Rdna2Format::SMEM;
     if (!memory || in.fmt == Rdna2Format::SMEM) return;
+    // DS_*_RTN_*32, from ADD to MAX. The old word is the result, whatever the data is: only what is
+    // known of the address counts.
+    const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
+    const ScalarSourceMarks source =
+        lds_atomic && in.src[0].kind == OperandKind::VGPR
+            ? carried_word_marks(rs, kVectorBlanketBase + in.src[0].value)
+            : operands;
     // A genuine address without borrowed loop assumptions supplies the existing result.
     const bool genuine_address =
         !source.placeholder && source.blanket_roots.empty() && source.scoped_blanket_roots.empty();
@@ -95,8 +102,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     // An image atomic the same.
     if (in.fmt == Rdna2Format::MIMG && rdna2_instruction_may_write_memory(in))
         contract = in.mimg_glc && arbitrary_read_resource_genuine(rs, in);
-    // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
-    const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
+    // An LDS atomic that returns the old word the same.
     if (lds_atomic)
         contract = !in.ds_gds && rdna2_vgpr_write_count(in) == 1 && address_in_lanes;
     else if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeReadAddtidB32)

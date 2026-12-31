@@ -259,3 +259,54 @@ inline void release_render_host_buffer(VkDevice device, RenderHostBuffer buffer)
     for (RenderHostBuffer& old : evicted) destroy_render_host_buffer(device, old);
     if (buffer.buffer) destroy_render_host_buffer(device, buffer);
 }
+
+// One host buffer that the uploads of many render calls fill one after the other. A frame of small
+// passes has thousands of calls in flight, and a buffer for each held 21 GB of Dragon Quest VII's
+// shadow passes, a few KB used in every MiB. The buffer returns to the pool with its last holder:
+// a call holds it until the GPU has finished with it.
+struct RenderHostArena {
+    RenderHostArena(VkDevice owner, RenderHostBuffer storage) : device(owner), buffer(storage) {}
+    ~RenderHostArena() { release_render_host_buffer(device, buffer); }
+    RenderHostArena(const RenderHostArena&) = delete;
+    RenderHostArena& operator=(const RenderHostArena&) = delete;
+
+    // The offset of `bytes` new bytes, or nothing where they do not fit.
+    std::optional<VkDeviceSize> take(VkDeviceSize bytes, VkDeviceSize alignment) {
+        const VkDeviceSize padding = (alignment - used % alignment) % alignment;
+        if (!fits(bytes, alignment)) return {};
+        const VkDeviceSize offset = used + padding;
+        used = offset + bytes;
+        return offset;
+    }
+    bool fits(VkDeviceSize bytes, VkDeviceSize alignment) const {
+        const VkDeviceSize padding = (alignment - used % alignment) % alignment;
+        return padding <= buffer.bytes - used && bytes <= buffer.bytes - used - padding;
+    }
+
+    VkDevice device = VK_NULL_HANDLE;
+    RenderHostBuffer buffer;
+    VkDeviceSize used = 0;
+};
+
+// The arena this thread's calls are filling. Never destroyed: a thread can outlive the device.
+inline std::shared_ptr<RenderHostArena>& open_render_host_arena() {
+    static thread_local auto* open = new std::shared_ptr<RenderHostArena>;
+    return *open;
+}
+
+// An arena with room for `bytes`: the one being filled, or a new one. Null when there is no memory.
+// One larger than the usual size is its caller's alone, so that no small upload keeps it alive.
+inline std::shared_ptr<RenderHostArena>
+render_host_arena_for(const RenderVkCtx& ctx, VkDeviceSize bytes, VkDeviceSize alignment) {
+    std::shared_ptr<RenderHostArena>& open = open_render_host_arena();
+    if (open && open->device == ctx.dev) {
+        if (open.use_count() == 1) open->used = 0;   // every call that used it has completed
+        if (open->fits(bytes, alignment)) return open;
+    }
+    const VkDeviceSize usual = render_host_buffer_arena_size();
+    const RenderHostBuffer buffer = acquire_render_host_buffer(ctx, std::max(usual, bytes));
+    if (!buffer.buffer || !buffer.memory || !buffer.mapped) return nullptr;
+    auto arena = std::make_shared<RenderHostArena>(ctx.dev, buffer);
+    if (bytes <= usual) open = arena;
+    return arena;
+}

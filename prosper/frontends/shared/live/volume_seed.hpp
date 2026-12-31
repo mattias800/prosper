@@ -39,7 +39,7 @@ inline bool claimed_volume_shape(const BoundImage& image, const prosper::gpu::Sh
     return r.img_dim == 2 && r.depth > 1 && image.texel_depth == r.depth &&
            image.array_layers == 1 && declared.image_dim == 2u && !declared.image_arrayed &&
            !declared.image_multisampled && r.tile_mode && r.sample_count == 1 && !r.host_data &&
-           !r.in_mip_tail && !r.mip_chain_base_level && !r.layer_mip_offset_bytes &&
+           !r.in_mip_tail && !r.mip_chain_max_level && !r.layer_mip_offset_bytes &&
            !r.layer_stride_bytes && !r.linear_row_pitch_bytes &&
            prosper::gpu::shader_resource_compute_mip_chain_levels(r) == 1;
 }

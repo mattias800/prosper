@@ -218,7 +218,7 @@ TEST(SavedMaskWords, OriginalEntryHintsDoNotPreventProducerRetention) {
 
 TEST(SavedMaskWords, OuterExtentGuardIsNotFullEntryParticipation) {
     Emitter e(false);
-    e.b.guard_invocation_extent(33, 1, 1);
+    e.b.guard_invocations(e.b.invocation_within_extent(33, 1, 1));
     const std::vector<uint32_t> code{mov(20, 126, true), mov(31, 21), end};
     EXPECT_FALSE(e.run(code));
     EXPECT_EQ(ballots(e.b), 0u);

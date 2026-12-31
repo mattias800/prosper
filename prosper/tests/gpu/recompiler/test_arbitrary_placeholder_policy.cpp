@@ -210,6 +210,24 @@ TEST(ArbitraryPlaceholderPolicy, AnAtomicAtAnUnloadedAddressKeepsItsResultHard) 
         << reason;
 }
 
+// Gollum's transparency lists (cs 0x5018a30000) add a count that its indexed register writes leave
+// in doubt. The result is the counter's old value, and the address is known.
+TEST(ArbitraryPlaceholderPolicy, AnAtomicOfAnUnloadedAmountGivesTheOldWord) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    const auto refusal = [](uint32_t operands, uint64_t address) {
+        // ds_add_rtn_u32 v6, <address>, <amount>; v_cmp_eq_u32 vcc, v6, v6
+        auto words = fixture::Words{0xd8800000u, operands, 0x7d840d06u};
+        fixture::append_output(words);
+        const auto resources = fixture::table();
+        const auto module =
+            recompile_compute(words.data(), words.size(), &resources, fixture::config(),
+                              {RecompileDiagnosticStage::Compute, address});
+        return module.empty() ? "refused: " + last_terminal_reject_reason(address) : std::string{};
+    };
+    EXPECT_EQ(refusal(0x06000700u, 0x5497b00610ull), "") << "address v0, amount v7";
+    EXPECT_NE(refusal(0x06000007u, 0x5497b00620ull), "") << "address v7, amount v0";
+}
+
 TEST(ArbitraryPlaceholderPolicy, AnUnboundedLoopReadRetainsItsStrongObligation) {
     namespace fixture = prosper::test::arbitrary_placeholder;
     auto words = fixture::loop_relay();

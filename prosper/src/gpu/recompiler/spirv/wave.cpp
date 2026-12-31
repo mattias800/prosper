@@ -627,8 +627,7 @@ uint32_t SpirvCompute::invocation_within_extent(uint32_t threads_x, uint32_t thr
         return within;
     }
 
-void SpirvCompute::guard_invocation_extent(uint32_t threads_x, uint32_t threads_y, uint32_t threads_z) {
-        const uint32_t within = invocation_within_extent(threads_x, threads_y, threads_z);
+    void SpirvCompute::guard_invocations(uint32_t within) {
         const uint32_t active = id();
         invocation_guard_merge = id();
         emit_selmerge(invocation_guard_merge);

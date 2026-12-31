@@ -1,6 +1,7 @@
 // Compute entry setup moved from SpirvCompute's inline begin method.
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -14,7 +15,9 @@ void SpirvCompute::begin_compute_layout(uint32_t& local_x, uint32_t& local_y, ui
     // native shell never consumes Vulkan's LocalInvocationId: it reconstructs the original guest
     // x/y/z coordinates below from the exact subgroup lane order. Declare the equivalent Vulkan
     // workgroup flattened on X so 8x8 and other multidimensional guest waves satisfy that rule.
-    const uint32_t vulkan_local_x = native_subgroup_size ? local_count : local_x;
+    // A group that is smaller than its wave gets the whole wave (guard_invocations).
+    const uint32_t vulkan_local_x =
+        native_subgroup_size ? std::max(local_count, native_subgroup_size) : local_x;
     const uint32_t vulkan_local_y = native_subgroup_size ? 1u : local_y;
     const uint32_t vulkan_local_z = native_subgroup_size ? 1u : local_z;
     put(exec, Op_ExecutionMode,

@@ -20,16 +20,17 @@ namespace {
 
 constexpr uint32_t kTile = 9, kRow = 5, kSlice = 3, kAdded = 0x1000;
 constexpr size_t kBlock = 0x10000, kGuestBytes = 0x40000;
+constexpr size_t kChainBytes = 0x400000;
 
 struct GuestMapping {
-    uint64_t base = 0;
+    uint64_t base = 0, bytes = kGuestBytes;
     GuestMapping() = default;
     GuestMapping(const GuestMapping&) = delete;
     GuestMapping& operator=(const GuestMapping&) = delete;
     ~GuestMapping() {
         if (!base) return;
         if (auto unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap")))
-            unmap(base, kGuestBytes, 0, 0, 0, 0);
+            unmap(base, bytes, 0, 0, 0, 0);
     }
 };
 
@@ -37,8 +38,25 @@ struct Level {
     uint32_t width, height, depth, max_mip, mip;
 };
 
-// texel(gid, kRow, kSlice) += kAdded, on the 3D T# in s[0:7].
-ComputeItem add_item(const Level& level, uint64_t image, const uint32_t* indices) {
+ShaderResource storage_volume(const Level& level, uint32_t tile, uint64_t image) {
+    ShaderResource storage{};
+    storage.cls = ResourceClass::StorageImage;
+    storage.binding = 4;
+    storage.sgpr_base = 0;
+    storage.img_dim = 2;
+    storage.width = level.width >> level.mip;
+    storage.height = level.height >> level.mip;
+    storage.depth = level.depth >> level.mip;
+    storage.tile_mode = tile;
+    storage.format = DataFormat::Uint32;
+    storage.num_components = 1;
+    storage.gpu_addr = image;
+    storage.size = storage.width * storage.height * storage.depth * 4u;
+    return storage;
+}
+
+// texel(gid, kRow, kSlice) += kAdded, on the 3D T# in s[0:7]: a load and a store, or one atomic.
+ComputeItem add_item(const ShaderResource& storage, bool atomic, const uint32_t* indices) {
     ShaderResourceTable resources;
     for (uint32_t binding = 0; binding < 4; ++binding) {
         ShaderResource buffer{};
@@ -48,28 +66,16 @@ ComputeItem add_item(const Level& level, uint64_t image, const uint32_t* indices
         buffer.size = 64u * 4u;
         resources.resources.push_back(buffer);
     }
-    const TiledVolumeTailLayout place = tiled_volume_tail_layout(
-        level.width, level.height, level.depth, 4, kTile, level.max_mip, level.mip);
-    ShaderResource storage{};
-    storage.cls = ResourceClass::StorageImage;
-    storage.binding = 4;
-    storage.sgpr_base = 0;
-    storage.img_dim = 2;
-    storage.width = level.width >> level.mip;
-    storage.height = level.height >> level.mip;
-    storage.depth = level.depth >> level.mip;
-    storage.tile_mode = kTile;
-    storage.format = DataFormat::Uint32;
-    storage.num_components = 1;
-    storage.in_mip_tail = place.supported;
-    storage.mip_tail_bytes = place.tail_block_bytes;
-    storage.mip_tail_x = place.tail_x;
-    storage.mip_tail_y = place.tail_y;
-    storage.gpu_addr = image;
-    storage.size = kBlock;
     resources.resources.push_back(storage);
     for (ShaderResource& r : resources.resources)
         for (uint32_t c = 0; c < 4; ++c) r.swizzle[c] = 4 + c;
+    const uint32_t atomic_code[] = {
+        0x7e020280u + kRow,   // v1 = kRow
+        0x7e040280u + kSlice,   // v2 = kSlice
+        0x7e0602ffu,          kAdded,   // v3 = kAdded
+        0xf0440110u,          0x00000300u,   // image_atomic_add v3, v[0:2], s[0:7] 3D
+        0xbf810000u,
+    };
     const uint32_t code[] = {
         0x7e020280u + kRow,   // v1 = kRow
         0x7e040280u + kSlice,   // v2 = kSlice
@@ -80,7 +86,8 @@ ComputeItem add_item(const Level& level, uint64_t image, const uint32_t* indices
         0xbf810000u,
     };
     ComputeItem item;
-    item.spirv = recompile_valu(code, std::size(code), 1, 0, &resources);
+    item.spirv = atomic ? recompile_valu(atomic_code, std::size(atomic_code), 1, 0, &resources)
+                        : recompile_valu(code, std::size(code), 1, 0, &resources);
     item.resources = std::make_shared<ShaderResourceTable>(resources);
     item.launch.threads_x = storage.width;
     item.launch.local_x = 64;
@@ -127,7 +134,12 @@ TEST(LiveComputeVolumeTailStore, OnlyTheWrittenTexelsOfTheSharedBlockChange) {
         for (uint32_t x = 0; x < width; ++x)
             want[where[(size_t{kSlice} * height + kRow) * width + x]] += kAdded;
 
-        const ComputeItem item = add_item(level, image, indices);
+        ShaderResource storage = storage_volume(level, kTile, image);
+        storage.in_mip_tail = place.supported;
+        storage.mip_tail_bytes = place.tail_block_bytes;
+        storage.mip_tail_x = place.tail_x;
+        storage.mip_tail_y = place.tail_y;
+        const ComputeItem item = add_item(storage, false, indices);
         ASSERT_FALSE(item.spirv.empty());
         ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
         std::vector<uint32_t> after(before.size());
@@ -137,4 +149,59 @@ TEST(LiveComputeVolumeTailStore, OnlyTheWrittenTexelsOfTheSharedBlockChange) {
         EXPECT_EQ(wrong, 0u) << "words of the block that differ";
         image += kBlock;
     }
+}
+
+// A level that lies between the others of its chain, slab by slab: SW_64KB_R_X and SW_4KB_S.
+TEST(LiveComputeVolumeTailStore, OnlyTheWrittenTexelsOfTheInterleavedChainChange) {
+    prosper::register_builtin_hle();
+    const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapNamedFlexibleMemory"));
+    ASSERT_TRUE(map);
+    GuestMapping guest;
+    ASSERT_EQ(map(reinterpret_cast<uint64_t>(&guest.base), kChainBytes, 2, 0,
+                  reinterpret_cast<uint64_t>("live-compute-volume-chain"), 0),
+              0u);
+    guest.bytes = kChainBytes;
+    ASSERT_NE(guest.base, 0u);
+    auto* indices = reinterpret_cast<uint32_t*>(guest.base + kChainBytes - 0x10000);
+    for (uint32_t i = 0; i < 64; ++i) indices[i] = i;
+    constexpr uint32_t kSize = 64, kDepth = 32, kMax = 2;
+    for (const uint32_t tile : {27u, 5u})
+        for (const uint32_t mip : {0u, 1u})
+            for (const bool atomic : {false, true}) {
+                SCOPED_TRACE(testing::Message()
+                             << "tile " << tile << ", level " << mip << ", atomic " << atomic);
+                const uint32_t size = kSize >> mip, depth = kDepth >> mip;
+                const TiledVolumeMipLayout layout =
+                    tiled_volume_mip_layout(kSize, kSize, kDepth, 4, tile, kMax, mip);
+                ASSERT_TRUE(layout.supported);
+                ASSERT_LE(layout.allocation_bytes, kChainBytes - 0x10000);
+                std::vector<uint32_t> before(layout.allocation_bytes / 4);
+                for (uint32_t i = 0; i < before.size(); ++i) before[i] = i;
+                std::memcpy(reinterpret_cast<void*>(guest.base), before.data(),
+                            layout.allocation_bytes);
+                std::vector<uint32_t> where(size_t{size} * size * depth);
+                ASSERT_TRUE(detile_volume_mip_level(reinterpret_cast<uint8_t*>(where.data()),
+                                                    reinterpret_cast<const uint8_t*>(before.data()),
+                                                    layout.allocation_bytes, size, size, depth,
+                                                    tile, 4, layout));
+                std::vector<uint32_t> want = before;
+                for (uint32_t x = 0; x < size; ++x)
+                    want[where[(size_t{kSlice} * size + kRow) * size + x]] += kAdded;
+
+                ShaderResource storage =
+                    storage_volume(Level{kSize, kSize, kDepth, kMax, mip}, tile, guest.base);
+                storage.mip_chain_element_width = storage.mip_chain_element_height = kSize;
+                storage.mip_chain_bytes_per_block = 4;
+                storage.mip_chain_max_level = kMax;
+                storage.mip_chain_base_level = mip;
+                const ComputeItem item = add_item(storage, atomic, indices);
+                ASSERT_FALSE(item.spirv.empty());
+                ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+                std::vector<uint32_t> after(before.size());
+                std::memcpy(after.data(), reinterpret_cast<const void*>(guest.base),
+                            layout.allocation_bytes);
+                uint32_t wrong = 0;
+                for (size_t i = 0; i < after.size(); ++i) wrong += after[i] != want[i];
+                EXPECT_EQ(wrong, 0u) << "words of the allocation that differ";
+            }
 }

@@ -271,6 +271,32 @@ TEST_F(VolumeChainRender, AnIntegerTexturesOwnLevelsAreLoaded) {
     }
 }
 
+// A 3D texture's level that the shader computes (Gollum's 64x64x64 R32_UINT shadow page table).
+TEST_F(VolumeChainRender, AnIntegerVolumesOwnLevelsAreLoaded) {
+    const auto by_255 = std::bit_cast<uint32_t>(1.0f / 255);
+    for (uint32_t level = 0; level <= kMaxMip; ++level) {
+        SCOPED_TRACE(level);
+        ShaderResource r = texture(kMaxMip + 1, 0);
+        r.format = DataFormat::Uint32;
+        r.num_components = 1;
+        DrawItem item = draw(r, 0x74300000 + level * 0x10000);
+        const uint32_t ps[] = {
+            0x7e000285u, 0x7e020289u, 0x7e040283u, 0x7e060280u + level,   // v[0:3] = 5, 9, 3, level
+            0xf0040110u, 0x00020800u,   // image_load_mip v8, v[0:3], s[8:15] dim:3D
+            0x7e082308u, 0x7e0a2508u, 0x7e0c2708u, 0x7e0e2908u,   // v4..v7 = float(byte 0..3 of v8)
+            0x100808ffu, by_255,      0x100a0affu, by_255,
+            0x100c0cffu, by_255,      0x100e0effu, by_255,
+            0xf800180fu, 0x07060504u, 0xbf810000u,
+        };
+        item.fs = recompile_fragment(ps, std::size(ps), item.prt.get());
+        ASSERT_FALSE(item.fs.empty());
+        const auto actual = render_submit_items({item}, kTarget, kTarget);
+        ASSERT_FALSE(actual.empty());
+        const uint32_t want = texel_colour(level, 5, 9, 3);
+        for (uint32_t c = 0; c < 4; ++c) EXPECT_EQ(actual[c], (want >> (8 * c)) & 0xffu) << c;
+    }
+}
+
 // The same with a mip chain, whose levels are placed by blocks and share every slab.
 TEST_F(VolumeChainRender, ABlockCompressedChainSamplesItsOwnLevels) {
     constexpr uint32_t kBlocks = kWidth / 4, kBc4Bytes = 8;

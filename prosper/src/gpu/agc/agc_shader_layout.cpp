@@ -648,6 +648,20 @@ static void warn_plain_level_zero_of_volume_chain(const DecodedImageDescriptor& 
             d.format, d.tile_mode);
 }
 
+// A view of one level carries no compression metadata. Its texels are raw memory, which is wrong for a
+// level that the guest cleared by its metadata alone.
+static void warn_metadata_of_volume_level_unused(const DecodedImageDescriptor& d) {
+    static std::mutex mutex;
+    static std::set<uint64_t> warned;
+    const std::scoped_lock lock(mutex);
+    if (warned.size() >= 16u || !warned.insert(d.base).second) return;
+    fprintf(stderr,
+            "[t#] level %u of a compressed 3D texture is accessed without its metadata; a fast "
+            "clear is not seen: base=0x%llx %ux%ux%u fmt=%u tile_mode=%u\n",
+            d.base_level, static_cast<unsigned long long>(d.base), d.width, d.height, d.depth,
+            d.format, d.tile_mode);
+}
+
 DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
                                        const Gen5ImageFormatInfo& fi) {
     DecodedImageView view;
@@ -676,10 +690,11 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
     const bool thin_2d = d.type == 9 || d.type == 8;   // 1D: one row
     const bool thin_2d_layered = image_type_has_modeled_layer_stride(d.type);
     // Thick-3D (type 10) single-level views pack every level into the allocation's first
-    // 64 KiB block (tiled_volume_tail_layout, proven against live Black Flag bytes).
-    // Non-tailable shapes above level zero stay refused for the same silent-wrong-texels reason
-    // as every path below. Level zero alone is admitted with the plain single-level layout, which
-    // is not where a mipmapped volume stores it (#4842).
+    // 64 KiB block (tiled_volume_tail_layout, proven against live Black Flag bytes), or lie
+    // interleaved with the others (tiled_volume_mip_layout). Shapes that neither places stay refused
+    // above level zero for the same silent-wrong-texels reason as every path below. Level zero alone
+    // is then admitted with the plain single-level layout, which is not where a mipmapped volume
+    // stores it (#4842).
     const bool volume_tail_3d = d.type == 10 && d.base_array == 0 && d.base_level == d.last_level;
     if (volume_tail_3d) {
         // Block-compressed volumes: the tail rule is in elements and the upload has no BCn
@@ -692,27 +707,38 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
         const TiledVolumeTailLayout tlayout = tiled_volume_tail_layout(
             d.width, d.height, d.depth, fi.bytes_per_block, d.tile_mode, d.max_mip, d.base_level);
         if (!tlayout.supported) {
-            view.supported = unshifted_view_supported();
-            if (view.supported && d.max_mip &&
-                tiled_volume_mip_layout(d.width, d.height, d.depth, fi.bytes_per_block, d.tile_mode,
-                                        d.max_mip, d.base_level)
-                    .supported)
-                warn_plain_level_zero_of_volume_chain(d);
-            return view;
+            const auto level_layout = [&](uint32_t level) {
+                return tiled_volume_mip_layout(d.width, d.height, d.depth, fi.bytes_per_block,
+                                               d.tile_mode, d.max_mip, level);
+            };
+            // Level zero in the tail of a deep SW_64KB_S volume has no evidence yet.
+            const bool sliced = d.tile_mode == static_cast<uint32_t>(TileMode::Sw64KbRX);
+            if (!d.max_mip || !level_layout(d.base_level).supported ||
+                (level_layout(0).in_tail && !sliced)) {
+                view.supported = unshifted_view_supported();
+                if (view.supported && d.max_mip) warn_plain_level_zero_of_volume_chain(d);
+                return view;
+            }
+            view.volume_chain = true;   // `base` stays, as for a whole chain
+            if (d.compression_enabled) warn_metadata_of_volume_level_unused(d);
+            view.width = std::max(d.width >> d.base_level, 1u);
+            view.height = std::max(d.height >> d.base_level, 1u);
+            view.depth = std::max(d.depth >> d.base_level, 1u);
+        } else {
+            view.mip_offset = tlayout.byte_offset;
+            view.in_mip_tail = true;
+            view.mip_tail_bytes = tlayout.tail_block_bytes;
+            view.mip_tail_x = tlayout.tail_x;
+            view.mip_tail_y = tlayout.tail_y;
+            view.width = std::max(d.width >> d.base_level, 1u);
+            view.height = std::max(d.height >> d.base_level, 1u);
+            view.depth = std::max(d.depth >> d.base_level, 1u);
         }
         view.chain_element_width = d.width;
         view.chain_element_height = d.height;
         view.chain_bytes_per_block = fi.bytes_per_block;
         view.chain_max_mip = d.max_mip;
         view.chain_base_level = d.base_level;
-        view.mip_offset = tlayout.byte_offset;
-        view.in_mip_tail = true;
-        view.mip_tail_bytes = tlayout.tail_block_bytes;
-        view.mip_tail_x = tlayout.tail_x;
-        view.mip_tail_y = tlayout.tail_y;
-        view.width = std::max(d.width >> d.base_level, 1u);
-        view.height = std::max(d.height >> d.base_level, 1u);
-        view.depth = std::max(d.depth >> d.base_level, 1u);
         // Tail levels share block zero: shifting base would lose the siblings (the same
         // rule as the thin-2D tail path at the bottom of this function).
         return view;
@@ -762,9 +788,10 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
                 chain_shape ? tiled_volume_mip_layout(elements_x, elements_y, d.depth,
                                                       fi.bytes_per_block, d.tile_mode, d.max_mip, 0)
                             : TiledVolumeMipLayout{};
-            // An allocation whose level zero is in the tail is the case above or a deeper volume,
-            // which has no evidence yet.
-            if (!chain.supported || chain.in_tail) {
+            // An SW_64KB_S allocation whose level zero is in the tail is the case above or a deeper
+            // volume, which has no evidence yet.
+            if (!chain.supported ||
+                (chain.in_tail && d.tile_mode != static_cast<uint32_t>(TileMode::Sw64KbRX))) {
                 view.supported = false;
                 return view;
             }
@@ -1202,8 +1229,9 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             // reads whole-block bytes and the writeback writes them, neither through the
             // tail origin, so either direction addresses the wrong texels. Sampled views
             // detile through the proven coordinates; storage waits for a proven writeback.
-            // An interleaved chain has no writeback either.
-            if (d.type == 10 && (view.in_mip_tail || view.volume_chain)) {
+            // One level of an interleaved chain is written where it is read; several are not.
+            if (d.type == 10 &&
+                (view.in_mip_tail || (view.volume_chain && d.base_level != d.last_level))) {
                 wr_drop("3D mip-chain storage view (writeback unproven)");
                 continue;
             }

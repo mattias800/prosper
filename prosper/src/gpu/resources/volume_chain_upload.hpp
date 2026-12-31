@@ -34,7 +34,7 @@ ShaderResource blocks_as_texels(ShaderResource resource);
 bool volume_layout_applies(const ShaderResource& resource, uint32_t bytes_per_texel);
 bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
                           const ShaderResource& resource, uint32_t bytes_per_texel);
-// Writes a volume where detile_volume_source reads it. False for level zero of an interleaved chain.
+// Writes a volume where detile_volume_source reads it.
 bool tile_volume_source(uint8_t* dst, size_t dst_bytes, const uint8_t* src,
                         const ShaderResource& resource, uint32_t bytes_per_texel);
 

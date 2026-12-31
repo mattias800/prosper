@@ -885,9 +885,11 @@ TEST(Rdna2Decode, MimgLengthAndZeroOrDynamicMipShapes) {
                   !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(a16_words, 2)) &&
                   !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(tfe_words, 2)) &&
                   !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(lwe_words, 2)) &&
-                  !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(plain_load_words, 2)) &&
-                  !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(dim3d_words, 2)),
-              "#3048: the dynamic-mip shape rejects D16/A16/TFE/LWE, a plain IMAGE_LOAD, and dim:3D");
+                  !rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(plain_load_words, 2)),
+              "#3048: the dynamic-mip shape rejects D16/A16/TFE/LWE and a plain IMAGE_LOAD");
+        CHECK(rdna2_mimg_dynamic_mip_shape(rdna2_decode_one(dim3d_words, 2), &dynamic_vgpr) &&
+                  dynamic_vgpr == 4u,
+              "the 3D form names the mip after its three coordinates");
         // #3134: NSA is an address ENCODING, not a different operation. This arm used to assert
         // the opposite -- that the dynamic-mip shape REJECTS the NSA form -- because the function
         // could only do consecutive-VGPR arithmetic from VADDR, and naming the wrong register is

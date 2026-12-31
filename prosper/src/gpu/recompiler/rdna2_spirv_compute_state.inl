@@ -281,6 +281,9 @@
     // waterfall anywhere keeps its existing per-invocation linearization; testing a phase alone
     // would silently change the readfirstlane/removed-backedge contract in the other phase.
     bool     portable_readfirstlane_shader=false;
+    // The group is part of one wave, and the lanes it lacks have left (guard_invocations). A barrier
+    // has nobody to wait for, and Vulkan has none that some invocations of the group do not reach.
+    bool part_wave_guard = false;
     bool     uses_barrier=0;                          // guest or synthesized workgroup barrier emitted
     // Ordinary LDS writes that feed a synthesized float-atomic publication boundary are emitted as
     // atomic exchanges. RDNA serializes indexed same-bank conflicts, while Vulkan ordinary stores
