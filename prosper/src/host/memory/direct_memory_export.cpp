@@ -150,4 +150,9 @@ void zero_direct_memory(int fd, uint64_t phys, uint64_t bytes) {
 }
 #endif
 
+const uint8_t* direct_memory_view(uint64_t phys, uint64_t bytes) {
+    if (direct_memory_export_kind() != DirectMemoryExportKind::Address) return nullptr;
+    return static_cast<const uint8_t*>(export_direct_memory(phys, bytes).address);
+}
+
 }   // namespace prosper::host

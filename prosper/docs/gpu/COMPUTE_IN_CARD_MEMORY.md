@@ -49,6 +49,12 @@ memory. The output of tiling and untiling stays in device memory (#5613).
   be left running. `take_windows_worth_copying` decides per range: outputs up to 32 MiB that usually
   change, and inputs that an earlier dispatch is still writing. Other inputs stay in the buffer cache,
   which knows when there is nothing to copy. The decision comes before the import, which locks memory.
+- **A range may be several runs of physical memory.** The guest maps large buffers in pieces that lie
+  apart in physical memory, and no shader can be given that. A copy can go run by run
+  (`GuestMemoryImport::copy_window`, `for_window_runs`), so such a buffer always gets a place in the
+  shared block, before all others. A range that shows one page twice is left to the CPU: which of the
+  two copies back would last is not defined. `PROSPER_COPY_SCATTERED_RESULTS_BY_CPU=1` is the control
+  arm.
 - **Whether an output usually changes** is what `ResultHistory` remembers. A copy by the GPU does not
   tell, and everything made from those bytes is then made again. So a range goes through the CPU until
   a result has changed something, and then one time in 64.
@@ -56,6 +62,10 @@ memory. The output of tiling and untiling stays in device memory (#5613).
 
 ## Ruled out
 
+- **"A sparse buffer puts scattered guest memory together on NVIDIA as well"**, as
+  `guest_memory_mirror_vk.hpp` does on Linux. The driver of an RTX 4090 allows only memory type 1
+  (the card's own) for sparse buffers, and imported guest memory has type 2 or 3 (separate probe
+  program, 2026-12-31). Hence one copy per run.
 - **"Let the GPU copy every output into guest memory."** Kena became 9 to 11% faster, but Dragon Quest
   VII 15 to 17% slower (30.4 to 25.3 and 25.5 to 21.6 fps). Most of its results repeat, and nobody
   noticed any more.

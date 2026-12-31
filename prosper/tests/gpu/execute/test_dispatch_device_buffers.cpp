@@ -49,7 +49,7 @@ protected:
     VkBuffer planned(DispatchDeviceBinding binding) {
         std::vector<DispatchDeviceBinding> bindings{binding};
         plan_ = {};
-        plan_.plan(gpu_, shared_, 256, bindings);
+        EXPECT_TRUE(plan_.plan(gpu_, shared_, 256, bindings));
         return bindings[0].shader_buffer;
     }
     NoMemory gpu_;
@@ -94,7 +94,7 @@ TEST_F(DeviceBufferPlan, EveryWindowOfAWrittenBufferIsInTheSamePlace) {
         std::vector<DispatchDeviceBinding> bindings{whole(bytes, &copy, false),
                                                     whole(bytes, &copy, true)};
         DispatchDeviceBuffers plan;
-        plan.plan(gpu_, shared_, 256, bindings);
+        EXPECT_TRUE(plan.plan(gpu_, shared_, 256, bindings));
         EXPECT_EQ(bindings[0].shader_buffer, fake(large ? 0x10 : 0x20));
         EXPECT_EQ(bindings[1].shader_buffer, bindings[0].shader_buffer);
         plan.completed();
@@ -108,7 +108,7 @@ TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
     std::vector<DispatchDeviceBinding> bindings{whole(4096, nullptr, true)};
     bindings[0].offset = 512;
     DispatchDeviceBuffers plan;
-    plan.plan(gpu_, shared_, 256, bindings);
+    EXPECT_TRUE(plan.plan(gpu_, shared_, 256, bindings));
     EXPECT_EQ(bindings[0].shader_buffer, fake(0x10));
     EXPECT_EQ(bindings[0].shader_offset, 512u);
 }
@@ -120,6 +120,36 @@ TEST_F(DeviceBufferPlan, ABlockTheGpuMayStillUseIsNeitherGrownNorDestroyed) {
     gpu_.completion_unproven = true;
     EXPECT_EQ(planned(whole(2 * kMiB, nullptr, false)), fake(0x10));
     EXPECT_EQ(shared_.buffer, fake(0x30));
+}
+
+// No shader can be given memory in several pieces, so it gets its place before the others do, and the
+// dispatch cannot run without one.
+TEST_F(DeviceBufferPlan, MemoryInPiecesAlwaysWorksOnACopy) {
+    const prosper::gpu::GuestMemoryWindow window{
+        fake(0x40), VK_NULL_HANDLE, 64, {{fake(0x40), 64, 0, kMiB}, {fake(0x41), 0, kMiB, kMiB}}};
+    const auto planned_with = [&](VkDeviceSize room) {
+        shared_.buffer = room ? fake(0x30) : VK_NULL_HANDLE;
+        shared_.bytes = room;
+        std::vector<DispatchDeviceBinding> bindings{
+            whole(DispatchDeviceBuffers::kSharedBytes - kMiB, nullptr, false),
+            {.host = fake(0x40),
+             .guest = true,
+             .scattered = &window,
+             .offset = 64,
+             .bytes = 2 * kMiB,
+             .host_bytes = 2 * kMiB,
+             .writable = true}};
+        DispatchDeviceBuffers plan;
+        const bool ok = plan.plan(gpu_, shared_, 256, bindings);
+        if (ok) {
+            EXPECT_EQ(bindings[1].shader_buffer, fake(0x30));
+            EXPECT_EQ(bindings[0].shader_buffer, fake(0x10)) << "both do not fit";
+            EXPECT_FALSE(plan.has_results()) << "the CPU copies nothing home";
+        }
+        return ok;
+    };
+    EXPECT_TRUE(planned_with(DispatchDeviceBuffers::kSharedBytes));
+    EXPECT_FALSE(planned_with(0));
 }
 
 TEST_F(DeviceBufferPlan, OnlyACopyOfTheWholeResultCanBeLeftToTheComparison) {

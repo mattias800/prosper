@@ -7,6 +7,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/live_compute.hpp"
 
 #include <gtest/gtest.h>
@@ -28,7 +29,7 @@ namespace live = prosper::frontend;
 namespace {
 constexpr uint32_t kBytes = 4096;
 constexpr uint64_t kSource = 0x10040, kTarget = 0x20080;   // not page-aligned
-constexpr uint64_t kMapped = 0x40000;
+constexpr uint64_t kMapped = 16 * prosper::test::DeferredResultMapping::kGuestPage;
 
 // v4 = 0; buffer_load_format_xyzw v[0:3] from s[0:3]; buffer_store_format_xyzw to s[8:11].
 constexpr uint32_t kCopyFourWords[] = {0x7e080280u, 0xe00c2000u, 0x80000004u, 0xbf8c3f70u,
@@ -419,9 +420,9 @@ TEST_F(InPlaceGuestBuffers, ReleasedMemoryStaysTheSamePages) {
     EXPECT_EQ(words_at(at(kTarget)), (Words{9, 8, 7, 6}));
 }
 
-#if !defined(_WIN32)
-// The guest mapped its array in pieces, and both buffers lie across a seam. A device that has no
-// sparse buffers copies them; the result is the same.
+// The guest mapped its array in pieces, and both buffers lie across a seam. A shader is given a sparse
+// buffer, and the GPU copies piece by piece. A device that can do neither leaves it to the CPU; the
+// result is the same.
 TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
     constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
     uint8_t* shuffled = memory.map([](uint64_t page) { return page ^ 3u; });
@@ -429,13 +430,25 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
     uint8_t *const from = shuffled + 2 * kPage - 8, *const to = shuffled + 6 * kPage - 4;
     const auto run = [&](const Words& words) {
         std::memcpy(from, words.data(), sizeof words);
+        std::memset(to + sizeof words, 0x5a, sizeof words);   // which the shader does not store
         const ComputeItem item = copy_item(from, to);
         const uint64_t before = live::live_compute_in_place_buffers();
         EXPECT_FALSE(item.spirv.empty());
         EXPECT_TRUE(live::execute_live_compute_items({item}));
         EXPECT_EQ(words_at(to), words);
+        EXPECT_EQ(words_at(to + sizeof words)[3], 0x5a5a5a5au);
         return live::live_compute_in_place_buffers() - before;
     };
+    run({13, 14, 15, 16});   // across a bus the CPU looks at the first result
+    const bool copies_only =
+        live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(to), sizeof(Words));
+    // Without room on the card nothing is bound in pieces, and the dispatch still runs. Only the first
+    // time in a process: the room stays.
+    static bool has_room = false;
+    live::gpu_retile_device_output_failure_for_test().store(true);
+    const uint64_t without_room = run({21, 22, 23, 24});
+    if (copies_only && !std::exchange(has_room, true)) EXPECT_EQ(without_room, 0u);
+    live::gpu_retile_device_output_failure_for_test().store(false);
     const uint64_t bound = run({1, 2, 3, 4});
     EXPECT_EQ(run({5, 6, 7, 8}), bound);
     // Shuffled page 5 is page 6, and 6 is 5: each word went to the page the guest has there.
@@ -447,11 +460,65 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
     EXPECT_EQ(run({9, 10, 11, 12}), bound);
     EXPECT_EQ(words_at(at(9 * kPage))[0], 10u);
     EXPECT_EQ(words_at(at(5 * kPage))[0], 6u) << "the page that is gone from there keeps its words";
-    memory.unmap(shuffled);
-    if (!bound) GTEST_SKIP() << "this device binds no sparse buffers";
+
+    // Nobody waits for such a dispatch either, and a reader still gets the result.
+    if (bound) {
+        live::set_live_compute_chain_on_own_device_for_test(true);
+        const uint64_t before = live::live_compute_chained_dispatches();
+        put(kSource, {17, 18, 19, 20});
+        ComputeItem item = copy_item(at(kSource), to);
+        item.may_be_chained = true;
+        EXPECT_TRUE(live::execute_live_compute_items({item}));
+        EXPECT_EQ(live::live_compute_chained_dispatches(), before + 1);
+        live::set_live_compute_chain_on_own_device_for_test(false);
+        EXPECT_TRUE(guest_readable(reinterpret_cast<uint64_t>(to), 16)) << "waits";
+        EXPECT_EQ(words_at(to), (Words{17, 18, 19, 20}));
+        live::retire_chained_live_compute();
+    }
+    memory.unmap_pages(shuffled);
+    if (!bound && !copies_only) GTEST_SKIP() << "this device binds no sparse buffers";
     EXPECT_EQ(bound, per_dispatch);
 }
-#endif
+
+// Two pages of the array are one page of memory: only the CPU copies them back in a known order.
+TEST_F(InPlaceGuestBuffers, APageThatTheGuestSeesTwiceIsLeftToTheCpu) {
+    constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
+    uint8_t* doubled = memory.map([](uint64_t page) { return page == 9 ? 11 : page ^ 3; });
+    ASSERT_NE(doubled, nullptr);
+    prosper::gpu::GuestMemoryImport none;
+    EXPECT_FALSE(none.copy_window(reinterpret_cast<uint64_t>(doubled), kPage));
+    const auto page = [&](uint64_t n) { return reinterpret_cast<uint64_t>(doubled) + n * kPage; };
+    EXPECT_FALSE(live::gpu_copies_guest_memory_for_test(page(8), kPage + 64))
+        << "8 and 9 are the same";
+    if (live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(at(0)), 128))
+        EXPECT_TRUE(live::gpu_copies_guest_memory_for_test(page(9), kPage + 64))
+            << "9 and 10 differ, and lie apart";
+    memory.unmap_pages(doubled);
+}
+
+// A copy that begins and ends inside pieces.
+TEST(InPlaceWindows, ACopyIsSplitWhereTheMemoryIs) {
+    const auto name = [](uintptr_t id) { return reinterpret_cast<VkBuffer>(id); };
+    const auto runs = [](const GuestMemoryWindow& window, VkDeviceSize begin, VkDeviceSize size) {
+        std::vector<std::array<uint64_t, 4>> found;
+        for_window_runs(
+            window, begin, size,
+            [&](VkBuffer buffer, VkDeviceSize offset, VkDeviceSize at, VkDeviceSize bytes) {
+                found.push_back({reinterpret_cast<uint64_t>(buffer), offset, at, bytes});
+            });
+        return found;
+    };
+    using Runs = std::vector<std::array<uint64_t, 4>>;
+    EXPECT_EQ(runs({name(1), VK_NULL_HANDLE, 100}, 8, 16), (Runs{{1, 108, 8, 16}}));
+    const GuestMemoryWindow window{
+        name(1),
+        VK_NULL_HANDLE,
+        500,
+        {{name(1), 500, 0, 10}, {name(2), 0, 10, 20}, {name(1), 80, 30, 5}}};
+    EXPECT_EQ(runs(window, 0, 35), (Runs{{1, 500, 0, 10}, {2, 0, 10, 20}, {1, 80, 30, 5}}));
+    EXPECT_EQ(runs(window, 4, 27), (Runs{{1, 504, 4, 6}, {2, 0, 10, 20}, {1, 80, 30, 1}}));
+    EXPECT_EQ(runs(window, 12, 4), (Runs{{2, 2, 12, 4}}));
+}
 
 TEST_F(InPlaceGuestBuffers, OnlyOneRunOfDirectMemoryCounts) {
     uint64_t phys = 0;
