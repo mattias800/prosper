@@ -117,6 +117,26 @@ bool PendingMemoryQueue::has_renderer_write(PendingMemoryPlace place) const {
     return first != writes_.end() && place.follows(*first);
 }
 
+bool PendingMemoryQueue::renderer_write_can_land(const GuestMappingLease& lease,
+                                                 PendingMemoryPlace place) {
+    prepare_index(lease);
+    for (; screened_ < writes_.size(); ++screened_) {
+        ++records_examined_;
+        auto& write = writes_[screened_];
+        if (!renderer_write(write)) continue;
+        if (!place.follows(write)) return false;
+        const auto span = pending_memory_span(write.cmd);
+        const auto shape = geometry(lease, span);
+        auto private_bytes = index_.project(shape);
+        if (!span.bytes || !pending_memory_complement(span.bytes, private_bytes).empty())
+            return true;
+        write.ranges = std::move(private_bytes);
+        write.fragmented = true;
+        index_write(lease, write, &shape);
+    }
+    return false;
+}
+
 std::vector<PendingMemoryWrite> PendingMemoryQueue::renderer_writes(const GuestMappingLease& lease,
                                                                     bool batch,
                                                                     PendingMemoryPlace place) {

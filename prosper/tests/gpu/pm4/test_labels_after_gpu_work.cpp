@@ -48,6 +48,16 @@ protected:
                                    0x04};
         ASSERT_EQ(run_command_buffer(packet, std::size(packet), state_), 1u);
     }
+    void write(void* target, std::vector<uint32_t> words) {
+        const auto address = reinterpret_cast<uint64_t>(target);
+        std::vector<uint32_t> packet{
+            packet_header(static_cast<uint32_t>(words.size()) + 5u, R_WRITE_DATA), 0u,
+            static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32u),
+            static_cast<uint32_t>(words.size())};
+        packet.insert(packet.end(), words.begin(), words.end());
+        ASSERT_EQ(run_command_buffer(packet.data(), packet.size(), state_), 1u);
+        prosper_gpu_drain_renderer_writes();
+    }
     static bool becomes(const std::atomic<uint64_t>& label, uint64_t value) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (label != value && std::chrono::steady_clock::now() < until)
@@ -124,6 +134,36 @@ TEST_F(LabelsAfterGpuWork, LabelsThatLandAreNoReasonToFinishAllGpuWork) {
     prosper_gpu_drain_completion_writes();
     set_deferred_graphics_retirer(nullptr);
     EXPECT_EQ(label, 300u);
+}
+
+TEST_F(LabelsAfterGpuWork, OnlyAWriteThatLandsNowFinishesAllGpuWork) {
+    static std::atomic<int> finished;
+    finished = 0;
+    set_deferred_graphics_retirer([] { ++finished; });
+    alignas(8) std::atomic<uint64_t> label{5};
+    alignas(8) uint32_t upload[4] = {1, 1, 1, 1};
+    prosper_gpu_submit_scope_begin();
+    release(label, 7);
+    write(&label, {9, 0});   // stays behind the label
+    write(&label, {8});
+    EXPECT_EQ(finished, 0);
+    write(upload, {2, 3});
+    EXPECT_EQ(finished, 1);
+    EXPECT_EQ(upload[1], 3u);
+    write(&label, {6});   // the label and what stands behind it are looked at once
+    EXPECT_EQ(finished, 1);
+    release(*reinterpret_cast<std::atomic<uint64_t>*>(&upload[2]), 4);
+    write(&upload[1], {5, 5});   // half of it lies under a label
+    EXPECT_EQ(finished, 2);
+    EXPECT_EQ(upload[1], 5u);
+    EXPECT_EQ(upload[2], 1u);
+    EXPECT_EQ(label, 5u);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    set_deferred_graphics_retirer(nullptr);
+    EXPECT_EQ(label, 6u) << "in the order of the stream";
+    EXPECT_EQ(upload[2], 5u);
+    EXPECT_EQ(upload[3], 0u);
 }
 
 TEST_F(LabelsAfterGpuWork, WorkThatNeverRanDoesNotFinishWhatCameBeforeIt) {

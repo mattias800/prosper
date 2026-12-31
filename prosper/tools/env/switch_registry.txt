@@ -999,6 +999,7 @@ PROSPER_WAITCALLER  unclassified
 PROSPER_WAITCAP  unclassified
 PROSPER_WAIT_AT_PARSER_STALLS  diagnostic  # control arm: a parser stall finishes all submitted GPU work; guest-visible result identical
 PROSPER_WAIT_AT_SUBMIT_END  diagnostic  # control arm: labels, submit ends and drawing batches wait for all GPU work on the submit thread; guest-visible result identical
+PROSPER_WAIT_BEFORE_PRIVATE_WRITES  diagnostic  # control arm: a memory write that stays behind a queued label finishes all submitted GPU work first; guest-visible result identical
 PROSPER_WAIT_DEFER  unclassified
 PROSPER_WAIT_PRODUCER_TRACE  diagnostic  # bounded pending-writer attribution; does not change waits or write visibility
 PROSPER_WAIT_TIMEOUT_MS  unclassified
