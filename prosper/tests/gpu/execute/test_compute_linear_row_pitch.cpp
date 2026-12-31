@@ -576,6 +576,7 @@ struct GuestBytes {
     size_t bytes = 0;
     uint8_t& operator[](size_t i) const { return data[i]; }
 };
+uint64_t image_address(const GuestBytes& image) { return reinterpret_cast<uint64_t>(image.data); }
 GuestBytes guest_bytes(size_t bytes, uint8_t fill) {
     static uint64_t base = 0, used = 0;
     constexpr uint64_t Arena = 1u << 20;
@@ -594,13 +595,16 @@ GuestBytes guest_bytes(size_t bytes, uint8_t fill) {
     return span;
 }
 
-bool render_storage_draw(const std::vector<uint32_t>& ps, std::vector<ShaderResource> resources) {
+bool render_storage_draw(const std::vector<uint32_t>& ps, std::vector<ShaderResource> resources,
+                         uint32_t native_formats = 0) {
     auto table = std::make_shared<ShaderResourceTable>();
     table->resources = std::move(resources);
     DrawItem draw;
     draw.vs = recompile_vertex(kFullscreenVs, std::size(kFullscreenVs));
     const PixelSystemInputMapping positions{0x300u, 0x300u};   // v0, v1 = pixel position
-    draw.fs = recompile_fragment(ps.data(), ps.size(), table.get(), &positions);
+    draw.fs =
+        recompile_fragment(ps.data(), ps.size(), table.get(), &positions, UINT32_MAX, nullptr, false,
+                           {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {}, {}, native_formats);
     if (draw.vs.empty() || draw.fs.empty()) return false;
     auto& colour = keep_alive(size_t{64} * 1024u, 0);
     draw.prt = table;
@@ -679,6 +683,78 @@ TEST(ComputeLinearRowPitch, ComputeStorageWriteGraphicsStorageRead) {
     ASSERT_TRUE(render_storage_draw(ps, {draw_storage_image(source.data, source.bytes, 8, 4),
                                          draw_storage_image(copy.data, copy.bytes, 16, 5)}));
     expect_padded_guest_rows(copy.data, Base, Poison);
+}
+
+// A draw copies an image into another, once with the guest's own format in the program and once with raw
+// channels. Both leave the source's bytes, tiled or not.
+TEST(ComputeLinearRowPitch, GraphicsStorageKeepsTheGuestsTexels) {
+    prosper::frontend::register_live_renderer("", false);
+    struct Case {
+        DataFormat format;
+        uint32_t components, texel;
+    };
+    // clang-format off
+    std::vector<uint32_t> ps = pixel_index_prologue(0);
+    ps.insert(ps.end(), {
+        0xf0000f08u, 0x00020402u,    // image_load v[4:7], v[2:3], s[8:15] dmask:0xf 2D
+        0xbf8c3f70u,                 // s_waitcnt vmcnt(0)
+        0xf0200f08u, 0x00040402u,    // image_store v[4:7], v[2:3], s[16:23] dmask:0xf 2D
+    });
+    // clang-format on
+    ps.insert(ps.end(), std::begin(kExportAndEnd), std::end(kExportAndEnd));
+    for (const Case& c : {Case{DataFormat::Unorm8, 1, 1}, Case{DataFormat::Unorm8, 2, 2},
+                          Case{DataFormat::Unorm8, 4, 4}, Case{DataFormat::Float16, 1, 2},
+                          Case{DataFormat::Float16, 2, 4}, Case{DataFormat::Float16, 4, 8},
+                          Case{DataFormat::Float32, 1, 4}, Case{DataFormat::Float32, 2, 8},
+                          Case{DataFormat::Unorm16, 2, 4}, Case{DataFormat::Unorm2_10_10_10, 4, 4}})
+        for (const uint32_t tile_mode : {0u, 27u})
+            for (const uint32_t native : {kDrawStorageFormats, 0u}) {
+                SCOPED_TRACE(testing::Message()
+                             << "format " << static_cast<int>(c.format) << "x" << c.components
+                             << " tile " << tile_mode << (native ? " native" : " raw"));
+                std::vector<uint8_t> texels(size_t{W} * H * c.texel);
+                for (size_t i = 0; i < texels.size(); ++i)
+                    texels[i] = static_cast<uint8_t>(i * 7u + i / 16u);
+                if (c.format == DataFormat::Float16)   // no NaN, which may change its bits
+                    for (size_t i = 1; i < texels.size(); i += 2) texels[i] &= 0x3fu;
+                if (c.format == DataFormat::Float32)
+                    for (size_t i = 3; i < texels.size(); i += 4) texels[i] = 0x3f;
+                ShaderResource image = draw_storage_image(nullptr, 0, 8, 4);
+                image.format = c.format;
+                image.num_components = c.components;
+                image.tile_mode = tile_mode;
+                const size_t row = size_t{W} * c.texel;
+                const size_t padded = padded_linear_row_pitch(image, W, c.texel);
+                const size_t pitch = padded ? padded : row;
+                const size_t bytes = tile_mode ? tiled_surface_bytes(W, H, tile_mode, 0, c.texel)
+                                               : pitch * H;
+                static std::vector<GuestBytes> images;   // one pair for all cases
+                if (images.empty())
+                    for (int i = 0; i < 2; ++i) images.push_back(guest_bytes(65536, 0));
+                ASSERT_TRUE(images[0].data && images[1].data && bytes <= 65536);
+                std::memset(images[1].data, Poison, bytes);
+                prosper::host::guest_write_watch_notify_host_write(image_address(images[0]), bytes);
+                prosper::host::guest_write_watch_notify_host_write(image_address(images[1]), bytes);
+                if (tile_mode)
+                    tile_surface(images[0].data, texels.data(), W, H, tile_mode, 0, c.texel);
+                else
+                    for (uint32_t y = 0; y < H; ++y)
+                        std::memcpy(images[0].data + y * pitch, texels.data() + y * row, row);
+                ShaderResource from = image, to = image;
+                from.gpu_addr = image_address(images[0]);
+                to.gpu_addr = image_address(images[1]);
+                from.size = to.size = static_cast<uint32_t>(bytes);
+                to.sgpr_base = 16;
+                to.binding = 5;
+                ASSERT_TRUE(render_storage_draw(ps, {from, to}, native));
+                std::vector<uint8_t> copied(texels.size());
+                if (tile_mode)
+                    detile_surface(copied.data(), images[1].data, W, H, tile_mode, 0, c.texel);
+                else
+                    for (uint32_t y = 0; y < H; ++y)
+                        std::memcpy(copied.data() + y * row, images[1].data + y * pitch, row);
+                EXPECT_EQ(copied, texels);
+            }
 }
 
 TEST(ComputeLinearRowPitch, GraphicsStorageAtomicKeepsThePitch) {

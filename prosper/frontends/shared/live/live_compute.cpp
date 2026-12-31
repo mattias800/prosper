@@ -49,6 +49,8 @@
 #include "shared/live/home_copy_census.hpp"
 #include "shared/live/idle_compute_memory.hpp"
 #include "shared/live/kept_retile_output.hpp"
+#include "shared/live/miss_note_buffer.hpp"
+#include "shared/live/native_storage_format.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 #include "shared/live/cleared_depth_array.hpp"
 #include "shared/live/sampled_clear_color.hpp"
@@ -378,59 +380,6 @@ void note_ledger_compute_device_ticks(uint64_t raw_ticks, uint32_t valid_bits, f
         prosper::diagnostics::perf::Counter::GpuDeviceNsCompute,
         static_cast<uint64_t>(static_cast<double>(raw_ticks & mask) * period_ns));
     prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::GpuDeviceSamplesCompute);
-}
-
-VkFormat native_storage_vk_format(prosper::gpu::DataFormat format, uint32_t components) {
-    using prosper::gpu::DataFormat;
-    switch (format) {
-    case DataFormat::Unorm8:
-        if (components == 1) return VK_FORMAT_R8_UNORM;
-        if (components == 2) return VK_FORMAT_R8G8_UNORM;
-        if (components == 4) return VK_FORMAT_R8G8B8A8_UNORM;
-        break;
-    case DataFormat::Unorm16:
-        if (components == 1) return VK_FORMAT_R16_UNORM;
-        if (components == 2) return VK_FORMAT_R16G16_UNORM;
-        if (components == 4) return VK_FORMAT_R16G16B16A16_UNORM;
-        break;
-    case DataFormat::Float16:
-        if (components == 1) return VK_FORMAT_R16_SFLOAT;
-        if (components == 2) return VK_FORMAT_R16G16_SFLOAT;
-        if (components == 4) return VK_FORMAT_R16G16B16A16_SFLOAT;
-        break;
-    case DataFormat::Float32:
-        if (components == 1) return VK_FORMAT_R32_SFLOAT;
-        if (components == 2) return VK_FORMAT_R32G32_SFLOAT;
-        if (components == 4) return VK_FORMAT_R32G32B32A32_SFLOAT;
-        break;
-    case DataFormat::Float10_11_11:
-        if (components == 3) return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-        break;
-    case DataFormat::Unorm2_10_10_10:
-        if (components == 4) return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-        break;
-    case DataFormat::Uint2_10_10_10:
-        if (components == 4) return VK_FORMAT_A2B10G10R10_UINT_PACK32;
-        break;
-    case DataFormat::Uint32:
-        if (components == 1) return VK_FORMAT_R32_UINT;
-        if (components == 2) return VK_FORMAT_R32G32_UINT;
-        if (components == 4) return VK_FORMAT_R32G32B32A32_UINT;
-        break;
-    case DataFormat::Uint16:
-        if (components == 1) return VK_FORMAT_R16_UINT;
-        if (components == 2) return VK_FORMAT_R16G16_UINT;
-        if (components == 4) return VK_FORMAT_R16G16B16A16_UINT;
-        break;
-    case DataFormat::Uint8:
-        if (components == 1) return VK_FORMAT_R8_UINT;
-        if (components == 2) return VK_FORMAT_R8G8_UINT;
-        if (components == 4) return VK_FORMAT_R8G8B8A8_UINT;
-        break;
-    default:
-        break;
-    }
-    return VK_FORMAT_UNDEFINED;
 }
 
 VkFormat sampled_snorm_vk_format(prosper::gpu::DataFormat format, uint32_t components) {
@@ -1156,6 +1105,7 @@ struct VulkanComputeContext : DispatchObjects {
     VkBuffer indirect_scratch = VK_NULL_HANDLE;
     VkDeviceMemory indirect_scratch_memory = VK_NULL_HANDLE;
     bool indirect_scratch_attempted = false;
+    prosper::frontend::MissNoteBuffer miss_note;
     std::array<GpuRetilePipeline, prosper::gpu::kRetileShaderKinds> retile_pipelines,
         detile_pipelines;   // by RetileShaderKind
     GpuRetilePipeline compare_retile_pipeline;
@@ -1299,6 +1249,7 @@ struct VulkanComputeContext : DispatchObjects {
             prosper::host::deferred_guest_results_stop();
         } catch (...) { std::fputs("[guest-results] some results were lost at exit\n", stderr); }
         indirect_validator.destroy();
+        miss_note.destroy(device);
         if (indirect_scratch) vkDestroyBuffer(device, indirect_scratch, nullptr);
         if (indirect_scratch_memory) release_memory(indirect_scratch_memory);
         prosper::host::set_gpu_completion_word(nullptr);
@@ -7886,6 +7837,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index], r,
                                      reads_all_memory, !choose_windows);
         }
+        for (size_t k = 0; k < in_place.size(); ++k)
+            if (prosper::frontend::MissNoteBuffer::is_note(buffer_resources[k]))
+                in_place[k].window = ctx.miss_note.bind(ctx.device, ctx.memory, buffer_resources[k]);
         drop_overwritten_windows(in_place);
         if (choose_windows) {
             const auto awaited = [](uint64_t addr, uint64_t bytes) {
@@ -8034,14 +7988,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 buffers[i].alias_of = buffers[j].alias_of == SIZE_MAX ? j : buffers[j].alias_of;
                 const BoundBuffer& owner = buffers[buffers[i].alias_of];
-                buffers[i].buffer = owner.buffer;
-                buffers[i].memory = owner.memory;
+                buffers[i].buffer = owner.buffer, buffers[i].memory = owner.memory;
                 buffers[i].buffer_offset = owner.buffer_offset;
                 buffers[buffers[i].alias_of].writable |= buffers[i].writable;
                 break;
             }
             if (buffer_setup_failure_reported) break;
             buffers[i].timing.owner_resolved = true;
+            if (!in_place.empty()) buffers[i].why_copied = in_place[i].why_copied;
             const prosper::frontend::HomeCopyScope home_copies(item.code_addr, descriptor.binding,
                                                                resource, "buffer");
             if (buffers[i].alias_of == SIZE_MAX) {
@@ -13367,7 +13321,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             prosper::frontend::note_compute_fence_wait(item, fence_waited, wait_result);
             prosper::frontend::compute_wait_census().add(
                 prosper::frontend::dispatch_result_kind(buffers, images, !compare_targets.empty()),
-                fence_waited);
+                fence_waited, item.code_addr, buffers);
             if (!vk_ok(wait_result, "queue-wait")) {
                 // cleanup() releases resources referenced by the command buffer, including a borrowed
                 // renderer image's pin. With that image bound, in-flight work still references it and
@@ -13408,7 +13362,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (running) {
             // Before anything of this dispatch is announced: a reader waits from here on.
             for (const BoundBuffer& buffer : buffers)
-                if (running && buffer.in_place && buffer.writable && buffer.alias_of == SIZE_MAX &&
+                if (running && buffer.in_place && buffer.writable && !buffer.resource->guest_table &&
+                    buffer.alias_of == SIZE_MAX &&
                     !prosper::host::add_pending_gpu_write_in_all_views(buffer.resource->gpu_addr,
                                                                        buffer.bytes, running) &&
                     !settle())

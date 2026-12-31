@@ -105,12 +105,16 @@ bool backend_texture_plane_span_valid(const FrameResource& resource) {
         const auto& upload = *resource.gpu_detile;
         const bool raw = upload.program && upload.program->output_kind ==
             prosper::gpu::Float16DetileOutput::RawUvec4;
-        return !resource.tex_rgba && resource.is_storage_image == raw &&
-               (!raw || (resource.img_dim == 1 && resource.storage_image_contract_valid &&
-                         resource.storage_image_numeric_class == prosper::gpu::SpirvImageNumericClass::Uint)) &&
+        // A storage image holds raw channels, or half floats as themselves.
+        const bool storage = resource.is_storage_image;
+        return !resource.tex_rgba && (storage || !raw) &&
+               (!storage || (resource.img_dim == 1 && resource.storage_image_contract_valid &&
+                             resource.storage_image_numeric_class ==
+                                 (raw ? prosper::gpu::SpirvImageNumericClass::Uint
+                                      : prosper::gpu::SpirvImageNumericClass::Float))) &&
                (!resource.storage_image_writeback ||
                 // NOLINTNEXTLINE(concurrency-mt-unsafe): preserve the original per-call texture-share selector read.
-                (raw && !std::getenv("PROSPER_NO_BACKEND_TEXTURE_SHARE") &&
+                (storage && !std::getenv("PROSPER_NO_BACKEND_TEXTURE_SHARE") &&
                  upload.readback.buffer && upload.readback.memory && upload.readback.mapped)) &&
                !resource.has_uniform_color && !resource.persistent_texture_id &&
                !resource.persistent_render_target_id && !resource.persistent_depth_target_id &&

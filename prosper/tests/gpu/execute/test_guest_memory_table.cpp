@@ -193,6 +193,20 @@ struct GuestMemoryLoads : testing::Test {
         std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
         return results;
     }
+    // What the shaders so far noted. The renderer looks at the note when a later dispatch that loads by
+    // address comes, and takes it at the second look.
+    gpu::GuestTableMiss noted() {
+        // They leave the memory of the test as it is.
+        constexpr size_t kPointerBytes = size_t{kLanes} * 8, kResultBytes = size_t{kLanes} * 16;
+        std::vector<uint8_t> before(kPointerBytes + kResultBytes);
+        std::memcpy(before.data(), memory.view(0) + kPointers, kPointerBytes);
+        std::memcpy(before.data() + kPointerBytes, memory.view(0) + kResults, kResultBytes);
+        for (int look = 0; look < 2; ++look)
+            (void)follow(std::vector<uint64_t>(kLanes, address(0x100)));
+        std::memcpy(memory.view(0) + kPointers, before.data(), kPointerBytes);
+        std::memcpy(memory.view(0) + kResults, before.data() + kPointerBytes, kResultBytes);
+        return gpu::take_guest_table_miss();
+    }
     [[nodiscard]] std::array<uint32_t, 4> expected(uint64_t offset) const {
         std::array<uint32_t, 4> words{};
         std::memcpy(words.data(), memory.view(0) + offset - 4, 8);
@@ -211,7 +225,7 @@ struct GuestMemoryLoads : testing::Test {
 }   // namespace
 
 TEST_F(GuestMemoryLoads, ReadThroughAnyViewAndOverPageBoundaries) {
-    (void)gpu::take_guest_table_miss();
+    (void)noted();
     std::vector<uint64_t> offsets(kLanes), addresses(kLanes);
     for (uint32_t i = 0; i < kLanes; ++i) {
         // Dwords around a page boundary of the guest, then all over the first pages.
@@ -222,7 +236,7 @@ TEST_F(GuestMemoryLoads, ReadThroughAnyViewAndOverPageBoundaries) {
     if (!imported) GTEST_SKIP() << "this device does not import guest memory";
     ASSERT_EQ(results.size(), kLanes);
     for (uint32_t i = 0; i < kLanes; ++i) EXPECT_EQ(results[i], expected(offsets[i])) << i;
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 TEST_F(GuestMemoryLoads, AMissReadsZeroAndIsReported) {
@@ -233,10 +247,10 @@ TEST_F(GuestMemoryLoads, AMissReadsZeroAndIsReported) {
     ASSERT_EQ(results.size(), kLanes);
     EXPECT_EQ(results[7], (std::array<uint32_t, 4>{}));
     EXPECT_EQ(results[8], expected(0x100));
-    const auto miss = gpu::take_guest_table_miss();
+    const auto miss = noted();
     EXPECT_EQ(miss.what, gpu::GuestTableNote::NoMemory);
     EXPECT_LE(miss.address - 0x12'3456'788c, 0x10u);
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 // Lane i's ray at s[0:3][i] meets the same node twice, and s[8:11][i] gets both answers:
@@ -325,7 +339,7 @@ TEST_F(GuestMemoryLoads, RaysMeetTheNodesThatTheirPointersName) {
         EXPECT_GT(hits, kLanes / 4);
         EXPECT_LT(hits, kLanes);
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 // Pages that follow each other for the guest lie apart in memory.
@@ -381,7 +395,7 @@ TEST_F(GuestMemoryLoads, AddAScalarBaseAndLeaveInactiveLanesAlone) {
             std::memcpy(want.data(), memory.view(0) + 0x3000 - 8 + i * 0x140ull, sizeof want);
         EXPECT_EQ(got, want) << i;
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 // Onimusha keeps its descriptors in one buffer and works out which to load. The front end cannot name
@@ -424,7 +438,7 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
         EXPECT_EQ(word(result + 8), inside ? word(record + 4) : 0) << i;
         EXPECT_EQ(word(result + 12), word(0x3014)) << i;
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
     // Records of another layout are not translated, and the shader says so.
     for (const bool swizzles : {true, false}) {
         auto other = descriptor;
@@ -434,7 +448,7 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
         run(kCode, table, std::vector<uint32_t>(16));
         EXPECT_EQ(word(kResults), 0u);
         EXPECT_EQ(word(kResults + 12), word(0x3014));   // a scalar load ignores both
-        EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::SwizzledBuffer);
+        EXPECT_EQ(noted().what, gpu::GuestTableNote::SwizzledBuffer);
     }
 }
 
@@ -524,7 +538,7 @@ TEST_P(TypedLoadedBuffer, IsDecodedByTheFormatOfItsDescriptor) {
             else
                 EXPECT_EQ(got, want) << i << " " << k;
         }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 using enum TypedCase::Kind;
@@ -603,7 +617,7 @@ TEST_F(GuestMemoryLoads, ReadNarrowWordsThroughADescriptorThatTheShaderChose) {
         EXPECT_EQ(word(result), i < kRecords ? byte(0x3000 + i) : 0) << i;
         EXPECT_EQ(word(result + 4), i + 1 < kRecords ? half(0x3000 + i) : 0) << i;
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 // The program follows two pointers from its user registers, moves the last one and builds a buffer
@@ -655,7 +669,7 @@ TEST_F(GuestMemoryLoads, FollowPointersThatTheProgramComputes) {
         EXPECT_EQ(word(result + 8), i < 48 ? word(kPage + i * 4ull) : 0) << i;
         EXPECT_EQ(word(result + 12), word(kPage + kOffset + 4)) << i;
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing);
 }
 
 // The shader might load what it stored, and a copy would not show it.
@@ -717,7 +731,7 @@ TEST_F(GuestMemoryLoads, StoreWhereTheirPointersPoint) {
         0xdc748000u, 0x007d0402u,   // global_store_dwordx2 v[4:5], v[2:3], off
         0xbf810000u,
     };
-    (void)gpu::take_guest_table_miss();
+    (void)noted();
     std::vector<uint64_t> addresses(kLanes);
     // Lane 0 stores over a page boundary, lane 7 nowhere, and lanes 16 and up do not run.
     for (uint32_t i = 0; i < kLanes; ++i)
@@ -733,7 +747,7 @@ TEST_F(GuestMemoryLoads, StoreWhereTheirPointersPoint) {
         if (lane != 7) std::memcpy(expected.data() + lane * 0x808ull + kPage - 4, pair.data(), 8);
     }
     EXPECT_EQ(std::memcmp(memory.view(1), expected.data(), kSize), 0);
-    const auto miss = gpu::take_guest_table_miss();
+    const auto miss = noted();
     EXPECT_EQ(miss.what, gpu::GuestTableNote::NoMemory);
     EXPECT_EQ(miss.address, 0x123456789000ull);
 }
@@ -769,7 +783,7 @@ TEST_F(GuestMemoryLoads, FlatAddressesReachScratchAndSharedMemory) {
                        : window(i) == 1 ? 0x80000000'00000000ull + i * 4ull
                                         : address(i * 0x100ull);
     std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
-    (void)gpu::take_guest_table_miss();
+    (void)noted();
     gpu::ShaderResourceTable table;
     table.resources = {buffer(0, memory.view(0) + kPointers, 8),
                        buffer(8, memory.view(0) + kResults, 16)};
@@ -787,7 +801,7 @@ TEST_F(GuestMemoryLoads, FlatAddressesReachScratchAndSharedMemory) {
         std::memcpy(&guest, memory.view(1) + lane * 0x100ull, 4);
         EXPECT_EQ(guest, window(lane) == 2 ? pushed : lane * 0x40u * 0x01030507u);
     }
-    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing)
+    EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing)
         << "an address in a window is not one without memory";
 }
 
@@ -823,7 +837,7 @@ TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
         for (uint32_t i = 0; i < kLanes; ++i)
             addresses[i] = high << 32 | ((i % 2 ? 0xfffff000ull : 0x10000ull) + i * 4ull);
         std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
-        (void)gpu::take_guest_table_miss();
+        (void)noted();
         gpu::ShaderResourceTable table;
         table.resources = {buffer(0, memory.view(0) + kPointers, 8),
                            buffer(8, memory.view(0) + kResults, 16)};
@@ -835,7 +849,7 @@ TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
             EXPECT_EQ(results[lane],
                       (std::array<uint32_t, 4>{0, 0, 0, static_cast<uint32_t>(high)}))
                 << "lane " << lane;
-        EXPECT_EQ(gpu::take_guest_table_miss().what, high == 0x70000000ull
+        EXPECT_EQ(noted().what, high == 0x70000000ull
                                                          ? gpu::GuestTableNote::BeyondScratch
                                                          : gpu::GuestTableNote::Nothing);
     }
@@ -874,7 +888,7 @@ TEST_F(GuestMemoryLoads, OnlyTheGuestsOwnOutputsAreAnnounced) {
     (void)follow(std::vector<uint64_t>(kLanes, 0x123456789000ull));
     (void)follow(std::vector<uint64_t>(kLanes, address(0x100)));
     gpu::set_guest_gpu_write_observer({});
-    (void)gpu::take_guest_table_miss();
+    (void)noted();
     if (!imported) GTEST_SKIP() << "this device does not import guest memory";
     EXPECT_FALSE(announced.empty());
     for (const uint64_t addr : announced) {

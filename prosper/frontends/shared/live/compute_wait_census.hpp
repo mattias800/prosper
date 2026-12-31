@@ -16,6 +16,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace prosper::frontend {
@@ -52,7 +57,31 @@ struct ComputeWaitCensus {
     };
     std::array<Row, static_cast<size_t>(DispatchResult::Count)> rows;
 
-    void add(DispatchResult kind, std::chrono::nanoseconds waited) {
+    // The programs whose copied buffers cost a wait, by the first of these buffers.
+    struct Copied {
+        uint64_t dispatches = 0, nanoseconds = 0, bytes = 0;
+        uint32_t binding = 0;
+    };
+    std::map<std::pair<uint64_t, std::string_view>, Copied> copied;   // by program and reason
+    std::mutex copied_mutex;
+
+    void add_copied(std::chrono::nanoseconds waited, uint64_t program,
+                    const std::vector<BoundBuffer>& buffers) {
+        const auto first = std::ranges::find_if(buffers, [](const BoundBuffer& buffer) {
+            return buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place;
+        });
+        if (first == buffers.end()) return;
+        const std::scoped_lock lock(copied_mutex);
+        Copied& row = copied[{program, first->why_copied}];
+        ++row.dispatches;
+        row.nanoseconds += static_cast<uint64_t>(waited.count());
+        row.bytes = first->bytes;
+        row.binding = first->resource ? first->resource->binding : 0u;
+    }
+
+    void add(DispatchResult kind, std::chrono::nanoseconds waited, uint64_t program,
+             const std::vector<BoundBuffer>& buffers) {
+        if (kind == DispatchResult::BufferCopy) add_copied(waited, program, buffers);
         Row& row = rows[static_cast<size_t>(kind)];
         row.dispatches.fetch_add(1, std::memory_order_relaxed);
         row.nanoseconds.fetch_add(static_cast<uint64_t>(waited.count()), std::memory_order_relaxed);
@@ -68,6 +97,21 @@ struct ComputeWaitCensus {
                 std::fprintf(stderr, "[compute-waits] %llu dispatches, %.1f s: %s\n",
                              static_cast<unsigned long long>(n),
                              static_cast<double>(rows[i].nanoseconds.load()) / 1e9, names[i]);
+        std::vector<std::pair<std::pair<uint64_t, std::string_view>, Copied>> costly(copied.begin(),
+                                                                                    copied.end());
+        std::ranges::sort(costly, std::ranges::greater{},
+                          [](const auto& row) { return row.second.nanoseconds; });
+        for (size_t i = 0; i < std::min<size_t>(costly.size(), 10); ++i) {
+            const auto& [key, row] = costly[i];
+            std::fprintf(stderr,
+                         "[compute-waits]   program 0x%llx: %llu dispatches, %.2f s, for binding %u "
+                         "(%llu bytes): %.*s\n",
+                         static_cast<unsigned long long>(key.first),
+                         static_cast<unsigned long long>(row.dispatches),
+                         static_cast<double>(row.nanoseconds) / 1e9, row.binding,
+                         static_cast<unsigned long long>(row.bytes),
+                         static_cast<int>(key.second.size()), key.second.data());
+        }
         const uint64_t not_waited = chained.load(std::memory_order_relaxed);
         if (!not_waited) return;
         std::fprintf(stderr, "[compute-waits] %llu dispatches were not waited for. Waits later on:",

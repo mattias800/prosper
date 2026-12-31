@@ -345,11 +345,11 @@ inline std::shared_ptr<GpuDetileUpload> prepare_gpu_detile_upload(
     if (writable) {
         upload->readback = acquire_mapped_staging(program.device, upload->output_bytes,
             VK_BUFFER_USAGE_TRANSFER_DST_BIT, [&](uint32_t bits) {
-                constexpr auto required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-                for (uint32_t type = 0; type < memory.memoryTypeCount; ++type)
-                    if ((bits & (1u << type)) &&
-                        (memory.memoryTypes[type].propertyFlags & required) == required) return type;
-                return UINT32_MAX;
+                // The CPU reads it, which takes many times as long from uncached memory.
+                return prosper::gpu::select_memory_type(
+                    memory, bits,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
             });
         if (!upload->readback.mapped) return {};
     }

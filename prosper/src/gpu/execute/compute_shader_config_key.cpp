@@ -32,7 +32,7 @@ void populate_compute_shader_key(ShaderCompileKey& key, const ComputeShaderConfi
     key.compute_lds_bytes = config.lds_bytes;
     key.compute_native_subgroup_size = config.native_subgroup_size;
     key.compute_wave64_exchange_width = config.wave64_exchange_width;
-    key.compute_native_storage_format_support = config.native_storage_format_support;
+    key.native_storage_format_support = config.native_storage_format_support;
     key.compute_storage_buffer_int64_atomics = config.storage_buffer_int64_atomics;
     key.compute_packed_r11_storage = config.packed_r11_storage;
     key.compute_choices = config.choices;

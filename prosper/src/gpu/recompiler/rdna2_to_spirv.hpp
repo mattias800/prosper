@@ -967,6 +967,7 @@ bool compute_spirv_uses_group_non_uniform(const std::vector<uint32_t>& spirv);
 // program; {} leaves a computed index unbounded. NULL-only shaders retain discard/EXEC effects and
 // intentionally expose no color output. Returns {} if unsupported / no implemented export.
 // An optional ShaderResourceTable enables memory ops (SMEM/MUBUF/MTBUF) with resolved bindings.
+// `native_storage_format_support`: as in ComputeShaderConfig, for the formats in kDrawStorageFormats.
 std::vector<uint32_t>
 recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt = nullptr,
                    const PixelSystemInputMapping* system_inputs = nullptr,
@@ -975,7 +976,7 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    RecompileDiagnosticContext diagnostic = {RecompileDiagnosticStage::Fragment, 0},
                    FragmentFloatMode float_mode = {}, FloatTransportConfig float_transport = {},
                    FragmentFloatFlags float_flags = {}, FragmentExportFormats export_formats = {},
-                   FragmentLaunchRsrc1 launch = {});
+                   FragmentLaunchRsrc1 launch = {}, uint32_t native_storage_format_support = 0);
 
 // Test hook for the low-half EXEC/VCC mask path. Production fragment compilation supplies the same
 // mode from SPI_PS_IN_CONTROL.PS_W32_EN.

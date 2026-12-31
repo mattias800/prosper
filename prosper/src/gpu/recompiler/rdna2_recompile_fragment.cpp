@@ -439,6 +439,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                         FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
+                        uint32_t native_storage_format_support,
                         InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches,
                         bool* structure_cannot_hold_a_mask) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
@@ -562,6 +563,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         }
     }
     b.diagnostic = diagnostic;
+    b.native_storage_format_support = native_storage_format_support & kDrawStorageFormats;
     b.fragment_float_mode = float_mode;
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
@@ -880,14 +882,16 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const FragmentInterpolationLayout* interpolation, bool wave32,
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                   FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
+                   FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
+                   uint32_t native_storage_format_support) {
     bool structure_cannot_hold_a_mask = false;
     std::span<const uint32_t> program(code, dwords);
     const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches) {
         return recompile_fragment_impl(
             program.data(), program.size(), rt, system_inputs, pcrel_dispatch_target, interpolation,
             wave32 ? 32u : 64u, diagnostic, float_mode, float_transport, float_flags,
-            export_formats, launch, barycentric_lanes, branches, &structure_cannot_hold_a_mask);
+            export_formats, launch, native_storage_format_support, barycentric_lanes, branches,
+            &structure_cannot_hold_a_mask);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         RecompileDiagnosticAttempt observed;
