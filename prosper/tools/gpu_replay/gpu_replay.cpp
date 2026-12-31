@@ -951,7 +951,8 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
             const bool whole_rects = !d.gs.empty() && d.ps.topology == 3u;
             std::snprintf(rawtag, sizeof rawtag, " raw=%u%s", d.raw_draw_count,
                           d.vertex_count > d.raw_draw_count + 1 ? " [INFLATED]"
-                          : d.vertex_count < (whole_rects ? d.raw_draw_count / 3u * 3u : d.raw_draw_count)
+                          : d.vertex_count <
+                                  (whole_rects ? d.raw_draw_count / 3u * 3u : d.raw_draw_count)
                               ? " [DIVERGENT]"
                               : "");
         }
