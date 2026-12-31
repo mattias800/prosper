@@ -68,6 +68,7 @@ inline std::vector<Body> bodies() {
         {"AddRowMask", K::ComputeDppAddRowMask, {0x4a0204fau, 0xaf00e401u}},
         {"MaskFfbhLow", K::MaskFfbh, {0x7e147208u}},
         {"MaskFfbhHigh", K::MaskFfbh, {0x7e147209u, 0x7e16720bu}},
+        {"MaskShift", K::MaskShift, {0xd700000au, 0x00001101u}},
         {"MaskCount", K::MaskReduction, {0xbe841008u, 0xbe85147eu}},
         {"MaskCountVcc", K::MaskReduction, {0xbe84106au, 0xbe85140au}},
         {"Readlane", K::Readlane, {0xd7600005u, 0x00010701u, 0xd7600006u, 0x00010102u}},

@@ -39,6 +39,7 @@ bool publish_service(DispatchEmission& e, CrossLaneServices& cross_lane, RegStat
                    reject_cfg(e.b, in.pc, "dpp-quad-or-source-provenance");
         case ServiceKind::ComputeDppAddRowMask: return emit_dpp_add_row_mask(e, state, in);
         case ServiceKind::MaskFfbh: return cross_lane.mask_ffbh.publish(e, state, in);
+        case ServiceKind::MaskShift: return cross_lane.mask_shift.publish(e, state, in);
         case ServiceKind::MaskReduction: return cross_lane.mask_reduction.publish(e, state, in);
         case ServiceKind::PacketWqm:
             return cross_lane.packet_wqm.publish(e, state, in, cross_lane.raw_masks);

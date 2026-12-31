@@ -540,6 +540,9 @@ void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
               (in.opcode == kSop1OpcodeFf1I32B64 || in.opcode == kSop1OpcodeBcnt1I32B64)));
         const bool wide_data =
             scans || in.fmt == Rdna2Format::SOPC ||
+            // v_lshlrev_b64, v_lshrrev_b64, v_ashrrev_i64: a lane looks its quad up in a mask.
+            (in.fmt == Rdna2Format::VOP3 && k == 1 && in.opcode >= kVop3OpcodeLshlrevB64 &&
+             in.opcode <= kVop3OpcodeAshrrevI64) ||
             (in.fmt == Rdna2Format::SOP2 && (in.opcode == 0x1f || in.opcode == 0x21 ||
                                              in.opcode == 0x23 || in.opcode == kSop2OpcodeBfeU64));
         if (words == 1 || wide_data)

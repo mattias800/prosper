@@ -1546,7 +1546,7 @@ struct VulkanComputeContext : DispatchObjects {
             // passes. The block keeps its REAL size in active so release/accounting remain exact and a
             // large allocation is never accidentally treated as a smaller one.
             if (const auto idle =
-                    memory_pool.idle.take(memory_place(memory_type), key, !best_fit_reuse)) {
+                    memory_pool.idle.take(memory_place(memory_type), key, !best_fit_reuse, where)) {
                 const auto& [allocation_key, allocation] = *idle;
                 ++memory_pool.hits;
                 memory_pool.active.emplace(allocation, allocation_key);

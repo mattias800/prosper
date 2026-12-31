@@ -273,6 +273,10 @@ bool analyze_wave32_dispatch_words(
                     in.opcode <= 0x1d && (in.opcode & 1u) == 1 && source_mask(in.src[0]) &&
                     source_mask(in.src[1]);
                 if (wave32_b64_vcc_mask_write) b32_write_reg = 106;
+                // The old EXEC goes to the destination whatever the source is: a plain number too.
+                if (in.fmt == Rdna2Format::SOP1 && in.dst.value <= 106 &&
+                    sop1_opcode_is_emitted_saveexec_b32(in.opcode))
+                    b32_write_reg = in.dst.value;
                 if (track_words && spills.reloads_mask(in)) b32_write_reg = in.dst.value;
                 if (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 && in.opcode <= 0x12a &&
                     in.sdst.kind == OperandKind::SGPR) {

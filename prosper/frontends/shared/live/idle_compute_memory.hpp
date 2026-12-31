@@ -2,15 +2,18 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <source_location>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "gpu/diagnostics/device_allocation_sites.hpp"
 #include "gpu/memory/memory_pool_recency.hpp"
 
 namespace prosper::frontend {
@@ -40,15 +43,25 @@ public:
         VkDeviceMemory memory;
     };
 
+    // The largest block that a request takes. Its new owner may keep the block for good, and counts what
+    // it asked for: with any larger block allowed, the buffer cache of Grand Theft Auto V held 11 GB
+    // under a limit of 5.5 GB.
+    static constexpr VkDeviceSize largest_for(VkDeviceSize bytes) {
+        return bytes + std::max<VkDeviceSize>(bytes / 4, 64u << 10);
+    }
+
     // Vulkan permits an allocation larger than what is bound to it. Without `exact`, a size that is
-    // not there gets the smallest larger one of the same memory type.
-    std::optional<Block> take(Place place, const ComputeMemoryKey& wanted, bool exact) {
+    // not there gets the smallest slightly larger one of the same memory type. `where` holds the block
+    // from now on, in the report of who holds the memory.
+    std::optional<Block> take(Place place, const ComputeMemoryKey& wanted, bool exact,
+                              const std::source_location& where = std::source_location::current()) {
         Share& share = share_of(place);
         auto found = share.available.find(wanted);
         if (found == share.available.end() && !exact)
             for (auto it = share.available.begin(); it != share.available.end(); ++it)
                 if (it->first.memory_type == wanted.memory_type &&
                     it->first.bytes >= wanted.bytes &&
+                    it->first.bytes <= largest_for(wanted.bytes) &&
                     (found == share.available.end() || it->first.bytes < found->first.bytes))
                     found = it;
         if (found == share.available.end()) return std::nullopt;
@@ -57,6 +70,7 @@ public:
         if (found->second.empty()) share.available.erase(found);
         share.bytes -= block.key.bytes;
         --count_;
+        prosper::gpu::note_device_memory_taken(where, (uint64_t)block.memory, block.key.bytes);
         return block;
     }
 
@@ -77,6 +91,8 @@ public:
         };
         if (!share.recency.make_room(share.available, block.key, fits, evict)) return false;
         share.available[block.key].push_back(block.memory);
+        prosper::gpu::note_device_memory_taken(std::source_location::current(),
+                                               (uint64_t)block.memory, block.key.bytes);
         share.bytes += block.key.bytes;
         ++count_;
         return true;

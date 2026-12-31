@@ -91,6 +91,34 @@ TEST(ModuleIds, AZeroIdIsFoundWhereAnIdIsRequired) {
     }
 }
 
+TEST(ModuleIds, AMergeStandsRightInFrontOfItsBranch) {
+    const auto section = [](const std::vector<std::vector<uint32_t>>& instructions) {
+        std::vector<uint32_t> all;
+        for (const auto& one : instructions) all.insert(all.end(), one.begin(), one.end());
+        return all;
+    };
+    const auto label = words(Op_Label, {9}), merge = words(Op_SelectionMerge, {8, 0}),
+               loop = words(Op_LoopMerge, {8, 7, 0}), sum = words(Op_IAdd, {5, 6, 7, 8}),
+               branch = words(Op_BranchConditional, {6, 7, 8});
+    EXPECT_FALSE(find_stray_merge(section({label, merge, branch, label, loop, branch})));
+    EXPECT_EQ(find_stray_merge(section({label, merge, sum, branch})), 2u);
+    EXPECT_EQ(find_stray_merge(section({label, loop, sum, branch})), 2u);
+    EXPECT_EQ(find_stray_merge(section({label, merge})), 2u);
+}
+
+// The branch's condition is often emitted after its merge was asked for.
+TEST(ModuleIds, TheBuilderKeepsAMergeForItsBranch) {
+    SpirvCompute b;
+    b.begin(1);
+    const uint32_t then = b.id(), after = b.id();
+    b.emit_selmerge(after);
+    b.emit_condbranch(b.ucmp(Op_IEqual, b.ibin(Op_IAdd, b.gidx, b.gidx), b.uconst(3)), then, after);
+    b.emit_label(then);
+    b.emit_branch(after);
+    b.emit_label(after);
+    EXPECT_FALSE(find_stray_merge(b.code));
+}
+
 TEST(ModuleIds, ALiteralMayBeZero) {
     const std::vector<std::vector<uint32_t>> valid = {
         words(Op_Constant, {5, 6, 0}),

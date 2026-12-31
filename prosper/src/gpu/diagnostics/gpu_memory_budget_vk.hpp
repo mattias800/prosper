@@ -118,6 +118,7 @@ allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info, VkDevi
         if (const auto kept = device_memory_recycler().take(info->memoryTypeIndex,
                                                             (uint64_t)info->allocationSize)) {
             *out = (VkDeviceMemory)*kept;
+            note_device_memory_taken(where, *kept, (uint64_t)info->allocationSize);
             return VK_SUCCESS;
         }
     const auto has_room = [&] {
@@ -141,7 +142,7 @@ allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info, VkDevi
         }
     if (status == VK_SUCCESS) {
         if (info && !imported)
-            note_device_alloc_site(where, (uint64_t)info->allocationSize,
+            note_device_alloc_site(where, (uint64_t)*out, (uint64_t)info->allocationSize,
                                    std::chrono::steady_clock::now() - began);
         perf::add(perf::Counter::DeviceAllocations);
         if (info) perf::add(perf::Counter::DeviceAllocatedBytes, (uint64_t)info->allocationSize);
@@ -162,6 +163,7 @@ allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info, VkDevi
 
 // vkFreeMemory, counted. VK_NULL_HANDLE is a legal no-op for both the driver and the counter.
 inline void free_device_memory(VkDevice device, VkDeviceMemory memory) {
+    if (memory) note_device_memory_returned((uint64_t)memory);
     if (memory && recycles_memory_of(device)) {
         free_recycled(device, device_memory_recycler().release((uint64_t)memory));
         report_device_memory_periodically();

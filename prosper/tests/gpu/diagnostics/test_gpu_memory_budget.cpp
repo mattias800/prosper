@@ -10,6 +10,7 @@
 // Every case below is constructed by hand rather than driven through the allocator, per the
 // charter's positive-control rule: the property under test is exactly the bookkeeping the allocator
 // would be trusted to get right.
+#include "gpu/diagnostics/device_allocation_sites.hpp"
 #include "gpu/diagnostics/gpu_memory_budget.hpp"
 #include <gtest/gtest.h>
 
@@ -21,6 +22,8 @@
 #include <cstring>
 #include <string>
 #include <chrono>
+#include <source_location>
+#include <utility>
 #include <thread>
 #include <vector>
 
@@ -289,4 +292,40 @@ TEST(GpuMemoryBudget, Contract) {
           "a type or heap this layout does not know is left to the driver");
 
     EXPECT_EQ(fails, 0);
+}
+
+// What a site still holds, whoever had the memory before and however it was freed.
+TEST(DeviceMemoryHolders, AreTheSitesWhoseMemoryWasNotGivenBack) {
+    const auto held_by = [](const std::source_location& where) {
+        for (const DeviceAllocationSite& site : device_allocation_sites())
+            if (site.line == where.line()) return std::pair(site.held, site.held_bytes / kMiB);
+        return std::pair(uint64_t{0}, uint64_t{0});
+    };
+    using Holding = std::pair<uint64_t, uint64_t>;
+    constexpr auto first = std::source_location::current();
+    constexpr auto second = std::source_location::current();
+    note_device_alloc_site(first, 0x11, 100 * kMiB, std::chrono::milliseconds(1));
+    note_device_alloc_site(first, 0x12, 70 * kMiB, std::chrono::milliseconds(1));
+    note_device_memory_returned(0x11);
+    note_device_memory_returned(0x99);   // imported, never counted
+    EXPECT_EQ(held_by(first), Holding(1, 70));
+    note_device_memory_taken(second, 0x11, 100 * kMiB);   // out of what was freed before
+    EXPECT_EQ(held_by(first), Holding(1, 70));
+    EXPECT_EQ(held_by(second), Holding(1, 100));
+    note_device_memory_taken(first, 0x11, 100 * kMiB);   // a pool passes it on
+    EXPECT_EQ(held_by(first), Holding(2, 170));
+    EXPECT_EQ(held_by(second), Holding(0, 0));
+    note_device_memory_taken(second, 0x11, 100 * kMiB);
+
+    testing::internal::CaptureStderr();
+    report_device_memory_holders("test");
+    const std::string said = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(said, "[gpu-mem] test: held by test_gpu_memory_budget.cpp:" +
+                        std::to_string(second.line()) +
+                        ": 100 MiB in 1 pieces (at most 100 MiB)\n"
+                        "[gpu-mem] test: held by test_gpu_memory_budget.cpp:" +
+                        std::to_string(first.line()) + ": 70 MiB in 1 pieces (at most 170 MiB)\n");
+    note_device_memory_returned(0x11);
+    note_device_memory_returned(0x12);
+    EXPECT_EQ(held_by(second), Holding(0, 0));
 }

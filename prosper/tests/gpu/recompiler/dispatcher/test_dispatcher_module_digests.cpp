@@ -91,8 +91,9 @@ TEST(DispatcherModuleDigests, AcceptedPortableModulesReachEveryServiceKind) {
 // that starts to be reached must leave this list, so it cannot go stale silently.
 TEST(DispatcherModuleDigests, AcceptedNativeModulesReachEveryNativeServiceKind) {
     EXPECT_EQ(missing_kinds(true, {ServiceKind::FragmentDppMinRowShr, ServiceKind::MaskFfbh,
-                                   ServiceKind::MaskReduction, ServiceKind::PacketWqm,
-                                   ServiceKind::Readlane, ServiceKind::Readfirstlane}),
+                                   ServiceKind::MaskShift, ServiceKind::MaskReduction,
+                                   ServiceKind::PacketWqm, ServiceKind::Readlane,
+                                   ServiceKind::Readfirstlane}),
               "");
 }
 

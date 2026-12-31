@@ -95,6 +95,8 @@ struct ServicePlan {
     EventForPc portable_mask_ffbh_event_for_pc;
     std::set<int> portable_mask_ffbh_dsts;
     bool vcc_half_moves = false;   // a V_MOV_B32 of a VCC half is among those events
+    std::unordered_set<uint32_t> portable_mask_shift_pcs;
+    std::set<int> portable_mask_shift_dsts;   // the first register of each pair
     EventForPc portable_mask_reduction_event_for_pc;
     std::set<int> portable_mask_reduction_dsts;
     EventForPc packet_wqm_event_for_pc;

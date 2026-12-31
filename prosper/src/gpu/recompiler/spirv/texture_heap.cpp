@@ -47,6 +47,7 @@ void SpirvCompute::choose_heap_texture(const ShaderResource& heap, const Texture
     put(code, Op_Load, {t_u32, slot, pointer});
     put(deco, Op_Decorate, {slot, Dec_NonUniform});   // the waves of a draw differ
     texture_heap_choice[heap.binding] = slot;
+    texture_heap_dims[heap.binding] = heap.img_dim;
 }
 
 bool SpirvCompute::declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed,
@@ -56,6 +57,8 @@ bool SpirvCompute::declare_heap_texture(uint32_t binding, uint32_t dim, bool is_
     const TextureHeapShape shape = dim == Dim_Cube ? TextureHeapShape::Cube
                                    : arrayed       ? TextureHeapShape::Planes
                                                    : TextureHeapShape::Plane;
+    // The slot counts in the images of the heap's own shape.
+    if (texture_heap_shape(texture_heap_dims.at(binding)) != shape) return false;
     const uint32_t key = sampled_image_key(dim, is_uint, arrayed, depth);
     const uint32_t combined = sampled_image_type(dim, is_uint, arrayed, depth);
     if (tex_var.contains(binding)) return tex_binding_key[binding] == key;
@@ -103,6 +106,21 @@ uint32_t SpirvCompute::load_sampled_image(uint32_t binding) {
     put(code, Op_SampledImage, {tex_binding_simg[binding], loaded, image, sampler});
     for (const uint32_t value : {pointer, image, loaded})
         put(deco, Op_Decorate, {value, Dec_NonUniform});
+    nonuniform_images.insert(loaded);
     return loaded;
+}
+
+// CONFIDENCE: HIGH -- a null T# answers zero, where a comparison with a texel of zero may answer one.
+uint32_t SpirvCompute::unless_no_heap_texture(uint32_t binding, uint32_t value) {
+    const auto choice = texture_heap_choice.find(binding);
+    if (choice == texture_heap_choice.end()) return value;
+    return sel(ucmp(Op_INotEqual, choice->second, uconst(0)), value, uconst(0));
+}
+
+uint32_t SpirvCompute::image_of(uint32_t type, uint32_t sampled_image) {
+    const uint32_t image = id();
+    put(code, Op_Image, {type, image, sampled_image});
+    if (nonuniform_images.contains(sampled_image)) put(deco, Op_Decorate, {image, Dec_NonUniform});
+    return image;
 }
 }   // namespace prosper::gpu

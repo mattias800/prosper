@@ -235,6 +235,7 @@ inline constexpr uint32_t kVopcOpcodeCmpxEqU32 = 0xd2;
 // independent B32 operands.
 inline constexpr uint32_t kVop3OpcodeLshlrevB64 = 0x2ff;
 inline constexpr uint32_t kVop3OpcodeLshrrevB64 = 0x300;
+inline constexpr uint32_t kVop3OpcodeAshrrevI64 = 0x301;
 inline constexpr uint32_t kVop3OpcodeMacF32 = 0x11f;
 inline constexpr uint32_t kVop3OpcodeMadU32U24 = 0x143;
 inline constexpr uint32_t kVop3OpcodeAlignbitB32 = 0x14e;

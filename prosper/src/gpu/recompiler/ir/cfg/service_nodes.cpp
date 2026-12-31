@@ -26,6 +26,7 @@ const char* service_kind_name(ServiceKind kind) {
         "compute-dpp-quad-or",
         "compute-dpp-add-row-mask",
         "mask-ffbh",
+        "mask-shift",
         "mask-reduction",
         "packet-wqm",
         "readlane",

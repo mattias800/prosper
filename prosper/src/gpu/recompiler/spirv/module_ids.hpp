@@ -20,4 +20,8 @@ struct ZeroIdOperand {
 // unchecked.
 std::optional<ZeroIdOperand> find_zero_id_operand(const std::vector<uint32_t>& section);
 
+// The first word of an OpSelectionMerge or OpLoopMerge that no branch follows at once. AMD's driver
+// crashes on one.
+std::optional<size_t> find_stray_merge(const std::vector<uint32_t>& section);
+
 }   // namespace prosper::gpu

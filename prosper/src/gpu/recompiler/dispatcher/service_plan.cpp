@@ -102,6 +102,7 @@ private:
     bool lane_shuffles(size_t i);
     void dpp_rows(size_t i);
     bool compare_result_reaches(size_t i) const;
+    bool compares_reach(size_t i, int pair) const;
     void portable_masks(size_t i);
     bool readlanes(size_t i);
     bool synchronized_lds(size_t i);
@@ -207,6 +208,41 @@ bool ServiceDiscovery::compare_result_reaches(size_t i) const {
     return false;
 }
 
+// Did a compare write the lane mask in this scalar pair on every way to ins[i]?
+bool ServiceDiscovery::compares_reach(size_t i, int pair) const {
+    std::vector<bool> seen(ins.size());
+    std::vector<size_t> before;   // what runs just before a place still to be judged
+    const auto look_behind = [&](size_t at) {
+        const auto visit = [&](size_t from) {
+            if (!seen[from]) before.push_back(from);
+            seen[from] = true;
+        };
+        const bool falls_in = at > 0 && !ins[at - 1].is_end &&
+                              (ins[at - 1].fmt != Rdna2Format::SOPP || ins[at - 1].opcode != 0x02);
+        if (falls_in) visit(at - 1);
+        for (size_t from = 0; from < ins.size(); ++from)
+            if (ins[from].fmt == Rdna2Format::SOPP && sopp_is_branch(ins[from]) &&
+                branch_target(ins[from]) == ins[at].pc)
+                visit(from);
+        return at > 0;   // else the pair is what the launch left there
+    };
+    if (!look_behind(i)) return false;
+    while (!before.empty()) {
+        const size_t at = before.back();
+        before.pop_back();
+        const Rdna2Inst& in = ins[at];
+        const bool compares =
+            in.fmt == Rdna2Format::VOPC || (in.fmt == Rdna2Format::VOP3 && in.opcode < 0x100);
+        if (compares && !vopc_is_cmpx(in.opcode) && in.dst.value == pair) continue;
+        bool overlaps = false;
+        for_each_scalar_write(in, [&](int base, uint32_t width) {
+            overlaps |= base <= pair + 1 && base + static_cast<int>(width) > pair;
+        });
+        if (overlaps || !look_behind(at)) return false;
+    }
+    return true;
+}
+
 void ServiceDiscovery::portable_masks(size_t i) {
     const auto& in = ins[i];
     if (packet_raw_masks.contains(in.pc)) services.service_pcs.insert(in.pc);
@@ -217,6 +253,11 @@ void ServiceDiscovery::portable_masks(size_t i) {
         services.portable_mask_ffbh_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.portable_mask_ffbh_event_for_pc.size() + 1));
         services.portable_mask_ffbh_dsts.insert(in.dst.value);
+        services.service_pcs.insert(in.pc);
+    }
+    if (recognize.portable_mask_shift_candidate(in) && compares_reach(i, in.src[1].value)) {
+        services.portable_mask_shift_pcs.insert(in.pc);
+        services.portable_mask_shift_dsts.insert(in.dst.value);
         services.service_pcs.insert(in.pc);
     }
     if (recognize.portable_mask_reduction_candidate(in)) {

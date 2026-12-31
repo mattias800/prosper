@@ -1,6 +1,9 @@
 #include "gpu/diagnostics/gpu_memory_budget.hpp"
 
+#include "gpu/diagnostics/device_allocation_sites.hpp"
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -171,6 +174,13 @@ void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes, bo
                  (unsigned long long)(heap_size >> 20),
                  (unsigned long long)(g_peak[heap].load(std::memory_order_relaxed) >> 20),
                  pressure_label(held, heap_size));
+    // Who has it, at half and at every further tenth.
+    static std::array<std::atomic<uint64_t>, kMaxHeaps> named_at{};
+    const uint64_t tenths = heap_size ? held * 10ull / heap_size : 0;
+    uint64_t named = named_at.at(heap).load(std::memory_order_relaxed);
+    if (tenths >= 5 && tenths > named &&
+        named_at.at(heap).compare_exchange_strong(named, tenths, std::memory_order_relaxed))
+        report_device_memory_holders("filling up");
 }
 
 void note_device_free(uint64_t handle) {
@@ -246,6 +256,7 @@ void report_allocation_failure(int result, uint64_t bytes, uint32_t memory_type)
                      "[gpu-mem] a device allocation FAILED (%d): asked for %llu KiB of memory "
                      "type %u\n", result, (unsigned long long)(bytes >> 10), memory_type);
     report_device_memory("allocation failed");
+    report_device_memory_holders("allocation failed");
 }
 
 void report_device_memory(const char* why) {

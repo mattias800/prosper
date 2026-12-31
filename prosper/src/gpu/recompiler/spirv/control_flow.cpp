@@ -28,6 +28,7 @@ void SpirvCompute::emit_switch(uint32_t selector, uint32_t fallback,
                      const std::vector<std::pair<uint32_t, uint32_t>>& cases) {
         std::vector<uint32_t> operands{selector, fallback};
         for (const auto& c : cases) { operands.push_back(c.first); operands.push_back(c.second); }
+        write_merge();
         putv(code, Op_Switch, operands);
     }
 

@@ -3,6 +3,7 @@
 #include "gpu/recompiler/ir/lower/guest_table_load.hpp"
 #include "gpu/recompiler/ir/lower/buffer_case_routes.hpp"
 #include "gpu/recompiler/ir/lower/flat_case_routes.hpp"
+#include "gpu/recompiler/ir/lower/loaded_buffer_format.hpp"
 #include "gpu/recompiler/ir/lower/smem_case_routes.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -275,7 +276,9 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
 // Through a descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) nothing is
 // stored and a load gives zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
-    if (is_atomic || is_format || (is_store && raw_subword)) return false;
+    if (is_atomic || (is_format && (is_store || in.fmt != Rdna2Format::MUBUF)) ||
+        (is_store && raw_subword))
+        return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
     if (!buffer || (is_store && !buffer->table.written)) return false;
     const uint32_t index = idxen ? val(in.src[0]) : b.uconst(0);
@@ -303,8 +306,8 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
                b.uconst(0));
     const uint32_t addressable = b.ucmp(Op_ULessThan, in_buffer.hi, b.uconst(4));
     std::array<uint32_t, 4> values{};
-    if (raw_subword) {
-        const uint32_t last = b.uconst(raw_bits / 8 - 1);   // the last byte of the access
+    // Whether an access up to its byte `last` lies in the buffer as a whole.
+    const auto holds = [&](uint32_t last) {
         const uint32_t in_record =
             b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
                   b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, last), buffer->stride));
@@ -312,15 +315,30 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
         const uint32_t in_bytes = b.lor(b.ucmp(Op_ULessThan, end.hi, buffer->bytes.hi),
                                         b.land(b.ucmp(Op_IEqual, end.hi, buffer->bytes.hi),
                                                b.ucmp(Op_ULessThan, end.lo, buffer->bytes.lo)));
-        const uint32_t inside =
-            b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
+        return b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
+    };
+    if (is_format) {
+        const LoadedBufferFormat format{b, buffer->word[3]};
+        const uint32_t inside = holds(b.ibin(Op_ISub, format.bytes(), b.uconst(1)));
+        for (uint32_t k = 0; k < n; ++k)
+            values[k] = format.component(k, start.lo, [&](uint32_t byte) {
+                return buffer->load(start.plus(b, byte, b.uconst(0)),
+                                    b.land(inside, format.known()), coherent_load);
+            });
+        const uint32_t used = b.ucmp(Op_INotEqual, buffer->word[2], b.uconst(0));
+        buffer->table.note(rs, b.land(used, b.logical_not(format.known())),
+                           GuestTableNote::UnknownFormat, buffer->base(), in.pc);
+    }
+    if (raw_subword) {
+        const uint32_t last = b.uconst(raw_bits / 8 - 1);
+        const uint32_t inside = holds(last);
         const uint32_t word = buffer->load(start, inside, coherent_load);
         const uint32_t next =
             raw_bits == 16 ? buffer->load(start.plus(b, last, b.uconst(0)), inside, coherent_load)
                            : b.uconst(0);
         values[0] = narrow_word(b, word, next, start.lo, raw_bits, raw_signed);
     }
-    for (uint32_t k = 0; k < n && !raw_subword; ++k) {
+    for (uint32_t k = 0; k < n && !raw_subword && !is_format; ++k) {
         const uint32_t in_record =
             b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
                   b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, b.uconst(k * 4)), buffer->stride));

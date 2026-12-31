@@ -95,8 +95,7 @@ void SpirvCompute::image_sample_dref_manual_2d(uint32_t binding, uint32_t u_bits
             put(caps, Op_Capability, {Cap_ImageQuery});
             declared_image_query = true;
         }
-        uint32_t img = id();
-        put(code, Op_Image, {tex_binding_img[binding], img, si});
+        uint32_t img = image_of(tex_binding_img[binding], si);
         // #325: the DECLARATION, not the caller -- the third of three uses in this function,
         // and the one the first pass missed. Query-size arity is validated exactly, so an
         // ivec2 against an Arrayed image is invalid SPIR-V.

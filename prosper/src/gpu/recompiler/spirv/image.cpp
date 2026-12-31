@@ -225,8 +225,7 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
             declared_image_query = true;
         }
         const uint32_t simg = load_sampled_image(binding);
-        const uint32_t img = id();
-        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t img = image_of(tex_binding_img[binding], simg);
         const uint32_t level = nearest_sampled_level(img, lod_bits, terms);
         const uint32_t size = id();
         put(code, Op_ImageQuerySizeLod,
@@ -250,8 +249,7 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
         }
         const auto real = [&](float value) { return bcu(fconstf(value)); };
         const uint32_t simg = load_sampled_image(binding);
-        const uint32_t img = id();
-        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t img = image_of(tex_binding_img[binding], simg);
         const uint32_t level = nearest_sampled_level(img, lod_bits, terms);
         // The sampler adds its bias to an explicit level as well.
         const uint32_t sampled =
@@ -304,7 +302,7 @@ void SpirvCompute::image_gather_offset_2d(uint32_t binding, uint32_t u_bits, uin
                                                  uint32_t layer_bits) {
         if (!declared_image_query) { put(caps, Op_Capability, {Cap_ImageQuery}); declared_image_query = true; }
         uint32_t si = load_sampled_image(binding);
-        uint32_t img  = id(); put(code, Op_Image, {tex_binding_img[binding], img, si});
+        const uint32_t img = image_of(tex_binding_img[binding], si);
         // #325: OpImageQuerySizeLod on an Arrayed 2D image yields ivec3 (w, h, layers). Asking
         // for ivec2 is invalid SPIR-V; the width and height are still components 0 and 1.
         const uint32_t q_type = tex_is_arrayed(binding) ? t_v3i() : t_v2i();
@@ -326,8 +324,7 @@ void SpirvCompute::image_gather_offset_2d(uint32_t binding, uint32_t u_bits, uin
             declared_image_query = true;
         }
         uint32_t si = load_sampled_image(binding);
-        uint32_t img = id();
-        put(code, Op_Image, {tex_binding_img[binding], img, si});
+        const uint32_t img = image_of(tex_binding_img[binding], si);
         const uint32_t q_type = tex_is_arrayed(binding) ? t_v3i() : t_v2i();
         uint32_t size = id();
         put(code, Op_ImageQuerySizeLod, {q_type, size, img, uconst(0)});
@@ -348,7 +345,7 @@ void SpirvCompute::image_get_resinfo(uint32_t binding, uint32_t dim, uint32_t lo
         const uint32_t simg = tex_binding_simg[binding];
         const uint32_t image_type = tex_binding_img[binding];
         uint32_t si = load_sampled_image(binding);
-        uint32_t img = id(); put(code, Op_Image, {image_type, img, si});
+        const uint32_t img = image_of(image_type, si);
         out[0] = out[1] = out[2] = uconst(1);
         if (dim == Dim_1D) {
             uint32_t size = id(); put(code, Op_ImageQuerySizeLod, {t_i32, size, img, bcs(lod_bits)});
@@ -395,8 +392,7 @@ uint32_t SpirvCompute::t_v3u_fetch() {
 
 void SpirvCompute::image_fetch_2d(uint32_t binding, uint32_t x_bits, uint32_t y_bits, uint32_t out[4]) {
     uint32_t si = load_sampled_image(binding);
-    uint32_t img = id();
-    put(code, Op_Image, {tex_binding_img[binding], img, si});
+    const uint32_t img = image_of(tex_binding_img[binding], si);
     // #325: an Arrayed image needs a three-component fetch coordinate whatever opcode got
     // here. Layer 0 is the base slice a graphics IMAGE_LOAD used to read through the old
     // base-slice 2D view, so this preserves that behaviour rather than inventing one.
@@ -413,8 +409,7 @@ void SpirvCompute::image_fetch_2d(uint32_t binding, uint32_t x_bits, uint32_t y_
 void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                             uint32_t lod_bits, uint32_t out[4]) {
     uint32_t si = load_sampled_image(binding);
-    uint32_t img = id();
-    put(code, Op_Image, {tex_binding_img[binding], img, si});
+    const uint32_t img = image_of(tex_binding_img[binding], si);
     uint32_t coord = id();
     if (tex_is_arrayed(binding))
         put(code, Op_CompositeConstruct, {t_v3u_fetch(), coord, x_bits, y_bits, uconst(0)});
@@ -432,8 +427,7 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
             declared_image_query = true;
         }
         const uint32_t simg = load_sampled_image(binding);
-        const uint32_t img = id();
-        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t img = image_of(tex_binding_img[binding], simg);
         const uint32_t levels = id();
         put(code, Op_ImageQueryLevels, {t_i32, levels, img});
         const uint32_t held = uext2(Glsl_UMin, lod_bits, ibin(Op_ISub, i2u(levels), uconst(1)));
@@ -446,7 +440,7 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
                                             uint32_t layer_bits, uint32_t out[4],
                                             uint32_t lod_bits) {
         uint32_t si = load_sampled_image(binding);
-        uint32_t img   = id(); put(code, Op_Image, {tex_binding_img[binding], img, si});
+        const uint32_t img = image_of(tex_binding_img[binding], si);
         uint32_t coord = id(); put(code, Op_CompositeConstruct,
                                    {t_v3u_fetch(), coord, x_bits, y_bits, layer_bits});
         uint32_t res = id();
@@ -459,7 +453,7 @@ void SpirvCompute::image_fetch_3d(uint32_t binding, uint32_t x_bits, uint32_t y_
         uint32_t simg  = tex_binding_simg[binding];
         uint32_t t_img3 = tex_binding_img[binding];   // OpImage's result type must be the pair's Image type
         uint32_t si = load_sampled_image(binding);
-        uint32_t img   = id(); put(code, Op_Image, {t_img3, img, si});
+        const uint32_t img = image_of(t_img3, si);
         uint32_t coord = id(); put(code, Op_CompositeConstruct, {t_v3u_fetch(), coord, x_bits, y_bits, z_bits});
         uint32_t res   = id(); put(code, Op_ImageFetch, {texture_vec4(binding), res, img, coord, ImgOp_Lod, uconst(0)});
         unpack_texture_result(binding, res, out);

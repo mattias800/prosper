@@ -69,6 +69,7 @@ enum class GuestTableNote : uint32_t {
     NoMemory,
     UnknownBvhDescriptor,
     SwizzledBuffer,   // a loaded descriptor that swizzles or adds the thread id
+    UnknownFormat,   // a typed load through a loaded descriptor whose format is not translated
     BeyondScratch,   // a stack deeper than a lane has here: a push was dropped, or a pop read zero
 };
 

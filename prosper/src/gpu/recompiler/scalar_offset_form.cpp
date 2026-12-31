@@ -2,12 +2,14 @@
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <algorithm>
+#include <bit>
 #include <numeric>
 #include <optional>
 
 namespace prosper::gpu {
 namespace {
-constexpr uint32_t kMulI32 = 0x26, kLshlB32 = 0x1e;   // SOP2
+constexpr uint32_t kMulI32 = 0x26, kLshlB32 = 0x1e, kAndB32 = 0x0e, kLshl1AddU32 = 0x2e,
+                   kLshl4AddU32 = 0x31;   // SOP2
 constexpr uint32_t kAddkI32 = 0x0f, kMulkI32 = 0x10;   // SOPK
 
 size_t block_start(std::span<const Rdna2Inst> ins, size_t at) {
@@ -48,6 +50,18 @@ struct Search {
         return {static_cast<uint32_t>(multiple), of.constant * by};
     }
 
+    static ScalarOffsetForm sum(const ScalarOffsetForm& a, const ScalarOffsetForm& b) {
+        return {std::gcd(a.multiple, b.multiple), a.constant + b.constant};
+    }
+
+    // Whichever bits the mask keeps: those that were zero stay zero.
+    static ScalarOffsetForm masked(const ScalarOffsetForm& of, uint32_t mask) {
+        if (of.multiple == 0) return {0, of.constant & mask};
+        const int zeros =
+            std::max(std::countr_zero(mask), std::countr_zero(of.multiple | of.constant));
+        return zeros >= 32 ? ScalarOffsetForm{0, 0} : ScalarOffsetForm{1u << zeros, 0};
+    }
+
     // CONFIDENCE: HIGH -- all of these are arithmetic modulo 2^32, and so is the form.
     ScalarOffsetForm written(const Rdna2Inst& in, size_t at, int depth) const {
         if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32)
@@ -60,8 +74,11 @@ struct Search {
         }
         if (in.fmt != Rdna2Format::SOP2) return {};
         const auto a = operand(in, in.src[0], at, depth), b = operand(in, in.src[1], at, depth);
-        if (in.opcode == kSop2OpcodeAddI32 || in.opcode == kSop2OpcodeAddU32)
-            return {std::gcd(a.multiple, b.multiple), a.constant + b.constant};
+        if (in.opcode == kSop2OpcodeAddI32 || in.opcode == kSop2OpcodeAddU32) return sum(a, b);
+        if (in.opcode >= kLshl1AddU32 && in.opcode <= kLshl4AddU32)
+            return sum(scaled(a, 2u << (in.opcode - kLshl1AddU32)), b);
+        if (in.opcode == kAndB32 && b.multiple == 0) return masked(a, b.constant);
+        if (in.opcode == kAndB32 && a.multiple == 0) return masked(b, a.constant);
         if (in.opcode == kMulI32 && b.multiple == 0) return scaled(a, b.constant);
         if (in.opcode == kMulI32 && a.multiple == 0) return scaled(b, a.constant);
         if (in.opcode == kLshlB32 && b.multiple == 0) return scaled(a, 1u << (b.constant & 31u));

@@ -1,0 +1,10 @@
+# Grand Theft Auto V (PPSA04263) -- start Story in the default graphics mode, Fidelity.
+#
+# Needs a blank save. Fidelity is the mode with the most ray tracing: it runs compute programs (0x413dd3c00
+# and its neighbours) that neither Performance nor Performance RT reaches. The presses are those of
+# reach-performance-story.pad without the visit to the settings.
+f1121+0.15:cross
+f1210+0.15:cross
+f1633+0.15:r1
+f1782+0.15:r1
+f3606+0.15:cross

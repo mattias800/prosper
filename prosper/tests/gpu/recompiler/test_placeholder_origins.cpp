@@ -492,6 +492,15 @@ TEST(PlaceholderOrigins, ASwizzleTakesTheWordOfAnyLane) {
               "origin=unloaded word=v6 at=entry;origin=unloaded word=v9 at=entry");
 }
 
+// ds_bpermute_b32 v6, v9, v8: the word is another lane's v8, and v9 says whose.
+TEST(PlaceholderOrigins, ABpermuteTakesTheWordOfTheLaneItsAddressPicks) {
+    const auto p =
+        program({0x7e100280u, 0xbefe0481u, 0x7e120280u, 0xdacc0000u, 0x06000809u, 0xbf810000u});
+    ASSERT_EQ(p.instructions[3].opcode, kDsOpcodeBpermuteB32);
+    EXPECT_EQ(roots(p, 5, {PlaceholderFile::Vector, 6}),
+              "origin=unloaded word=v6 at=entry;origin=unloaded word=v9 at=entry");
+}
+
 // s_ff1_i32_b64 s2, s[4:5]: a saved EXEC has no numbers for its halves, and the scan needs none.
 TEST(PlaceholderOrigins, AScanOfAWholeLaneMaskOwesNoHalf) {
     const auto scan = program({0xbe821404u, 0xbf810000u}).instructions.front();

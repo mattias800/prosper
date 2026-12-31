@@ -3,9 +3,9 @@
 // main's scope, which is what made it movable without a rewrite.
 //
 // The invariant that makes the move checkable is the executed-assertion count. main() records the
-// count before calling run_bvh_checks() and requires the delta to be exactly 8, so a block that
+// count before calling run_bvh_checks() and requires the delta to be exactly 9, so a block that
 // failed to arrive fails the test instead of quietly shrinking the suite. Verified by mutation: an
-// empty run_bvh_checks() exits 1 with "contributed 0 checks, expected 8".
+// empty run_bvh_checks() exits 1 with "contributed 0 checks, expected 9".
 //
 // The declarations below this comment are the original file's preamble, replicated so this
 // translation unit compiles. Most of it is unused here and is kept identical rather than pruned,
@@ -316,6 +316,26 @@ void run_bvh_checks() {
                 box_ok &= bits_of(output[lane]) == box_expect[component];
         }
         CHECK(box_ok, "IMAGE_BVH_INTERSECT_RAY returns the four unsorted FP32-box child hits");
+
+        // Grand Theft Auto V also puts the eleven operands in registers in a row, in two dwords.
+        std::vector<uint32_t> row_code;
+        row_code.reserve(14);
+        const uint32_t operands[11] = {3, 63, 13, 68, 67, 64, 65, 66, 70, 71, 72};
+        for (uint32_t k = 0; k < 11; ++k)   // v_mov_b32 v[80 + k], v[operand]
+            row_code.push_back(0x7e000300u | ((80u + k) << 17) | operands[k]);
+        row_code.insert(row_code.end(), {0xf1989f01u, 0x00040350u, 0xbf810000u});
+        ShaderResourceTable row_rt = bvh_rt;
+        row_rt.resources[0].fetch_pc = 11;
+        bool row_ok = true;
+        for (uint32_t component = 0; component < 4; ++component) {
+            const std::vector<uint32_t> module = recompile_valu(
+                row_code.data(), row_code.size(), inputs_per_lane, 3u + component, &row_rt);
+            const std::vector<float> output =
+                prosper::test::run_compute(module, bvh_inputs, lanes, lanes, box_words);
+            row_ok &= output.size() == lanes;
+            for (float value : output) row_ok &= bits_of(value) == box_expect[component];
+        }
+        CHECK(row_ok, "IMAGE_BVH_INTERSECT_RAY takes its operands from registers in a row");
 
         // GTA V sets BOX_SORT_EN. Keep the same live instruction and node-production site, but make
         // every child hit at a deliberately shuffled distance. The false arm proves physical order;

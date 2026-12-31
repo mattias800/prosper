@@ -124,6 +124,9 @@ ServiceKind select_wave_scalar(const DispatchEmission& e, const RegState& state,
         services.portable_mask_ffbh_event_for_pc.contains(in.pc) && state.vcc &&
         !state.sreg.contains(in.src[0].value))
         return ServiceKind::MaskFfbh;
+    if (services.portable_mask_shift_pcs.contains(in.pc) && MaskShiftService::mask_of(state, in) &&
+        !state.sreg.contains(in.src[1].value) && !state.sreg.contains(in.src[1].value + 1))
+        return ServiceKind::MaskShift;
     if (services.portable_readfirstlane_event_for_pc.contains(in.pc))
         return ServiceKind::Readfirstlane;
     if (services.portable_readlane_event_for_pc.contains(in.pc) &&

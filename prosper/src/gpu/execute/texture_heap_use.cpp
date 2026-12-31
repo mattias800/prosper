@@ -20,8 +20,9 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
     for (const SrtUse& use : uses) {
         if (use.kind != kTextureHeapUse || has_heap(table, use.use_pc)) continue;
         const auto shape = texture_heap_shape(use.mimg_dim);
-        // A comparison needs a depth view, which an element of any format is not.
-        if (!shape || use.is_depth_compare || use.is_storage_image) continue;
+        if (!shape || use.is_storage_image) continue;
+        // The comparison with a cube's face reads a stack of layers, which no heap has.
+        if (use.is_depth_compare && *shape == TextureHeapShape::Cube) continue;
         const uint32_t region = texture_heap_region({.first = use.table_base,
                                                      .stride = use.table_entry_stride,
                                                      .records = use.table_record_count,
@@ -39,6 +40,8 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
                          : *shape == TextureHeapShape::Planes ? 2
                                                               : 1;
         stand_in.img_dim = use.mimg_dim;
+        // The program compares what it reads by itself, so an element needs no depth view.
+        stand_in.depth_compare = use.is_depth_compare;
         stand_in.fetch_pc = use.use_pc;
         stand_in.heap_region = region;
         stand_in.heap_records = use.table_record_count;

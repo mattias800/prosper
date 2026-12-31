@@ -13993,8 +13993,8 @@ int main() {
 
     const int before_bvh = checks;
     run_bvh_checks();
-    if (checks - before_bvh != 8) {
-        printf("== FAIL: the BVH block contributed %d checks, expected 8 -- it did not run ==\n",
+    if (checks - before_bvh != 9) {
+        printf("== FAIL: the BVH block contributed %d checks, expected 9 -- it did not run ==\n",
                checks - before_bvh);
         return 1;
     }
