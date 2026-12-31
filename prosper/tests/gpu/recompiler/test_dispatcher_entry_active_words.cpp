@@ -197,6 +197,7 @@ TEST(DispatcherEntryActiveWords, ImageAddressCountsMatchTheRangesTheAssemblerReq
         {{0xf0880728u, 0x00400004u}, 7u},   // image_sample_d 2D_ARRAY
         {{0xf0880710u, 0x00400004u}, 9u},   // image_sample_d 3D
         {{0xf0ec0108u, 0x00400004u}, 9u},   // image_sample_c_d_cl_o 2D
+        {{0xf0380f08u, 0x00040800u}, 1u},   // image_get_resinfo 2D: the level alone
         // NSA: VADDR, then one byte per further address.
         {{0xf088072cu, 0x01600022u, 0x21252324u, 0x00000002u}, 7u},   // image_sample_d 2D_ARRAY
         {{0xf000010au, 0x00040800u, 0x00000014u}, 2u},   // [v0, v20]

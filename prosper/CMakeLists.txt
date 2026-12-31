@@ -4475,6 +4475,11 @@ if(TARGET prosper_core)
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan
         LABELS gpu)
+    prosper_add_gtest(test_shader_call_inline
+      SOURCES tests/gpu/execute/test_shader_call_inline.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu)
     prosper_add_gtest(test_dispatcher_barrier_gpu
       SOURCES tests/gpu/execute/test_dispatcher_barrier_gpu.cpp
       INCLUDES tests

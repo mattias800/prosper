@@ -4,26 +4,17 @@
 // write is the shared carry mask write (carry_mask_write.cpp). Both used to be cases of
 // Vop2Lowering::compute's switch.
 #include "gpu/recompiler/ir/lower/carry_mask_write.hpp"
-#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/vector_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
 
-// v_cndmask_b32: dst = vcc ? src1 : src0. A sub-dword SDWA destination selects the source words
-// first and merges the result into the other half of the old VDST.
+// v_cndmask_b32: dst = vcc ? src1 : src0. The fields SDWA selects and writes are the stages' (vop2_stages.cpp).
 std::optional<bool> Vop2Lowering::compute_cndmask(const VectorCndmaskDef& def, uint32_t& d) {
     if (!vcc) {
         ok = false;
         return true;
     }
-    if (in.sdwa_dst_sel == 6) {
-        d = emit_vector_cndmask(b, def, vcc, c, a);
-        return std::nullopt;
-    }
-    auto word = [&](uint32_t raw, uint8_t sel) { return emit_select_half(b, raw, sel == 5); };
-    const uint32_t selected =
-        emit_vector_cndmask(b, def, vcc, word(c, in.sdwa_src1_sel), word(a, in.sdwa_src0_sel));
-    d = emit_place_half(b, old_d, selected, in.sdwa_dst_sel == 5);
+    d = emit_vector_cndmask(b, def, vcc, c, a);
     return std::nullopt;
 }
 

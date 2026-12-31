@@ -724,8 +724,7 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
         }
     }
     if (projectable) return false;
-    if (b.wave_size == 64 && scalar_write_width(in) == 2 &&
-        admit_arbitrary_scalar_pair_mask(b, rs, in))
+    if (b.wave_size == 64 && scalar_write_width(in) == 2 && admit_arbitrary_scalar_mask(b, rs, in))
         return false;
     if (scalar_mask_write_is_vcc_only(in)) {
         drop.on = true;   // VCC as scalar scratch: data kept, no lane view
@@ -850,8 +849,7 @@ inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
     if (o.kind != OperandKind::SGPR &&
         !(o.kind == OperandKind::Special && (o.value == 106 || o.value == 107)))
         return 0;
-    if (!scalar_words_projectable(b, rs, o.value, 2) &&
-        !admit_arbitrary_scalar_pair_mask(b, rs, in))
+    if (!scalar_words_projectable(b, rs, o.value, 2) && !admit_arbitrary_scalar_mask(b, rs, in))
         return 0;
     auto scalar_word = [&](int reg, uint32_t& value) {
         if (auto current = rs.sreg.find(reg); current != rs.sreg.end()) {
@@ -867,6 +865,24 @@ inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
     uint32_t lo = 0, hi = 0;
     if (!scalar_word(o.value, lo) || !scalar_word(o.value + 1, hi)) return 0;
     return lane_bit_of_words(b, lo, hi);
+}
+
+// The same for a mask as wide as the wave, which is one word in Wave32.
+inline uint32_t scalar_mask_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
+                                     const Operand& o) {
+    if (b.wave_size != 32) return scalar_pair_lane_bit(b, rs, in, o);
+    if (!(b.is_compute || b.is_fragment) || o.kind != OperandKind::SGPR ||
+        (!scalar_words_projectable(b, rs, o.value, 1) &&
+         !admit_arbitrary_scalar_mask(b, rs, in, 1)))
+        return 0;
+    auto word = rs.sreg.find(o.value);
+    if (word == rs.sreg.end() && (word = rs.sreg_input.find(o.value)) == rs.sreg_input.end())
+        return 0;
+    const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(31));
+    return b.ucmp(
+        Op_INotEqual,
+        b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, word->second, lane), b.uconst(1)),
+        b.uconst(0));
 }
 
 // The f16 bit pattern an inline float constant supplies in a 16-bit operand position (ISA Table 10

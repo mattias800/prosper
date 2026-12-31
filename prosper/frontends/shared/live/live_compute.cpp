@@ -162,6 +162,7 @@ extern "C" int prosper_vo_buffer_count();
 extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/compute_wave_admission.hpp"
 #include "shared/live/live_compute_storage_codec.hpp"
+#include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
@@ -11954,16 +11955,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                               low_latency_compile ? "disabled-for-cold-latency" : "driver-default");
             VkResult pipeline_result = VK_SUCCESS;
             {
-                // #3891 shader-compile: one clock pair per compute pipeline built (a cached one
-                // never gets here) -- including when the cache is full and it is not retained.
+                // #3891 shader-compile: every pipeline that is built, retained or not.
                 const prosper::diagnostics::perf::CostScope perf_pipeline(
                     prosper::diagnostics::perf::Cost::PipelineCreate);
+                const prosper::frontend::SlowPipelineNote slow(item.code_addr, spirv.size());
                 std::lock_guard<std::timed_mutex> cache_lock(ctx.pipeline_cache_mutex);
                 pipeline_result = vkCreateComputePipelines(
                     ctx.device, ctx.pipeline_cache, 1, &cpci, nullptr, &pipeline);
             }
             if (!vk_ok(pipeline_result, "compute-pipeline")) break;
-            if (trace) std::fprintf(stderr, "[compute]   compute pipeline ready\n");
             if (ctx.pipelines.size() < kMaxCachedComputePipelines) {
                 ctx.pipelines.emplace(std::move(pipeline_key),
                                       CachedComputePipeline{descriptor_layout, shader,

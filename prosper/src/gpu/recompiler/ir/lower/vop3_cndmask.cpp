@@ -3,6 +3,7 @@
 // unchanged.
 #include "gpu/recompiler/ir/lower/vop3_mask_lowering_internal.hpp"
 #include "gpu/recompiler/ir/ops/vector_cndmask.hpp"
+#include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_native_entry_exec_words.hpp"
 
 namespace prosper::gpu::ir {
@@ -39,6 +40,9 @@ std::optional<bool> Vop3MaskLowering::route_cndmask() {
         }
     }
     if (!m && s2.value == 106) m = native_compute_vcc_data_mask(b, rs, in);
+    // Numbers select by the lane's bit: functions of ray-tracing programs take such a flag from the
+    // record they were called through (Little Nightmares III).
+    if (!m) m = scalar_mask_lane_bit(b, rs, in, s2);
     // fv (not val): cndmask is float-modifier-capable and compilers emit it with -v/|v|
     // sources (sign-select idioms). Raw val() silently dropped neg/abs — the shader
     // recompiled "successfully" and computed the un-negated value. fv == val when no

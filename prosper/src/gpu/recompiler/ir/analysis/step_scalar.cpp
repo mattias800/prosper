@@ -94,7 +94,7 @@ void StepBuilder::read_scalar_operand(const Operand& operand, uint32_t words) {
         case OperandKind::VGPR: break;   // no scalar instruction has one
         case OperandKind::SGPR: first = scalar_word(operand.value); break;
         case OperandKind::Special:
-            if (operand.value == kNullWord) return;
+            if (operand.value == kNullWord || (is_window_base(operand) && words == 2)) return;
             if (operand.value == 251) return read_mask(kVccWord);   // VCCZ
             if (operand.value == 252) return read_exec();   // EXECZ
             if (operand.value == 253) return read_word(kSccWord);

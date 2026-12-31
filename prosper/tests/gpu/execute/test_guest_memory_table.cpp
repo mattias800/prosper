@@ -680,6 +680,30 @@ TEST_F(GuestMemoryLoads, FlatAddressesReachScratchAndSharedMemory) {
         << "an address in a window is not one without memory";
 }
 
+TEST_F(GuestMemoryLoads, TheRegistersThatNameTheWindows) {
+    constexpr uint32_t kProgram[] = {
+        0xbe9404ebu,   // s_mov_b64 s[20:21], src_shared_base
+        0xbe9604edu,   // s_mov_b64 s[22:23], src_private_base
+        0x34040082u,   // v_lshlrev_b32 v2, 2, v0
+        0x7e060217u,   // v_mov_b32 v3, s23
+        0xdc700000u, 0x007d0002u,   // flat_store_dword v[2:3], v0
+        0x7e100214u, 0x7e120215u, 0x7e140216u,   // v[8:10] = s[20:22]
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xdc304000u, 0x0b7f0002u,   // scratch_load_dword v11, v2, off (as gfx10.1 spells it)
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xe0782000u, 0x80020800u,   // buffer_store_dwordx4 v[8:11], v0, s[8:11], 0 idxen
+        0xbf810000u,
+    };
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(8, memory.view(0) + kResults, 16)};
+    run(kProgram, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    std::vector<std::array<uint32_t, 4>> results(kLanes);
+    std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(results[lane], (std::array<uint32_t, 4>{0, 0x80000000u, 0, lane}));
+}
+
 // Both windows end. What lies beyond has no storage here: a store is dropped, a load reads zero.
 TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
     for (const uint64_t high : {0x70000000ull, 0x80000000ull}) {

@@ -272,7 +272,8 @@ bool arbitrary_scalar_numbers(const SpirvCompute& b, const RegState& rs, const R
     });
 }
 
-bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+bool admit_arbitrary_scalar_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
+                                 int words) {
     if (!b.is_compute) return false;
     for (uint32_t k = 0; k < in.n_src; ++k) {
         const Operand& source = in.src[k];
@@ -280,7 +281,8 @@ bool admit_arbitrary_scalar_pair_mask(SpirvCompute& b, const RegState& rs, const
                           (source.kind == OperandKind::Special && source.value == 106);
         // A source that is a lane mask already is used as one; its dwords do not matter.
         if (pair && !rs.sreg_bool.contains(source.value) &&
-            (scalar_word_lost(rs, source.value) || scalar_word_lost(rs, source.value + 1)))
+            (scalar_word_lost(rs, source.value) ||
+             (words == 2 && scalar_word_lost(rs, source.value + 1))))
             return false;
     }
     return admit_arbitrary_placeholder_read(
