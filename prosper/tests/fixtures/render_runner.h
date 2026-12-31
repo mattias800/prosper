@@ -5938,6 +5938,7 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
         // must not come here: a game may start its next frame before the last one is presented, and
         // the frame whose clear is lost is drawn against the depth of the one before.
         static const bool htile_invalidates = []() {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, before anything could change it
             const char* v = getenv("PROSPER_DS_HTILE_INVALIDATE");   // 0: an experiment's arm
             return !(v && v[0] == '0');
         }();

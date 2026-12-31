@@ -419,6 +419,7 @@ void ime_note_controller_opened() {
 }
 
 bool host_keyboard_offered() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, before anything could change it
     return PROSPER_ENV_ON("PROSPER_HOST_KEYBOARD");
 }
 

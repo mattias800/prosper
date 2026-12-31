@@ -38,6 +38,7 @@ TEST(CompilesInFlight, AnEqualKeyWaitsAndFindsTheResult) {
     int compiled = 0;
     bool stored = false;
     std::vector<std::jthread> threads;
+    threads.reserve(8);
     for (int i = 0; i < 8; ++i)
         threads.emplace_back([&] {
             const int key = 7;
@@ -65,7 +66,7 @@ TEST(CompilesInFlight, ACompileThatThrowsLetsTheNextOneTry) {
         const Flight::Turn turn(flight, cache, key);
         lock.unlock();
         throw std::runtime_error("compile");
-    } catch (const std::runtime_error&) {}
+    } catch (const std::runtime_error& error) { EXPECT_STREQ(error.what(), "compile"); }
     std::unique_lock lock(cache);
     flight.wait(lock, key);   // does not wait for ever
 }
@@ -80,6 +81,7 @@ TEST(ShaderCache, ThreadsShareTheirModules) {
     clear_shader_recompile_cache();
     constexpr size_t kPrograms = 24, kThreads = 8;
     std::vector<std::array<uint32_t, 5>> programs;
+    programs.reserve(kPrograms);
     for (uint32_t i = 0; i < kPrograms; ++i) programs.push_back(program(0x3f000000u + i));
     const auto compile = [&](size_t i, uint64_t& identity) {
         return recompile_graphics_shader_cached_shared(ShaderProgramStage::Fragment,
@@ -91,6 +93,7 @@ TEST(ShaderCache, ThreadsShareTheirModules) {
     {
         std::barrier start(kThreads);
         std::vector<std::jthread> threads;
+        threads.reserve(kThreads);
         for (size_t t = 0; t < kThreads; ++t)
             threads.emplace_back([&, t] {
                 start.arrive_and_wait();
