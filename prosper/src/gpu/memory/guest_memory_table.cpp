@@ -198,6 +198,15 @@ GuestTableMiss take_guest_table_miss() {
             note[3]};
 }
 
+bool stores_by_address(const SpirvModule& module, const ShaderResourceTable& resources) {
+    const ShaderResource* const written =
+        guest_table_resource(resources, GuestTableResource::Written);
+    return written &&
+           std::ranges::any_of(module.reflection().report.descriptors, [&](const auto& used) {
+               return used.binding == written->binding && used.writable;
+           });
+}
+
 std::vector<GuestRange> take_guest_table_writes(const ShaderResourceTable& resources,
                                                 std::span<const host::DirectMemoryRun> runs) {
     const ShaderResource* const memory =

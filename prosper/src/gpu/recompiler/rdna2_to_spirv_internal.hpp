@@ -579,7 +579,8 @@ inline FlatAccessInfo flat_access_info(uint32_t opcode) {
 }
 
 // What a lane may address when the program computes its scratch addresses: a stack for a ray
-// traversal needs about 200 bytes. A program that allocates more is refused.
+// traversal needs about 200 bytes. How much the program allocates is not known here, so an access
+// beyond this has no effect, reads zero, and is noted (GuestTableNote::BeyondScratch).
 inline constexpr uint32_t kDynamicScratchBytes = 4096;
 
 struct StaticScratchLayout {

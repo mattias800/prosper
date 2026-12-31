@@ -101,6 +101,20 @@ void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote wh
         b.cbuf_store(b.uconst(i), words[i], *misses, true, noted);
 }
 
+void note_beyond_scratch(SpirvCompute& b, const ShaderResourceTable* rt, const RegState& rs,
+                         uint32_t when, uint32_t first, uint32_t components, uint32_t pc) {
+    const auto table = rt ? GuestTableReader::of(b, *rt) : std::nullopt;
+    if (!table) return;
+    const auto beyond = [&](uint32_t index) {
+        return b.logical_not(b.ucmp(Op_ULessThan, index, b.uconst(b.guest_scratch_dwords)));
+    };
+    uint32_t outside = beyond(first);
+    if (components > 1)
+        outside = b.lor(outside, beyond(b.ibin(Op_IAdd, first, b.uconst(components - 1))));
+    table->note(rs, b.land(when, outside), GuestTableNote::BeyondScratch,
+                {b.ibin(Op_ShiftLeftLogical, first, b.uconst(2)), b.uconst(0x70000000u)}, pc);
+}
+
 namespace {
 // The byte or halfword at byte address `lo` of the dword `word`. A halfword at byte 3 goes on in `next`.
 uint32_t narrow_word(SpirvCompute& b, uint32_t word, uint32_t next, uint32_t lo, uint32_t bits,
@@ -378,6 +392,10 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
     const auto word_index = [&](GuestAddress at) {
         return b.ibin(Op_ShiftRightLogical, at.lo, b.uconst(2));
     };
+    // Shared memory has an end as well. The flag stands for this instruction.
+    if (shared) b.lds_bounded = true;
+    if (scratch)
+        note_beyond_scratch(b, rt, rs, scratch, word_index(base), access.components, in.pc);
     uint32_t missed = b.bfalse();
     const auto dword = [&](GuestAddress at) {
         const auto place = table->find(at);

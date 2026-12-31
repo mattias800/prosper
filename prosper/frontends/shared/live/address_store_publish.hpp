@@ -10,10 +10,17 @@
 #include "host/memory/gpu_result_read_census.hpp"
 
 namespace prosper::frontend {
-inline void publish_stores_by_address(const prosper::gpu::ComputeItem& item) {
+// `noted`: the notes are back. A dispatch that failed after it reached the GPU has stored all the same,
+// and without its notes that may have been anywhere.
+inline void publish_stores_by_address(const prosper::gpu::ComputeItem& item, bool noted) {
     using namespace prosper::gpu;
-    if (!item.resources || !guest_table_resource(*item.resources, GuestTableResource::Written))
+    if (!item.resources || !stores_by_address(item.spirv, *item.resources)) return;
+    if (!noted) {
+        prosper::host::bring_all_guest_results_home();   // opens what the GPU already copied
+        for (const prosper::host::DirectMemoryRun& run : prosper::host::direct_memory_runs())
+            notify_guest_gpu_write(run.addr, run.bytes);
         return;
+    }
     set_guest_gpu_write_origin("compute-writeback(by-address)");
     for (const GuestRange& range :
          take_guest_table_writes(*item.resources, prosper::host::direct_memory_runs())) {

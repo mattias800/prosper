@@ -146,7 +146,9 @@ private:
         constexpr uint64_t kStep = host::kDirectMemoryExportStep;   // one import holds this much
         all_copies_.resize(4096);
         const uint32_t count = host::plan_all_guest_results_home(all_copies_);
-        for (host::GuestResultHomeCopy& copy : std::span(all_copies_).first(count)) {
+        // Nothing may stay in the list: the next plan would drop its owners under the handler's lock.
+        const auto copies = std::exchange(all_copies_, {});
+        for (const host::GuestResultHomeCopy& copy : std::span(copies).first(count)) {
             for (uint64_t done = 0, bytes = 0; done < copy.bytes; done += bytes) {
                 const uint64_t phys = copy.phys + done;
                 bytes = std::min(copy.bytes - done, kStep - phys % kStep);
@@ -156,7 +158,7 @@ private:
                 vkCmdCopyBuffer(command, reinterpret_cast<VkBuffer>(copy.gpu_handle), home.buffer,
                                 1, &region);
             }
-            planned_.push_back(std::move(copy));
+            planned_.push_back(copy);
         }
         return true;
     }

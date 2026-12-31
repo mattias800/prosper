@@ -50,6 +50,8 @@ std::optional<uint64_t> guest_table_element(const ShaderResource& element);
 enum class GuestTableResource : uint32_t { Directory, Memory, Misses, Written };
 void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
                             bool to_dispatch = true);
+// Whether a module translated with these resources stores through the table.
+bool stores_by_address(const SpirvModule& module, const ShaderResourceTable& resources);
 const ShaderResource* guest_table_resource(const ShaderResourceTable& resources,
                                            GuestTableResource which);
 
@@ -67,6 +69,7 @@ enum class GuestTableNote : uint32_t {
     NoMemory,
     UnknownBvhDescriptor,
     SwizzledBuffer,   // a loaded descriptor that swizzles or adds the thread id
+    BeyondScratch,   // a stack deeper than a lane has here: a push was dropped, or a pop read zero
 };
 
 // The last note since the previous call.

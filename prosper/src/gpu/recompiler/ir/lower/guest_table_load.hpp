@@ -16,6 +16,11 @@ struct GuestAddress {
     GuestAddress plus(SpirvCompute& b, uint32_t low, uint32_t high) const;
 };
 
+// Notes that an access of `components` dwords from scratch dword `first` on lies outside what a lane has,
+// where `when` holds.
+void note_beyond_scratch(SpirvCompute& b, const ShaderResourceTable* rt, const RegState& rs,
+                         uint32_t when, uint32_t first, uint32_t components, uint32_t pc);
+
 struct GuestTableReader {
     SpirvCompute& b;
     uint32_t directory, memory;   // bindings

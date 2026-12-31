@@ -13,6 +13,7 @@
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/producer_taint.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/execute/result_handover.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/indirect_draw.hpp"
@@ -9118,6 +9119,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             witness.host_data_size = g_compute_gds.size();
             table->resources.push_back(witness);
         }
+        if (table && !item.spirv.empty())
+            table->stores_by_address = stores_by_address(item.spirv, *table);
         item.resources = std::move(table);
         item.launch = launch;
         item.indirect_args_addr = dispatch.indirect ? dispatch.indirect_args_addr : 0;

@@ -113,7 +113,7 @@ void for_each_range(const ShaderResource& resource, Visit&& visit) {
 
 DispatchWrites possible_dispatch_writes(const ShaderResourceTable& table) {
     DispatchWrites writes;
-    writes.complete = true;
+    writes.complete = !table.stores_by_address;
     for (const ShaderResource& resource : table.resources) {
         if (resource.binding == kComputeInternalGdsBinding) writes.gds = true;
         if (resource.cls == ResourceClass::Texture || resource.host_data || resource.guest_table)

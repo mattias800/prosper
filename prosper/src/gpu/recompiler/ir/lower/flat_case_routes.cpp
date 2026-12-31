@@ -1,5 +1,6 @@
 // FLAT case routes moved verbatim from emit_alu.
 #include "gpu/recompiler/ir/lower/flat_case_routes.hpp"
+#include "gpu/recompiler/ir/lower/guest_table_load.hpp"
 #include "gpu/recompiler/ir/lower/flat_window_lowering.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -217,6 +218,7 @@ bool FlatCaseRoutes::computed_scratch() {
     const uint32_t first = b.ibin(Op_ShiftRightLogical, address, b.uconst(2));
     const uint32_t shift =
         b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, address, b.uconst(3)), b.uconst(3));
+    note_beyond_scratch(b, rt, rs, b.btrue(), first, access.components, in.pc);
     for (uint32_t c = 0; c < access.components; ++c) {
         const uint32_t index = c ? b.ibin(Op_IAdd, first, b.uconst(c)) : first;
         const int reg = in.dst.value + static_cast<int>(c);

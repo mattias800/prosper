@@ -13468,7 +13468,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);
         if (running && !ok) settle();
-        if (ok) prosper::frontend::publish_stores_by_address(item);
         if (ok) prosper::frontend::leave_images(ctx, item, images);
         if (running) {
             ctx.chained.push_back({ctx.hand_over_objects(), std::move(owned), running,
@@ -13478,6 +13477,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
     } while (false);
     // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.
+    if (submission_entered) prosper::frontend::publish_stores_by_address(item, ok);
     if (submission_entered && !ok)
         for (const BoundBuffer& buffer : buffers)
             if (buffer.in_place && buffer.writable) publish_in_place_output(item, buffer);

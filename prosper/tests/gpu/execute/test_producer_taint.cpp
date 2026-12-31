@@ -149,6 +149,17 @@ TEST(ProducerTaint, AProgramThatLoadsByAddressMayMeetAnyStaleRange) {
     EXPECT_FALSE(taint.may_be_stale(0x10000u, 12u));
 }
 
+// What such a program did not store may be anywhere.
+TEST(ProducerTaint, AFailedProgramThatStoresByAddressLeavesAllMemoryInDoubt) {
+    ShaderResourceTable writer;
+    writer.resources = {buffer(0x40000u, 0x100u)};
+    EXPECT_TRUE(possible_dispatch_writes(writer).complete);
+    writer.stores_by_address = true;
+    ProducerTaint taint;
+    taint.failed(possible_dispatch_writes(writer), {0x1234u});
+    EXPECT_TRUE(taint.may_be_stale(0x900000u, 12u));
+}
+
 // The same direct memory mapped twice: a failed write through one mapping, a reader through the other.
 TEST(ProducerTaint, StalenessFollowsAnotherMappingOfTheSameMemory) {
     const auto hle = [](const char* name) { return prosper::Hle::lookup(prosper::nid_hash(name)); };
