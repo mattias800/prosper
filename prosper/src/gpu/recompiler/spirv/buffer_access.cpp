@@ -95,7 +95,8 @@ uint32_t SpirvCompute::relocation_carrier_load(uint32_t idx) {
 void SpirvCompute::cbuf_store(uint32_t idx, uint32_t value, uint32_t binding, bool predicated,
                               uint32_t pred, bool coherent_access) {
     cbuf_ordinary_accesses.insert(binding);
-    if (cbuf_table_arity.count(binding)) invalid_cbuf_array_access = true;
+    if (binding != stored_cbuf_array && cbuf_table_arity.count(binding))
+        invalid_cbuf_array_access = true;
     uint32_t buf = buf_for_binding(binding);
     if (coherent_access) mark_cbuf_coherent(binding);
     auto emit = [&]() {

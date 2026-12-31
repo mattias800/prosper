@@ -370,8 +370,7 @@ bool relative_constant_offset(const SpirvCompute& b, uint32_t value, uint32_t& o
 
 bool vector_write_completes_active_word(const Rdna2Inst& in) {
     return complete_full_word_write(in) ||
-           (in.fmt == Rdna2Format::FLAT && in.opcode >= 0x08 && in.opcode <= 0x0f &&
-            (in.flat_segment == 0 || in.flat_segment == 2) && !in.flat_lds &&
+           (in.fmt == Rdna2Format::FLAT && in.opcode >= 0x08 && in.opcode <= 0x0f && !in.flat_lds &&
             in.src[0].kind == OperandKind::VGPR && in.src[0].value >= 0 && in.src[0].value < 255 &&
             in.src[1].kind == OperandKind::Special && in.src[1].value == 125);
 }
@@ -544,8 +543,8 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         if (in.fmt == Rdna2Format::FLAT && in.src[0].kind == OperandKind::VGPR) {
             // The architectural FLAT/GLOBAL pointer is a pair even when a resolved window
             // lowers its offset using only the low word. A binding cannot supply either word.
-            address_word(in.src[0].value);
-            address_word(in.src[0].value + 1);
+            for (uint32_t word = 0; word < rdna2_vgpr_source_span(in, 0); ++word)
+                address_word(in.src[0].value + static_cast<int>(word));
         } else if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) {
             const uint32_t words = ((in.literal >> 12) & 1u) + ((in.literal >> 13) & 1u);
             for (uint32_t word = 0; word < words; ++word)

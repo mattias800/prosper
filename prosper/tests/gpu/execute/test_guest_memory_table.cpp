@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -547,6 +548,188 @@ TEST_F(GuestMemoryLoads, FollowPointersThatTheProgramComputes) {
 }
 
 // The shader might load what it stored, and a copy would not show it.
+// The words of the program that writes Little Nightmares III's ray-tracing trees: the size of the
+// descriptor is a number that the program loads and changes.
+TEST_F(GuestMemoryLoads, StoreThroughADescriptorThatTheProgramBuilt) {
+    constexpr uint32_t kProgram[] = {
+        0xe0300000u, 0x80000400u,   // buffer_load_dword v4, off, s[0:3], 0
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0x4a080881u,   // v_add_nc_u32 v4, 1, v4
+        0xbe880404u,   // s_mov_b64 s[8:9], s[4:5]
+        0x7e140504u,   // v_readfirstlane_b32 s10, v4
+        0xbe8b0307u,   // s_mov_b32 s11, s7
+        0x7e0a0300u,   // v_mov_b32 v5, v0
+        0x7e0c02ffu, 0x5a5a5a5au,   // v_mov_b32 v6, 0x5a5a5a5a
+        0xe0742000u, 0x80020500u,   // buffer_store_dwordx2 v[5:6], v0, s[8:11], 0 idxen
+        0xbf810000u,
+    };
+    // Eight-byte records over a page boundary, 40 of them: the other lanes store nothing.
+    constexpr uint64_t kTo = kPage * 3 - 64;
+    constexpr uint32_t kRecords = 40;
+    const uint32_t count = kRecords - 1;
+    std::memcpy(memory.view(0) + kPointers, &count, sizeof count);
+    std::vector<uint8_t> before(memory.view(0), memory.view(0) + kSize);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 4)};
+    const uint64_t to = address(kTo);
+    std::vector<uint32_t> user(16);
+    user[4] = static_cast<uint32_t>(to);
+    user[5] = static_cast<uint32_t>(to >> 32u) | 8u << 16u;
+    user[7] = 0x16204u;
+    std::set<uint64_t> announced;   // blocks of 4 KiB
+    gpu::set_guest_gpu_write_observer([&](uint64_t addr, uint64_t bytes, const char*) {
+        for (uint64_t at = addr; at < addr + bytes; at += 0x1000) announced.insert(at);
+    });
+    run(kProgram, table, user);
+    gpu::set_guest_gpu_write_observer({});
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t lane = 0; lane < kRecords; ++lane) {
+        const std::array<uint32_t, 2> record{lane, 0x5a5a5a5au};
+        std::memcpy(before.data() + kTo + lane * 8ull, record.data(), 8);
+    }
+    EXPECT_EQ(std::memcmp(memory.view(1), before.data(), kSize), 0);
+    // Both views of the two blocks of 4 KiB are announced, and nothing else.
+    std::set<uint64_t> expected;
+    for (int view : {0, 1})
+        for (const uint64_t at : {kPage * 3 - 0x1000, kPage * 3})
+            expected.insert(address(at, view));
+    EXPECT_EQ(announced, expected);
+}
+
+TEST_F(GuestMemoryLoads, StoreWhereTheirPointersPoint) {
+    constexpr uint32_t kProgram[] = {
+        0xe0342000u, 0x80000200u,   // buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0x7e080300u,   // v_mov_b32 v4, v0
+        0x7e0a02ffu, 0x5a5a5a5au,   // v_mov_b32 v5, 0x5a5a5a5a
+        0x7da80090u,   // v_cmpx_gt_u32 16, v0
+        0xdc748000u, 0x007d0402u,   // global_store_dwordx2 v[4:5], v[2:3], off
+        0xbf810000u,
+    };
+    (void)gpu::take_guest_table_miss();
+    std::vector<uint64_t> addresses(kLanes);
+    // Lane 0 stores over a page boundary, lane 7 nowhere, and lanes 16 and up do not run.
+    for (uint32_t i = 0; i < kLanes; ++i)
+        addresses[i] = i == 7 ? 0x123456789000ull : address(i * 0x808ull + kPage - 4, i % 2);
+    std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
+    std::vector<uint8_t> expected(memory.view(0), memory.view(0) + kSize);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8)};
+    run(kProgram, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t lane = 0; lane < 16; ++lane) {
+        const std::array<uint32_t, 2> pair{lane, 0x5a5a5a5au};
+        if (lane != 7) std::memcpy(expected.data() + lane * 0x808ull + kPage - 4, pair.data(), 8);
+    }
+    EXPECT_EQ(std::memcmp(memory.view(1), expected.data(), kSize), 0);
+    const auto miss = gpu::take_guest_table_miss();
+    EXPECT_EQ(miss.what, gpu::GuestTableNote::NoMemory);
+    EXPECT_EQ(miss.address, 0x123456789000ull);
+}
+
+// A ray traversal keeps its stack in shared memory and, where that is full, in scratch. It pushes with
+// one flat store to an address in either window, and pops with ds_read_b32 or scratch_load_dword.
+// Zeroes a dword of scratch and of shared memory, stores lane + 100 where the lane's pointer says, and
+// reads back all three.
+constexpr uint32_t kWindowProgram[] = {
+    0xe0342000u, 0x80000200u,   // buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+    0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+    0x340c0082u,   // v_lshlrev_b32 v6, 2, v0
+    0x7e0e0280u,   // v_mov_b32 v7, 0
+    0xd8340000u, 0x00000706u,   // ds_write_b32 v6, v7
+    0xdc704000u, 0x007d0706u,   // scratch_store_dword v6, v7, off
+    0x4a0800ffu, 0x00000064u,   // v_add_nc_u32 v4, 0x64, v0
+    0xdc700000u, 0x007d0402u,   // flat_store_dword v[2:3], v4
+    0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+    0xd8d80000u, 0x08000006u,   // ds_read_b32 v8, v6
+    0xdc304000u, 0x097d0006u,   // scratch_load_dword v9, v6, off
+    0xdc300000u, 0x0a7d0002u,   // flat_load_dword v10, v[2:3]
+    0x7e160303u,   // v_mov_b32 v11, v3
+    0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+    0xe0782000u, 0x80020800u,   // buffer_store_dwordx4 v[8:11], v0, s[8:11], 0 idxen
+    0xbf810000u,
+};
+
+TEST_F(GuestMemoryLoads, FlatAddressesReachScratchAndSharedMemory) {
+    std::vector<uint64_t> addresses(kLanes);
+    const auto window = [](uint32_t lane) { return lane % 3; };   // scratch, shared, guest memory
+    for (uint32_t i = 0; i < kLanes; ++i)
+        addresses[i] = window(i) == 0   ? 0x70000000'00000000ull + i * 4ull
+                       : window(i) == 1 ? 0x80000000'00000000ull + i * 4ull
+                                        : address(i * 0x100ull);
+    std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
+    (void)gpu::take_guest_table_miss();
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, memory.view(0) + kResults, 16)};
+    run(kWindowProgram, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    std::vector<std::array<uint32_t, 4>> results(kLanes);
+    std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        SCOPED_TRACE(lane);
+        const uint32_t pushed = lane + 100;
+        EXPECT_EQ(results[lane][0], window(lane) == 1 ? pushed : 0u) << "shared memory";
+        EXPECT_EQ(results[lane][1], window(lane) == 0 ? pushed : 0u) << "scratch";
+        EXPECT_EQ(results[lane][2], pushed) << "read back through the same address";
+        uint32_t guest = 0;
+        std::memcpy(&guest, memory.view(1) + lane * 0x100ull, 4);
+        EXPECT_EQ(guest, window(lane) == 2 ? pushed : lane * 0x40u * 0x01030507u);
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing)
+        << "an address in a window is not one without memory";
+}
+
+TEST_F(GuestMemoryLoads, TheRegistersThatNameTheWindows) {
+    constexpr uint32_t kProgram[] = {
+        0xbe9404ebu,   // s_mov_b64 s[20:21], src_shared_base
+        0xbe9604edu,   // s_mov_b64 s[22:23], src_private_base
+        0x34040082u,   // v_lshlrev_b32 v2, 2, v0
+        0x7e060217u,   // v_mov_b32 v3, s23
+        0xdc700000u, 0x007d0002u,   // flat_store_dword v[2:3], v0
+        0x7e100214u, 0x7e120215u, 0x7e140216u,   // v[8:10] = s[20:22]
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xdc304000u, 0x0b7f0002u,   // scratch_load_dword v11, v2, off (as gfx10.1 spells it)
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xe0782000u, 0x80020800u,   // buffer_store_dwordx4 v[8:11], v0, s[8:11], 0 idxen
+        0xbf810000u,
+    };
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(8, memory.view(0) + kResults, 16)};
+    run(kProgram, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    std::vector<std::array<uint32_t, 4>> results(kLanes);
+    std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(results[lane], (std::array<uint32_t, 4>{0, 0x80000000u, 0, lane}));
+}
+
+// Both windows end. What lies beyond has no storage here: a store is dropped, a load reads zero.
+TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
+    for (const uint64_t high : {0x70000000ull, 0x80000000ull}) {
+        SCOPED_TRACE(high);
+        std::vector<uint64_t> addresses(kLanes);
+        for (uint32_t i = 0; i < kLanes; ++i)
+            addresses[i] = high << 32 | ((i % 2 ? 0xfffff000ull : 0x10000ull) + i * 4ull);
+        std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
+        (void)gpu::take_guest_table_miss();
+        gpu::ShaderResourceTable table;
+        table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                           buffer(8, memory.view(0) + kResults, 16)};
+        run(kWindowProgram, table, std::vector<uint32_t>(16));
+        if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+        std::vector<std::array<uint32_t, 4>> results(kLanes);
+        std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 16);
+        for (uint32_t lane = 0; lane < kLanes; ++lane)
+            EXPECT_EQ(results[lane],
+                      (std::array<uint32_t, 4>{0, 0, 0, static_cast<uint32_t>(high)}))
+                << "lane " << lane;
+        EXPECT_EQ(gpu::take_guest_table_miss().what, high == 0x70000000ull
+                                                         ? gpu::GuestTableNote::BeyondScratch
+                                                         : gpu::GuestTableNote::Nothing);
+    }
+}
+
 TEST_F(GuestMemoryLoads, ADispatchThatStoresIntoACopyIsDeclined) {
     alignas(64) static std::array<uint8_t, size_t{kLanes} * 16> outside{};   // not of direct memory
     std::memcpy(memory.view(0) + kPointers, std::vector<uint64_t>(kLanes, address(0x100)).data(),

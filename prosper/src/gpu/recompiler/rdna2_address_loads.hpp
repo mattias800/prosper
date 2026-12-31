@@ -1,5 +1,5 @@
-// Which loads can go by guest address (ADR 0042): the program has the address, or the descriptor, as
-// numbers of its own.
+// Which loads and stores can go by guest address (ADR 0042): the program has the address, or the
+// descriptor, as numbers of its own.
 #pragma once
 #include "gpu/recompiler/rdna2_decode.hpp"
 
@@ -12,7 +12,7 @@
 namespace prosper::gpu {
 struct ShaderResourceTable;
 
-struct AddressLoad {
+struct AddressLoad {   // or a store
     uint32_t pc = 0;
     // The descriptor comes from one immediate load on every path: the offset it is published under.
     std::optional<uint32_t> descriptor_key;
@@ -21,8 +21,8 @@ struct AddressLoad {
     std::set<uint32_t> through;
 };
 
-// FLAT and GLOBAL loads, ray tests, and the scalar and buffer_load_dword* reads whose pointer or
-// descriptor the program computed or loaded. Not the tables inside the program itself.
+// FLAT and GLOBAL loads and stores, ray tests, and the scalar loads, buffer_load* and buffer_store_dword*
+// whose pointer or descriptor the program computed or loaded. Not the tables inside the program itself.
 std::vector<AddressLoad> address_loads(const std::vector<Rdna2Inst>& program);
 
 // Whether one of them has no buffer of its own in the table.

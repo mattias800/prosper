@@ -26,6 +26,9 @@ happens without being tracked is a mapping the rest of prosper cannot see.
   feature-level guard before any system header.
 * `hle/kernel/` owns the event queues an APR completion is posted to.
 
+`virtual_query.hpp` is what `sceKernelVirtualQuery` answers, once for both platform arms: the guest's own
+mappings first, then what the host mapped for it (module images, stacks), else the next mapping or EACCES.
+
 `direct_views.hpp` holds the views of direct memory that an unmap or a replacement is about to
 remove, so that they can be entered again when the host refuses.
 

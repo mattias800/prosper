@@ -431,6 +431,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             return true;
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) return false;
         if (source.kind == OperandKind::Special && source.value == 125) return true;   // SGPR_NULL
+        if (is_window_base(source)) return width == 2;
         if (source.kind == OperandKind::Special && source.value == 253)
             return width == 1 && definite_scc;
         if (source.kind == OperandKind::Special && (source.value == 126 || source.value == 127))

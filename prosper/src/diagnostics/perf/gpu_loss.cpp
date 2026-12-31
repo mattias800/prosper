@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <mutex>
@@ -13,6 +14,7 @@
 
 namespace prosper::diagnostics::perf {
 namespace {
+std::atomic<bool> submissions_closed{false};
 struct State {
     std::mutex mutex;
     std::array<GpuWait, kGpuWaitHistory> ring;
@@ -150,8 +152,12 @@ void note_gpu_wait(const GpuWork& work, double ms, bool completed) {
     });
 }
 
+void note_submissions_closed(bool closed) {
+    submissions_closed.store(closed);
+}
+
 bool note_gpu_loss(const GpuWork& reporter, const char* stage, uint64_t last_number) {
-    if (!enabled()) return false;
+    if (!enabled() || submissions_closed.load()) return false;
     State& s = state();
     std::string report;
     {

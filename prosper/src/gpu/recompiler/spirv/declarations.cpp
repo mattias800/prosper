@@ -131,6 +131,7 @@ void SpirvCompute::declare_guest_scratch(const StaticScratchLayout& layout) {
         guest_scratch_min_byte = layout.min_byte;
         guest_scratch_saddr = layout.saddr;
         guest_scratch_dwords = layout.dwords;
+        guest_scratch_dynamic = layout.dynamic;
         const uint32_t array = id();
         put(types, Op_TypeArray, {array, t_u32, uconst(layout.dwords)});
         uint32_t ptr_array = 0;

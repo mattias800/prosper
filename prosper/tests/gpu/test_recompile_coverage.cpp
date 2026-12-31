@@ -1751,8 +1751,17 @@ int main() {
     };
     RecompileCoverage dynamic = recompile_coverage(
         scratch_dynamic, sizeof(scratch_dynamic) / sizeof(scratch_dynamic[0]));
-    CHECK(dynamic.total == 1 && dynamic.unsupported == 1 && dynamic.first_bad_op == 0x0cu,
-          "dynamic private addresses remain explicit unsupported coverage");
+    CHECK(dynamic.total == 1 && dynamic.alu == 1 && dynamic.unsupported == 0,
+          "a scratch address that the program computes is covered");
+    const uint32_t scratch_high_half[] = {
+        0xdc844000u,
+        0x007d0002u,   // scratch_load_ubyte_d16_hi v0, v2, off
+        0xBF810000u,
+    };
+    RecompileCoverage high_half =
+        recompile_coverage(scratch_high_half, std::size(scratch_high_half));
+    CHECK(high_half.total == 1 && high_half.unsupported == 1 && high_half.first_bad_op == 0x21u,
+          "a scratch load into the high half remains explicit unsupported coverage");
 
     const uint32_t global_address[] = {
         0xdc308000u, 0x007d0002u, // global_load_dword v0, v[2:3], off

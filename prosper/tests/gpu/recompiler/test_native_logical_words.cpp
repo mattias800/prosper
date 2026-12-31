@@ -216,16 +216,35 @@ TEST(NativeLogicalWords, MaskOnlyVccDestinationCannotDeferItsBallotToDataRead) {
 }
 
 TEST(NativeLogicalWords, MissingOrMarkedHighPeerDoesNotGrantDataAuthority) {
-    for (int mode = 0; mode < 4; ++mode) {
+    for (int mode = 0; mode < 3; ++mode) {
         Emitter e;
         if (mode == 0) e.rs.sreg.erase(1);
         if (mode == 1) e.rs.sreg_merge_placeholder.insert(1);
-        if (mode == 2) e.rs.sreg_memory_pattern.insert(1);
-        if (mode == 3) e.rs.unavailable_saved_mask_words.insert(1);
+        if (mode == 2) e.rs.unavailable_saved_mask_words.insert(1);
         ASSERT_TRUE(e.emit(e.instruction({logical(0x11)})));
         e.expect_gap(20);
         EXPECT_EQ(ballots(e.b), 0u);
     }
+}
+
+// Little Nightmares III divides a 64-bit number that it loaded: s_ashr_i64, s_xor_b64, s_sub_u32.
+TEST(NativeLogicalWords, LoadedWordsAreDataAndStayMarkedAsLoaded) {
+    Emitter e;
+    for (int word : {0, 1, 2, 3}) e.rs.sreg_memory_pattern.insert(word);
+    ASSERT_TRUE(e.emit(e.instruction({logical(0x13, 106)})));
+    EXPECT_EQ(ballots(e.b), 0u) << "the bits of memory are not a ballot of this wave";
+    EXPECT_TRUE(e.rs.sreg_memory_pattern.contains(106));
+    bool ok = true;
+    operand_bits(e.b, e.rs, {}, {OperandKind::Special, 107}, &ok);
+    EXPECT_TRUE(ok);
+    e.expect_values(106, expected(0x13));
+}
+
+TEST(NativeLogicalWords, ShiftsWithTheSignIntoVcc) {
+    Emitter e;
+    e.pair(0, 0x8123456789abcdefull);
+    ASSERT_TRUE(e.emit(e.instruction({0x91eabf00u})));   // s_ashr_i64 vcc, s[0:1], 63
+    e.expect_values(106, UINT64_MAX);
 }
 
 TEST(NativeLogicalWords, OlderInputMapCannotRepairACurrentMaskOnlyPair) {

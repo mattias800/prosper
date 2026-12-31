@@ -273,10 +273,10 @@ uint32_t rdna2_vgpr_source_span(const Rdna2Inst& in, uint32_t source_index) {
         return 0;
     // Ordinary FLAT/GLOBAL pointers consume both physical words. Inventory the high word
     // before dispatcher storage can turn its absence into an unmarked reload.
-    // Beside an SADDR the VGPR is one unsigned 32-bit offset (ISA 70648 9.3).
-    if (in.fmt == Rdna2Format::FLAT && source_index == 0 &&
-        (in.flat_segment == 0 || in.flat_segment == 2))
-        return rdna2_flat_saddr_words(in) ? 1 : 2;
+    // Beside an SADDR the VGPR is one unsigned 32-bit offset (ISA 70648 9.3), and so is the offset
+    // in scratch memory.
+    if (in.fmt == Rdna2Format::FLAT && source_index == 0)
+        return in.flat_segment == 1 || rdna2_flat_saddr_words(in) ? 1 : 2;
     // Buffer packets select zero, one or two VADDR words; unused encoded fields are not reads.
     if ((in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) && source_index == 0)
         return ((in.literal >> 12) & 1u) + ((in.literal >> 13) & 1u);
@@ -628,14 +628,15 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
                     const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;
                     // V_CNDMASK_B32 moves bits: a select on it zero-extends alike (Silent Hill
-                    // 2's `v_cndmask_b32_sdwa v0, v0, v1, vcc src0_sel:WORD_0`). Its sub-dword
-                    // destinations are admitted below.
+                    // 2's `v_cndmask_b32_sdwa v0, v0, v1, vcc src0_sel:WORD_0`), and a field of the
+                    // destination is written alike (Little Nightmares III's 0x0210caf9 0x85840565,
+                    // `v_cndmask_b32_sdwa v8, s101, s101, vcc dst_sel:WORD_1 dst_unused:UNUSED_PAD
+                    // src0_sel:WORD_0 src1_sel:WORD_1`).
                     // CONFIDENCE: MED -- SEXT extends the field there as it does for an integer.
                     // llvm-mc has no spelling for it on this opcode, but Bink's decoder (Demon's
                     // Souls, 0x021816f9 0x0d0c060c) selects between the signed 16-bit halves that
                     // its neighbours read with `v_mov_b32_sdwa ..., sext(v12)`.
-                    const bool selects_dword = op == 0x01u && dsel == 6u;
-                    if ((integer_op || selects_dword) && dsel <= 6u && (dun == 0u || dun == 2u) &&
+                    if ((integer_op || op == 0x01u) && dsel <= 6u && (dun == 0u || dun == 2u) &&
                         s0sel <= 6u && s1sel <= 6u && !(s0_sext && s0sel == 6u) &&
                         !(s1_sext && s1sel == 6u) && !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u) &&
                         !i.clamp && !i.omod) {
@@ -666,22 +667,6 @@ void decode_operands(Rdna2Inst& i) {
                         !((sd >> 19) & 0x9u) && !((sd >> 27) & 0x9u) && !i.omod) {
                         i.sdwa_dst_sel = (uint8_t)dsel; i.sdwa_dst_unused = (uint8_t)dun;
                         i.sdwa_src0_sel = (uint8_t)s0sel; i.sdwa_src1_sel = (uint8_t)s1sel;
-                        i.has_modifier = false;
-                    }
-                }
-                // WORD-destination v_cndmask_b32_sdwa selects one 16-bit source through VCC and
-                // preserves the opposite destination half (the producer's packed conditional).
-                else if (i.has_modifier && ((w >> 25) & 0x3Fu) == 0x01u) {
-                    uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
-                    uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
-                    if ((dsel == 4u || dsel == 5u) && dun == 2u &&
-                        s0sel >= 4u && s0sel <= 6u && s1sel >= 4u && s1sel <= 6u &&
-                        !((sd >> 19) & 0x9u) && !((sd >> 27) & 0x9u) && !i.clamp && !i.omod &&
-                        !i.src_neg[0] && !i.src_abs[0] && !i.src_neg[1] && !i.src_abs[1]) {
-                        i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
-                        i.sdwa_dst_unused = static_cast<uint8_t>(dun);
-                        i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
-                        i.sdwa_src1_sel = static_cast<uint8_t>(s1sel);
                         i.has_modifier = false;
                     }
                 }
@@ -1037,6 +1022,13 @@ void decode_operands(Rdna2Inst& i) {
             else
                 i.src[0] = vgpr(vaddr);
             i.src[1] = decode_src_field(saddr);
+            // 0x7f where a scratch instruction has neither: its offset is the whole address.
+            // CONFIDENCE: HIGH -- llvm-mc gfx1030: `scratch_store_dword off, v32, off offset:16` is
+            // dc704010 007f2000, and with a VGPR it is 0x7d.
+            if (i.flat_segment == 1u && saddr == 0x7Fu) {
+                i.src[0] = {};
+                i.src[1] = {OperandKind::Special, 125};
+            }
             i.n_src = 2;
             break;
         }
@@ -1503,6 +1495,8 @@ uint32_t rdna2_mimg_read_address_count(const Rdna2Inst& in) {
         count = body;   // IMAGE_LOAD
     } else if (in.opcode == 0x01u) {
         count = body + 1u;   // IMAGE_LOAD_MIP: the mip level follows the body
+    } else if (in.opcode == 0x0eu) {
+        count = 1u;   // IMAGE_GET_RESINFO: the mip level alone
     } else if (sample >= 0x20u && sample <= 0x5fu && in.mimg_dim < 6u) {
         // Sample (0x20-0x3F) and gather4 (0x40-0x5F): bit 4 = _O, bit 3 = _C, and the low three
         // bits select none, _CL, _D, _D_CL, _L, _B, _B_CL, _LZ. The derivatives of the body's

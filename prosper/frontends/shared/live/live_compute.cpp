@@ -1,3 +1,4 @@
+#include "shared/live/address_store_publish.hpp"
 #include "shared/live/bridged_image_copy.hpp"
 #include "shared/live/compute_wait_census.hpp"
 #include "shared/live/compressed_base_proof.hpp"
@@ -161,6 +162,7 @@ extern "C" int prosper_vo_buffer_count();
 extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/compute_wave_admission.hpp"
 #include "shared/live/live_compute_storage_codec.hpp"
+#include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
@@ -203,8 +205,8 @@ LiveComputeBufferDescriptorPlan plan_live_compute_buffer_descriptors(
         if (descriptor.descriptor_count == kDescriptorArityUnknown ||
             (array && descriptor.descriptor_count != runtime_count) ||
             (!array && descriptor.descriptor_count != 1u) ||
-            (array && (!descriptor_indexing_support || descriptor.writable ||
-                       descriptor.atomic_access)))
+            (array && (!descriptor_indexing_support || descriptor.atomic_access ||
+                       (descriptor.writable && !resource->guest_table))))
             return plan;
         if (total + runtime_count > UINT32_MAX) return plan;
 
@@ -5578,6 +5580,7 @@ static void notify_unchanged_buffer_for(const KnownFillProof* known_fill, const 
 static void publish_in_place_output(const prosper::gpu::ComputeItem& item,
                                     const BoundBuffer& buffer) {
     const prosper::gpu::ShaderResource& r = *buffer.resource;
+    if (r.guest_table) return;   // see publish_stores_by_address
     prosper::gpu::set_guest_gpu_write_origin("compute-writeback(in-place)");
     notify_output_write(&r, reinterpret_cast<uint8_t*>(r.gpu_addr), buffer.bytes);
     prosper::gpu::set_guest_gpu_write_origin(nullptr);
@@ -7676,7 +7679,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (trace)
             std::fprintf(stderr,
                          "[compute] program 0x%llx has an unsupported buffer-array binding "
-                         "(descriptor-indexing=%u; arrays must be read-only)\n",
+                         "(descriptor-indexing=%u; only the guest memory table may be written)\n",
                          static_cast<unsigned long long>(item.code_addr),
                          ctx.descriptor_indexing_support ? 1u : 0u);
         return decline("buffer-array-binding-unsupported");
@@ -7912,7 +7915,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 ? prosper::frontend::output_loads_would_miss(in_place, buffer_resources)
                 : nullptr;
         // Any of the results that are kept elsewhere may be what the shader looks for.
-        if (reads_all_memory) prosper::host::bring_all_guest_results_home();
+        if (reads_all_memory) ctx.guest_pages_needed.add_all(ctx.guest_memory);
         for (size_t i = 0; i < buffers.size(); i++) {
             const size_t descriptor_index = buffers[i].descriptor_index;
             const SpirvDescriptorBinding& descriptor = descriptors[descriptor_index];
@@ -7939,7 +7942,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     skip_buffer(descriptor.binding, resource,
                                 stores_elsewhere
                                     ? "an output is a copy that loads by address would not see"
-                                    : "guest memory table cannot be imported");
+                                    : in_place[i].why_copied);
                     break;
                 }
                 buffers[i].resource = resource;
@@ -11952,16 +11955,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                               low_latency_compile ? "disabled-for-cold-latency" : "driver-default");
             VkResult pipeline_result = VK_SUCCESS;
             {
-                // #3891 shader-compile: one clock pair per compute pipeline built (a cached one
-                // never gets here) -- including when the cache is full and it is not retained.
+                // #3891 shader-compile: every pipeline that is built, retained or not.
                 const prosper::diagnostics::perf::CostScope perf_pipeline(
                     prosper::diagnostics::perf::Cost::PipelineCreate);
+                const prosper::frontend::SlowPipelineNote slow(item.code_addr, spirv.size());
                 std::lock_guard<std::timed_mutex> cache_lock(ctx.pipeline_cache_mutex);
                 pipeline_result = vkCreateComputePipelines(
                     ctx.device, ctx.pipeline_cache, 1, &cpci, nullptr, &pipeline);
             }
             if (!vk_ok(pipeline_result, "compute-pipeline")) break;
-            if (trace) std::fprintf(stderr, "[compute]   compute pipeline ready\n");
             if (ctx.pipelines.size() < kMaxCachedComputePipelines) {
                 ctx.pipelines.emplace(std::move(pipeline_key),
                                       CachedComputePipeline{descriptor_layout, shader,
@@ -13247,7 +13249,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             running = ctx.record_completion_number(command);
         } else {
             prosper::frontend::make_left_images_visible(command, images);
-            ctx.guest_pages_needed.bring_home_by_cpu();
         }
         if (!vk_ok(vkEndCommandBuffer(command), "command-end")) break;
         if (prosper::frontend::alias_census_enabled()) {
@@ -13285,7 +13286,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         std::array<VkCommandBuffer, 2> commands{ctx.home_copies, command};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &commands[1];
-        if (trace) std::fprintf(stderr, "[compute]   submitting dispatch\n");
         // #1270: when prosper-app presents on this same (shared) queue, serialize the submit CALL against
         // its present submits. No-op relaxed atomic load until the app adopts the shared queue.
         // #3225: the GPU submit gate refuses a NEW dispatch once prosper-app has begun shutting
@@ -13297,6 +13297,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // cleanup() below is correct rather than the retain-everything device-lost path.
         VkResult compute_submit_rc = VK_SUCCESS;
         bool submit_gate_refused = false;
+        uint32_t promised = running;   // what the readers of results wait for
+        const auto number = [&](VkCommandBuffer copies) {
+            return running ? running : promised = ctx.record_completion_number(copies);
+        };
         {
             prosper::GpuSubmitRegion submit_gate;
             if (!submit_gate.admitted()) {
@@ -13308,12 +13312,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 g_live_compute_queue_submit_attempts.fetch_add(1, std::memory_order_relaxed);
                 submission_entered = true;
                 prosper::frontend::note_dispatch_submitted(item, running);
-                if (running && !ctx.guest_pages_needed.empty() &&
-                    ctx.guest_pages_needed.record(ctx.home_copies, running, owned->copied_home)) {
-                    submit.commandBufferCount = 2;
-                    submit.pCommandBuffers = commands.data();
+                if (!ctx.guest_pages_needed.empty() &&
+                    ctx.guest_pages_needed.record(ctx.home_copies, number, owned->copied_home)) {
+                    if (!running) prosper::host::note_gpu_work_submitted(promised);
+                    submit.commandBufferCount = 2, submit.pCommandBuffers = commands.data();
                 }
-                // Others may be waiting for this dispatch from here on.
                 compute_submit_rc = VkResult(g_forced_queue_submit_result_for_test.exchange(
                     VK_SUCCESS, std::memory_order_acq_rel));
                 if (compute_submit_rc == VK_SUCCESS)
@@ -13325,14 +13328,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             : lk->submit(ctx.queue, 1, &submit, ctx.dispatch_fence);
             }
         }
-        if (running && !submit_gate_refused && compute_submit_rc != VK_SUCCESS) {
+        if (promised && !submit_gate_refused && compute_submit_rc != VK_SUCCESS) {
             // The CPU does what was promised, then says that the dispatch is over.
             ctx.retire_chained(true);
             if (compute_submit_rc != VK_ERROR_DEVICE_LOST)
-                prosper::host::wait_for_gpu_completion(running - 1,
+                prosper::host::wait_for_gpu_completion(promised - 1,
                                                        prosper::host::GpuCompletionReader::Retire);
             ctx.guest_pages_needed.submitted(false);
-            prosper::host::gpu_work_never_ran(*ctx.completion_word, running);
+            prosper::host::gpu_work_never_ran(*ctx.completion_word, promised);
         }
         ctx.guest_pages_needed.submitted(true);
         if (submit_gate_refused) {
@@ -13474,6 +13477,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
     } while (false);
     // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.
+    if (submission_entered) prosper::frontend::publish_stores_by_address(item, ok);
     if (submission_entered && !ok)
         for (const BoundBuffer& buffer : buffers)
             if (buffer.in_place && buffer.writable) publish_in_place_output(item, buffer);

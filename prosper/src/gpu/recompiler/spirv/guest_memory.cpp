@@ -51,6 +51,29 @@ void SpirvCompute::guest_scratch_store_word(uint32_t index, uint32_t value,
         emit_label(merge_label);
     }
 
+    uint32_t SpirvCompute::guest_scratch_load_at(uint32_t index_value) {
+        const uint32_t inside = ucmp(Op_ULessThan, index_value, uconst(guest_scratch_dwords));
+        const uint32_t pointer = id(), value = id();
+        putv(
+            code, Op_AccessChain,
+            {t_ptr_guest_scratch_u32, pointer, guest_scratch, sel(inside, index_value, uconst(0))});
+        put(code, Op_Load, {t_u32, value, pointer});
+        return sel(inside, value, uconst(0));
+    }
+
+    void SpirvCompute::guest_scratch_store_at(uint32_t index_value, uint32_t value, uint32_t pred) {
+        const uint32_t then_label = id(), merge_label = id(), pointer = id();
+        const uint32_t when =
+            land(pred, ucmp(Op_ULessThan, index_value, uconst(guest_scratch_dwords)));
+        emit_selmerge(merge_label);
+        emit_condbranch(when, then_label, merge_label);
+        emit_label(then_label);
+        putv(code, Op_AccessChain, {t_ptr_guest_scratch_u32, pointer, guest_scratch, index_value});
+        put(code, Op_Store, {pointer, value});
+        emit_branch(merge_label);
+        emit_label(merge_label);
+    }
+
 uint32_t SpirvCompute::guest_scratch_load_bits(int32_t byte_offset, uint32_t bits, bool sign_extend) {
         const uint32_t relative = static_cast<uint32_t>(byte_offset - guest_scratch_min_byte);
         const uint32_t index = relative / 4u, shift = (relative & 3u) * 8u;

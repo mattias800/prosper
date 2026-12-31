@@ -44,8 +44,10 @@ struct PlaceholderRoot {
 };
 using PlaceholderRoots = std::set<PlaceholderRoot>;
 struct PlaceholderOriginObservations {
-    // Whoever changes anything below raises it: kept traces rest on these facts.
-    uint64_t revision = 1;
+    // Whoever changes anything below names the instruction it is about: kept traces rest on these facts.
+    static constexpr uint32_t kAnyInstruction = UINT32_MAX;
+    void changed(uint32_t pc) { changes.push_back(pc); }
+    std::vector<uint32_t> changes;
     bool native_entry_checked = false;
     std::set<int> supplied_special_words;
     std::map<uint32_t, bool> genuine_resources;

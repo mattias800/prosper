@@ -206,6 +206,8 @@ The const-fold is the part most often mistaken for absent. It resolves descripto
   and start instance ONLY into the user registers the packet names; the launch VGPRs count from zero
   and the program adds the registers itself. So nothing of them may reach the backend as a vertex
   offset. Direct draws are different: `GE_INDX_OFFSET` is part of the launch vertex id.
+- `shader_call_link` — joins a compute program with the functions it calls through a table in guest
+  memory (`recompiler/shader_call_inline`), and keeps the last joined programs.
 - `texture_heap_use` — which image instructions read a texture heap (`resources/texture_heap`).
 - `looped_descriptor_loads` — descriptor loads whose index another pass of their loop changes. The
   fold sees one pass, so the index it knows is not the table's only one.

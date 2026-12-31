@@ -1,4 +1,4 @@
-// A load by guest address that no window covers, through the guest memory table (ADR 0042).
+// Loads and stores by guest address that no window covers, through the guest memory table (ADR 0042).
 #include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/ir/lower/guest_table_load.hpp"
 #include "gpu/recompiler/ir/lower/buffer_case_routes.hpp"
@@ -23,10 +23,14 @@ std::optional<GuestTableReader> GuestTableReader::of(SpirvCompute& b,
                                                      const ShaderResourceTable& resources) {
     const auto* directory = guest_table_resource(resources, GuestTableResource::Directory);
     const auto* memory = guest_table_resource(resources, GuestTableResource::Memory);
-    const auto* misses = guest_table_resource(resources, GuestTableResource::Misses);
     if (!directory || !memory) return std::nullopt;
+    const auto binding = [&](GuestTableResource which) -> std::optional<uint32_t> {
+        const auto* resource = guest_table_resource(resources, which);
+        return resource ? std::optional(resource->binding) : std::nullopt;
+    };
     return GuestTableReader{b, directory->binding, memory->binding,
-                            misses ? std::optional(misses->binding) : std::nullopt};
+                            binding(GuestTableResource::Misses),
+                            binding(GuestTableResource::Written)};
 }
 
 GuestTableReader::Place GuestTableReader::find(GuestAddress at) const {
@@ -67,6 +71,25 @@ uint32_t GuestTableReader::load(const Place& place, uint32_t dword, bool coheren
     return b.sel(place.present, b.cbuf_load(index, memory, coherent), b.uconst(0));
 }
 
+void GuestTableReader::store(const RegState& rs, const Place& place, uint32_t when, uint32_t value,
+                             bool coherent) const {
+    using Layout = GuestMemoryTableLayout;
+    const uint32_t wanted = b.land(when, place.present);
+    const uint32_t happens = rs.exec_narrowed ? b.land(rs.exec, wanted) : wanted;
+    // The bit says "written", so it is set whoever else sets it.
+    if (!written) return;   // a program without it is refused before this
+    const uint32_t block =
+        b.ibin(Op_BitwiseOr,
+               b.ibin(Op_ShiftLeftLogical, place.element,
+                      b.uconst(Layout::kElementBytesShift - Layout::kWrittenShift)),
+               b.ibin(Op_ShiftRightLogical, place.index, b.uconst(Layout::kWrittenShift - 2)));
+    b.cbuf_atomic_rtn(
+        Op_AtomicOr, b.ibin(Op_ShiftRightLogical, block, b.uconst(5)),
+        b.ibin(Op_ShiftLeftLogical, b.uconst(1), b.ibin(Op_BitwiseAnd, block, b.uconst(31))),
+        *written, true, happens, b.uconst(0));
+    b.cbuf_store_in_element(place.element, place.index, value, memory, happens, coherent);
+}
+
 void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
                             uint32_t pc) const {
     if (!misses) return;
@@ -76,6 +99,20 @@ void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote wh
                                         b.uconst(pc)};
     for (uint32_t i = 0; i < words.size(); ++i)
         b.cbuf_store(b.uconst(i), words[i], *misses, true, noted);
+}
+
+void note_beyond_scratch(SpirvCompute& b, const ShaderResourceTable* rt, const RegState& rs,
+                         uint32_t when, uint32_t first, uint32_t components, uint32_t pc) {
+    const auto table = rt ? GuestTableReader::of(b, *rt) : std::nullopt;
+    if (!table) return;
+    const auto beyond = [&](uint32_t index) {
+        return b.logical_not(b.ucmp(Op_ULessThan, index, b.uconst(b.guest_scratch_dwords)));
+    };
+    uint32_t outside = beyond(first);
+    if (components > 1)
+        outside = b.lor(outside, beyond(b.ibin(Op_IAdd, first, b.uconst(components - 1))));
+    table->note(rs, b.land(when, outside), GuestTableNote::BeyondScratch,
+                {b.ibin(Op_ShiftLeftLogical, first, b.uconst(2)), b.uconst(0x70000000u)}, pc);
 }
 
 namespace {
@@ -142,6 +179,12 @@ struct LoadedBuffer {
         const auto place = table.find(at);
         missed = b.lor(missed, b.land(inside, b.logical_not(place.present)));
         return b.sel(inside, table.load(place, 0, coherent), b.uconst(0));
+    }
+    void store(const RegState& rs, GuestAddress at, uint32_t inside, uint32_t value,
+               bool coherent) {
+        const auto place = table.find(at);
+        missed = b.lor(missed, b.land(inside, b.logical_not(place.present)));
+        table.store(rs, place, inside, value, coherent);
     }
     void note(const RegState& rs, uint32_t pc) const {
         table.note(rs, missed, GuestTableNote::NoMemory, base(), pc);
@@ -229,11 +272,12 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
     return true;
 }
 
-// A descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) reads zero, with a note.
+// Through a descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) nothing is
+// stored and a load gives zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
-    if (is_store || is_atomic || is_format) return false;
+    if (is_atomic || is_format || (is_store && raw_subword)) return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
-    if (!buffer) return false;
+    if (!buffer || (is_store && !buffer->table.written)) return false;
     const uint32_t index = idxen ? val(in.src[0]) : b.uconst(0);
     uint32_t within = b.uconst(offset);   // the part of the address that a record holds
     if (offen)
@@ -284,12 +328,19 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
             addressable, b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, first, b.uconst(k)), buffer->dwords));
         const uint32_t inside =
             b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
-        values[k] =
-            buffer->load(start.plus(b, b.uconst(k * 4), b.uconst(0)), inside, coherent_load);
+        const GuestAddress at = start.plus(b, b.uconst(k * 4), b.uconst(0));
+        if (is_store)
+            buffer->store(
+                rs, at, inside,
+                read_vector_for_arbitrary_retry(b, rs, in, in.dst.value + static_cast<int>(k), ok),
+                coherent_store);
+        else
+            values[k] = buffer->load(at, inside, coherent_load);
     }
     buffer->note(rs, in.pc);
     buffer->table.note(rs, b.logical_not(linear), GuestTableNote::SwizzledBuffer, buffer->base(),
                        in.pc);
+    if (is_store) return true;
     for (uint32_t k = 0; k < n; ++k) {
         const int reg = in.dst.value + static_cast<int>(k);
         const uint32_t old_value = vreg_old(b, rs, reg);
@@ -300,7 +351,8 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
 }
 
 std::optional<bool> FlatCaseRoutes::guest_table() {
-    if (!rt || !access.valid || access.store || in.flat_lds || in.src[0].kind != OperandKind::VGPR)
+    if (!rt || !access.valid || in.flat_lds || in.src[0].kind != OperandKind::VGPR ||
+        (access.store && access.bits != 32))
         return std::nullopt;
     const bool global = in.flat_segment == 2u;
     const bool no_scalar = in.src[1].kind == OperandKind::Special && in.src[1].value == 125;
@@ -311,7 +363,7 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
     if (!scalar && !(no_scalar && (global || (in.flat_segment == 0u && !in.literal))))
         return std::nullopt;
     const auto table = GuestTableReader::of(b, *rt);
-    if (!table) return std::nullopt;
+    if (!table || (access.store && !table->written)) return std::nullopt;
 
     const int vaddr = in.src[0].value;
     GuestAddress base{val(in.src[0]), b.uconst(0)};
@@ -325,15 +377,47 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
     if (in.literal)
         base = base.plus(b, b.uconst(in.literal),
                          b.uconst(static_cast<int32_t>(in.literal) < 0 ? ~0u : 0u));
+    // A flat address may lie in the window of the lane's scratch or of the workgroup's shared memory;
+    // a global one may not. CONFIDENCE: HIGH for the two windows. A ray traversal of Little Nightmares
+    // III and of Metal Gear Solid Delta pushes with flat_store_dword to 0x70000000 or 0x80000000 in the
+    // high dword, and pops the same entries with scratch_load_dword and ds_read_b32.
+    const auto window = [&](bool exists, uint32_t high) {
+        return !global && exists ? b.ucmp(Op_IEqual, base.hi, b.uconst(high)) : 0u;
+    };
+    const uint32_t scratch = window(b.guest_scratch && b.guest_scratch_dynamic, 0x70000000u);
+    const uint32_t shared = window(b.lds_var != 0, 0x80000000u);
+    uint32_t in_guest_memory = b.btrue();
+    for (const uint32_t other : {scratch, shared})
+        if (other) in_guest_memory = b.land(in_guest_memory, b.logical_not(other));
+    const auto word_index = [&](GuestAddress at) {
+        return b.ibin(Op_ShiftRightLogical, at.lo, b.uconst(2));
+    };
+    // Shared memory has an end as well. The flag stands for this instruction.
+    if (shared) b.lds_bounded = true;
+    if (scratch)
+        note_beyond_scratch(b, rt, rs, scratch, word_index(base), access.components, in.pc);
     uint32_t missed = b.bfalse();
     const auto dword = [&](GuestAddress at) {
         const auto place = table->find(at);
-        missed = b.lor(missed, b.logical_not(place.present));
-        return table->load(place, 0, in.flat_glc || in.flat_dlc);
+        missed = b.lor(missed, b.land(in_guest_memory, b.logical_not(place.present)));
+        uint32_t value = table->load(place, 0, in.flat_glc || in.flat_dlc);
+        if (scratch) value = b.sel(scratch, b.guest_scratch_load_at(word_index(at)), value);
+        if (shared) value = b.lds_load(word_index(at), true, b.land(rs.exec, shared), value);
+        return value;
     };
     std::array<uint32_t, 4> values{};
     for (uint32_t c = 0; c < access.components; ++c) {
         const GuestAddress at = c ? base.plus(b, b.uconst(c * 4), b.uconst(0)) : base;
+        if (access.store) {
+            const auto place = table->find(at);
+            const uint32_t value =
+                read_vector_for_arbitrary_retry(b, rs, in, in.dst.value + static_cast<int>(c), ok);
+            missed = b.lor(missed, b.land(in_guest_memory, b.logical_not(place.present)));
+            table->store(rs, place, in_guest_memory, value, in.flat_glc || in.flat_dlc);
+            if (scratch) b.guest_scratch_store_at(word_index(at), value, b.land(rs.exec, scratch));
+            if (shared) b.lds_store(word_index(at), value, true, b.land(rs.exec, shared));
+            continue;
+        }
         values[c] = dword(at);
         if (access.bits == 32) continue;
         const uint32_t next =
@@ -341,7 +425,7 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
         values[c] = narrow_word(b, values[c], next, at.lo, access.bits, access.sign_extend);
     }
     table->note(rs, missed, GuestTableNote::NoMemory, base, in.pc);
-    for (uint32_t c = 0; c < access.components; ++c) {
+    for (uint32_t c = 0; c < access.components && !access.store; ++c) {
         const int reg = in.dst.value + static_cast<int>(c);
         const uint32_t old_value = vreg_old(b, rs, reg);
         rs.vreg[reg] = values[c];

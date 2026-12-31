@@ -13,6 +13,8 @@
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/producer_taint.hpp"
+#include "gpu/execute/shader_call_link.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/execute/result_handover.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/indirect_draw.hpp"
@@ -81,6 +83,7 @@
 #include "hle/memory/guest_memory_topology.hpp"
 #include "host/memory/guest_memory_query.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "host/platform/gpu_submit_gate.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/shader_variants.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
@@ -2269,6 +2272,7 @@ static void skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip reason, 
         program, prosper::diagnostics::perf::kDispatchSkipNames[static_cast<size_t>(reason)]);
 }
 static void note_declined_dispatch(uint64_t program, const char* reason) {
+    if (gpu_submit_gate_shutting_down()) return;   // everything is declined from here on
     if (prosper::diagnostics::perf::gpu_was_lost()) reason = "gpu-lost";
     note_lost_dispatch_program(
         program, (std::string("backend-declined:") + (reason ? reason : "unnamed")).c_str());
@@ -8341,12 +8345,13 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                              (unsigned long long)code_addr);
             continue;
         }
-        const size_t shader_dwords = registered_shader_dwords(*header, code_addr);
-        const auto raw_source =
-            shader_dwords
-                ? decode_shader_cached(reinterpret_cast<const uint32_t*>(uintptr_t(code_addr)),
-                                       shader_dwords)
-                : nullptr;
+        // The program's words as they are translated: its own, or joined with what it calls.
+        const uint32_t* program =
+            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr));
+        size_t shader_dwords = registered_shader_dwords(*header, code_addr);
+        const size_t own_dwords = shader_dwords;
+        SharedShaderWords joined;
+        auto raw_source = shader_dwords ? decode_shader_cached(program, shader_dwords) : nullptr;
         if (mapping_lease && raw_source && snapshots_guest_memory(*raw_source))
             *mapping_lease = std::make_unique<GuestMappingLease>();
 
@@ -8417,20 +8422,37 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 field(P::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT_SHIFT,
                       P::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT_MASK),
             };
-            compute_srt_uses = add_compute_buffer_resources(
-                *table, (const uint32_t*)(uintptr_t)code_addr, shader_dwords, sgprs,
-                fold_user_count, launch.local_x, launch.threads_x,
-                linear_store_proof_context ? user_count : UINT32_MAX,
-                // #3656: the nullable-output proof compares the launch extent with a guest-supplied
-                // record count. With the counts unresolved there is nothing to compare.
-                dispatch.indirect ? nullptr : &resource_dispatch_context);
+            const auto fold = [&] {
+                return add_compute_buffer_resources(
+                    *table, program, shader_dwords, sgprs, fold_user_count, launch.local_x,
+                    launch.threads_x, linear_store_proof_context ? user_count : UINT32_MAX,
+                    // #3656: the nullable-output proof compares the launch extent with a
+                    // guest-supplied record count. With the counts unresolved there is nothing to
+                    // compare.
+                    dispatch.indirect ? nullptr : &resource_dispatch_context);
+            };
+            const bool makes_calls = raw_source && program_makes_calls(raw_source->instructions);
+            const ShaderResourceTable before_fold = makes_calls ? *table : ShaderResourceTable{};
+            compute_srt_uses = fold();
+            if (makes_calls)
+                joined = link_shader_calls(code_addr, raw_source->code, raw_source->instructions,
+                                           compute_srt_uses);
+            if (joined) {
+                program = joined->data();
+                shader_dwords = joined->size();
+                raw_source = decode_shader_cached(program, shader_dwords);
+                if (mapping_lease && !*mapping_lease && raw_source &&
+                    snapshots_guest_memory(*raw_source))
+                    *mapping_lease = std::make_unique<GuestMappingLease>();
+                *table = before_fold;
+                compute_srt_uses = fold();
+            }
             const auto& srt_uses = compute_srt_uses;
             std::set<uint64_t> srt_seen;
             add_texture_heaps(*table, srt_uses);
             static const std::vector<uint32_t> no_words;
             const std::vector<uint32_t>& source_words = raw_source ? raw_source->code : no_words;
-            SkippableInstructionQuery skippable(
-                raw_source, source_words, (const uint32_t*)(uintptr_t)code_addr, shader_dwords);
+            SkippableInstructionQuery skippable(raw_source, source_words, program, shader_dwords);
             for (const auto& u : srt_uses) {
                 // Buffers were materialized by the shared helper.
                 if (u.kind != 0 || texture_heap_serves(*table, u)) continue;
@@ -8616,9 +8638,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // compute_program_facts memoizes them per exact program (see its header).
         const RecompileDiagnosticContext recompile_diagnostic{RecompileDiagnosticStage::Compute,
                                                               code_addr};
-        const std::shared_ptr<const ComputeProgramFacts> facts = compute_program_facts(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords,
-            recompile_diagnostic);
+        const std::shared_ptr<const ComputeProgramFacts> facts =
+            compute_program_facts(program, shader_dwords, recompile_diagnostic);
         // A direct compute "constant buffer" can actually be an SRT address pair consumed by
         // s_load_dword[xN]. Its adjacent SGPRs are not V# NUM_RECORDS/format words, so decoding them
         // as a four-dword V# can produce a nonsense one-byte bound. Size these pointer-backed tables
@@ -8907,12 +8928,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // derived from live source records. Generic const-folding intentionally cannot manufacture
         // that dynamic descriptor. Certify this dispatch's complete selector domain and materialize
         // the sole in-bounds record before assigning Vulkan bindings.
-        const bool selected_sbuffer_candidate = rdna2_gta5_selected_sbuffer_shader(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords);
-        const bool selected_sbuffer_valid = discover_rdna2_gta5_selected_sbuffer(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords, config, *table);
+        const bool selected_sbuffer_candidate =
+            rdna2_gta5_selected_sbuffer_shader(program, shader_dwords);
+        const bool selected_sbuffer_valid =
+            discover_rdna2_gta5_selected_sbuffer(program, shader_dwords, config, *table);
         if (selected_sbuffer_candidate &&
             (selected_sbuffer_valid || config.threads_x == kGtaSelectedSbufferThreads) &&
             PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
@@ -8925,12 +8944,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // dereferences only a bounded 368-byte footprint at 17 exact GLOBAL sites. Snapshot the table and
         // pointees at this command-ordered realization point; preceding dispatches in the submit
         // have already completed, so the owned shadow cannot observe a stale producer epoch.
-        const bool packed_pointer_candidate = rdna2_gta5_packed_pointer_shader(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords);
-        const bool packed_pointer_valid = discover_rdna2_gta5_packed_pointer(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords, config, *table);
+        const bool packed_pointer_candidate =
+            rdna2_gta5_packed_pointer_shader(program, shader_dwords);
+        const bool packed_pointer_valid =
+            discover_rdna2_gta5_packed_pointer(program, shader_dwords, config, *table);
         if (packed_pointer_candidate && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG")) {
             const ShaderResource* source = table->by_fetch_pc(kGta5PackedPointerSourcePc);
             std::fprintf(stderr,
@@ -8949,8 +8966,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // command-ordered realization point as the fixed-slot predecessor: preceding GPU producers
         // are complete, and convention bindings have not yet hidden fetch provenance.
         const bool indirect_pointer_valid = discover_rdna2_indirect_pointer_relocations(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords,
-            config, *table, &facts->decoded);
+            program, shader_dwords, config, *table, &facts->decoded);
         // Report the DECLINE as well as the success, and name the program in both. Printing only
         // successes made a declined proof indistinguishable from a program the analyzers were never
         // offered, and the line carried no address, so a run's several hundred records could not be
@@ -8980,12 +8996,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // GTA V 0x413cf9200 overlays descriptor-shaped root fields with application records for
         // inactive source/output variants. Inspect the current root only here, after preceding GPU
         // producers have completed, and retain that same 224-byte root as every marker's witness.
-        const bool cf9200_candidate = rdna2_gta5_cf9200_shader(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords);
-        const bool cf9200_valid = discover_rdna2_gta5_cf9200_no_backing(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords, config, *table);
+        const bool cf9200_candidate = rdna2_gta5_cf9200_shader(program, shader_dwords);
+        const bool cf9200_valid =
+            discover_rdna2_gta5_cf9200_no_backing(program, shader_dwords, config, *table);
         if (cf9200_candidate && PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG"))
             std::fprintf(stderr,
                          "[gta-cf9200-no-backing] code=0x%llx valid=%d resources=%zu\n",
@@ -9022,7 +9035,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         bool compiled_trip_witness = false;
         const auto compile = [&](const ComputeShaderConfig& with) {
             return recompile_compute_shader_cached(
-                (const uint32_t*)(uintptr_t)code_addr, 0x10000, table.get(), with, nullptr,
+                program, joined ? joined->size() : 0x10000, table.get(), with, nullptr,
                 recompile_diagnostic,
                 program_uses_guest_gds_for_item ? nullptr : &compiled_trip_witness);
         };
@@ -9054,28 +9067,26 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         first_attempt.commit();
         item.user_sgprs = config.user_sgprs;
         item.required_subgroup_size = config.native_subgroup_size;
-        item.code_dwords = static_cast<uint32_t>(shader_dwords);
+        item.code_dwords = static_cast<uint32_t>(own_dwords);
         if (config.wave64_exchange_width) item.exchange_facts = facts;
-        item.cpu_fast_path = classify_compute_cpu_fast_path(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords);
+        item.cpu_fast_path = classify_compute_cpu_fast_path(program, shader_dwords);
         item.recompile_config = config;
         // Capture-bound SPIR-V deliberately uses the device-independent storage path, but v39 raw
         // replay needs the capability mask that a normal live dispatch would have used.
         item.recompile_config.native_storage_format_support =
             replay_native_storage_format_support;
         item.recompile_config_available = true;
-        item.null_guarded_raw_store_validated = item.spirv.size() &&
-            table && std::any_of(table->resources.begin(), table->resources.end(),
-                                 is_proven_null_guarded_raw_store) &&
+        item.null_guarded_raw_store_validated =
+            item.spirv.size() && table &&
+            std::any_of(table->resources.begin(), table->resources.end(),
+                        is_proven_null_guarded_raw_store) &&
             rdna2_gta5_null_guarded_raw_store_dispatch(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-                shader_dwords, config.user_sgprs.data(), config.user_sgprs.size());
-        item.nullable_output_raw_buffer_validated = item.spirv.size() &&
-            table && std::any_of(table->resources.begin(), table->resources.end(),
-                                 is_proven_null_nullable_raw_buffer) &&
-            rdna2_gta5_nullable_output_dispatch(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-                shader_dwords, config, *table);
+                program, shader_dwords, config.user_sgprs.data(), config.user_sgprs.size());
+        item.nullable_output_raw_buffer_validated =
+            item.spirv.size() && table &&
+            std::any_of(table->resources.begin(), table->resources.end(),
+                        is_proven_null_nullable_raw_buffer) &&
+            rdna2_gta5_nullable_output_dispatch(program, shader_dwords, config, *table);
         // Independent of the resource table by design: an `s_endpgm`-only program has no memory
         // effect no matter what its V#s declare, so this proof reads the code and nothing else.
         // AFTER translation, so this is an emission result rather than an intention. A program the
@@ -9088,12 +9099,11 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             compiled_trip_witness;
         item.terminator_only_program_validated =
             facts->decoded.size() == 1u && facts->decoded.front().is_end;
-        item.gta5_cf9200_no_backing_validated = item.spirv.size() &&
-            table && std::any_of(table->resources.begin(), table->resources.end(),
-                                 is_proven_gta5_cf9200_no_backing) &&
-            rdna2_gta5_cf9200_no_backing_dispatch(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-                shader_dwords, config, *table);
+        item.gta5_cf9200_no_backing_validated =
+            item.spirv.size() && table &&
+            std::any_of(table->resources.begin(), table->resources.end(),
+                        is_proven_gta5_cf9200_no_backing) &&
+            rdna2_gta5_cf9200_no_backing_dispatch(program, shader_dwords, config, *table);
         // The trip-bound witness writes into the internal GDS buffer, so that binding must exist
         // whenever the bound instruments this program — including for a program that uses no GDS of
         // its own. Injected HERE, at table finalization, rather than beside the `uses_gds` test:
@@ -9118,6 +9128,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             witness.host_data_size = g_compute_gds.size();
             table->resources.push_back(witness);
         }
+        if (table && !item.spirv.empty())
+            table->stores_by_address = stores_by_address(item.spirv, *table);
         item.resources = std::move(table);
         item.launch = launch;
         item.indirect_args_addr = dispatch.indirect ? dispatch.indirect_args_addr : 0;
@@ -9182,10 +9194,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     g_dyntrace_force = true;
                     // Same bound as the production call above. A diagnostic seeded differently from
                     // the path it exists to explain reports a resolution the executor never had.
-                    resolve_dynamic_fetch((const uint32_t*)(uintptr_t)code_addr, shader_dwords,
-                                          sgprs, std::min<uint32_t>(user_count, kUserSgprs), 0,
-                                          &cs_uses, UINT32_MAX, nullptr, nullptr, 0, nullptr,
-                                          nullptr, compute_wave_size == 32u);
+                    resolve_dynamic_fetch(program, shader_dwords, sgprs,
+                                          std::min<uint32_t>(user_count, kUserSgprs), 0, &cs_uses,
+                                          UINT32_MAX, nullptr, nullptr, 0, nullptr, nullptr,
+                                          compute_wave_size == 32u);
                     g_dyntrace_force = false;
                     std::fprintf(stderr,
                                  "[dynfail]   pre-specialization raw const-fold recovered %zu "
@@ -9285,8 +9297,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     snprintf(fn, sizeof fn, "%s/exec_cs_%llx.bin", dd,
                              (unsigned long long)code_addr);
                     if (FILE* f = fopen(fn, "wb")) {
-                        fwrite(reinterpret_cast<const void*>(static_cast<uintptr_t>(code_addr)),
-                               1, dump_bytes, f);
+                        fwrite(program, 1, dump_bytes, f);
                         fclose(f);
                     } else if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_DBG")) {
                         std::fprintf(stderr, "[shader-dump] cannot open %s: %s\n",

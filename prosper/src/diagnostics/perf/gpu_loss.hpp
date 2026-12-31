@@ -49,6 +49,8 @@ void note_gpu_wait(const GpuWork& work, double ms, bool completed);
 // and says whether it did. `last_number` is the newest number that the GPU wrote: the dispatches after
 // it never ended, and the first of them, or draws in front of it, is what the GPU was busy with.
 bool note_gpu_loss(const GpuWork& reporter, const char* stage, uint64_t last_number = 0);
+// While prosper closes, its own submit gate refuses work with the error of a loss, which is none.
+void note_submissions_closed(bool closed);
 // After it nothing runs, so work that the backend then declines says nothing about its program.
 bool gpu_was_lost();
 

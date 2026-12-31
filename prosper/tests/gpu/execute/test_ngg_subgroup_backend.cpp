@@ -1426,7 +1426,7 @@ TEST(NggSubgroupBackend, ThePrimitiveShaderLoadsFromAnAddressItReads) {
     ShaderResourceTable table;
     const auto all = current_guest_memory_table();
     ASSERT_TRUE(all);
-    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    add_guest_memory_table(table, *all, /*to_dispatch*/ false);
     for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = 4 + i;
     std::string why;
     const auto built = vs_only_draw({1, 3, 2}, &why, code, nullptr, &table, /*user_sgprs*/ 2u);

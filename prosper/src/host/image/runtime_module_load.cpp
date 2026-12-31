@@ -1,4 +1,5 @@
 // runtime_module_load.cpp — see runtime_module_load.hpp (#639).
+#include "host/abi/guest_callback.hpp"
 #include "host/image/runtime_module_load.hpp"
 
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
@@ -118,8 +119,7 @@ uint64_t call_guest_module_entry(uint64_t fn, uint64_t args, uint64_t argp, uint
 #ifdef _WIN32
         return prosper_call_guest_sysv4(fn, args, argp, 0, 0);
 #else
-        return ((uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)fn)(
-            args, argp, 0);   // host ABI is already System V
+        return prosper_enter_guest(fn, args, argp, 0);
 #endif
     };
     // Preload recovery jumps across foreign frames; with no FS swap requested, do not introduce

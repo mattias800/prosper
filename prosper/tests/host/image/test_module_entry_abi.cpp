@@ -153,6 +153,22 @@ TEST(ModuleEntryAbi, DeliversSysvArguments) {
     EXPECT_EQ(slots.alternate_start, 0u) << "DT_INIT must not inherit argc as a startup callback";
 }
 
+// A game that walks its own stack during initialization follows rbp until it is zero.
+TEST(ModuleEntryAbi, TheGuestsFrameChainStartsAtZero) {
+    // The outer guest function has a frame, so what it calls through prosper gets a nonzero rbp unless
+    // the entry clears it: push rbp; mov rbp, rsp; sub rsp, 32; call rdi; leave; ret.
+    GuestEntry inner({0x48, 0x89, 0xe8, 0xc3});   // mov rax, rbp; ret
+    static uint64_t inner_address;
+    inner_address = inner.address();
+    ASSERT_NE(inner_address, 0u);
+    GuestEntry outer({0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x20, 0xff, 0xd7, 0xc9, 0xc3});
+    ASSERT_NE(outer.address(), 0u);
+    uint64_t (*enter)() = [] { return prosper::call_guest_module_entry(inner_address, 0, 0, 0); };
+    EXPECT_EQ(
+        prosper::call_guest_module_entry(outer.address(), reinterpret_cast<uint64_t>(enter), 0, 0),
+        0u);
+}
+
 TEST(ModuleEntryAbi, PreservesHostCalleeSavedRegs) {
     Slots slots{};
     const auto code = stub_for(&slots);

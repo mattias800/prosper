@@ -19,6 +19,7 @@
 #include "hle/memory/renderer_tracked_mapping.hpp"
 #include "hle/memory/renderer_tracked_mapping_cache.hpp"
 #include "hle/memory/resolved_range_cache.hpp"
+#include "hle/memory/virtual_query.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
@@ -2125,41 +2126,20 @@ HLE(k_map_dmem) {
 // sceKernelVirtualQuery(const void* addr, int flags, SceKernelVirtualQueryInfo* info, size_t infoSize)
 //   0x00 start; 0x08 end; 0x10 offset; 0x18 i32 prot; 0x1C i32 memType;
 //   0x20 u8 classification; 0x21 name[32]
+static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end,
+                               uint32_t& out_prot);
 HLE(k_virtual_query) {
     if (!a2) return 0x80020016ull;   // EINVAL (null out-param)
-    uint8_t* info = (uint8_t*)a2;
-    uint64_t sz = a3 ? (a3 > 0x41 ? 0x41 : a3) : 0x41;
-    memset(info, 0, sz);
-    Mapping mapping{};
-    const bool found = snapshot_mapping(a0, mapping);
-    uint64_t start, end, offset = 0; int prot, memory_type = 0; uint32_t flags;
-    const char* how;
-    if (found) {                               // inside a real mapping
-        // Report the mapping's REAL commit state: a reserved-but-uncommitted range has NO access
-        // (prot 0). Lying prot=RW for the whole 512GB reservation made UE4's allocator skip its
-        // BatchMap commit for pages VirtualQuery claimed were already writable -> first-touch crash.
-        start = mapping.base; end = mapping.base + mapping.size;
-        // Keep Sony's exact protection value: CPU_RW is enum 0x02 (not host R|W 0x03), and
-        // GPU-only bits have no host-page-protection equivalent but remain guest-visible state.
-        prot = mapping.committed ? static_cast<int>(mapping.guest_prot) : 0x0;
-        offset = (mapping.query_flags & kVirtualQueryDirect) ? mapping.offset : 0;
-        memory_type = (mapping.query_flags & kVirtualQueryDirect) ? mapping.memory_type : 0;
-        flags = mapping.query_flags |
-                (mapping.committed ? kVirtualQueryCommitted : 0); how = "tracked";
-    } else {                                   // unmapped: report the whole hole to the next mapping
-        uint64_t nb = next_base(a0);
-        if (!nb) { MLOG("virtual_query(0x%llx) -> end-of-space (EACCES)\n", (unsigned long long)a0); return 0x8002000e; }
-        start = a0 & ~(uint64_t)0x3fff; end = nb; prot = 0; flags = 0; how = "hole";
+    VirtualRegion region;
+    if (!find_virtual_region<Mapping>(a0, (a1 & 1) != 0, snapshot_mapping, next_base,
+                                      query_host_mapping, region)) {
+        MLOG("virtual_query(0x%llx,f=0x%llx) -> none (EACCES)\n", (unsigned long long)a0,
+             (unsigned long long)a1);
+        return 0x8002000dull;   // SCE_KERNEL_ERROR_EACCES
     }
-    if (sz >= 0x08) *(uint64_t*)(info + 0x00) = start;
-    if (sz >= 0x10) *(uint64_t*)(info + 0x08) = end;
-    if (sz >= 0x18) *(uint64_t*)(info + 0x10) = offset;
-    if (sz >= 0x1c) *(int32_t*)(info + 0x18) = prot;
-    if (sz >= 0x20) *(int32_t*)(info + 0x1c) = memory_type;
-    if (sz >= 0x21) info[0x20] = static_cast<uint8_t>(flags);
-    if (sz >= 0x41 && found && mapping.name[0]) memcpy(info + 0x21, mapping.name, 32);
-    MLOG("virtual_query(0x%llx,f=0x%llx) -> [0x%llx,0x%llx) %s\n",
-         (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)start, (unsigned long long)end, how);
+    write_virtual_query_info(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(a2)), a3, region);
+    MLOG("virtual_query(0x%llx,f=0x%llx) -> [0x%llx,0x%llx)\n", (unsigned long long)a0,
+         (unsigned long long)a1, (unsigned long long)region.start, (unsigned long long)region.end);
     return 0;
 }
 
@@ -7578,35 +7558,16 @@ HLE(k_batch_map) {
 
 // sceKernelVirtualQuery(addr, flags, info*, infoSize): 0x00 start; 0x08 end; 0x10
 // physical offset; 0x18 protection; 0x1c memory type; 0x20 u8 classification; 0x21 name[32].
+static bool query_host_mapping(uint64_t addr, uint64_t& out_base, uint64_t& out_end,
+                               uint32_t& out_prot);
 HLE(k_virtual_query) {
-    if (!a2) return 0x80020016ull;
-    uint8_t* info = (uint8_t*)a2;
-    uint64_t sz = a3 ? (a3 > 0x41 ? 0x41 : a3) : 0x41;
-    memset(info, 0, sz);
-    Mapping mapping{};
-    const bool found = snapshot_mapping(a0, mapping);
-    uint64_t start, end, offset = 0; int prot, memory_type = 0; uint32_t flags;
-    if (found) {
-        start = mapping.base; end = mapping.base + mapping.size;
-        // CPU read/write is an SCE enum (RW is 0x2, not host READ|WRITE 0x3), and the GPU bits
-        // have no host-page equivalent. Return the original guest protection value verbatim.
-        prot = mapping.committed ? static_cast<int>(mapping.guest_prot) : 0x0;
-        offset = (mapping.query_flags & kVirtualQueryDirect) ? mapping.offset : 0;
-        memory_type = (mapping.query_flags & kVirtualQueryDirect) ? mapping.memory_type : 0;
-        flags = mapping.query_flags |
-                (mapping.committed ? kVirtualQueryCommitted : 0);
-    } else {
-        uint64_t nb = next_base(a0);
-        if (!nb) return 0x8002000eull;
-        start = a0 & ~(uint64_t)0x3fff; end = nb; prot = 0; flags = 0;
+    if (!a2) return 0x80020016ull;   // EINVAL (null out-param)
+    VirtualRegion region;
+    if (!find_virtual_region<Mapping>(a0, (a1 & 1) != 0, snapshot_mapping, next_base,
+                                      query_host_mapping, region)) {
+        return 0x8002000dull;   // SCE_KERNEL_ERROR_EACCES
     }
-    if (sz >= 0x08) *(uint64_t*)(info + 0x00) = start;
-    if (sz >= 0x10) *(uint64_t*)(info + 0x08) = end;
-    if (sz >= 0x18) *(uint64_t*)(info + 0x10) = offset;
-    if (sz >= 0x1c) *(int32_t*)(info + 0x18) = prot;
-    if (sz >= 0x20) *(int32_t*)(info + 0x1c) = memory_type;
-    if (sz >= 0x21) info[0x20] = static_cast<uint8_t>(flags);
-    if (sz >= 0x41 && found && mapping.name[0]) memcpy(info + 0x21, mapping.name, 32);
+    write_virtual_query_info(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(a2)), a3, region);
     return 0;
 }
 

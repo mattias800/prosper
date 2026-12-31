@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <gtest/gtest.h>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,8 @@ PlaceholderOriginProgram program(const std::vector<uint32_t>& words) {
     return p;
 }
 std::string roots(const PlaceholderOriginProgram& p, uint32_t pc, PlaceholderWord word) {
-    ++p.observations->revision;   // tests change the facts in place
+    p.observations->changed(
+        PlaceholderOriginObservations::kAnyInstruction);   // tests change the facts in place
     return format_placeholder_origins(placeholder_roots_before(p, pc, {word}));
 }
 } // namespace
@@ -590,9 +592,69 @@ TEST(PlaceholderOrigins, KeptAnswersAreTheOnesAFreshTraceGives) {
     EXPECT_TRUE(reaches_v40());
     // Emitting the indexed read bounds what it can select.
     kept.observations->relative_words[kCount] = {8, 9};
-    ++kept.observations->revision;
+    kept.observations->changed(kCount);
     compare();
     EXPECT_FALSE(reaches_v40());
+}
+
+// The same where the emitter learns about one load at a time, in the middle of a loop.
+TEST(PlaceholderOrigins, KeptAnswersFollowEveryLoadTheEmitterDescribes) {
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): the same programs every time
+    std::mt19937 random(20261231);
+    const auto any = [&](uint32_t below) { return static_cast<uint32_t>(random() % below); };
+    size_t walked_again = 0;
+    for (int round = 0; round < 100; ++round) {
+        std::vector<uint32_t> words = {0xbf800000u};   // s_nop, which the loop leaves out
+        for (int i = 0; i < 14; ++i) switch (any(5)) {
+                case 4:
+                    words.push_back(0x7e000500u | any(12) << 17u | any(8));
+                    break;   // v_readfirstlane
+                case 0: words.push_back(0x7e000300u | any(8) << 17u | any(8)); break;   // v_mov_b32
+                case 1:   // v_add_nc_u32
+                    words.push_back(0x4a000100u | any(8) << 17u | any(8) << 9u | any(8));
+                    break;
+                case 2:
+                    words.push_back(0xbe800300u | any(12) << 16u | any(12));
+                    break;   // s_mov_b32
+                default:   // buffer_load_dword vD, vI, s[4N:4N+3], 0 idxen
+                    words.push_back(0xe0302000u);
+                    words.push_back(0x80000000u | any(3) << 16u | any(8) << 8u | any(8));
+            }
+        words.push_back(0xbf840000u | (0x10000u - static_cast<uint32_t>(words.size())));   // loop
+        words.push_back(0x7d840d06u);
+        words.push_back(0xbf810000u);
+        const auto kept = program(words);
+        std::vector<uint32_t> loads;
+        for (const auto& in : kept.instructions)
+            if (in.fmt == Rdna2Format::MUBUF) loads.push_back(in.pc);
+        for (const uint32_t pc : loads)
+            if (any(2)) kept.observations->genuine_resources[pc] = true;
+        const uint32_t end = static_cast<uint32_t>(words.size()) - 2;
+        const auto compare = [&] {
+            for (int reg = 0; reg < 8; ++reg) {
+                auto fresh = program(words);
+                *fresh.observations = *kept.observations;
+                const PlaceholderWord word{PlaceholderFile::Vector, reg};
+                ASSERT_EQ(placeholder_roots_before(kept, end, {word}),
+                          placeholder_roots_before(fresh, end, {word}))
+                    << "round " << round << " v" << reg;
+            }
+        };
+        compare();
+        for (int change = 0; change < 40 && !loads.empty(); ++change) {
+            const uint32_t pc = loads[any(static_cast<uint32_t>(loads.size()))];
+            if (any(2))
+                kept.observations->genuine_resources[pc] = any(2) != 0;
+            else
+                kept.observations->arbitrary_memory_results[pc] = any(2) != 0;
+            kept.observations->changed(pc);
+            const size_t before = kept.trace_memo->walked();
+            compare();
+            if (HasFatalFailure()) return;
+            walked_again += kept.trace_memo->walked() - before;
+        }
+    }
+    EXPECT_GT(walked_again, 0u) << "no change had to be followed";
 }
 
 TEST(PlaceholderOrigins, AskingForEveryRegisterWalksTheProgramOnce) {

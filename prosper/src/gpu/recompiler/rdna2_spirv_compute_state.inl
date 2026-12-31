@@ -156,6 +156,7 @@
     uint32_t guest_scratch=0, t_ptr_guest_scratch_u32=0;
     int32_t guest_scratch_min_byte=0, guest_scratch_saddr=-1;
     uint32_t guest_scratch_dwords=0;
+    bool guest_scratch_dynamic = false;   // StaticScratchLayout::dynamic
     std::map<uint32_t, uint32_t> cbuf_var;          // binding -> storage-buffer var (N-buffer model; 2/3 map to v_cbuf/v_cbuf1)
     std::map<uint32_t, uint32_t> cbuf_u64_var;      // binding -> runtime-u64 alias variable
     // binding -> declared array length for a TABLE-INDEXED binding (#2412). Absent means an ordinary
@@ -196,6 +197,8 @@
     // arrays; keeping the same boundary in the emitter prevents a caller that bypasses reflection
     // from receiving a module that redirects an invalid store/atomic to descriptor zero.
     bool invalid_cbuf_array_access = false;
+    // The array whose elements a store may pick, the guest memory table's (ADR 0042). UINT32_MAX: none.
+    uint32_t stored_cbuf_array = UINT32_MAX;
     // A two-byte guest V# can only back our u32 SSBO ABI when every use of that binding is the exact
     // one-record Uint16/Float16 path. Ordinary load/store/atomic helpers blacklist their bindings;
     // finish() emits the explicit typed zero-pad contract only for candidates with no competing use.

@@ -268,6 +268,12 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
                     rs.sreg[in.dst.value + 1] = b.uconst(in.src[0].value < 0 ? 0xFFFFFFFFu : 0u);
                     rs.sreg_srt.erase(in.dst.value); rs.sreg_srt.erase(in.dst.value + 1);
                     data_copied = true;
+                } else if (is_window_base(in.src[0])) {
+                    rs.sreg[in.dst.value] = b.uconst(0);
+                    rs.sreg[in.dst.value + 1] = b.uconst(window_base_high(in.src[0]));
+                    rs.sreg_srt.erase(in.dst.value);
+                    rs.sreg_srt.erase(in.dst.value + 1);
+                    data_copied = true;
                 } else if (in.src[0].kind == OperandKind::Literal) {
                     // 32-bit literal on a B64 move: zero-extended (the f64 high-placement rule is
                     // for double operands only; integer/untyped b64 literals zero-extend).

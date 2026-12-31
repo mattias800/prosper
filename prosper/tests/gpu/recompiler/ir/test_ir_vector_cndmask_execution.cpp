@@ -57,6 +57,12 @@ uint32_t whole(uint32_t selected, uint32_t) {
 uint32_t into_high(uint32_t selected, uint32_t old) {
     return (old & 0xffffu) | (selected << 16);
 }
+uint32_t second_byte(uint32_t v) {
+    return v >> 8 & 0xffu;
+}
+uint32_t alone_in_high(uint32_t selected, uint32_t) {
+    return selected << 16;
+}
 uint32_t into_low(uint32_t selected, uint32_t old) {
     return (old & 0xffff0000u) | selected;
 }
@@ -85,6 +91,22 @@ std::vector<CndmaskForm> forms() {
          low_word,
          high_word,
          into_high},
+        // The first one with dst_unused:UNUSED_PAD.
+        {"vop2 sdwa word1 pad",
+         vop2_ptr,
+         kVcc,
+         {0x020206f9u, 0x05040502u},
+         low_word,
+         high_word,
+         alone_in_high},
+        // ... and with src0_sel:BYTE_1.
+        {"vop2 sdwa byte into word1 pad",
+         vop2_ptr,
+         kVcc,
+         {0x020206f9u, 0x05010502u},
+         second_byte,
+         high_word,
+         alone_in_high},
         // ... dst_sel:WORD_0 src0_sel:WORD_1 src1_sel:WORD_0 (020206f9 04051402).
         {"vop2 sdwa word0",
          vop2_ptr,
@@ -136,6 +158,18 @@ TEST(IrVectorCndmaskExecution, EveryFormBothWaves) {
             }
 }
 
+// A selector mask that is a number to the program, which Wave32 keeps in one register.
+TEST(IrVectorCndmaskExecution, AWave32MaskThatWasWrittenAsANumber) {
+    const std::vector<uint32_t> number = {0xbe9403ffu, 0xa5c30f96u};   // s_mov_b32 s20, literal
+    const LaneInputs in = cndmask_inputs(0x51u);
+    const auto run = run_vector_op_per_lane(concat({number, vop3_words(0x101, 0, 20)}), in, 32);
+    ASSERT_TRUE(run.error.empty()) << run.error;
+    for (size_t lane = 0; lane < in.lanes(); ++lane) {
+        const uint32_t selected = 0xa5c30f96u >> (lane % 32) & 1u ? in.s1[lane] : in.s0[lane];
+        EXPECT_EQ(run.d[lane], in.active[lane] ? selected : in.old_d[lane]) << "lane " << lane;
+    }
+}
+
 TEST(IrVectorCndmaskExecution, HandWorkedIsaSelect) {
     // AMD 70648 6.5: D = mask[lane] ? S1 : S0.
     for (const VectorCndmaskDef* def : {&vop2_def(), &vop3_def()}) {
@@ -172,5 +206,5 @@ TEST(IrVectorCndmaskExecution, DefinitionsAgreeWithTheEffectsTable) {
 TEST(IrVectorCndmaskExecution, ExportsReplayableWitnessPrograms) {
     std::vector<MaskWitness> programs;
     for (const CndmaskForm& form : forms()) programs.push_back({cndmask_program(form)});
-    EXPECT_EQ(export_mask_witness(programs, "vector-cndmask-witness", 0xc4d1000000ull), 12u);
+    EXPECT_EQ(export_mask_witness(programs, "vector-cndmask-witness", 0xc4d1000000ull), 16u);
 }

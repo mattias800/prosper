@@ -643,6 +643,11 @@ the original payload at its original class site.
 VALU forms. A packed pair of halves is one physical scalar word; absent adjacent SGPRs do not
 supply an operand or justify poisoning that word.
 
+`shader_call_inline` replaces a compute program's calls (`s_swappc_b64` through a table of functions)
+by the functions' own text, before translation; its header has the layout. `gpu/execute/shader_call_link`
+reads the table.
+`rdna2_placeholder_trace_memo` keeps origin traces while the emitter adds facts. A kept step belongs to the
+facts it was made with; after a change only the steps whose own roots differ are forgotten.
 `rdna2_placeholder_origin_memory` observes successful scalar-load publication as a supplied input.
 Missing/fabricated scalar results cannot terminate a trace. It also retains the separate memory-result obligation in an origin
 slice. An unloaded address does not authorize an atomic, cross-lane result or unproved read;

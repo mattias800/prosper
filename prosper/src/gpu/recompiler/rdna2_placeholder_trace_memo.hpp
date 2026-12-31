@@ -9,8 +9,9 @@
 // walk finds strongly connected components and gives each its answer when it is complete.
 //
 // The emitter learns about an instruction when it emits it, which can change what the walk found
-// there. The memo keeps what it was told for every instruction it passed and starts over when one of
-// those facts is different.
+// there. The memo keeps what it was told for every instruction it passed; when one of those facts is
+// different it forgets the definitions made there and whatever is made of them. Starting over instead
+// took half a minute for a ray-tracing program of 18,000 dwords.
 #pragma once
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -40,7 +41,7 @@ public:
     }
 
     // Forgets everything if a fact it rests on has changed since.
-    void refresh(const PlaceholderOriginProgram&);
+    void refresh(const PlaceholderOriginTrace&);
 
     // The roots of what `word` holds before instruction `index`, without the root that says there are
     // none. Null when the walk passed more than `budget` new definitions.
@@ -63,10 +64,16 @@ private:
         PlaceholderRoots own;
         uint32_t order = 0, low = 0;   // 0: not visited
         SharedRoots roots;   // null until its component is complete
+        std::vector<uint32_t> users;   // definitions made of this one, some of them no longer
     };
     struct Step {   // where one definition's inputs come from
         PlaceholderRoots own;
         std::vector<uint32_t> from;
+        bool told = false;   // by what the emitter said, or did not say yet
+    };
+    struct Heard {
+        Told facts;
+        std::unordered_map<uint32_t, Step> made;   // the definitions made with these facts
     };
 
     static Told told(const PlaceholderOriginProgram&, uint32_t pc);
@@ -79,6 +86,11 @@ private:
     void complete(uint32_t first, std::vector<uint32_t>& open);
     SharedRoots merge(PlaceholderRoots own, const std::vector<SharedRoots>& inputs) const;
     void clear();
+    void forget(std::vector<uint32_t> definitions);   // and all that is made of them
+    // Whether inputs that both have, or that have no roots, are all that tells two steps apart. A
+    // definition's roots are what every definition it can be traced to has of its own, so they and the
+    // roots of all that is made of it are then the same.
+    bool same_roots(const Step&, const Step&) const;
 
     struct Place {
         uint32_t at;
@@ -88,9 +100,10 @@ private:
     };
     const PlaceholderOriginProgram* owner_;
     const PlaceholderTraceShape* shape_;
-    uint64_t revision_ = 0, epoch_ = 0;
+    uint64_t epoch_ = 0;
+    size_t changes_ = 0;   // how many of the observations' changes are in here
     std::set<int> special_words_;
-    std::unordered_map<uint32_t, Told> told_;   // by pc
+    std::unordered_map<uint32_t, Heard> told_;   // by pc
     std::unordered_map<uint64_t, uint32_t> ids_;
     std::vector<Place> places_;
     std::vector<Definition> definitions_;

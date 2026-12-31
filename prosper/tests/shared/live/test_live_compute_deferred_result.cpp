@@ -6,6 +6,7 @@
 #include "gpu/capture/gpu_capture_bundle.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/result_handover.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
@@ -13,10 +14,13 @@
 #include "shared/live/guest_source_read.hpp"
 #include "shared/live/live_compute.hpp"
 
+#include <vulkan/vulkan.h>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -504,6 +508,118 @@ TEST_F(LiveComputeUnwaited, EachDispatchReadsItsOwnInputs) {
         store(two, i << 20);
         write_image(one, two);
     }
+    check_images();
+}
+
+// Three results that are kept, and a program that takes its addresses from memory: each lane loads a word
+// of one of them through the second mapping, returns it, and stores its number right behind.
+class LiveComputeByAddress : public LiveComputeUnwaited {
+protected:
+    static constexpr uint32_t kLanes = 64, kImages = 3;
+    static uint64_t offset(uint32_t lane) { return lane % kImages * kBytes + lane * 0x200ull; }
+    uint8_t* results() const { return mapping_.view(0) + 15 * kBytes; }
+    // Empty when guest memory cannot be exported here.
+    ComputeItem reader() {
+        constexpr uint32_t kProgram[] = {
+            0xe0342000u, 0x80000200u,   // buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+            0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+            0xdc308000u, 0x047d0002u,   // global_load_dword v4, v[2:3], off
+            0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+            0xe0702000u, 0x80020400u,   // buffer_store_dword v4, v0, s[8:11], 0 idxen
+            0xdc708004u, 0x007d0002u,   // global_store_dword v[2:3], v0, off offset:4
+            0xbf810000u,
+        };
+        std::vector<uint32_t> one(16), two(16);
+        for (uint32_t i = 0; i < kImages; ++i) {
+            store(one, (i + 1) << 24);
+            write_image(one, two);
+        }
+        uint8_t* const pointers = mapping_.view(0) + 14 * kBytes;
+        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+            const uint64_t at = reinterpret_cast<uint64_t>(mapping_.view(1)) + offset(lane);
+            std::memcpy(pointers + size_t{lane} * 8, &at, 8);
+        }
+        const auto buffer = [](uint8_t* at, uint32_t sgpr, uint32_t stride) {
+            ShaderResource r{};
+            r.cls = ResourceClass::ConstantBuffer;
+            r.sgpr_base = sgpr;
+            r.format = DataFormat::Uint32;
+            r.num_components = 1;
+            r.stride = stride;
+            r.size = kLanes * stride;
+            r.gpu_addr = reinterpret_cast<uint64_t>(at);
+            return r;
+        };
+        ShaderResourceTable table;
+        table.resources = {buffer(pointers, 0, 8), buffer(results(), 8, 4)};
+        ComputeItem item;
+        const auto memory = current_guest_memory_table();
+        if (!memory) return item;
+        add_guest_memory_table(table, *memory);
+        for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = i;
+        ComputeShaderConfig config;
+        config.local_x = kLanes;
+        config.user_sgprs.assign(16, 0);
+        item.spirv = recompile_compute(kProgram, std::size(kProgram), &table, config);
+        EXPECT_FALSE(item.spirv.empty());
+        EXPECT_TRUE(stores_by_address(item.spirv, table));
+        item.user_sgprs = config.user_sgprs;
+        item.code_addr = 0x4243;
+        item.resources = std::make_shared<ShaderResourceTable>(table);
+        item.launch.threads_x = item.launch.local_x = kLanes;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        item.may_be_chained = true;
+        return item;
+    }
+};
+
+// Such a program may read any result that is kept. It is waited for, and yet the GPU copies them home
+// ahead of it: Metal Gear Solid Delta spent 40 % of its time on copies by the CPU. What the program
+// stores lands in pages that are still closed.
+TEST_F(LiveComputeByAddress, FindsEveryKeptResult) {
+    const ComputeItem item = reader();
+    if (item.spirv.empty()) GTEST_SKIP() << "guest memory cannot be exported here";
+    const auto before = deferred_guest_result_stats();
+    const uint64_t bound = prosper::frontend::live_compute_in_place_buffers();
+    const bool ran = prosper::frontend::execute_live_compute_items({item});
+    if (prosper::frontend::live_compute_in_place_buffers() == bound)
+        GTEST_SKIP() << "this device does not import guest memory";
+    ASSERT_TRUE(ran);
+    const auto after = deferred_guest_result_stats();
+    EXPECT_GE(after.home_by_gpu_bytes - before.home_by_gpu_bytes, kImages * kBytes);
+    EXPECT_EQ(after.home_bytes, before.home_bytes) << "the CPU copied a result";
+    for (uint32_t i = 0; i < kImages; ++i) {
+        GuestResultView kept;
+        EXPECT_FALSE(find_deferred_guest_result(
+            reinterpret_cast<uint64_t>(mapping_.view(0)) + i * kBytes, kBytes, kept))
+            << "image " << i << " would be read without what the program stored";
+    }
+
+    std::vector<std::vector<uint8_t>> expected(kImages);
+    for (uint32_t i = 0; i < kImages; ++i) expected[i] = tiled(keys_[i]);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+        const uint32_t image = lane % kImages;
+        uint8_t* const word = expected[image].data() + size_t{lane} * 0x200;
+        EXPECT_EQ(std::memcmp(results() + size_t{lane} * 4, word, 4), 0) << "lane " << lane;
+        std::memcpy(word + 4, &lane, 4);
+    }
+    for (uint32_t i = 0; i < kImages; ++i)
+        EXPECT_EQ(std::memcmp(mapping_.view(0) + i * kBytes, expected[i].data(), kBytes), 0)
+            << "image " << i << " with what the program stored";
+}
+
+// The copies were promised to whoever touches the pages. When their submit fails, the CPU has to do them,
+// and nobody may wait for a number that no GPU will write.
+TEST_F(LiveComputeByAddress, AFailedSubmitStillBringsTheResultsHome) {
+    const ComputeItem item = reader();
+    if (item.spirv.empty()) GTEST_SKIP() << "guest memory cannot be exported here";
+    prosper::frontend::live_compute_force_next_queue_submit_result_for_test(
+        VK_ERROR_OUT_OF_HOST_MEMORY);
+    EXPECT_FALSE(prosper::frontend::execute_live_compute_items({item}));
+    prosper::frontend::live_compute_force_next_queue_submit_result_for_test(VK_SUCCESS);
+    EXPECT_GE(last_gpu_completion(), submitted_gpu_work()) << "a number is outstanding for good";
     check_images();
 }
 

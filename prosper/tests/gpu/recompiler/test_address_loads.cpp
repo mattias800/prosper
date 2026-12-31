@@ -61,6 +61,15 @@ TEST(AddressLoads, NotWhatTheFrontEndFindsByItself) {
     EXPECT_TRUE(loads({kUserLoad}).empty()) << "a pointer from the user registers";
 }
 
+TEST(AddressLoads, AStoreThroughADescriptorWithItsOwnRecordCount) {
+    constexpr uint32_t kStore[] = {0xe0742000u, 0x80030200u};   // buffer_store_dwordx2 v2, s[12:15]
+    constexpr uint32_t kMoved[] = {0xbe8c0408u, 0xbe8e030au, 0xbe8f030bu, 0xbe8e0380u};
+    const auto found = loads({kDescriptor, kMoved, kStore});
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_FALSE(found[0].descriptor_key);
+    EXPECT_EQ(found[0].through, (std::set<uint32_t>{0}));
+}
+
 TEST(AddressLoads, NotATableInsideTheProgram) {
     EXPECT_TRUE(loads({kProgramCounter, kMove, kLoad}).empty());
     EXPECT_TRUE(loads({kProgramCounter, kMove, kSpill, kClear, kReload, kLoad}).empty());

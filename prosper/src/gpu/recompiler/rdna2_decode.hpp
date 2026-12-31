@@ -309,6 +309,17 @@ struct Operand {
     bool operator==(const Operand&) const = default;
 };
 
+// src_shared_base and src_private_base: where the addresses of flat instructions meet the workgroup's
+// shared memory and the lane's scratch (ir/lower/guest_table_load.cpp). They are 64 bits wide with an
+// empty low dword; the read of 32 bits is not modelled. CONFIDENCE: HIGH -- llvm-mc's names, and Little
+// Nightmares III moves the high dword into the addresses of its flat stores.
+constexpr bool is_window_base(const Operand& source) {
+    return source.kind == OperandKind::Special && (source.value == 235 || source.value == 237);
+}
+constexpr uint32_t window_base_high(const Operand& source) {
+    return source.value == 235 ? 0x80000000u : 0x70000000u;
+}
+
 // Decode an AMD gfx10 source-operand field (8-bit scalar SSRC, or 9-bit vector SRC where 256..511 =
 // VGPR). Pure; exposed for reuse/testing.
 Operand decode_src_field(uint32_t field);

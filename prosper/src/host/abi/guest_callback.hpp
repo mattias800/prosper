@@ -36,6 +36,12 @@
     }
 #endif
 
+#ifndef _WIN32
+// Calls the guest's `fn(a0, a1, a2)` as the outermost guest frame: `rbp` is zero, where a game's own
+// stack walker stops. Host code keeps other values in `rbp`, and a walker that follows them faults.
+extern "C" uint64_t prosper_enter_guest(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2);
+#endif
+
 namespace prosper {
 
 // Call `fn(a0, a1, a2)` as a guest callback returning nothing the caller needs. `guest_fs` is the

@@ -65,6 +65,17 @@ uint32_t SpirvCompute::cbuf_load_impl(uint32_t idx, uint32_t binding, bool coher
         return emit_phi_2way(t_u32, result, then_end, fallback, entry);
     }
 
+    void SpirvCompute::cbuf_store_in_element(uint32_t element, uint32_t idx, uint32_t value,
+                                             uint32_t binding, uint32_t pred,
+                                             bool coherent_access) {
+        stored_cbuf_array = binding;
+        where_active(true, pred, uconst(0), [&] {
+            choose_table_element(binding, element);
+            cbuf_store(idx, value, binding, false, 0, coherent_access);
+            return uconst(0);
+        });
+    }
+
 uint32_t SpirvCompute::cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback) {
         cbuf_ordinary_accesses.insert(binding);

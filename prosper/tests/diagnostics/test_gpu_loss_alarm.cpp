@@ -3,6 +3,7 @@
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_alarm_rules.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
+#include "host/platform/gpu_submit_gate.hpp"
 
 #include <gtest/gtest.h>
 
@@ -165,6 +166,14 @@ TEST_F(GpuLossAlarm, OnlyTheFirstLossCounts) {
     EXPECT_FALSE(lose(dispatch(0x1000, 1), "queue-submit").empty());
     EXPECT_TRUE(lose(dispatch(0x2000, 2), "queue-submit").empty());
     EXPECT_EQ(counter.load(), before + 1);
+}
+
+TEST_F(GpuLossAlarm, WhatTheClosedSubmitGateAnswersIsNoLoss) {
+    prosper::gpu_submit_gate_begin_shutdown();
+    EXPECT_TRUE(lose(dispatch(0x1000, 1), "queue-submit").empty());
+    EXPECT_FALSE(gpu_was_lost());
+    prosper::gpu_submit_gate_reset();
+    EXPECT_FALSE(lose(dispatch(0x1000, 1), "queue-submit").empty());
 }
 
 TEST_F(GpuLossAlarm, TheWindowRuleFiresAtOnceAndIsQuietWithoutALoss) {

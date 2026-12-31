@@ -1071,6 +1071,9 @@ struct ShaderResourceTable {
     // submitted number of vertices per instance. Zero keeps standalone shader fixtures compatible.
     uint32_t vertices_per_instance = 0;
     uint32_t instances = 0;   // the draw's instance count; 0 when unknown
+    // The translated program stores through the guest memory table (ADR 0042), so no resource here says
+    // what it may write. Set from the module; never serialized.
+    bool stores_by_address = false;
     // The draw launches its vertex waves with 64 lanes. A compare then writes two mask words, which
     // decides which loaded words a vertex compile may take as plain data. False: 32 lanes or not known.
     bool vertex_wave64 = false;
