@@ -167,7 +167,7 @@ protected:
         draw.ps = &state_;
         draw.vcount = 4;
         draw.indices = {0, 1, 2, 2, 3, 0};
-        contents_->refresh(table.resources[0].heap_region, ++span_);
+        contents_->refresh(table.resources[0].heap_region, ++span_, true);
         static constexpr std::array<uint8_t, 4> kTexel{9, 9, 9, 9};
         FrameResource stand_in;
         stand_in.set = 1;
@@ -439,6 +439,42 @@ TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {
     EXPECT_EQ(dispatch(3), kBlue);
     put(3, texture(1, kPlane));
     EXPECT_EQ(dispatch(3), kGreen);
+}
+
+// A table lists the targets of a frame too, which change all the time and which no program reads.
+TEST_F(TextureHeapDraws, TexturesThatNobodyReadsRest) {
+    const auto step = [&](int number) {
+        const Colour colour = number & 1 ? kGreen : kBlue;
+        paint(0, colour);
+        paint(1, colour);
+        return colour;
+    };
+    put(3, texture(0, kPlane));
+    put(5, texture(1, kPlane));
+    for (int number = 0; number < 100; ++number) {
+        const Colour now = step(number);
+        ASSERT_EQ(dispatch(3), now) << "what a program reads is followed, change " << number;
+    }
+    paint(1, kRed);
+    EXPECT_NE(dispatch(5), kRed) << "it had been at rest";
+    (void)dispatch(3);   // says what the one before read
+    EXPECT_EQ(dispatch(5), kRed);
+    for (int number = 0; number < 5; ++number) {
+        const Colour now = step(number);
+        EXPECT_EQ(dispatch(5), now) << "awake, change " << number;
+    }
+}
+
+// A draw does not say what it reads.
+TEST_F(TextureHeapDraws, TexturesOfDrawsAreAlwaysFollowed) {
+    put(3, texture(0, kPlane));
+    put(5, texture(1, kPlane));
+    for (int number = 0; number < 70; ++number) {
+        paint(1, number & 1 ? kGreen : kBlue);
+        (void)draw(3);
+    }
+    paint(1, kRed);
+    EXPECT_EQ(draw(5), kRed);
 }
 
 TEST_F(TextureHeapDraws, ADispatchReadsLayersAndFaces) {
