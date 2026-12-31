@@ -46,6 +46,11 @@ struct DirectMemoryExport {
 // Physical [phys, phys+bytes), or an empty export. Both must be multiples of kDirectMemoryExportStep,
 // except that the range may begin and end where the backing does (page-aligned).
 DirectMemoryExport export_direct_memory(uint64_t phys, uint64_t bytes);
+// prosper's own view of physical [phys, phys+bytes), whose pages are never hidden or protected. Null
+// where there is none. On Windows a page that was hidden and shown again costs a page fault the next
+// time it is touched, about half a microsecond, and this view does not: 0.03 ms instead of 0.9 ms for
+// one word in every 512 bytes of 7 MiB.
+const uint8_t* direct_memory_view(uint64_t phys, uint64_t bytes);
 // For an export no driver took over.
 void close_direct_memory_export(const DirectMemoryExport& exported);
 
