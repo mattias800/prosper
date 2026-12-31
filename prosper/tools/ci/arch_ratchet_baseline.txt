@@ -194,22 +194,22 @@ blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAG
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 14  # #3948 +2: queue barriers around the copy of a small drawn target into guest memory, which the guest reads after its label; the CPU does not wait; one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
-blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkWaitForFences 2  # waits for such dispatches ahead of a label, end-of-pipe write, flip or draw, once instead of per dispatch
 blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkWaitForFences 1
+blocking-sync|prosper/src/gpu/execute/queue_submitter_vk.hpp|vkWaitForFences 1  # note: the three waits of render_runner.h and live_compute.cpp, now through wait_for_fence(): for a label, a flip, or room
 blocking-sync|prosper/src/gpu/memory/guest_memory_mirror_vk.hpp|vkWaitForFences 1  # note: a buffer over guest memory in pieces has its pages before the first draw that reads them; waits for the bind alone, once per mapping the guest makes
 blocking-sync|prosper/src/gpu/texture/texture_heap_vk.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 3  # no CPU wait: a texture of a heap may lie where a retired one was read, and any stage may read it next
 blocking-sync|prosper/tests/fixtures/render_runner.h|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 10
-blocking-sync|prosper/tests/fixtures/render_runner.h|vkQueueWaitIdle 2
-blocking-sync|prosper/tests/fixtures/render_runner.h|vkWaitForFences 5
+blocking-sync|prosper/tests/fixtures/render_runner.h|vkQueueWaitIdle 1
+blocking-sync|prosper/tests/fixtures/render_runner.h|vkWaitForFences 4
 # note #4635: +76 for the shared read-only buffer arena binding. The header extraction that paid for
 # it on its own base landed first through #4660, so on main the PR nets this growth.
 # note #4814: +3 net lines route 3D tail views to the translated-region detile; the
 # placement math and reader live in tile.cpp, and the guest-visible result is the Black Flag
 # 32^3 R8 pyramid uploading its proven level bytes instead of refusing the views.
-file-size|prosper/frontends/shared/live/live_compute.cpp 14788  # +24: names what each GPU wait is for and marks outputs that a dispatch states anew, at the places that wait and write; #3948: completion numbers for drawing batches and store_image_in_guest_memory, which need the compute context that this file keeps private; #5325 +4: the private compute device enables shaderFloat64 and publishes its F64 verdict, including its enabled float-controls2 feature (ANDed with the renderer's); earlier lowered: transfer-gate stats, parent-scan census, GPU-retile census, mirror copies moved to headers
+file-size|prosper/frontends/shared/live/live_compute.cpp 14792  # +4: gives a chained dispatch to the thread that submits; +24: names what each GPU wait is for and marks outputs that a dispatch states anew, at the places that wait and write; #3948: completion numbers for drawing batches and store_image_in_guest_memory, which need the compute context that this file keeps private; #5325 +4: the private compute device enables shaderFloat64 and publishes its F64 verdict, including its enabled float-controls2 feature (ANDed with the renderer's); earlier lowered: transfer-gate stats, parent-scan census, GPU-retile census, mirror copies moved to headers
 # note (#4842): +62 are the five volume-chain wiring sites (materializable gate, creation
 # shape, staging offsets, per-level upload arms, copy-region depth); the per-level math
 # itself lives in src/gpu/resources/volume_chain_upload.* so the file grows only by calls.
@@ -219,7 +219,7 @@ file-size|prosper/frontends/shared/live/live_compute.cpp 14788  # +24: names wha
 # stranded every R8 chain at 4 != 1) and capacity-carrying upload calls. Same wiring-only
 # rule: no new math in this file.
 # note: +18, the calls that keep an integer texture as integers; the work is in integer_sampled_upload.cpp.
-file-size|prosper/frontends/shared/live/submit_renderer/image_resources.cpp 5373  # integer textures: the calls into integer_sampled_upload.cpp and the refusal by name; +75: a draw stores into a compressed image, and reads shadow arrays layer by layer
+file-size|prosper/frontends/shared/live/submit_renderer/image_resources.cpp 5380  # +7: which texels and mip chain the GPU untiles from the guest pages; integer textures: the calls into integer_sampled_upload.cpp and the refusal by name; +75: a draw stores into a compressed image, and reads shadow arrays layer by layer
 # note: retain eleven upstream DST_SEL/refused-CS observation lines (#4290) alongside the finality reduction.
 # note #4328: 59 lines above that lowered cap connect real public-entry activity, borrowed private
 # helpers and checked draw/dependency boundaries; reusable issuance/version/consumer logic is in
@@ -405,7 +405,6 @@ vk-object|prosper/frontends/prosper-app/library_media.cpp|vkCreateFence 1
 vk-object|prosper/frontends/prosper-app/library_ui.cpp|vkCreateDescriptorPool 1
 vk-object|prosper/frontends/prosper-app/library_ui.cpp|vkCreateFence 1
 vk-object|prosper/frontends/prosper-app/main.cpp|vkCreateFence 1
-vk-object|prosper/frontends/shared/live/gpu_retile.hpp|vkCreateDescriptorPool 1
 vk-object|prosper/frontends/shared/live/indirect_dispatch.hpp|vkCreateDescriptorPool 1
 vk-object|prosper/frontends/shared/live/live_compute.cpp|vkCreateDescriptorPool 4
 vk-object|prosper/frontends/shared/live/live_compute.cpp|vkCreateFence 1
@@ -413,6 +412,7 @@ vk-object|prosper/frontends/shared/present/compute_scanout.cpp|vkCreateFence 1
 vk-object|prosper/frontends/shared/present/present_blit.cpp|vkCreateFence 1
 vk-object|prosper/src/gpu/diagnostics/gpu_memory_budget_vk.hpp|vkAllocateMemory 1
 vk-object|prosper/src/gpu/memory/guest_memory_mirror_vk.hpp|vkCreateFence 1  # note: one per device, made with it
+vk-object|prosper/src/gpu/resources/descriptor_pool_cache_vk.hpp|vkCreateDescriptorPool 1  # note: made once and reused; moved here from tests/fixtures/render_descriptor_pool_cache.h, and now also serves the retile dispatches
 vk-object|prosper/src/gpu/texture/texture_heap_vk.hpp|vkCreateDescriptorPool 1  # once per run
 vk-object|prosper/src/gpu/texture/texture_heap_vk.hpp|vkCreateFence 1  # once per command buffer; both are reused
 vk-object|prosper/tests/fixtures/render_runner.h|vkCreateFence 5

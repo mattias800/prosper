@@ -194,7 +194,10 @@ TEST_F(InPlaceDrawBuffers, ANumberedBatchBringsAKeptResultHomeItself) {
     const auto after = host::deferred_guest_result_stats();
     EXPECT_GT(after.home_by_gpu_bytes, before.home_by_gpu_bytes);
     EXPECT_EQ(after.home_bytes, before.home_bytes) << "the CPU copied it";
-    EXPECT_EQ(std::memcmp(at(kVertices), kCovers.data(), sizeof kCovers), 0);
+    auto home = kCovers;
+    home.fill(0);
+    std::memcpy(home.data(), at(kVertices), sizeof home);
+    EXPECT_EQ(home, kCovers);
 }
 
 TEST_F(InPlaceDrawBuffers, AMovedMappingIsLookedUpAgain) {

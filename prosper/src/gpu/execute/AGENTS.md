@@ -146,6 +146,11 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   submit. `indirect_dispatch_stats()` counts the two routes without a log.
 - `graphics_pipeline_batch_vk` — the graphics pipelines a pass is missing, compiled side by side on the
   shared workers once all its draws are set up. The submit thread waits for them (#5777).
+- `queue_submitter` — the thread that calls `vkQueueSubmit` for chained dispatches and draw batches, which
+  nobody waits for. The driver needs about 40 us per submit, and Kena submits 150 times per frame. Code that
+  uses the queue directly holds a `SharedQueueLock` (`queue_submitter_vk.hpp`): it waits until everything
+  given to the thread before is on the queue. Fences of such work are asked through `fence_status()` and
+  `wait_for_fence()`. A submit that fails for good stops all GPU work.
 - `submitted_work` — waiting for draws and dispatches that the submit thread went on without, ahead of
   anything whose effect the guest may see.
 - `gpu_dependency_graph` — ordering and dependencies between submitted work.

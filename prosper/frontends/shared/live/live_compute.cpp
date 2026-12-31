@@ -7134,13 +7134,8 @@ bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
             completion_unproven = true;
             // Earlier work may still be running, and the process is about to end.
             if (prosper::gpu_submit_gate_shutting_down()) return any;
-            std::fprintf(stderr,
-                         "[compute] a dispatch of 0x%llx (submit %llu, order %llu) did not finish: "
-                         "result=%d, %zu more behind it. Live compute stops here.\n",
-                         static_cast<unsigned long long>(oldest.program),
-                         static_cast<unsigned long long>(oldest.submit_no),
-                         static_cast<unsigned long long>(oldest.command_order), int(result),
-                         chained.size() - 1);
+            prosper::frontend::note_dispatch_unfinished(
+                oldest.program, oldest.submit_no, oldest.command_order, result, chained.size() - 1);
             prosper::host::set_gpu_completion_word(nullptr);   // nobody waits for them any more
             return any;
         }

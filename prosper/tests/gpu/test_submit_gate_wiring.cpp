@@ -187,6 +187,7 @@ TEST(SubmitGateWiring, Contract) {
             BackendSubmissionBatchResult result;
             if (deferred) {
                 CHECK(batch.submit_deferred(ctx.dev, ctx.queue), "real deferred batch submits");
+                prosper::gpu::queue_submitter().finish();   // it is submitted on another thread
                 CHECK(submit_calls == before + 1, "deferred batch enters the actual driver once");
                 result = batch.retire_deferred();
             } else result = batch.submit_and_wait(ctx.dev, ctx.queue, false);
