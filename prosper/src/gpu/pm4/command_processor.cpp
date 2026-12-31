@@ -3230,6 +3230,15 @@ void publish_resource_writes_before(uint64_t command_order) {
             p.cv.wait(lk, [&] { return p.inflight == 0; });
             if (!p.q.has_renderer_write(place)) return;
         }
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
+        if (!PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_BEFORE_PRIVATE_WRITES")) {
+            // Kena clears every label with a fill right before the packet that sets it. Such a fill
+            // lands together with its label, so there is nothing to wait for the GPU for.
+            const GuestMappingLease lease;
+            const std::scoped_lock lk(p.mx);
+            if (p.inflight > 0) continue;
+            if (!p.q.renderer_write_can_land(lease, place)) return;
+        }
         retire_submitted_work(
             RetireReason::ResourceWrites);   // its draws come first and may read the bytes in place
         // Before the completion lock. No mapping changes while selection and publication use it.

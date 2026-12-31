@@ -54,9 +54,10 @@ void PendingMemoryQueue::index_write(const GuestMappingLease& lease,
     if (pending_memory_completion(write.cmd)) {
         const auto shape = geometry(lease, span);
         // The guest gave the page back: this store is skipped, so it hides nothing. Should the page
-        // return before then, the mapping generation changes and the write is indexed again.
+        // return before then, the mapping generation changes and the write is indexed again. Asked
+        // without waiting for the GPU: the caller holds the queue's lock.
         if (shape.coverage == GuestMemoryMappingCoverage::Incomplete &&
-            !(guest_readable(span.address, static_cast<uint32_t>(span.bytes)) &&
+            !(guest_mapped_readable(span.address, static_cast<uint32_t>(span.bytes)) &&
               guest_writable(span.address, static_cast<uint32_t>(span.bytes))))
             return;
         index_.add(shape);
@@ -115,6 +116,26 @@ bool PendingMemoryQueue::has_renderer_write(PendingMemoryPlace place) const {
     const auto unscreened = writes_.begin() + static_cast<ptrdiff_t>(screened_);
     const auto first = std::find_if(unscreened, writes_.end(), renderer_write);
     return first != writes_.end() && place.follows(*first);
+}
+
+bool PendingMemoryQueue::renderer_write_can_land(const GuestMappingLease& lease,
+                                                 PendingMemoryPlace place) {
+    prepare_index(lease);
+    for (; screened_ < writes_.size(); ++screened_) {
+        ++records_examined_;
+        auto& write = writes_[screened_];
+        if (!renderer_write(write)) continue;
+        if (!place.follows(write)) return false;
+        const auto span = pending_memory_span(write.cmd);
+        const auto shape = geometry(lease, span);
+        auto private_bytes = index_.project(shape);
+        if (!span.bytes || !pending_memory_complement(span.bytes, private_bytes).empty())
+            return true;
+        write.ranges = std::move(private_bytes);
+        write.fragmented = true;
+        index_write(lease, write, &shape);
+    }
+    return false;
 }
 
 std::vector<PendingMemoryWrite> PendingMemoryQueue::renderer_writes(const GuestMappingLease& lease,
