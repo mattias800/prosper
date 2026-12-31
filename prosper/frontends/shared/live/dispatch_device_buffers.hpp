@@ -11,7 +11,9 @@
 //   after its host bytes have changed.
 // - The others share one block that the context keeps and every dispatch fills anew. On the queue a
 //   fill waits for the dispatches ahead of it, so the CPU need not.
-// - Whatever finds no device memory is bound from host memory, as before.
+// - Whatever finds no device memory is bound from host memory, as before. Guest memory in several
+//   pieces cannot be bound, so it is only used where the shared block already has room for it
+//   (`window_for_dispatch`); otherwise the buffer gets host memory like any other.
 // - A result that was the same as the one before last time is probably the same again. Then no copy
 //   brings it back: the comparison of the two, which runs on the card, writes the words that did
 //   change to the host buffer. That is slower than a copy if everything changed, and it is nothing
@@ -84,6 +86,23 @@ struct DispatchDeviceBinding {
     VkDeviceSize shader_offset = 0;
 };
 
+// Makes a block that dispatches share at least `size` large. False: it stays as it was.
+template <class Context>
+bool grow_shared_block(Context& ctx, DeviceBuffer& shared, VkDeviceSize size) {
+    if (shared.buffer && shared.bytes >= size) return true;
+    if (ctx.completion_unproven) return false;   // the GPU may never have let go of the old one
+    DeviceBuffer larger;
+    if (!larger.create(ctx, size, "compute buffers")) return false;
+    if (shared.buffer) ctx.retire_chained(true);   // a dispatch may still be using it
+    if (ctx.completion_unproven) {
+        larger.destroy(ctx);
+        return false;
+    }
+    shared.destroy(ctx);
+    shared = larger;
+    return true;
+}
+
 class DispatchDeviceBuffers {
 public:
     // A copy moves the whole buffer, whatever little of it the shader touches. So a large input is
@@ -126,11 +145,7 @@ public:
         if (shared_bytes > shared.bytes) {
             VkDeviceSize size = VkDeviceSize{1} << 20;
             while (size < shared_bytes) size *= 2;
-            if (shared.buffer) ctx.retire_chained(true);   // a dispatch may still be using it
-            if (!ctx.completion_unproven) {   // else it stays: the GPU may never have let go of it
-                shared.destroy(ctx);
-                shared.create(ctx, size, "compute buffers");
-            }
+            grow_shared_block(ctx, shared, size);
         }
         const bool room = shared.buffer && shared_bytes <= shared.bytes;
         for (DispatchDeviceBinding& binding : bindings) {
@@ -329,13 +344,18 @@ inline bool scattered_results_are_copied_by_cpu() {
     return by_cpu;
 }
 
-// Guest memory for a buffer of a dispatch; in several runs only where plan_device_buffers makes a copy.
+// Guest memory for a buffer of a dispatch. In several runs only where plan_device_buffers makes a copy,
+// and only once the shared block has its full size, so that the copy is sure to have a place.
 template <class Context>
 prosper::gpu::GuestMemoryWindow window_for_dispatch(Context& ctx, bool discrete, uint64_t addr,
                                                     uint64_t bytes) {
     if (!dispatch_buffers_are_copied(ctx, discrete) || scattered_results_are_copied_by_cpu())
         return ctx.guest_memory.window(addr, bytes);
-    return ctx.guest_memory.copy_window(addr, bytes);
+    auto window = ctx.guest_memory.copy_window(addr, bytes);
+    if (!window.pieces.empty() &&
+        !grow_shared_block(ctx, ctx.shared_device_buffer, DispatchDeviceBuffers::kSharedBytes))
+        return {};
+    return window;
 }
 
 // Chooses what the shader is given for every buffer of a dispatch. False: as for `plan`.

@@ -384,6 +384,13 @@ inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t 
     std::array<host::DirectMemoryRun, kMostRuns> runs;
     const size_t count = host::guest_direct_memory_pieces(addr, bytes, runs);
     if (!count) return refuse(Refusal::Pieces);   // more runs than that
+    // The same page twice: which of the two copies back lasts would be anybody's guess. Asked first,
+    // because an import locks memory for good.
+    auto by_phys = runs;
+    std::ranges::sort(by_phys.begin(), by_phys.begin() + count, {}, &host::DirectMemoryRun::phys);
+    for (size_t i = 1; i < count; ++i)
+        if (by_phys[i].phys < by_phys[i - 1].phys + by_phys[i - 1].bytes)
+            return refuse(Refusal::Pieces);
     GuestMemoryWindow scattered;
     for (const host::DirectMemoryRun& run : std::span(runs).first(count)) {
         for (uint64_t done = 0; done < run.bytes;) {
@@ -400,10 +407,6 @@ inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t 
             done += held;
         }
     }
-    // The same page twice: which of the two copies back lasts would be anybody's guess.
-    std::ranges::sort(runs.begin(), runs.begin() + count, {}, &host::DirectMemoryRun::phys);
-    for (size_t i = 1; i < count; ++i)
-        if (runs[i].phys < runs[i - 1].phys + runs[i - 1].bytes) return refuse(Refusal::Pieces);
     return scattered;
 }
 

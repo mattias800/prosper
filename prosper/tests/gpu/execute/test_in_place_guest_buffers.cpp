@@ -7,6 +7,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/compute/in_place_windows.hpp"
+#include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/live_compute.hpp"
 
 #include <gtest/gtest.h>
@@ -439,6 +440,10 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
         return live::live_compute_in_place_buffers() - before;
     };
     run({13, 14, 15, 16});   // across a bus the CPU looks at the first result
+    // Without room on the card nothing is bound in pieces, and the dispatch still runs.
+    live::gpu_retile_device_output_failure_for_test().store(true);
+    run({21, 22, 23, 24});
+    live::gpu_retile_device_output_failure_for_test().store(false);
     const uint64_t bound = run({1, 2, 3, 4});
     EXPECT_EQ(run({5, 6, 7, 8}), bound);
     // Shuffled page 5 is page 6, and 6 is 5: each word went to the page the guest has there.
@@ -466,21 +471,23 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
         live::retire_chained_live_compute();
     }
     memory.unmap_pages(shuffled);
-    if (!bound) GTEST_SKIP() << "this device binds no sparse buffers";
+    if (!bound && per_dispatch != 1) GTEST_SKIP() << "this device binds no sparse buffers";
     EXPECT_EQ(bound, per_dispatch);
 }
 
 // Two pages of the array are one page of memory: only the CPU copies them back in a known order.
 TEST_F(InPlaceGuestBuffers, APageThatTheGuestSeesTwiceIsLeftToTheCpu) {
     constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
-    uint8_t* doubled = memory.map([](uint64_t page) { return page / 2; });
+    uint8_t* doubled = memory.map([](uint64_t page) { return page == 9 ? 11 : page ^ 3; });
     ASSERT_NE(doubled, nullptr);
     prosper::gpu::GuestMemoryImport none;
     EXPECT_FALSE(none.copy_window(reinterpret_cast<uint64_t>(doubled), kPage));
     const auto page = [&](uint64_t n) { return reinterpret_cast<uint64_t>(doubled) + n * kPage; };
-    EXPECT_FALSE(live::gpu_copies_guest_memory_for_test(page(8), kPage + 64)) << "8 is also 9";
+    EXPECT_FALSE(live::gpu_copies_guest_memory_for_test(page(8), kPage + 64))
+        << "8 and 9 are the same";
     if (per_dispatch == 1)
-        EXPECT_TRUE(live::gpu_copies_guest_memory_for_test(page(9), kPage + 64)) << "10 is not";
+        EXPECT_TRUE(live::gpu_copies_guest_memory_for_test(page(9), kPage + 64))
+            << "9 and 10 differ, and lie apart";
     memory.unmap_pages(doubled);
 }
 
