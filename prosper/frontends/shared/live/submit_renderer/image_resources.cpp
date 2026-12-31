@@ -1590,9 +1590,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       prosper::gpu::kSpirvImageFormatR32ui &&
                   !native_r32ui_storage)
                   fr.storage_image_contract_valid = false;
+              using ImageClass = prosper::gpu::SpirvImageNumericClass;
               if (fr.is_storage_image &&
-                  reflected_binding->image_numeric_class ==
-                      prosper::gpu::SpirvImageNumericClass::Sint)
+                  (reflected_binding->image_numeric_class == ImageClass::Sint ||
+                   (reflected_binding->image_numeric_class == ImageClass::Float &&
+                    !native_storage)))   // its stores would not reach the guest
                   fr.storage_image_contract_valid = false;
               if (!fr.storage_image_contract_valid && !guest_storage) {
                   static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> reported;

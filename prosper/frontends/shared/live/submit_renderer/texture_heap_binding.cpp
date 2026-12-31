@@ -25,13 +25,23 @@ VkSamplerAddressMode address_mode(uint32_t clamp) {   // SQ_TEX_CLAMP
         default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }
+
+// Those of the run, whose device has `store`.
+TextureHeapContents& contents_of(prosper::gpu::TextureHeapStore& store) {
+    static TextureHeapContents contents(store, &prosper::test::backend_native_bc_sampled_supported);
+    return contents;
+}
 }   // namespace
+
+bool heap_texture_is_read(uint64_t address) {
+    prosper::gpu::TextureHeapStore* const store = heap_store();
+    return store && contents_of(*store).reads(address);
+}
 
 bool refresh_texture_heap(uint32_t region, uint64_t span, bool drawn) {
     prosper::gpu::TextureHeapStore* const store = heap_store();
     if (!store) return false;
-    static TextureHeapContents contents(*store,
-                                        &prosper::test::backend_native_bc_sampled_supported);
+    TextureHeapContents& contents = contents_of(*store);
     contents.refresh(region, span, drawn);
     note_stale_heap_textures(contents);
     return true;

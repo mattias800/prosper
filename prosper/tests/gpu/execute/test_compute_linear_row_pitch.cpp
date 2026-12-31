@@ -55,7 +55,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -598,7 +600,8 @@ GuestBytes guest_bytes(size_t bytes, uint8_t fill) {
 }
 
 bool render_storage_draw(const std::vector<uint32_t>& ps, std::vector<ShaderResource> resources,
-                         uint32_t native_formats = 0) {
+                         uint32_t native_formats = 0,
+                         std::optional<SpirvImageNumericClass> storage_class = {}) {
     auto table = std::make_shared<ShaderResourceTable>();
     table->resources = std::move(resources);
     DrawItem draw;
@@ -608,6 +611,10 @@ bool render_storage_draw(const std::vector<uint32_t>& ps, std::vector<ShaderReso
                                  false, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {}, {},
                                  native_formats);
     if (draw.vs.empty() || draw.fs.empty()) return false;
+    const SpirvReflection program = reflect_spirv(draw.fs);
+    if (storage_class)
+        for (const SpirvDescriptorBinding& image : program.report.descriptors)
+            EXPECT_EQ(image.image_numeric_class, *storage_class) << "binding " << image.binding;
     auto& colour = keep_alive(size_t{64} * 1024u, 0);
     draw.prt = table;
     draw.vertex_count = 3;
@@ -702,18 +709,30 @@ TEST(ComputeLinearRowPitch, GraphicsStorageKeepsTheGuestsTexels) {
         0xbf8c3f70u,                 // s_waitcnt vmcnt(0)
         0xf0200f08u, 0x00040402u,    // image_store v[4:7], v[2:3], s[16:23] dmask:0xf 2D
     });
+    // The same through a one-layer array, whose layer 0 is v4. A draw keeps raw channels for it.
+    std::vector<uint32_t> array_ps = pixel_index_prologue(0);
+    array_ps.insert(array_ps.end(), {
+        0x7e080280u,                 // v_mov_b32 v4, 0
+        0xf0000f28u, 0x00020802u,    // image_load v[8:11], v[2:4], s[8:15] dmask:0xf 2D_ARRAY
+        0xbf8c3f70u,                 // s_waitcnt vmcnt(0)
+        0xf0200f28u, 0x00040802u,    // image_store v[8:11], v[2:4], s[16:23] dmask:0xf 2D_ARRAY
+    });
     // clang-format on
     ps.insert(ps.end(), std::begin(kExportAndEnd), std::end(kExportAndEnd));
+    array_ps.insert(array_ps.end(), std::begin(kExportAndEnd), std::end(kExportAndEnd));
     for (const Case& c : {Case{DataFormat::Unorm8, 1, 1}, Case{DataFormat::Unorm8, 2, 2},
                           Case{DataFormat::Unorm8, 4, 4}, Case{DataFormat::Float16, 1, 2},
                           Case{DataFormat::Float16, 2, 4}, Case{DataFormat::Float16, 4, 8},
                           Case{DataFormat::Float32, 1, 4}, Case{DataFormat::Float32, 2, 8},
                           Case{DataFormat::Unorm16, 2, 4}, Case{DataFormat::Unorm2_10_10_10, 4, 4}})
         for (const uint32_t tile_mode : {0u, 27u})
-            for (const uint32_t native : {kDrawStorageFormats, 0u}) {
+            for (const auto& [native, arrayed] : {std::pair{kDrawStorageFormats, false},
+                                                  {0u, false},
+                                                  {kDrawStorageFormats, true}}) {
                 SCOPED_TRACE(testing::Message()
                              << "format " << static_cast<int>(c.format) << "x" << c.components
-                             << " tile " << tile_mode << (native ? " native" : " raw"));
+                             << " tile " << tile_mode << (native ? " native" : " raw")
+                             << (arrayed ? " array" : ""));
                 std::vector<uint8_t> texels(size_t{W} * H * c.texel);
                 for (size_t i = 0; i < texels.size(); ++i)
                     texels[i] = static_cast<uint8_t>(i * 7u + i / 16u);
@@ -748,7 +767,10 @@ TEST(ComputeLinearRowPitch, GraphicsStorageKeepsTheGuestsTexels) {
                 from.size = to.size = static_cast<uint32_t>(bytes);
                 to.sgpr_base = 16;
                 to.binding = 5;
-                ASSERT_TRUE(render_storage_draw(ps, {from, to}, native));
+                if (arrayed) from.img_dim = to.img_dim = 5;
+                ASSERT_TRUE(render_storage_draw(arrayed ? array_ps : ps, {from, to}, native,
+                                                native && !arrayed ? SpirvImageNumericClass::Float
+                                                                   : SpirvImageNumericClass::Uint));
                 std::vector<uint8_t> copied(texels.size());
                 if (tile_mode)
                     detile_surface(copied.data(), images[1].data, W, H, tile_mode, 0, c.texel);

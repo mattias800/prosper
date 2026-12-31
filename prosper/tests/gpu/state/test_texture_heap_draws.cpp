@@ -9,6 +9,7 @@
 #include "hle/dispatch/nid.hpp"
 #include "host/image/exec_image.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/submit_renderer/texture_heap_contents.hpp"
 
 #include <gtest/gtest.h>
@@ -463,6 +464,17 @@ TEST_F(TextureHeapDraws, TexturesThatNobodyReadsRest) {
         const Colour now = step(number);
         EXPECT_EQ(dispatch(5), now) << "awake, change " << number;
     }
+    // Asking whether somebody reads it does not hide the read from the texture.
+    for (int number = 0; number < 100; ++number) {
+        step(number);
+        (void)dispatch(3);
+    }
+    paint(1, kRed);
+    EXPECT_NE(dispatch(5), kRed) << "at rest again";
+    EXPECT_TRUE(prosper::frontend::submit_renderer::heap_texture_is_read(
+        address(kTextures + uint64_t{8} * kTextureBytes)));
+    (void)dispatch(3);
+    EXPECT_EQ(dispatch(5), kRed);
 }
 
 // A draw does not say what it reads.

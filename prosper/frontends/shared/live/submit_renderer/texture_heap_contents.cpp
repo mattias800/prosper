@@ -125,6 +125,7 @@ struct Texture {
     uint64_t checks = 0, changes = 0;   // after a write to its memory
     uint64_t checks_when_read = 0;   // `checks` when a program was last seen to read it
     bool ever_read = false;
+    bool read_found = false;   // by TextureHeapContents::reads, which `may_rest` has yet to hear of
     bool resting = false;   // its changes are not followed until a program reads it
 };
 using TextureKey = std::pair<TextureHeapShape, Descriptor>;
@@ -311,7 +312,8 @@ bool TextureHeapContents::State::was_read(Texture& texture) {
 
 // Whether the change of this texture can wait, because nobody looks at it.
 bool TextureHeapContents::State::may_rest(TextureHeapShape shape, Texture& texture) {
-    if (was_read(texture)) {
+    const bool found = std::exchange(texture.read_found, false);
+    if (was_read(texture) || found) {
         texture.checks_when_read = texture.checks;
         if (std::exchange(texture.resting, false) && ++stats.woken <= 20)
             std::fprintf(
@@ -423,9 +425,8 @@ void TextureHeapContents::refresh(uint32_t region, uint64_t span, bool drawn) {
 bool TextureHeapContents::reads(uint64_t address) const {
     const auto [first, last] = state_->starts.equal_range(address);
     return std::any_of(first, last, [&](const auto& at) {
-        // `was_read` forgets, so what it found has to count for the next change too.
         Texture& texture = *at.second;
-        if (state_->was_read(texture)) texture.checks_when_read = texture.checks;
+        texture.read_found |= state_->was_read(texture);   // which forgets it
         return texture.ever_read;
     });
 }
