@@ -147,6 +147,17 @@ TEST_F(LabelsAfterGpuWork, OnlyAWriteThatLandsNowFinishesAllGpuWork) {
     write(&label, {9, 0});   // stays behind the label
     write(&label, {8});
     EXPECT_EQ(finished, 0);
+    alignas(8) std::atomic<uint64_t> next{5};
+    {   // cleared and set by one command buffer, as Kena does it
+        const auto at = reinterpret_cast<uint64_t>(&next);
+        const auto low = static_cast<uint32_t>(at), high = static_cast<uint32_t>(at >> 32u);
+        const uint32_t both[] = {packet_header(7, R_WRITE_DATA),  0,   low,  high, 2, 0, 0,
+                                 packet_header(7, R_RELEASE_MEM), low, high, 2,    1, 0, 0x04};
+        ASSERT_EQ(run_command_buffer(both, std::size(both), state_), 2u);
+        prosper_gpu_drain_renderer_writes();
+    }
+    EXPECT_EQ(finished, 0);
+    EXPECT_EQ(next, 5u);
     write(upload, {2, 3});
     EXPECT_EQ(finished, 1);
     EXPECT_EQ(upload[1], 3u);
@@ -162,6 +173,7 @@ TEST_F(LabelsAfterGpuWork, OnlyAWriteThatLandsNowFinishesAllGpuWork) {
     prosper_gpu_drain_completion_writes();
     set_deferred_graphics_retirer(nullptr);
     EXPECT_EQ(label, 6u) << "in the order of the stream";
+    EXPECT_EQ(next, 1u);
     EXPECT_EQ(upload[2], 5u);
     EXPECT_EQ(upload[3], 0u);
 }

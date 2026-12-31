@@ -3232,8 +3232,8 @@ void publish_resource_writes_before(uint64_t command_order) {
         }
         // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
         if (!PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_BEFORE_PRIVATE_WRITES")) {
-            // Kena resets a label right after the write that completes it, thousands of times: that
-            // reset stays behind the label, so there is nothing to wait for the GPU for.
+            // Kena clears every label with a fill right before the packet that sets it. Such a fill
+            // lands together with its label, so there is nothing to wait for the GPU for.
             const GuestMappingLease lease;
             const std::scoped_lock lk(p.mx);
             if (p.inflight > 0) continue;
