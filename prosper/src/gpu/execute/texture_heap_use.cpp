@@ -21,6 +21,8 @@ void add_texture_heaps(ShaderResourceTable& table, std::span<const SrtUse> uses)
         if (use.kind != kTextureHeapUse || has_heap(table, use.use_pc)) continue;
         const auto shape = texture_heap_shape(use.mimg_dim);
         if (!shape || use.is_storage_image) continue;
+        // The comparison with a cube's face reads a stack of layers, which no heap has.
+        if (use.is_depth_compare && *shape == TextureHeapShape::Cube) continue;
         const uint32_t region = texture_heap_region({.first = use.table_base,
                                                      .stride = use.table_entry_stride,
                                                      .records = use.table_record_count,

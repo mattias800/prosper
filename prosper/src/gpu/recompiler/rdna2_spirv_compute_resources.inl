@@ -32,6 +32,9 @@
     // The image in a sampled image, for a fetch or a query. A heap's is marked non-uniform like it.
     uint32_t image_of(uint32_t type, uint32_t sampled_image);
     std::set<uint32_t> nonuniform_images;
+    // `value`, or zero where the element that the program picked from a heap is no texture.
+    uint32_t unless_no_heap_texture(uint32_t binding, uint32_t value);
+    std::map<uint32_t, uint32_t> texture_heap_dims;   // by binding, SQ_RSRC_IMG_*
     uint32_t t_v3f_cache = 0;
     uint32_t t_v3f() { if (!t_v3f_cache) { t_v3f_cache = id(); put(types, Op_TypeVector, {t_v3f_cache, t_f32, 3}); } return t_v3f_cache; }
     uint32_t t_v3i_cache = 0;

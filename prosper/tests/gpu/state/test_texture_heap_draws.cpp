@@ -362,6 +362,54 @@ TEST_F(TextureHeapDraws, AShadowLookupComparesTheElementItPicks) {
     }
 }
 
+// 0.5 > 0, but a T# of zeros is no texture and answers zero.
+TEST_F(TextureHeapDraws, AShadowLookupWithoutATextureIsZero) {
+    paint(1, kGreen);
+    put(4, texture(1, kPlane));
+    sampler_ = {4u << 12u, 0u};   // greater
+    EXPECT_EQ(dispatch(4, kCompare, 0.5f), (Colour{255, 255, 255, 255}));
+    EXPECT_EQ(dispatch(5, kCompare, 0.5f), (Colour{0, 0, 0, 0})) << "an empty element";
+    EXPECT_EQ(draw(5, kCompare, 0.5f), (Colour{0, 0, 0, 0}));
+    EXPECT_EQ(dispatch(kRecords, kCompare, 0.5f), (Colour{0, 0, 0, 0})) << "behind the heap";
+}
+
+// Neither a cube's faces nor a level that the hardware would choose: no resource, so no wrong one.
+TEST_F(TextureHeapDraws, SomeShadowLookupsStayRefused) {
+    const auto compiles = [&](uint32_t instruction) {
+        std::vector<uint32_t> code = program(3, Kind{instruction, 9, 1}, 0.5f);
+        code.insert(code.end(), {0xe0780000u, 0x80010000u, 0xbf810000u});
+        const std::array<uint32_t, 16> user{
+            static_cast<uint32_t>(address(0)),
+            static_cast<uint32_t>(address(0) >> 32u) | kStride << 16u, records_, 0x00004facu};
+        std::vector<SrtUse> uses;
+        (void)resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
+        ShaderResourceTable table;
+        add_texture_heaps(table, uses);
+        for (ShaderResource& heap : table.resources) heap.binding = kBinding;
+        ShaderResource buffer;
+        buffer.cls = ResourceClass::ConstantBuffer;
+        buffer.format = DataFormat::Uint32;
+        buffer.num_components = 1;
+        buffer.gpu_addr = address(0);
+        buffer.size = kRecords * kStride;
+        buffer.stride = kStride;
+        buffer.sgpr_base = 0;
+        buffer.binding = kBinding + 1;
+        table.resources.push_back(buffer);
+        buffer.sgpr_base = 4;
+        buffer.binding = kBinding + 2;
+        table.resources.push_back(buffer);
+        ComputeShaderConfig config;
+        config.user_sgprs.resize(16);
+        config.local_x = 64;
+        config.local_y = config.local_z = 1;
+        return !recompile_compute(code.data(), code.size(), &table, config).empty();
+    };
+    EXPECT_TRUE(compiles(kCompare.sample));
+    EXPECT_FALSE(compiles(0xf0bc0f18u)) << "image_sample_c_lz of a cube";
+    EXPECT_FALSE(compiles(0xf0a00f08u)) << "image_sample_c";
+}
+
 TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {
     paint(0, kRed);
     paint(1, kGreen);

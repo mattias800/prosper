@@ -184,6 +184,7 @@ std::optional<bool> ImageCaseRoutes::sample_compare(uint32_t (&out)[4]) {
     } else {
         return refuse_here();
     }
+    for (uint32_t& value : out) value = b.unless_no_heap_texture(res->binding, value);
     return std::nullopt;
 }
 
@@ -233,7 +234,9 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
     if (compares) {
         const uint32_t reference = vread(cvg(first - 1u));
         for (uint32_t& texel : out)
-            texel = b.image_dref_compare_bits(b.bcf(texel), reference, res->depth_compare_func);
+            texel = b.unless_no_heap_texture(
+                res->binding,
+                b.image_dref_compare_bits(b.bcf(texel), reference, res->depth_compare_func));
     }
     int vd = in.dst.value;
     if (in.mimg_d16) {

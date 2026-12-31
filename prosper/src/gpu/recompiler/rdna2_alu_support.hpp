@@ -333,7 +333,9 @@ bool emit_image_get_lod(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
 inline bool mimg_single_level_implicit_form(const Rdna2Inst& in, const ShaderResource& res) {
     if (in.mimg_dim != 1u || res.declared_mip_levels != 1u) return false;
     if (rdna2_mimg_sample_opcode(in.opcode) == 0x30) return true;
-    return in.opcode == 0x28 && res.min_filter == res.mag_filter && !res.max_aniso_ratio;
+    // One level is not a fact about a texture heap: its stand-in describes none of the elements.
+    return in.opcode == 0x28 && !res.heap_records && res.min_filter == res.mag_filter &&
+           !res.max_aniso_ratio;
 }
 
 // Resolve an operand to its raw 32-bit value (bits). Float ops bitcast these to float.
