@@ -3508,7 +3508,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // no vertex-buffer inputs, and submits count=3; invoke index 3 and render the four results as a
     // triangle strip. Restrict the expansion to that observed no-VB form: a general VB-backed RectList
     // needs post-VS fourth-vertex synthesis and must not speculatively fetch a fourth input record.
-    if (rect_list && out.indices.empty() && vertex_count == 3u && vb_entries == 0u) {
+    if (rect_list && !rect_list_synthesis && out.indices.empty() && vertex_count == 3u &&
+        vb_entries == 0u) {
         vertex_count = 4u;
         if (log) fprintf(stderr, "[exec] RectList: expanded procedural 3-vertex rectangle to 4-vertex strip\n");
     }

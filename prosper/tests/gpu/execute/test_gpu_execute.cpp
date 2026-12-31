@@ -1202,6 +1202,11 @@ int main() {
                   rects_item.vertex_count == 6u && !rects_item.gs.empty() &&
                   rects_item.ps.topology == static_cast<uint32_t>(VkTopology::TriangleList),
               "seven procedural RectList vertices are two rectangles from the geometry stage");
+        DrawItem tile_item;
+        CHECK(realize_draw_item(rect, nullptr, /*vcount_hint*/ 4u, 0x10000u, /*log*/ false,
+                                tile_item) &&
+                  tile_item.vertex_count == 3u && !tile_item.gs.empty(),
+              "four procedural RectList vertices are one rectangle of the first three");
 
         ShaderResourceTable rect_vrt;
         ShaderResource rect_vb;

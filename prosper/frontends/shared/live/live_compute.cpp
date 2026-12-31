@@ -9048,10 +9048,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // are then in guest memory, once the volume is published.
                 const bool volume_here =
                     !snapshot && flat && overlaps_unpublished_renderer_volume(r->gpu_addr, 1);
-                if ((volume_here &&
-                     !compute_renderer_volume_refusal(r->gpu_addr, resource_bytes, true)) ||
-                    (!snapshot && !prosper::frontend::full_overwrite_gap(
-                                      item, bi.storage, image_descriptors[i], r->binding))) {
+                if (volume_here &&
+                    !compute_renderer_volume_refusal(r->gpu_addr, resource_bytes, true)) {
                     renderer_owned = false;
                 } else if (!snapshot) {
                     skip_image(r, "renderer-owned RTT has no readable snapshot"); break;

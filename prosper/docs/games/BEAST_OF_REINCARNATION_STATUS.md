@@ -47,7 +47,24 @@ prosper's post-submit completion-visibility contract, so `PROSPER_POST_SUBMIT_VI
 armed for this title by default — relevant if a submit race ever shows up here, and not something
 observed yet.
 
-## Current rung: 1 — real content renders, under one default-off lever
+## Now (2026-12-31): rung 2, a complete title screen
+
+`scripts/beast-PPSA29343/advance-boot-dialogs.pad` reaches New Game / Settings with no diagnostic
+switch. No draw or dispatch is dropped, and the scene behind the menu is lit as it should be. Everything
+from the next heading on is history.
+
+- **Skin, flowers and leaves were white, then a grid of 8x8 pixels.** Unreal composes its skin
+  scattering over screen tiles, each an instance of a rectangle list with four vertices. The hardware
+  makes one rectangle of the first three; prosper drew a strip, which covers half of the tile.
+- **MegaLights did not run** (5,691 dispatches in 75 s, `renderer-owned RTT has no readable
+  snapshot`): its flat 960x540 arrays reuse the memory of a 64x64x64 fog volume.
+- The scene turns grey-blue for one or two seconds every 6 to 8 s. It looks like an effect of the game;
+  no recording of a PS5 has confirmed it.
+- **Open:** the outer layer of the straw hat is missing in about one frame of three, at random.
+- **Open:** the menu runs at about 5 fps.
+- Next: nobody has started a game from this menu.
+
+## Rung 1 (history) — real content renders, under one default-off lever
 
 **Rung 0 on a default launch, rung 1 with `PROSPER_CB_EFC_NO_COLOR=1`, and the difference is a
 prosper defect rather than anything the title does.** Say it that way round every time: on the
