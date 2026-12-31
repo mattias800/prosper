@@ -291,8 +291,9 @@ TEST_F(TextureTable, ATextureOfAnotherShapeIsNoReasonToRefuse) {
 // v12 = table[s20].texel(0, 0) in a program of the vertex stage. s20 = 2 & 3, which the search
 // for a table does not work out.
 void append_table_read(std::vector<uint32_t>& code) {
-    // s34 = s20 * 32; s[36:43] = table[s34 + 32]; the wait; v10 = v11 = 0; image_load.
-    code.insert(code.end(), {0x87148382u, 0x8f228514u, 0xf40c0904u, 0x44000020u, 0xbf8c0000u,
+    // s20 = 1 ^ 3, which the analysis does not fold; s34 = s20 * 32; s[36:43] = table[s34 + 32];
+    // the wait; v10 = v11 = 0; image_load.
+    code.insert(code.end(), {0x89148381u, 0x8f228514u, 0xf40c0904u, 0x44000020u, 0xbf8c0000u,
                              0x7e140280u, 0x7e160280u, 0xf0001108u, 0x00090c0au});
 }
 

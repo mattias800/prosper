@@ -85,8 +85,9 @@ TEST(SavedExecWave32, IsAMaskWhateverTheSourceIs) {
     using namespace prosper::gpu;
     std::string error;
     const auto body = parse("s_and_saveexec_b32 s14, 5\nv_mov_b32_e32 v1, 3\n", error);
-    if (!body) FAIL() << error;
-    const auto code = encode(*body).value();
+    const auto encoded = body ? encode(*body) : std::nullopt;
+    if (!encoded) FAIL() << error;
+    const auto& code = *encoded;
     const std::vector<Rdna2Inst> ins{rdna2_decode_one(code.data(), code.size())};
     SpirvCompute b;
     b.allow_b32_masks = true;

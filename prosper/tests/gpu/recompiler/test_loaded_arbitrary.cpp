@@ -253,11 +253,11 @@ TEST(LoadedArbitrary, AnAtomicOrStoreAtAnArbitraryAddressStaysHard) {
     refused(compile_compute(cat({ds(ds_wrxchg_rtn_b32, 6, 7), {compare6}})));
 }
 
-TEST(LoadedArbitrary, ACrossLaneLdsFormAtAnArbitraryAddressStaysHard) {
-    // ds_bpermute_b32 v6, v7, v0: each lane reads lane (v7 >> 2)'s v0, so its result depends on
-    // another lane's address. Positive control: the same gather at the defined address v0.
+TEST(LoadedArbitrary, ACrossLaneLdsFormFollowsWhatItReads) {
+    // ds_bpermute_b32 v6, v7, v0: each lane reads lane (v7 >> 2)'s v0. Its own v7 says which, and
+    // nothing is written elsewhere, so a word nobody loaded gives an arbitrary one, as in a read.
     accepted(compile_compute(cat({ds(ds_bpermute_b32, 6, 0), {compare6}})));
-    refused(compile_compute(cat({ds(ds_bpermute_b32, 6, 7), {compare6}})));
+    accepted(compile_compute(cat({ds(ds_bpermute_b32, 6, 7), {compare6}})));
     // ds_swizzle_b32 reads another lane's v7. This unit arm reads the instruction's input marks,
     // which its transfer applies.
     constexpr uint32_t ds_swizzle_b32 = 0xd8d40000u;
