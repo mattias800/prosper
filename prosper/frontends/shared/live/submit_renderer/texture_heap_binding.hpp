@@ -16,7 +16,10 @@ namespace prosper::frontend::submit_renderer {
 
 // Makes the images of the heap with `region` those that guest memory holds now, for the work submitted
 // next. `span` changes when guest memory may have changed. False without a device that has heaps.
-bool refresh_texture_heap(uint32_t region, uint64_t span);
+bool refresh_texture_heap(uint32_t region, uint64_t span, bool drawn = true);
+
+// Whether work has read a texture of a heap that starts at `address`.
+bool heap_texture_is_read(uint64_t address);
 
 struct HeapSampler {
     VkSampler sampler = VK_NULL_HANDLE;   // kept for the run

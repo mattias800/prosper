@@ -13,6 +13,8 @@ struct TextureHeapStats {
     uint64_t textures = 0;   // held now
     uint64_t uploads = 0;   // since the start, those of changed textures included
     uint64_t tables_read = 0;
+    uint64_t same = 0;   // pages were written, but with the bytes they had
+    uint64_t woken = 0;   // a program read a texture whose changes had not been followed
 };
 
 class TextureHeapContents {
@@ -24,8 +26,11 @@ public:
 
     // Makes the images of the heap with `region` those that guest memory holds now, before the draws
     // that follow. `span` changes when guest memory may have changed; a heap is read once per span.
-    void refresh(uint32_t region, uint64_t span);
+    // `drawn`: for a draw, whose programs do not say which elements they read.
+    void refresh(uint32_t region, uint64_t span, bool drawn);
     TextureHeapStats stats() const;
+    // Whether a program may read a texture that starts at `address`: it did, or draws use the heap.
+    bool reads(uint64_t address) const;
 
 private:
     struct State;

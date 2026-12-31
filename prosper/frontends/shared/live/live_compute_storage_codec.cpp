@@ -118,6 +118,54 @@ size_t storage_image_raw_uvec4_source_bytes(prosper::gpu::DataFormat format, uin
     return texels <= SIZE_MAX / guest_texel ? texels * guest_texel : 0;
 }
 
+bool storage_image_detile_texels(const uint8_t* source, size_t source_bytes, uint32_t guest_texel,
+                                 const StorageImageLayout& at, uint8_t* linear) {
+    if (at.depth > 1u)
+        return at.in_mip_tail
+                   ? prosper::gpu::detile_volume_tail_level(
+                         linear, source, source_bytes, at.width, at.height, at.depth, at.tile_mode,
+                         guest_texel, at.mip_tail_x, at.mip_tail_y)
+                   : prosper::gpu::detile_volume(linear, source, source_bytes, at.width, at.height,
+                                                 at.depth, at.tile_mode, guest_texel);
+    if (at.in_mip_tail)
+        prosper::gpu::detile_surface_level(linear, source, source_bytes, at.width, at.height,
+                                           at.tile_mode, guest_texel, at.mip_tail_x, at.mip_tail_y);
+    else
+        prosper::gpu::detile_surface(linear, source, at.width, at.height, at.tile_mode, 0,
+                                     guest_texel);
+    return true;
+}
+
+bool storage_image_tile_texels(const uint8_t* linear, uint32_t guest_texel,
+                               const StorageImageLayout& at, uint8_t* destination,
+                               size_t destination_bytes, size_t linear_row_pitch) {
+    if (!prosper::gpu::tile_mode_is_tiled(at.tile_mode)) {
+        const size_t row = static_cast<size_t>(at.width) * guest_texel;   // #4618: padded rows
+        if (linear_row_pitch <= row || at.depth != 1u || at.in_mip_tail)
+            std::memcpy(destination, linear, row * at.height * at.depth);
+        else if (destination_bytes < linear_row_pitch * (at.height - 1u) + row)
+            return false;
+        else
+            copy_linear_rows(destination, linear_row_pitch, linear, row, row, at.height);
+        return true;
+    }
+    if (at.depth > 1u)
+        return at.in_mip_tail
+                   ? prosper::gpu::tile_volume_tail_level(
+                         destination, destination_bytes, linear, at.width, at.height, at.depth,
+                         at.tile_mode, guest_texel, at.mip_tail_x, at.mip_tail_y)
+                   : prosper::gpu::tile_volume(destination, destination_bytes, linear, at.width,
+                                               at.height, at.depth, at.tile_mode, guest_texel);
+    if (at.in_mip_tail)
+        prosper::gpu::tile_surface_level(destination, destination_bytes, linear, at.width,
+                                         at.height, at.tile_mode, guest_texel, at.mip_tail_x,
+                                         at.mip_tail_y);
+    else
+        prosper::gpu::tile_surface(destination, linear, at.width, at.height, at.tile_mode, 0,
+                                   guest_texel);
+    return true;
+}
+
 bool storage_image_materialize_raw_uvec4(const uint8_t* source, size_t source_bytes,
                                          prosper::gpu::DataFormat format, uint32_t components,
                                          uint32_t width, uint32_t height, uint32_t depth,
@@ -142,21 +190,9 @@ bool storage_image_materialize_raw_uvec4(const uint8_t* source, size_t source_by
                                               channels, channel_dwords);
 
     std::vector<uint8_t> linear(linear_bytes);
-    bool detiled = true;
-    if (depth > 1u) {
-        detiled = in_mip_tail
-                      ? prosper::gpu::detile_volume_tail_level(linear.data(), source, source_bytes,
-                                                               width, height, depth, tile_mode,
-                                                               guest_texel, mip_tail_x, mip_tail_y)
-                      : prosper::gpu::detile_volume(linear.data(), source, source_bytes, width,
-                                                    height, depth, tile_mode, guest_texel);
-    } else if (in_mip_tail) {
-        prosper::gpu::detile_surface_level(linear.data(), source, source_bytes, width, height,
-                                           tile_mode, guest_texel, mip_tail_x, mip_tail_y);
-    } else {
-        prosper::gpu::detile_surface(linear.data(), source, width, height, tile_mode, 0,
-                                     guest_texel);
-    }
+    const bool detiled = storage_image_detile_texels(
+        source, source_bytes, guest_texel,
+        {width, height, depth, tile_mode, in_mip_tail, mip_tail_x, mip_tail_y}, linear.data());
     return detiled && storage_image_unpack_raw_uvec4(linear.data(), linear.size(), format,
                                                      components, texels, channels, channel_dwords);
 }
@@ -183,31 +219,10 @@ bool storage_image_writeback_raw_uvec4(const uint32_t* channels, size_t channel_
 
     std::vector<uint8_t> linear(texels * guest_texel);
     storage_pack_range(channels, format, components, texels, linear.data(), guest_texel);
-    if (!prosper::gpu::tile_mode_is_tiled(tile_mode)) {
-        const size_t row = static_cast<size_t>(width) * guest_texel;   // #4618: padded rows
-        if (linear_row_pitch <= row || depth != 1u || in_mip_tail)
-            std::memcpy(destination, linear.data(), linear.size());
-        else if (destination_bytes < linear_row_pitch * (height - 1u) + row)
-            return false;
-        else
-            copy_linear_rows(destination, linear_row_pitch, linear.data(), row, row, height);
-        return true;
-    }
-    if (depth > 1u)
-        return in_mip_tail
-                   ? prosper::gpu::tile_volume_tail_level(
-                         destination, destination_bytes, linear.data(), width, height, depth,
-                         tile_mode, guest_texel, mip_tail_x, mip_tail_y)
-                   : prosper::gpu::tile_volume(destination, destination_bytes, linear.data(), width,
-                                               height, depth, tile_mode, guest_texel);
-    if (in_mip_tail) {
-        prosper::gpu::tile_surface_level(destination, destination_bytes, linear.data(), width,
-                                         height, tile_mode, guest_texel, mip_tail_x, mip_tail_y);
-        return true;
-    }
-    prosper::gpu::tile_surface(destination, linear.data(), width, height, tile_mode, 0,
-                               guest_texel);
-    return true;
+    return storage_image_tile_texels(
+        linear.data(), guest_texel,
+        {width, height, depth, tile_mode, in_mip_tail, mip_tail_x, mip_tail_y}, destination,
+        destination_bytes, linear_row_pitch);
 }
 
 void storage_pack_unorm8_range(const uint32_t* channels, uint32_t components, size_t texels,

@@ -211,6 +211,19 @@ size_t storage_image_raw_uvec4_source_bytes(
     prosper::gpu::DataFormat format, uint32_t components,
     uint32_t width, uint32_t height, uint32_t depth, uint32_t tile_mode,
     bool in_mip_tail, uint32_t mip_tail_bytes);
+// How a guest storage image lies in memory.
+struct StorageImageLayout {
+    uint32_t width = 0, height = 0, depth = 1, tile_mode = 0;
+    bool in_mip_tail = false;
+    uint32_t mip_tail_x = 0, mip_tail_y = 0;
+};
+// Between the guest's layout and tightly packed rows, texels unchanged. The source of the first is
+// tiled; the destination of the second holds storage_image_raw_uvec4_source_bytes.
+bool storage_image_detile_texels(const uint8_t* source, size_t source_bytes, uint32_t guest_texel,
+                                 const StorageImageLayout& at, uint8_t* linear);
+bool storage_image_tile_texels(const uint8_t* linear, uint32_t guest_texel,
+                               const StorageImageLayout& at, uint8_t* destination,
+                               size_t destination_bytes, size_t linear_row_pitch = 0);
 bool storage_image_materialize_raw_uvec4(
     const uint8_t* source, size_t source_bytes,
     prosper::gpu::DataFormat format, uint32_t components,

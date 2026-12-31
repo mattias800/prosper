@@ -5,6 +5,7 @@
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/srgb_views_vk.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "shared/live/content_fingerprint.hpp"
 #include "shared/live/submit_renderer/guest_layers.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/native_texel_format.hpp"
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <ranges>
+#include <unordered_map>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -109,19 +112,35 @@ Decoded decode(const Descriptor& words, TextureHeapShape shape) {
 struct Texture {
     uint32_t slot = 0;
     std::optional<LayeredSource> source;   // none: reads as zero
+    // Of a texture that is followed, which always has one.
+    [[nodiscard]] const LayeredSource& shown() const {
+        return *source;   // NOLINT(bugprone-unchecked-optional-access): see above
+    }
     ShaderResource resource;
     GuestWriteWatch watch;
+    // Of the bytes that the slot shows. Taken at the first change: most textures never have one.
+    std::optional<ContentFingerprint> content;
     uint64_t span = 0;
     std::vector<uint32_t> entries;   // of the slot buffer that name it
+    uint64_t checks = 0, changes = 0;   // after a write to its memory
+    uint64_t checks_when_read = 0;   // `checks` when a program was last seen to read it
+    bool ever_read = false;
+    bool read_found = false;   // by TextureHeapContents::reads, which `may_rest` has yet to hear of
+    bool resting = false;   // its changes are not followed until a program reads it
 };
 using TextureKey = std::pair<TextureHeapShape, Descriptor>;
 using Textures = std::map<TextureKey, Texture>;
+// A table often lists the targets of a frame, which change all the time, beside the materials that its
+// programs read. After this many changes that nobody looked at, a texture rests. The GPU says what it
+// read a few frames late, in which a target may change some ten times.
+constexpr uint64_t kUnreadChecks = 32;
 
 struct Heap {
     TextureHeap heap;
     GuestWriteWatch watch;
     uint64_t span = 0;
     bool read = false;
+    bool drawn = false;   // programs of draws read it, which do not say what they read
     std::vector<uint8_t> bytes;
     std::vector<Textures::iterator> shown;   // per element, or the end of the map
 };
@@ -135,6 +154,22 @@ void watch_again(GuestWriteWatch& watch, uint64_t address, uint64_t bytes) {
     if (!watch) watch = GuestWriteWatch::create(address, bytes);
     if (watch && !watch.rearm()) watch = {};
 }
+
+ContentFingerprint fingerprint(const LayeredSource& source) {
+    constexpr size_t kPart = size_t{64} << 10;
+    static std::vector<uint8_t> part(kPart);   // on the renderer's thread
+    ContentFingerprinter all;
+    for (uint64_t at = 0, left = source.bytes(); left;) {
+        const size_t want = std::min<uint64_t>(left, kPart);
+        const size_t got = safe_copy(part.data(), source.base + at, want);
+        std::fill(part.begin() + static_cast<ptrdiff_t>(got),
+                  part.begin() + static_cast<ptrdiff_t>(want), uint8_t{0});
+        all.add(part.data(), want);
+        at += want;
+        left -= want;
+    }
+    return all.result();
+}
 }   // namespace
 
 struct TextureHeapContents::State {
@@ -142,6 +177,8 @@ struct TextureHeapContents::State {
     bool (*can_sample_blocks)(VkFormat);
     std::map<uint32_t, Heap> heaps;   // by region
     Textures textures;
+    std::vector<Textures::iterator> followed;   // the textures with texels
+    std::unordered_multimap<uint64_t, Texture*> starts;   // those by their first address
     TextureHeapStats stats;
     uint64_t span = 0;
     std::map<std::string_view, uint64_t> unusable;   // elements that read as zero, by reason
@@ -152,6 +189,8 @@ struct TextureHeapContents::State {
     void show(Heap& heap, uint32_t region, uint32_t element, Textures::iterator next);
     void read_table(Heap& heap, uint32_t region);
     void follow_textures();
+    bool was_read(Texture& texture);
+    bool may_rest(TextureHeapShape shape, Texture& texture);
     void report() const;
 };
 
@@ -201,6 +240,8 @@ Textures::iterator TextureHeapContents::State::texture_of(TextureHeapShape shape
         ++unusable[decoded.unusable];
         return found;
     }
+    starts.emplace(texture.shown().layer.gpu_addr, &texture);
+    followed.push_back(found);
     texture.slot = upload(shape, texture);
     return found;
 }
@@ -212,6 +253,7 @@ void TextureHeapContents::State::show(Heap& heap, uint32_t region, uint32_t elem
     if (before == next) return;
     const uint32_t entry = region + element;
     heap.shown[element] = next;
+    store.forget_read(entry);
     store.point(entry, next == textures.end() ? 0u : next->second.slot);
     if (next != textures.end()) next->second.entries.push_back(entry);
     if (before == textures.end()) return;
@@ -222,6 +264,13 @@ void TextureHeapContents::State::show(Heap& heap, uint32_t region, uint32_t elem
     }
     if (!entries.empty()) return;
     store.remove(before->first.first, before->second.slot);
+    if (before->second.source) {
+        const auto [first, last] = starts.equal_range(before->second.source->layer.gpu_addr);
+        starts.erase(std::find_if(first, last,
+                                  [&](const auto& at) { return at.second == &before->second; }));
+        *std::ranges::find(followed, before) = followed.back();
+        followed.pop_back();
+    }
     textures.erase(before);
 }
 
@@ -248,27 +297,98 @@ void TextureHeapContents::State::read_table(Heap& heap, uint32_t region) {
     heap.read = true;
 }
 
+// Whether a program may have read the texture since the last call.
+bool TextureHeapContents::State::was_read(Texture& texture) {
+    bool read = false;
+    for (const uint32_t entry : texture.entries) {
+        const auto heap = std::prev(heaps.upper_bound(entry));
+        if (!heap->second.drawn && !store.was_read(entry)) continue;
+        store.forget_read(entry);
+        read = true;
+    }
+    texture.ever_read |= read;
+    return read;
+}
+
+// Whether the change of this texture can wait, because nobody looks at it.
+bool TextureHeapContents::State::may_rest(TextureHeapShape shape, Texture& texture) {
+    const bool found = std::exchange(texture.read_found, false);
+    if (was_read(texture) || found) {
+        texture.checks_when_read = texture.checks;
+        if (std::exchange(texture.resting, false) && ++stats.woken <= 20)
+            std::fprintf(
+                stderr,
+                "[texture-heap] a program read 0x%llx %ux%u (shape %u) after a rest: it saw "
+                "an old picture for a few frames\n",
+                static_cast<unsigned long long>(texture.shown().layer.gpu_addr),
+                texture.shown().layer.width, texture.shown().layer.height,
+                static_cast<unsigned>(shape));
+        return false;
+    }
+    texture.resting |= texture.checks - texture.checks_when_read >= kUnreadChecks;
+    return texture.resting;
+}
+
 // Uploads again what guest memory holds differently since it was read.
 void TextureHeapContents::State::follow_textures() {
-    for (auto& [key, texture] : textures) {
-        if (!texture.source || texture.span == span) continue;
+    for (const Textures::iterator followed_texture : followed) {
+        auto& [key, texture] = *followed_texture;
+        if (texture.span == span) continue;
         texture.span = span;
-        if (unchanged(texture.watch)) continue;
+        if (unchanged(texture.watch) || may_rest(key.first, texture)) continue;
+        watch_again(texture.watch, texture.shown().base, texture.shown().bytes());
+        const ContentFingerprint now = fingerprint(texture.shown());
+        ++texture.checks;
+        if (texture.content == now) {
+            ++stats.same;
+            continue;
+        }
+        ++texture.changes;
         const uint32_t before = std::exchange(texture.slot, upload(key.first, texture));
+        // The upload read the memory again. If it changed in between, the slot shows other bytes.
+        texture.content = fingerprint(texture.shown()) == now ? std::optional(now) : std::nullopt;
         store.remove(key.first, before);
         for (const uint32_t entry : texture.entries) store.point(entry, texture.slot);
     }
 }
 
 void TextureHeapContents::State::report() const {
-    std::fprintf(stderr, "[texture-heap] %zu textures, %llu MiB, after %llu uploads (%llu MiB)",
+    std::fprintf(stderr,
+                 "[texture-heap] %zu textures, %llu MiB, after %llu uploads (%llu MiB), %llu more "
+                 "had the same bytes",
                  textures.size(), static_cast<unsigned long long>(store.image_bytes() >> 20),
                  static_cast<unsigned long long>(stats.uploads),
-                 static_cast<unsigned long long>(store.uploaded_bytes() >> 20));
+                 static_cast<unsigned long long>(store.uploaded_bytes() >> 20),
+                 static_cast<unsigned long long>(stats.same));
+    std::fprintf(stderr, "; %lld that change rest unread",
+                 static_cast<long long>(std::ranges::count_if(
+                     followed, [](const auto& at) { return at->second.resting; })));
     for (const auto& [why, count] : unusable)
         std::fprintf(stderr, "; %llu read as zero: %.*s", static_cast<unsigned long long>(count),
                      static_cast<int>(why.size()), why.data());
     std::fputc('\n', stderr);
+    // The textures that cost the most: what was read again of them.
+    std::vector<const Texture*> costly;
+    for (const Textures::iterator at : followed)
+        if (at->second.checks) costly.push_back(&at->second);
+    const auto cost = [](const Texture* texture) {
+        return (texture->checks + texture->changes) * texture->shown().bytes();
+    };
+    const size_t most = std::min<size_t>(costly.size(), 8);
+    std::ranges::partial_sort(costly, costly.begin() + static_cast<ptrdiff_t>(most),
+                              std::ranges::greater{}, cost);
+    for (const Texture* texture : costly | std::views::take(most))
+        std::fprintf(
+            stderr,
+            "[texture-heap] followed 0x%llx %ux%u %u layers %u levels, %llu KiB, format %u: "
+            "read again %llu times, changed %llu times%s\n",
+            static_cast<unsigned long long>(texture->shown().layer.gpu_addr),
+            texture->shown().layer.width, texture->shown().layer.height, texture->shown().layers,
+            texture->shown().plan.level_count,
+            static_cast<unsigned long long>(texture->shown().bytes() >> 10),
+            static_cast<unsigned>(texture->shown().format.format),
+            static_cast<unsigned long long>(texture->checks),
+            static_cast<unsigned long long>(texture->changes), texture->resting ? ", rests" : "");
 }
 
 TextureHeapContents::TextureHeapContents(prosper::gpu::TextureHeapStore& store,
@@ -276,15 +396,16 @@ TextureHeapContents::TextureHeapContents(prosper::gpu::TextureHeapStore& store,
     : state_(std::make_unique<State>(store, can_sample_blocks)) {}
 TextureHeapContents::~TextureHeapContents() = default;
 
-void TextureHeapContents::refresh(uint32_t region, uint64_t span) {
+void TextureHeapContents::refresh(uint32_t region, uint64_t span, bool drawn) {
     State& state = *state_;
     const auto table = prosper::gpu::texture_heap_at(region);
     if (!table) return;
+    Heap& heap = state.heaps[region];
+    heap.drawn |= drawn;
     if (state.span != span) {
         state.span = span;
         state.follow_textures();
     }
-    Heap& heap = state.heaps[region];
     if (heap.read && heap.span == span) return;
     heap.span = span;
     heap.heap = *table;
@@ -299,6 +420,15 @@ void TextureHeapContents::refresh(uint32_t region, uint64_t span) {
         state.reported = std::max<uint64_t>(state.stats.uploads, 1u);
         state.report();
     }
+}
+
+bool TextureHeapContents::reads(uint64_t address) const {
+    const auto [first, last] = state_->starts.equal_range(address);
+    return std::any_of(first, last, [&](const auto& at) {
+        Texture& texture = *at.second;
+        texture.read_found |= state_->was_read(texture);   // which forgets it
+        return texture.ever_read;
+    });
 }
 
 TextureHeapStats TextureHeapContents::stats() const {

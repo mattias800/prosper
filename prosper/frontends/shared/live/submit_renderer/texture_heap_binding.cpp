@@ -1,4 +1,5 @@
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
+#include "shared/live/submit_renderer/texture_heap_stale.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/texture_heap_vk.hpp"
@@ -24,14 +25,25 @@ VkSamplerAddressMode address_mode(uint32_t clamp) {   // SQ_TEX_CLAMP
         default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }
+
+// Those of the run, whose device has `store`.
+TextureHeapContents& contents_of(prosper::gpu::TextureHeapStore& store) {
+    static TextureHeapContents contents(store, &prosper::test::backend_native_bc_sampled_supported);
+    return contents;
+}
 }   // namespace
 
-bool refresh_texture_heap(uint32_t region, uint64_t span) {
+bool heap_texture_is_read(uint64_t address) {
+    prosper::gpu::TextureHeapStore* const store = heap_store();
+    return store && contents_of(*store).reads(address);
+}
+
+bool refresh_texture_heap(uint32_t region, uint64_t span, bool drawn) {
     prosper::gpu::TextureHeapStore* const store = heap_store();
     if (!store) return false;
-    static TextureHeapContents contents(*store,
-                                        &prosper::test::backend_native_bc_sampled_supported);
-    contents.refresh(region, span);
+    TextureHeapContents& contents = contents_of(*store);
+    contents.refresh(region, span, drawn);
+    note_stale_heap_textures(contents);
     return true;
 }
 
@@ -63,7 +75,7 @@ std::optional<HeapSampler> dispatch_heap_sampler(const prosper::gpu::ShaderResou
                                                  float max_lod_bias) {
     // Apart from the draws' numbers: a dispatch between two draws may follow a write of the CPU.
     static uint64_t dispatches = 0;
-    if (!refresh_texture_heap(heap.heap_region, uint64_t{1} << 63u | ++dispatches))
+    if (!refresh_texture_heap(heap.heap_region, uint64_t{1} << 63u | ++dispatches, false))
         return std::nullopt;
     const VkSamplerCreateInfo info = guest_sampler(heap, max_lod_bias, false, false);
     const std::tuple key{info.magFilter,    info.minFilter,    info.mipmapMode,

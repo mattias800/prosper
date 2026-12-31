@@ -36,7 +36,7 @@
                                             X(compute_tg_size_en) X(compute_lds_bytes)             \
                                                 X(compute_native_subgroup_size)                    \
                                                     X(compute_wave64_exchange_width) X(            \
-                                                        compute_native_storage_format_support)     \
+                                                        native_storage_format_support)     \
                                                         X(compute_storage_buffer_int64_atomics)    \
                                                             X(compute_packed_r11_storage)          \
                                                                 X(compute_choices)                 \

@@ -7,6 +7,7 @@
 #include "shared/live/submit_renderer/changing_textures.hpp"
 #include "shared/live/submit_renderer/declared_array.hpp"
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
+#include "shared/live/submit_renderer/draw_storage_image.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
@@ -1534,16 +1535,21 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   reflected_binding->image_numeric_class ==
                       prosper::gpu::SpirvImageNumericClass::Uint &&
                   reflected_binding->storage_image_format == 0u;
+              // A program of a draw may also hold the image in the guest's own format (kDrawStorageFormats).
+              const VkFormat native_storage_format =
+                  fr.is_storage_image ? native_draw_storage_format(*reflected_binding, r)
+                                      : VK_FORMAT_UNDEFINED;
+              const bool native_storage = native_storage_format != VK_FORMAT_UNDEFINED;
+              // Either way the guest's texels go in and come back by the rules of storage images.
+              const bool guest_storage = portable_raw_uvec4_storage || native_storage;
               const uint32_t portable_storage_guest_texel =
-                  portable_raw_uvec4_storage
-                      ? storage_image_guest_texel_bytes(
-                            r.format, r.num_components ? r.num_components : 1u)
-                      : 0u;
+                  guest_storage ? storage_image_guest_texel_bytes(
+                                      r.format, r.num_components ? r.num_components : 1u)
+                                : 0u;
               // A compressed one is read and written as plain texels, as a dispatch does. A clear to a
               // colour stands only in the plane, whose texels this route does not make.
               StorageDccPlane storage_dcc;
-              const bool storage_dcc_served = !portable_raw_uvec4_storage ||
-                                              !r.compression_enabled ||
+              const bool storage_dcc_served = !guest_storage || !r.compression_enabled ||
                                               (!resolve_storage_dcc_plane(r, storage_dcc) &&
                                                !storage_dcc_plane_is_colour_clear(storage_dcc));
               const bool portable_storage_shape =
@@ -1558,8 +1564,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // "which sub-condition failed" is the difference between one unusable
               // resource and a whole frame's geometry going missing, and the existing line
               // reports only `materialized=0`, which is the conjunction.
-              if (portable_raw_uvec4_storage &&
-                  (!portable_storage_guest_texel || !portable_storage_shape)) {
+              if (guest_storage && (!portable_storage_guest_texel || !portable_storage_shape)) {
                   static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> reported;
                   if (reported.emplace(fr.set, fr.binding,
                                        static_cast<uint32_t>(r.format)).second)
@@ -1585,11 +1590,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       prosper::gpu::kSpirvImageFormatR32ui &&
                   !native_r32ui_storage)
                   fr.storage_image_contract_valid = false;
+              using ImageClass = prosper::gpu::SpirvImageNumericClass;
               if (fr.is_storage_image &&
-                  reflected_binding->image_numeric_class ==
-                      prosper::gpu::SpirvImageNumericClass::Sint)
+                  (reflected_binding->image_numeric_class == ImageClass::Sint ||
+                   (reflected_binding->image_numeric_class == ImageClass::Float &&
+                    !native_storage)))   // its stores would not reach the guest
                   fr.storage_image_contract_valid = false;
-              if (!fr.storage_image_contract_valid && !portable_raw_uvec4_storage) {
+              if (!fr.storage_image_contract_valid && !guest_storage) {
                   static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> reported;
                   if (reported.emplace(fr.set, fr.binding, static_cast<uint32_t>(r.format)).second)
                       std::fprintf(
@@ -1628,6 +1635,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   is_array                     ? array_format
                   : has_cpu_live_rtt           ? live_rtt->second.format
                   : portable_raw_uvec4_storage ? VK_FORMAT_R32G32B32A32_UINT
+                  : native_storage             ? native_storage_format
                   : native_uint_sampled        ? uint_sampled_format
                   : native_r32ui_storage       ? VK_FORMAT_R32_UINT
                   : native_texel_upload        ? native_texels
@@ -3118,9 +3126,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // Keep persistent CPU decodes: an unretained GPU conversion repeats on each submit.
               const bool gpu_detile_2d_shape =
                   ((r.cls == RC::Texture && !persistent_cache_eligible) ||
-                   (portable_raw_uvec4_storage && portable_storage_shape &&
-                    fr.storage_image_contract_valid)) && r.img_dim == 1u &&
-                  r.depth == 1u && r.declared_mip_levels == 1u &&
+                   (guest_storage && portable_storage_shape && fr.storage_image_contract_valid)) &&
+                  r.img_dim == 1u && r.depth == 1u && r.declared_mip_levels == 1u &&
                   !r.layer_stride_bytes && !r.layer_mip_offset_bytes &&
                   !PROSPER_ENV_ON("PROSPER_NO_GPU_DETILE_2D");
               const bool gpu_detile_shape =
@@ -3128,7 +3135,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                    gpu_detile_2d_shape) &&
                   !r.compression_enabled && !r.in_mip_tail && !r.depth_compare &&
                   r.format == prosper::gpu::DataFormat::Float16 &&
-                  (native_texel_upload || portable_raw_uvec4_storage) &&
+                  (native_texel_upload || guest_storage) &&
                   (r.num_components == 2 || r.num_components == 4) &&
                   sampled_source_bpt == r.num_components * 2 && r.tile_mode == 27 &&
                   fr.sample_count == 1 && !cpu_rtt_copy_diagnostics &&
@@ -4256,8 +4263,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // 16 bytes -> SW_4KB_S 16x16-block micro-tiles). #121.
               const uint32_t bcb = (rtt_hit || cube_done || array_done || dcc_fast_clear_done || fr.gpu_detile)
                   ? 0u : prosper::gpu::bc_block_bytes(r.format);
-              if (rtt_hit || cube_done || array_done || dcc_fast_clear_done || fr.gpu_detile) { /* pixels already materialized */ }
-              else if (portable_raw_uvec4_storage) {
+              if (rtt_hit || cube_done || array_done || dcc_fast_clear_done ||
+                  fr.gpu_detile) { /* pixels already materialized */
+              } else if (guest_storage) {
                   // Storage-image tiling describes the compact guest texels, not the expanded
                   // 16-byte Vulkan representation. Detile at the real guest width first, then
                   // convert every channel into the raw VGPR dword carried by the uvec4 image.
@@ -4286,15 +4294,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       got = copy_resource(source.data(), sampled_source_addr, source_bytes);
                   }
                   if (storage_dcc_plane_is_zero_clear(storage_dcc)) std::ranges::fill(source, 0);
-                  const bool materialized = decoded && got == source_bytes &&
-                      storage_image_materialize_raw_uvec4(
-                          source.data(), got, r.format,
-                          r.num_components ? r.num_components : 1u,
-                          tw, th, materialize_depth, materialize_tile_mode,
-                          r.in_mip_tail, r.mip_tail_bytes,
-                          r.mip_tail_x, r.mip_tail_y,
-                      reinterpret_cast<uint32_t*>(texture_pixels.data()),
-                      texture_pixels.size() / sizeof(uint32_t));
+                  const DrawStorageImage image{r.format,
+                                               r.num_components ? r.num_components : 1u,
+                                               portable_storage_guest_texel,
+                                               r.mip_tail_bytes,
+                                               native_storage,
+                                               {tw, th, materialize_depth, materialize_tile_mode,
+                                                r.in_mip_tail, r.mip_tail_x, r.mip_tail_y}};
+                  const bool materialized =
+                      decoded && got == source_bytes && image.load(source, texture_pixels);
                   decoded = decoded && materialized;
                   if (!decoded) {
                       static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> reported;
@@ -4614,14 +4622,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   // every output byte. Preserve the raw copy for inspectors and for shapes
                   // with partial-write/conversion semantics; short backing still takes the
                   // historical recovery copy before detiling.
-                  generic_source_copy_deferred = prune_unused_texture_preparation &&
-                      !rtt_hit && !cube_done && !array_done && !dcc_fast_clear_done &&
-                      !fr.gpu_detile && !bcb && !narrow_decode_done &&
-                      !f16_done && !f32_done && !portable_raw_uvec4_storage &&
-                      output_bpp == 4u &&
-                      r.format == prosper::gpu::DataFormat::Unorm8 &&
-                      r.num_components == 4u && !is_cube && !is_array && !is_volume &&
-                      !r.in_mip_tail && prosper::gpu::tile_mode_is_tiled(r.tile_mode) &&
+                  generic_source_copy_deferred =
+                      prune_unused_texture_preparation && !rtt_hit && !cube_done && !array_done &&
+                      !dcc_fast_clear_done && !fr.gpu_detile && !bcb && !narrow_decode_done &&
+                      !f16_done && !f32_done && !guest_storage && output_bpp == 4u &&
+                      r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 4u &&
+                      !is_cube && !is_array && !is_volume && !r.in_mip_tail &&
+                      prosper::gpu::tile_mode_is_tiled(r.tile_mode) &&
                       prosper::gpu::detile_writes_whole_destination(r.tile_mode, 4u) &&
                       !PROSPER_ENV_VALUE("PROSPER_NODETILE") &&
                       !PROSPER_ENV_ON("PROSPER_DUMP_RAWTEX") && !getenv("PROSPER_GFXLOG");
@@ -4652,9 +4659,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               bool auto_tiled = prosper::gpu::tile_mode_is_tiled(r.tile_mode);
               const char* dt = PROSPER_ENV_VALUE("PROSPER_DETILE");
               // BC textures already block-detiled + decoded above; the 32-bpp detiler must not touch them.
-              if (!rtt_hit && !cube_done && !array_done && !dcc_fast_clear_done && !fr.gpu_detile && !bcb &&
-                  !narrow_decode_done &&
-                  !f16_done && !f32_done && !portable_raw_uvec4_storage &&
+              if (!rtt_hit && !cube_done && !array_done && !dcc_fast_clear_done && !fr.gpu_detile &&
+                  !bcb && !narrow_decode_done && !f16_done && !f32_done && !guest_storage &&
                   !PROSPER_ENV_VALUE("PROSPER_NODETILE") &&
                   (auto_tiled || (!is_volume && dt && atoi(dt) != 0))) {
                   const uint32_t tmode = auto_tiled ? r.tile_mode : (uint32_t)prosper::gpu::TileMode::Sw4KbS;
@@ -4732,7 +4738,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // Legacy fallback for packed R11G11B10F shapes outside the exact native upload
               // contract above. The texel IS 4 bytes, so the generic read + auto-detile already
               // produced linear packed words; only unsupported shapes still narrow to RGBA8.
-              if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
+              if (!rtt_hit && !dcc_fast_clear_done && !guest_storage &&
                   fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Float10_11_11) {
                   uint8_t* tp = texture_pixels.data();
@@ -4752,7 +4758,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // Packed R10G10B10A2 UNORM (GFX10 IMG_FMT 50 / "2_10_10_10_UNORM") of a shape
               // outside the native upload above: the generic 4-B read and detile above preserve packed texels; normalize each
               // field to the RGBA8 image format used by this renderer before sampling.
-              if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
+              if (!rtt_hit && !dcc_fast_clear_done && !guest_storage &&
                   fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Unorm2_10_10_10) {
                   uint8_t* tp = texture_pixels.data();
@@ -5240,8 +5246,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           };
                   }
               }
-              if (portable_raw_uvec4_storage && writable_storage_image &&
-                  fr.storage_image_contract_valid) {
+              if (guest_storage && writable_storage_image && fr.storage_image_contract_valid) {
                   const bool tiled = prosper::gpu::tile_mode_is_tiled(r.tile_mode) &&
                       !PROSPER_ENV_VALUE("PROSPER_NODETILE");
                   const uint32_t writeback_tile_mode = tiled ? r.tile_mode : 0u;
@@ -5262,9 +5267,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           : storage_image_raw_uvec4_source_bytes(
                                 r.format, components, tw, th, writeback_depth, writeback_tile_mode,
                                 r.in_mip_tail, r.mip_tail_bytes);
-                  const size_t texels = static_cast<size_t>(tw) * th * writeback_depth;
-                  const size_t expanded_bytes = texels <= SIZE_MAX / 16u
-                      ? texels * 16u : 0u;
+                  const DrawStorageImage image{r.format,
+                                               components,
+                                               writeback_texel,
+                                               r.mip_tail_bytes,
+                                               native_storage,
+                                               {tw, th, writeback_depth, writeback_tile_mode,
+                                                r.in_mip_tail, r.mip_tail_x, r.mip_tail_y}};
+                  const size_t expanded_bytes = image.image_bytes();
                   const bool backing_fits = guest_bytes && expanded_bytes &&
                       (!r.host_data || guest_bytes <= r.host_data_size);
                   if (!backing_fits) {
@@ -5272,15 +5282,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   } else {
                       const uint64_t guest_addr = r.gpu_addr;
                       uint8_t* const replay_data = r.host_data;
-                      const auto format = r.format;
-                      const bool in_mip_tail = r.in_mip_tail;
-                      const uint32_t mip_tail_bytes = r.mip_tail_bytes;
-                      const uint32_t mip_tail_x = r.mip_tail_x;
-                      const uint32_t mip_tail_y = r.mip_tail_y;
                       fr.storage_image_writeback =
                           [dcc_resource = r, storage_dcc, guest_addr, replay_data, guest_bytes,
-                           expanded_bytes, format, components, tw, th, writeback_depth,
-                           writeback_tile_mode, in_mip_tail, mip_tail_bytes, mip_tail_x, mip_tail_y,
+                           expanded_bytes, image,
                            writeback_row_pitch](const uint8_t* pixels, size_t bytes) {
                               if (!pixels || bytes != expanded_bytes) return;
                               uint8_t* destination = replay_data;
@@ -5294,12 +5298,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   destination = reinterpret_cast<uint8_t*>(
                                       static_cast<uintptr_t>(guest_addr));
                               }
-                              if (!storage_image_writeback_raw_uvec4(
-                                      reinterpret_cast<const uint32_t*>(pixels),
-                                      bytes / sizeof(uint32_t), format, components, tw, th,
-                                      writeback_depth, writeback_tile_mode, in_mip_tail,
-                                      mip_tail_bytes, mip_tail_x, mip_tail_y, destination,
-                                      guest_bytes, writeback_row_pitch))
+                              if (!image.store(pixels, destination, guest_bytes,
+                                               writeback_row_pitch))
                                   return;
                               mark_storage_dcc_uncompressed(dcc_resource, storage_dcc,
                                                             "renderer-writeback(metadata-reset)");

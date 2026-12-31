@@ -9,6 +9,7 @@
 #include "hle/dispatch/nid.hpp"
 #include "host/image/exec_image.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/submit_renderer/texture_heap_contents.hpp"
 
 #include <gtest/gtest.h>
@@ -167,7 +168,7 @@ protected:
         draw.ps = &state_;
         draw.vcount = 4;
         draw.indices = {0, 1, 2, 2, 3, 0};
-        contents_->refresh(table.resources[0].heap_region, ++span_);
+        contents_->refresh(table.resources[0].heap_region, ++span_, true);
         static constexpr std::array<uint8_t, 4> kTexel{9, 9, 9, 9};
         FrameResource stand_in;
         stand_in.set = 1;
@@ -286,6 +287,26 @@ TEST_F(TextureHeapDraws, FollowTheTexelsOfATexture) {
     EXPECT_EQ(contents_->stats().uploads, 1u);
     paint(0, kBlue);
     EXPECT_EQ(draw(3), kBlue);
+}
+
+// A write watch also reports the same bytes written again.
+TEST_F(TextureHeapDraws, DoNotUploadTheSameBytesAgain) {
+    paint(0, kRed);
+    put(3, texture(0, kPlane));
+    ASSERT_EQ(draw(3), kRed);
+    paint(0, kBlue);
+    ASSERT_EQ(draw(3), kBlue);
+    ASSERT_EQ(contents_->stats().uploads, 2u);
+    for (int again = 0; again < 3; ++again) {
+        paint(0, kBlue);
+        EXPECT_EQ(draw(3), kBlue);
+    }
+    EXPECT_EQ(contents_->stats().uploads, 2u);
+    *at(kTextures + kTextureBytes - 1) = 0;   // one byte, at the very end
+    (void)draw(3);
+    EXPECT_EQ(contents_->stats().uploads, 3u);
+    paint(0, kGreen);
+    EXPECT_EQ(draw(3), kGreen);
 }
 
 TEST_F(TextureHeapDraws, ReadTheLayersOfAnArray) {
@@ -419,6 +440,53 @@ TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {
     EXPECT_EQ(dispatch(3), kBlue);
     put(3, texture(1, kPlane));
     EXPECT_EQ(dispatch(3), kGreen);
+}
+
+// A table lists the targets of a frame too, which change all the time and which no program reads.
+TEST_F(TextureHeapDraws, TexturesThatNobodyReadsRest) {
+    const auto step = [&](int number) {
+        const Colour colour = number & 1 ? kGreen : kBlue;
+        paint(0, colour);
+        paint(1, colour);
+        return colour;
+    };
+    put(3, texture(0, kPlane));
+    put(5, texture(1, kPlane));
+    for (int number = 0; number < 100; ++number) {
+        const Colour now = step(number);
+        ASSERT_EQ(dispatch(3), now) << "what a program reads is followed, change " << number;
+    }
+    paint(1, kRed);
+    EXPECT_NE(dispatch(5), kRed) << "it had been at rest";
+    (void)dispatch(3);   // says what the one before read
+    EXPECT_EQ(dispatch(5), kRed);
+    for (int number = 0; number < 5; ++number) {
+        const Colour now = step(number);
+        EXPECT_EQ(dispatch(5), now) << "awake, change " << number;
+    }
+    // Asking whether somebody reads it does not hide the read from the texture.
+    for (int number = 0; number < 100; ++number) {
+        step(number);
+        (void)dispatch(3);
+    }
+    paint(1, kRed);
+    EXPECT_NE(dispatch(5), kRed) << "at rest again";
+    EXPECT_TRUE(prosper::frontend::submit_renderer::heap_texture_is_read(
+        address(kTextures + uint64_t{8} * kTextureBytes)));
+    (void)dispatch(3);
+    EXPECT_EQ(dispatch(5), kRed);
+}
+
+// A draw does not say what it reads.
+TEST_F(TextureHeapDraws, TexturesOfDrawsAreAlwaysFollowed) {
+    put(3, texture(0, kPlane));
+    put(5, texture(1, kPlane));
+    for (int number = 0; number < 70; ++number) {
+        paint(1, number & 1 ? kGreen : kBlue);
+        (void)draw(3);
+    }
+    paint(1, kRed);
+    EXPECT_EQ(draw(5), kRed);
 }
 
 TEST_F(TextureHeapDraws, ADispatchReadsLayersAndFaces) {

@@ -5,6 +5,10 @@
 // array of images per view shape and one buffer of slot numbers. Each heap owns a region of that buffer:
 // entry `region + element` is the slot of the element's image in the array of the heap's shape. Slot 0
 // is an image of zeros, which stands for an element that holds no texture.
+//
+// A second buffer has a word per entry too. A compute program sets the word of each entry it reads, so
+// that the renderer knows which textures of a table with thousands anybody looks at. Programs of draws do
+// not: a fragment program that writes memory loses the early depth test.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -13,6 +17,7 @@
 namespace prosper::gpu {
 inline constexpr uint32_t kTextureHeapDescriptorSet = 3;
 inline constexpr uint32_t kTextureHeapSlotsBinding = 0;
+inline constexpr uint32_t kTextureHeapReadsBinding = 4;
 // The binding of a shape's array of images is one more than its number.
 enum class TextureHeapShape : uint32_t { Plane = 0, Planes = 1, Cube = 2 };
 inline constexpr uint32_t kTextureHeapShapes = 3;

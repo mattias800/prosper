@@ -275,6 +275,9 @@ constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
 }
 
 constexpr uint32_t kNativeStorageFormatSupportMask = ~0u;
+// The formats that a draw's storage image has as itself: UNORM8, FLOAT16, FLOAT32, UNORM2_10_10_10 and
+// UNORM16. The others and every volume keep the raw channels, which the renderer packs.
+constexpr uint32_t kDrawStorageFormats = 0x1ffu | 1u << 24 | 1u << 30;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to
 // convert a sampled Float16 surface to the RGBA8 the backend uploads (#290). Pure + testable.

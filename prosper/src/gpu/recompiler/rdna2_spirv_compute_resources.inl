@@ -24,6 +24,7 @@
     std::map<uint32_t, uint32_t> texture_heap_choice;
     std::map<uint32_t, HeapImages> texture_heap_images;
     uint32_t texture_heap_slots = 0, texture_heap_word_pointer = 0, sampler_type = 0;
+    uint32_t texture_heap_reads = 0;   // the words that say which entries were read; compute only
     void declare_texture_heap_slots();
     void choose_heap_texture(const ShaderResource& heap, const TextureTableShape& shape, uint32_t offset);
     bool declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed, bool depth);

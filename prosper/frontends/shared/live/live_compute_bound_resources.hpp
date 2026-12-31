@@ -50,6 +50,7 @@ struct BoundBuffer {
     prosper::frontend::StorageDccPlane dcc;   // of a compressed atomic image
     bool persistent = false;
     bool in_place = false;   // `buffer` is guest memory itself: nothing to upload or write back
+    const char* why_copied = "a recognised fill";   // where it is not
     bool upload_skipped = false;
     VkBuffer result_baseline = VK_NULL_HANDLE;
     size_t compare_flag_index = SIZE_MAX;

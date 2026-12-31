@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
@@ -113,6 +114,15 @@ public:
     // Lets entry `entry` of the slot buffer name `slot`.
     void point(uint32_t entry, uint32_t slot) { entries_[entry] = slot; }
 
+    // Whether a compute program has read entry `entry` since `forget_read`. Known once the GPU is done
+    // with the dispatch and has passed the `bind_texture_heap` of a later one.
+    bool was_read(uint32_t entry) const {
+        return std::atomic_ref(reads_[entry]).load(std::memory_order_relaxed) != 0;
+    }
+    void forget_read(uint32_t entry) {
+        std::atomic_ref(reads_[entry]).store(0, std::memory_order_relaxed);
+    }
+
     // Puts everything since the last call on the queue, before the draws that follow.
     bool flush() {
         collect();
@@ -209,11 +219,14 @@ private:
     }
 
     bool make_set() {
-        std::array<VkDescriptorSetLayoutBinding, 1 + kTextureHeapShapes> bindings{};
-        std::array<VkDescriptorBindingFlags, 1 + kTextureHeapShapes> flags{};
-        bindings[0].binding = kTextureHeapSlotsBinding;
-        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[0].descriptorCount = 1;
+        static_assert(kTextureHeapReadsBinding == 1 + kTextureHeapShapes);
+        std::array<VkDescriptorSetLayoutBinding, 2 + kTextureHeapShapes> bindings{};
+        std::array<VkDescriptorBindingFlags, 2 + kTextureHeapShapes> flags{};
+        for (const uint32_t words : {kTextureHeapSlotsBinding, kTextureHeapReadsBinding}) {
+            bindings[words].binding = words;
+            bindings[words].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[words].descriptorCount = 1;
+        }
         uint32_t images = 0;
         for (uint32_t shape = 0; shape < kTextureHeapShapes; ++shape) {
             slots_[shape].count = kSlotCounts[shape];
@@ -239,7 +252,7 @@ private:
         layout.bindingCount = static_cast<uint32_t>(bindings.size());
         layout.pBindings = bindings.data();
         const std::array<VkDescriptorPoolSize, 2> sizes{
-            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
             VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images}};
         VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pool.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
@@ -271,14 +284,25 @@ private:
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, slot_buffer_, slot_memory_))
             return false;
-        const VkDescriptorBufferInfo info{slot_buffer_, 0, bytes};
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = set_;
-        write.dstBinding = kTextureHeapSlotsBinding;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &info;
-        vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        void* mapped = nullptr;
+        if (!make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT, reads_buffer_, reads_memory_) ||
+            vkMapMemory(device_, reads_memory_, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+            return false;
+        reads_ = static_cast<uint32_t*>(mapped);
+        std::memset(reads_, 0, bytes);
+        for (const auto& [binding, buffer] : {std::pair{kTextureHeapSlotsBinding, slot_buffer_},
+                                              std::pair{kTextureHeapReadsBinding, reads_buffer_}}) {
+            const VkDescriptorBufferInfo info{buffer, 0, bytes};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = set_;
+            write.dstBinding = binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &info;
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        }
         static constexpr std::array<uint8_t, 24> zeros{};
         for (uint32_t shape = 0; shape < kTextureHeapShapes; ++shape) {
             const uint32_t layers = shape == static_cast<uint32_t>(TextureHeapShape::Cube) ? 6 : 1;
@@ -605,6 +629,9 @@ private:
     VkCommandPool commands_ = VK_NULL_HANDLE;
     VkBuffer slot_buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory slot_memory_ = VK_NULL_HANDLE;
+    VkBuffer reads_buffer_ = VK_NULL_HANDLE;   // kTextureHeapReadsBinding
+    VkDeviceMemory reads_memory_ = VK_NULL_HANDLE;
+    uint32_t* reads_ = nullptr;
     std::array<Slots, kTextureHeapShapes> slots_;
     std::vector<MemoryBlock> blocks_;
     std::vector<Upload> uploads_;
@@ -621,6 +648,14 @@ inline void bind_texture_heap(VkCommandBuffer commands, const TextureHeapStore& 
                               VkPipelineLayout layout,
                               VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS) {
     const VkDescriptorSet set = heap.set();
+    if (point == VK_PIPELINE_BIND_POINT_COMPUTE) {
+        // Brings home which entries the dispatches before this one read.
+        VkMemoryBarrier reads{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        reads.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        reads.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &reads, 0, nullptr, 0, nullptr);
+    }
     vkCmdBindDescriptorSets(commands, point, layout, kTextureHeapDescriptorSet, 1, &set, 0,
                             nullptr);
 }

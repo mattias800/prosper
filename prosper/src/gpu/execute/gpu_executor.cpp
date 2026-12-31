@@ -1152,6 +1152,24 @@ PcrelDispatchSelection select_pcrel_dispatch(const uint32_t* code, size_t dwords
     return selection;
 }
 
+// The formats that a storage image of this draw may have as itself. None for a program without one, and
+// none while a capture runs: its modules have to work on any device. A recorded compile case does not
+// have the formats either.
+uint32_t draw_storage_formats(const ShaderResourceTable* resources) {
+    if (!resources ||
+        std::ranges::none_of(resources->resources, [](const ShaderResource& resource) {
+            return resource.cls == ResourceClass::StorageImage;
+        }))
+        return 0;
+    const SharedVulkanContext device = shared_vulkan_context();
+    if (!device.valid() || !device.storage_image_read_without_format ||
+        !device.storage_image_write_without_format || fragment_compile_case_recording_enabled() ||
+        env_gpu_capture_requires_portable_compute() || interactive_gpu_capture_armed() ||
+        interactive_capture_bundle_active())
+        return 0;
+    return device.native_storage_format_support & kDrawStorageFormats;
+}
+
 ShaderCompileKey make_shader_compile_key(
     ShaderProgramStage stage, const uint32_t* code, size_t dwords,
     const ShaderResourceTable* resources, const PixelInputMapping* pixel_inputs,
@@ -1189,6 +1207,8 @@ ShaderCompileKey make_shader_compile_key(
         ? fragment_float_mode : FragmentFloatMode{};
     key.fragment_float_flags = stage == ShaderProgramStage::Fragment
         ? fragment_float_flags : FragmentFloatFlags{};
+    if (stage == ShaderProgramStage::Fragment)
+        key.native_storage_format_support = draw_storage_formats(resources);
     key.fragment_launch_rsrc1 = stage == ShaderProgramStage::Fragment
         ? fragment_launch_rsrc1 : FragmentLaunchRsrc1{};
     key.fragment_export_formats =

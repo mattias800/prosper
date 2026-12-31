@@ -22,11 +22,16 @@ void SpirvCompute::declare_texture_heap_slots() {
     put(types, Op_TypeStruct, {block, words});
     put(deco, Op_Decorate, {block, Dec_Block});
     put(deco, Op_MemberDecorate, {block, 0, Dec_Offset, 0});
-    put(deco, Op_MemberDecorate, {block, 0, Dec_NonWritable});
     put(types, Op_TypePointer, {pointer, SC_StorageBuffer, block});
     texture_heap_slots = id();
     put(types, Op_Variable, {pointer, texture_heap_slots, SC_StorageBuffer});
+    put(deco, Op_Decorate, {texture_heap_slots, Dec_NonWritable});
     bind(*this, texture_heap_slots, kTextureHeapSlotsBinding);
+    if (is_compute && !is_fragment_packet() && !ngg_workgroup_shell && !ngg_one_lane) {
+        texture_heap_reads = id();
+        put(types, Op_Variable, {pointer, texture_heap_reads, SC_StorageBuffer});
+        bind(*this, texture_heap_reads, kTextureHeapReadsBinding);
+    }
     texture_heap_word_pointer = id();
     put(types, Op_TypePointer, {texture_heap_word_pointer, SC_StorageBuffer, t_u32});
 }
@@ -45,6 +50,12 @@ void SpirvCompute::choose_heap_texture(const ShaderResource& heap, const Texture
     put(code, Op_AccessChain,
         {texture_heap_word_pointer, pointer, texture_heap_slots, uconst(0), entry});
     put(code, Op_Load, {t_u32, slot, pointer});
+    if (texture_heap_reads) {
+        const uint32_t word = id();
+        put(code, Op_AccessChain,
+            {texture_heap_word_pointer, word, texture_heap_reads, uconst(0), entry});
+        put(code, Op_Store, {word, uconst(1)});
+    }
     put(deco, Op_Decorate, {slot, Dec_NonUniform});   // the waves of a draw differ
     texture_heap_choice[heap.binding] = slot;
     texture_heap_dims[heap.binding] = heap.img_dim;

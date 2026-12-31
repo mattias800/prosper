@@ -151,7 +151,9 @@ bool ImageStorageRoutes::lower() {
     const bool packed_r11 = b.packed_r11_storage && (native_2d_storage || ordinary_3d) && !ms &&
                             !is_atomic && res->format == DataFormat::Float10_11_11 &&
                             components == 3;
+    // The renderer holds the guest's own texels only for a plain 2D image (draw_storage_image.hpp).
     const bool native_float = !packed_r11 && (native_2d_storage || ordinary_3d) &&
+                              (b.is_compute || (!arrayed && res->img_dim == 1)) &&
                               native_float_storage_image_supported(
                                   res->format, components, res->srgb,
                                   (b.native_storage_format_support & native_support_bit) != 0);
