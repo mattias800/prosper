@@ -83,6 +83,7 @@
 #include "hle/memory/guest_memory_topology.hpp"
 #include "host/memory/guest_memory_query.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "host/platform/gpu_submit_gate.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/shader_variants.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
@@ -2271,6 +2272,7 @@ static void skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip reason, 
         program, prosper::diagnostics::perf::kDispatchSkipNames[static_cast<size_t>(reason)]);
 }
 static void note_declined_dispatch(uint64_t program, const char* reason) {
+    if (gpu_submit_gate_shutting_down()) return;   // everything is declined from here on
     if (prosper::diagnostics::perf::gpu_was_lost()) reason = "gpu-lost";
     note_lost_dispatch_program(
         program, (std::string("backend-declined:") + (reason ? reason : "unnamed")).c_str());

@@ -158,6 +158,48 @@ TEST(ShaderCallInline, ACopyForOneRecordRunsForThatRecord) {
     }
 }
 
+// A load at a constant offset always takes one record: copies for the others are for other calls.
+TEST(ShaderCallInline, ALoadOfOneRecordRunsItsCopyAlone) {
+    auto caller = kCaller;
+    caller[kLoad + 1] = 0xfa000010u;   // s_buffer_load_dwordx4 s[16:19], s[4:7], 16
+    std::string refusal;
+    const auto calls = find_shader_calls(decode(caller), refusal);
+    ASSERT_EQ(calls.size(), 1u) << refusal;
+    const ShaderCallTarget target{calls[0], {{1, 0u, kAddsHundred}, {2, 1u, kUsesItsData}}};
+    const auto joined = inline_shader_calls(caller, {&target, 1}, refusal);
+    ASSERT_EQ(refusal, "");
+    const auto output = run(joined, {1, 0, 0, 0, 2, 0, 1000, 7});
+    ASSERT_EQ(output.size(), 64u);
+    for (uint32_t lane = 0; lane < 64; ++lane)
+        EXPECT_EQ(output[lane], lane + 1005) << "lane " << lane;
+}
+
+// Loading a record again repeats the program's moves, which must then give the same once more.
+TEST(ShaderCallInline, MovesThatCannotBeRepeatedAreRefusedForARecord) {
+    auto caller = kCaller;
+    caller.insert(caller.begin() + kLoad + 3, {0xbe9e031fu, 0xbe9f0312u});   // s30 = s31, s31 = s18
+    std::string refusal;
+    const auto calls = find_shader_calls(decode(caller), refusal);
+    ASSERT_EQ(calls.size(), 1u) << refusal;
+    const ShaderCallTarget whole{calls[0], {{1, {}, kUsesItsData}}};
+    EXPECT_FALSE(inline_shader_calls(caller, {&whole, 1}, refusal).empty()) << refusal;
+    const ShaderCallTarget record{calls[0], {{1, 0u, kUsesItsData}}};
+    EXPECT_TRUE(inline_shader_calls(caller, {&record, 1}, refusal).empty());
+    EXPECT_EQ(refusal, "a move before the call that cannot be repeated");
+}
+
+// The resource fold's instructions have gaps, so a branch may enter where none of them is.
+TEST(ShaderCallInline, ABranchBetweenTheRecordAndTheCallIsSeenWithoutItsTarget) {
+    auto caller = kCaller;
+    caller.insert(caller.begin() + kLoad + 3, 0x7e080280u);   // v_mov_b32 v4, 0
+    caller[1] = 0xbf860009u;   // s_cbranch_vccz to it
+    auto instructions = decode(caller);
+    std::erase_if(instructions, [](const Rdna2Inst& in) { return in.fmt == Rdna2Format::VOP1; });
+    std::string refusal;
+    EXPECT_TRUE(find_shader_calls(instructions, refusal).empty());
+    EXPECT_NE(refusal.find("a branch enters"), std::string::npos) << refusal;
+}
+
 TEST(ShaderCallInline, WhatAFunctionLoadsThroughItsDataAddressIsFound) {
     const std::vector<uint32_t> load = {0xf4080608u, 0xfa000010u,
                                         kReturn};   // s_load s[24:27], s[16:17]
@@ -232,5 +274,9 @@ TEST(ShaderCallInline, WhatWouldChangeTheMeaningIsRefused) {
               "SCC is live over a call");   // s_cselect_b32
     EXPECT_NE(why(with(11, 0xbe8e0311u), kAddsHundred).find("not the start of a record"),
               std::string::npos);
+    // s_getpc_b64 s[30:31]
+    EXPECT_NE(why(kCaller, {0xbe9e1f00u, kReturn}), "")
+        << "a table behind the function stays behind";
+    EXPECT_NE(why(with(2, 0xbe9e1f00u), kAddsHundred), "") << "and one behind the program";
 }
 }   // namespace

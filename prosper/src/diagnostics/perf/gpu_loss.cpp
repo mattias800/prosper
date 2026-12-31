@@ -3,6 +3,7 @@
 #include "diagnostics/exit_reports.hpp"
 #include "diagnostics/perf/perf_alarm_rules.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
+#include "host/platform/gpu_submit_gate.hpp"
 
 #include <algorithm>
 #include <array>
@@ -151,7 +152,7 @@ void note_gpu_wait(const GpuWork& work, double ms, bool completed) {
 }
 
 bool note_gpu_loss(const GpuWork& reporter, const char* stage, uint64_t last_number) {
-    if (!enabled()) return false;
+    if (!enabled() || gpu_submit_gate_shutting_down()) return false;
     State& s = state();
     std::string report;
     {

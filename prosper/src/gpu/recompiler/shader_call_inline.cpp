@@ -10,7 +10,8 @@
 
 namespace prosper::gpu {
 namespace {
-constexpr uint32_t kSop1MovB32 = 0x03, kSop1MovB64 = 0x04, kSop1Setpc = 0x20, kSop1Swappc = 0x21;
+constexpr uint32_t kSop1MovB32 = 0x03, kSop1MovB64 = 0x04, kSop1Getpc = 0x1f, kSop1Setpc = 0x20,
+                   kSop1Swappc = 0x21;
 constexpr uint32_t kSmemBufferLoadX4 = 0x0a, kVop1MovB32 = 0x01;
 constexpr size_t kLargestProgram = 64000;   // the driver takes 6 s for half of it
 constexpr uint32_t kHop = 14000;   // a branch reaches 32767 dwords: a function may have the rest
@@ -149,7 +150,6 @@ const char* trace_call(std::span<const Rdna2Inst> program, const std::set<uint32
     if (((jump.words[0] >> 16) & 0x7fu) != pair)
         return "the return address goes to another register";
     std::map<uint32_t, uint32_t> from{{pair, pair}, {pair + 1, pair + 1}};   // wanted -> held by
-    if (targets.contains(jump.pc)) return "a branch enters between the record and the call";
     for (size_t i = index; i-- > 0 && index - i <= kInstructionsBetween;) {
         const Rdna2Inst& in = program[i];
         if (in.fmt == Rdna2Format::SMEM && in.opcode == kSmemBufferLoadX4) {
@@ -158,12 +158,15 @@ const char* trace_call(std::span<const Rdna2Inst> program, const std::set<uint32
                 return "the address is not the start of a record";
             if (in.literal % kShaderCallRecordBytes || in.literal > 0xffff0u)
                 return "a record offset that is not a multiple of its size";
+            // `program` may lack instructions, so the targets are not looked up one by one.
+            const auto entry = targets.upper_bound(in.pc);
+            if (entry != targets.end() && *entry <= jump.pc)
+                return "a branch enters between the record and the call";
             call = {.call_pc = jump.pc,
                     .load_pc = in.pc,
                     .data = data_at(program.subspan(i, index - i), first + 2)};
             return nullptr;
         }
-        if (targets.contains(in.pc)) return "a branch enters between the record and the call";
         if (is_scalar_move(in)) {
             if (in.src[0].kind != OperandKind::SGPR || in.has_literal) return "an unusual move";
             const uint32_t dst = static_cast<uint32_t>(in.dst.value);
@@ -179,6 +182,9 @@ const char* trace_call(std::span<const Rdna2Inst> program, const std::set<uint32
     }
     return "no record load before the call";
 }
+
+// Of s_getpc: what the program finds from its own address, a table behind its end, would not move along.
+constexpr const char* kKnowsItsPlace = "a program or function that uses its own address";
 
 class Inliner {
 public:
@@ -196,6 +202,7 @@ public:
             const Rdna2Inst& in = main.ins[index];
             if (control_of(in) == Rdna2ControlFlow::Indirect)
                 return refuse("a jump that is no call");
+            if (is_sop1(in, kSop1Getpc)) return refuse(kKnowsItsPlace);
             if (control_of(in) != Rdna2ControlFlow::IndirectCall) continue;
             const auto call = std::ranges::find_if(
                 calls, [&](const ShaderCallTarget& c) { return c.call.call_pc == in.pc; });
@@ -286,6 +293,10 @@ private:
         std::set<uint32_t> addresses;
         for (const ShaderCallFunction& function : functions) {
             uint32_t skip = 0;
+            const Rdna2Inst& load = site.load.front();
+            if (function.record && offset_register(load) == kNullRegister &&
+                *function.record != load.literal / kShaderCallRecordBytes)
+                continue;   // the call always takes the one record that the load names
             if (function.record) {
                 if (!record(site, *function.record, skip)) return false;
             } else if (!addresses.insert(function.address).second) {
@@ -316,15 +327,29 @@ private:
         const Rdna2Inst& load = site.load.front();
         const uint32_t table = static_cast<uint32_t>(load.src[0].value);
         const uint32_t offset = offset_register(load);
-        for (const Rdna2Inst& in : site.load) {
-            if (&in != &load && !is_scalar_move(in)) continue;
-            const uint32_t dst = static_cast<uint32_t>(in.dst.value);
+        // The load and the moves have run once when this runs them again.
+        std::set<uint32_t> all, again;   // the registers they write, and those written again so far
+        const auto writes = [&](const Rdna2Inst& in, std::set<uint32_t>& into) {
             const uint32_t count = &in == &load ? 4 : is_sop1(in, kSop1MovB64) ? 2 : 1;
-            const auto hits = [&](uint32_t reg, uint32_t words) {
-                return dst < reg + words && reg < dst + count;
-            };
-            if (hits(table, 4) || (offset != kNullRegister && hits(offset, 1)))
-                return fail("the table or the offset is gone at the call");
+            for (uint32_t k = 0; k < count; ++k)
+                into.insert(static_cast<uint32_t>(in.dst.value) + k);
+        };
+        for (const Rdna2Inst& step : site.load)
+            if (&step == &load || is_scalar_move(step)) writes(step, all);
+        const auto changed = [&](uint32_t reg) {
+            return all.contains(reg) && !again.contains(reg);
+        };
+        for (uint32_t k = 0; k < 4; ++k)
+            if (all.contains(table + k)) return fail("the table is gone at the call");
+        if (offset != kNullRegister && all.contains(offset))
+            return fail("the offset is gone at the call");
+        for (const Rdna2Inst& step : site.load) {
+            if (&step != &load && !is_scalar_move(step)) continue;
+            const auto source = static_cast<uint32_t>(step.src[0].value);
+            if (&step != &load &&
+                (changed(source) || (is_sop1(step, kSop1MovB64) && changed(source + 1))))
+                return fail("a move before the call that cannot be repeated");
+            writes(step, again);
         }
         const uint32_t at = r * kShaderCallRecordBytes;
         if (at > 0xffff0u) return fail("a record too far into its table");
@@ -352,6 +377,7 @@ private:
         for (const size_t index : *order) {
             const Rdna2Inst& in = function.ins[index];
             moved[in.pc] = here();
+            if (is_sop1(in, kSop1Getpc)) return fail(kKnowsItsPlace);
             const Rdna2ControlFlow control = control_of(in);
             if (control == Rdna2ControlFlow::End) return fail("a function that ends the wave");
             if (control == Rdna2ControlFlow::IndirectCall)
