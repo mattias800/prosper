@@ -6786,8 +6786,8 @@ endif()
         SOURCES tests/shared/live/test_volume_chain_render.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
-      prosper_add_gtest(test_render_descriptor_pool_cache
-        SOURCES tests/gpu/memory/test_render_descriptor_pool_cache.cpp
+      prosper_add_gtest(test_descriptor_pool_cache
+        SOURCES tests/gpu/memory/test_descriptor_pool_cache.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_memory_pool_recency

@@ -219,7 +219,7 @@ bool present_blit_publish(VkImage src, VkImageLayout src_layout, VkFormat src_fo
         const auto queue_begin = trace.now();
         const prosper::gpu::SharedQueueLock queue_lock;
         trace.emit(prosper::perf::PresentHandoffEvent::PublishQueueLock, 0, queue_begin);
-        sr = vkQueueSubmit(s.queue, 1, &si, s.blit_fence);
+        sr = queue_lock.submit(s.queue, 1, &si, s.blit_fence);
     }
     trace.emit(prosper::perf::PresentHandoffEvent::PublishSubmit, static_cast<int>(sr));
     if (sr != VK_SUCCESS) return false;

@@ -16,13 +16,18 @@ namespace prosper::gpu {
 
 inline VkResult submit_to_driver(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
                                  VkFence fence) {
-    report_device_memory_periodically();   // outside the gate: printing may block
     // Refused once the frontend shuts down (#3225): the process is about to end.
-    const GpuSubmitRegion gate;
-    if (!gate.admitted()) return VK_ERROR_DEVICE_LOST;
-    std::unique_lock<std::mutex> lock(shared_present_submit_mutex(), std::defer_lock);
-    if (shared_present_active()) lock.lock();
-    return vkQueueSubmit(queue, count, submits, fence);
+    VkResult result = VK_ERROR_DEVICE_LOST;
+    {
+        const GpuSubmitRegion gate;
+        if (!gate.admitted()) return result;
+        std::unique_lock<std::mutex> lock(shared_present_submit_mutex(), std::defer_lock);
+        if (shared_present_active()) lock.lock();
+        result = vkQueueSubmit(queue, count, submits, fence);
+    }
+    // After the submit and outside the gate: printing may block, and others may wait for this work.
+    report_device_memory_periodically();
+    return result;
 }
 
 // For the queue that the renderer and the compute backend share.
@@ -62,6 +67,12 @@ public:
         : lock_(shared_present_submit_mutex(), std::defer_lock) {
         queue_submitter().finish();
         if (beside_present) lock_.lock();
+    }
+    // vkQueueSubmit, unless earlier work was lost: what builds on it must not run.
+    VkResult submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
+                    VkFence fence) const {
+        const VkResult lost = queue_submitter().failure();
+        return lost != VK_SUCCESS ? lost : vkQueueSubmit(queue, count, submits, fence);
     }
 
 private:

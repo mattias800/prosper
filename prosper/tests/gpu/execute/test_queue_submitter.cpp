@@ -12,6 +12,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -92,6 +93,16 @@ TEST_F(QueueSubmitterTest, AFenceIsNotReadyWhileItsSubmitIsStillToCome) {
     submitter.finish();   // the next test has another driver
 }
 
+// Whoever gave the work was told that it runs.
+TEST_F(QueueSubmitterTest, IsPatientWhenMemoryIsShort) {
+    driver.answer = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    ASSERT_EQ(give(1), VK_SUCCESS);
+    while (driver.taken().size() < 2) std::this_thread::yield();   // it has asked again
+    driver.answer = VK_SUCCESS;
+    submitter.finish();
+    EXPECT_EQ(submitter.failure(), VK_SUCCESS);
+}
+
 TEST_F(QueueSubmitterTest, AFailedSubmitStopsEverythingBehindIt) {
     const std::atomic<uint32_t> word{0};
     prosper::host::set_gpu_completion_word(&word);
@@ -104,6 +115,7 @@ TEST_F(QueueSubmitterTest, AFailedSubmitStopsEverythingBehindIt) {
               VK_ERROR_DEVICE_LOST);
     EXPECT_EQ(submitter.fence_status(VK_NULL_HANDLE, handle<VkFence>(7)), VK_ERROR_DEVICE_LOST);
     EXPECT_EQ(give(3), VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(submitter.failure(), VK_ERROR_DEVICE_LOST);
     EXPECT_EQ(driver.taken(), std::vector<uintptr_t>{1});
     // Nobody waits for a number that will never be written.
     EXPECT_TRUE(prosper::host::gpu_completion_reached(5));

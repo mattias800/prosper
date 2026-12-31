@@ -52,7 +52,7 @@ bool prepare_tail_store(Context& ctx, BoundImage& bi, VkBuffer linear, uint64_t 
     }
     if (pipeline.bind(linear, window.buffer, p, bi.retile_pool, bi.retile_set, VK_NULL_HANDLE,
                       VK_NULL_HANDLE, VK_NULL_HANDLE, 0, window.offset) != VK_SUCCESS) {
-        if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
+        prosper::gpu::descriptor_pool_cache().release(ctx.device, bi.retile_pool);
         bi.retile_pool = VK_NULL_HANDLE;
         bi.retile_set = VK_NULL_HANDLE;
         return false;

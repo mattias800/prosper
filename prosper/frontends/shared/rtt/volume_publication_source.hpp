@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gpu/execute/renderer_volume_publication.hpp"
+#include "host/memory/deferred_guest_result.hpp"
 #include "shared/rtt/rtt_authority.hpp"
 #include "shared/rtt/volume_superseded_ranges.hpp"
 
@@ -19,7 +20,8 @@ struct OverwrittenVolumeImage {
     uint32_t w = 0, h = 0, depth = 0;   // depth 0: none
     int format = 0;   // the image's VkFormat
     bool exact = false;   // it holds the guest's own representation
-    std::shared_ptr<const prosper::gpu::VolumePageSamples> pages;   // the guest bytes at that time
+    std::shared_ptr<const prosper::gpu::VolumePageSamples>
+        pages;   // the guest bytes at that time, if no tracker has them
 };
 
 template <class Surface>
@@ -72,8 +74,16 @@ void keep_overwritten_volume(uint64_t base, Surface& surface, const char* unreco
         if (plan != prosper::gpu::VolumePublication::Published)
             return prosper::gpu::note_volume_lost(base,
                                                   prosper::gpu::volume_publication_name(plan));
-        auto pages = prosper::gpu::sample_volume_pages(base, surface.volume_guest_bytes);
-        if (!pages) return prosper::gpu::note_volume_lost(base, "guest-unmapped");
+        // The tracker of the claim knows what the game wrote since the volume was rendered. It sees no
+        // write of the GPU, so results kept for these bytes arrive by CPU.
+        std::shared_ptr<const prosper::gpu::VolumePageSamples> pages;
+        if (surface.volume_guest_pages && surface.volume_guest_pages->knows()) {
+            prosper::host::bring_guest_bytes_home(base, surface.volume_guest_bytes,
+                                                  prosper::host::GuestResultReader::Graphics);
+        } else {
+            pages = prosper::gpu::sample_volume_pages(base, surface.volume_guest_bytes);
+            if (!pages) return prosper::gpu::note_volume_lost(base, "guest-unmapped");
+        }
         surface.overwritten_volume = volume_image_of(surface);
         surface.overwritten_volume.pages = std::move(pages);
     }

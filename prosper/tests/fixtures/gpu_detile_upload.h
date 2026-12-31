@@ -156,7 +156,7 @@ struct GpuDetileUpload {
     ~GpuDetileUpload() {
         if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
         for (const GuestPages::Level& level : guest.levels)
-            if (level.pool) vkDestroyDescriptorPool(device, level.pool, nullptr);
+            prosper::gpu::descriptor_pool_cache().release(device, level.pool);
         if (guest.give_back_output && output && output_memory) {
             guest.give_back_output(device, output_bytes, output, output_memory);
             output = VK_NULL_HANDLE;

@@ -76,6 +76,25 @@ QueueSubmitter::Totals QueueSubmitter::totals() {
     return totals_;
 }
 
+VkResult QueueSubmitter::failure() {
+    const std::scoped_lock lock(mutex_);
+    return failure_;
+}
+
+VkResult QueueSubmitter::submit_now(const Job& job) {
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = static_cast<uint32_t>(job.commands.size());
+    submit.pCommandBuffers = job.commands.data();
+    for (int retry = 0;; ++retry) {
+        const VkResult result = driver_.submit(job.queue, 1, &submit, job.fence);
+        const bool memory =
+            result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY;
+        if (!memory || retry == kMostRetries) return result;
+        // Whoever gave the job was told that it runs. Memory comes back as earlier work ends.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 void QueueSubmitter::run() {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
@@ -85,17 +104,15 @@ void QueueSubmitter::run() {
         lock.unlock();
         const auto start = std::chrono::steady_clock::now();
         if (result == VK_SUCCESS) {
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            submit.commandBufferCount = static_cast<uint32_t>(job.commands.size());
-            submit.pCommandBuffers = job.commands.data();
-            result = driver_.submit(job.queue, 1, &submit, job.fence);
-            if (result != VK_SUCCESS) {
-                if (!gpu_submit_gate_shutting_down())
-                    std::fprintf(stderr,
-                                 "[submit-thread] ERROR: vkQueueSubmit failed (%d); no more GPU "
-                                 "work is submitted\n",
-                                 static_cast<int>(result));
+            result = submit_now(job);
+            // A refusal at shutdown says nothing about earlier work, which may still be running.
+            if (result != VK_SUCCESS && !gpu_submit_gate_shutting_down()) {
                 host::give_up_on_gpu_completion();   // the numbers in it will never be written
+                std::fprintf(
+                    stderr,
+                    "[submit-thread] ERROR: vkQueueSubmit failed (%d); no more GPU work is "
+                    "submitted\n",
+                    static_cast<int>(result));
             }
         }
         const uint64_t took = nanoseconds_since(start);

@@ -119,7 +119,7 @@ struct GpuDetileSeed {
     // Only for work that was never submitted or has completed.
     template <class Context>
     void release(Context& ctx) {
-        if (pool_) vkDestroyDescriptorPool(ctx.device, pool_, nullptr);
+        prosper::gpu::descriptor_pool_cache().release(ctx.device, pool_);
         device_output_.destroy(ctx);
         device_input_.destroy(ctx);
         if (copied_) vkDestroyBuffer(ctx.device, copied_, nullptr);

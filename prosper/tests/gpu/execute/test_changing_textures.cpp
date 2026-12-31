@@ -51,6 +51,12 @@ uint8_t* guest_memory(size_t bytes) {
     return reinterpret_cast<uint8_t*>(guest);
 }
 
+// Asked of the device and not of the feature under test, which must not be able to skip its own tests.
+bool device_reads_in_place(const uint8_t* memory) {
+    return static_cast<bool>(prosper::test::draw_guest_window(
+        prosper::test::render_vk_ctx(), reinterpret_cast<uint64_t>(memory), 0x10000, true));
+}
+
 class ChangingTextureDraw : public testing::TestWithParam<Kind> {
 protected:
     void SetUp() override {
@@ -131,6 +137,8 @@ protected:
                     bytes);
         return color;
     }
+    // Linear four-byte rows are copied as they are.
+    static bool stays_on_cpu() { return !GetParam().tile_mode && GetParam().bytes == 4; }
     static uint64_t on_gpu() {
         return prosper::frontend::gpu_detile_counters().changing_textures.load();
     }
@@ -149,7 +157,9 @@ TEST_P(ChangingTextureDraw, ShowsEveryNewPicture) {
         put(frame);
         ASSERT_EQ(drawn(), wanted(frame)) << frame;
     }
-    if (on_gpu() == before) GTEST_SKIP() << "this device does not bind guest memory in place";
+    if (!device_reads_in_place(memory_)) GTEST_SKIP() << "no guest memory in place here";
+    if (stays_on_cpu()) return;
+    ASSERT_GT(on_gpu(), before);
     before = on_gpu();
     for (uint32_t frame = 4; frame < 12; ++frame) {
         put(frame);
@@ -174,7 +184,8 @@ TEST_P(ChangingTextureDraw, ShowsAPictureTwice) {
         ASSERT_EQ(drawn(), wanted(frame)) << frame;
         ASSERT_EQ(drawn(), wanted(frame)) << frame << " again";
     }
-    if (on_gpu() == before) GTEST_SKIP() << "this device does not bind guest memory in place";
+    if (!device_reads_in_place(memory_)) GTEST_SKIP() << "no guest memory in place here";
+    if (!stays_on_cpu()) EXPECT_GT(on_gpu(), before);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -292,7 +303,8 @@ TEST_P(ChangingMipChain, ShowsEveryLevelOfEveryNewPicture) {
         put(frame);
         ASSERT_EQ(drawn(0), wanted(0)) << frame;
     }
-    if (on_gpu() == before) GTEST_SKIP() << "this device does not bind guest memory in place";
+    if (!device_reads_in_place(memory_)) GTEST_SKIP() << "no guest memory in place here";
+    ASSERT_GT(on_gpu(), before);
     const uint64_t settled = on_gpu();
     uint32_t drawn_levels = 0;
     for (uint32_t level = 0; level < GetParam().levels; ++level, ++drawn_levels) {

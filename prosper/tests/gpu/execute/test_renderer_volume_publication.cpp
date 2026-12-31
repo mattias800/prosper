@@ -346,6 +346,7 @@ struct FakeSurface {
     bool gpu_valid = false;
     prosper::frontend::VolumeSupersededRanges volume_superseded;
     prosper::frontend::OverwrittenVolumeImage overwritten_volume;
+    std::shared_ptr<prosper::gpu::VolumeGuestPages> volume_guest_pages;
 };
 
 TEST(RendererVolumePublication, RendererClaimBecomesThePublicationSource) {
@@ -404,6 +405,24 @@ TEST(RendererVolumePublication, AWriteIntoTheFootprintKeepsTheImageForTheRest) {
     auto incomplete = drawn;
     incomplete.volume_footprint_proven = false;
     EXPECT_EQ(after(true, incomplete).overwritten_volume.depth, 0u);
+}
+
+// The tracker answers for the time since the volume was drawn, so the pages are not read once more.
+TEST(RendererVolumePublication, AClaimWithATrackerNeedsNoSecondSetOfPageSamples) {
+    std::vector<uint8_t> guest(tiled_bytes());
+    const auto base = reinterpret_cast<uint64_t>(guest.data());
+    FakeSurface surface{kW, kH, kD, guest.size(), true, {kW, kH, kD, kMode, kBpe}, 97, 97, true};
+    surface.volume_guest_pages = prosper::gpu::VolumeGuestPages::of(base, guest.size());
+    surface.volume_guest_pages->volume_is_newest(true);
+    ASSERT_TRUE(surface.volume_guest_pages->knows());
+    auto tracked = surface;
+    prosper::frontend::keep_overwritten_volume(base, tracked, nullptr);
+    EXPECT_EQ(tracked.overwritten_volume.depth, kD);
+    EXPECT_FALSE(tracked.overwritten_volume.pages);
+    auto untracked = surface;
+    untracked.volume_guest_pages.reset();
+    prosper::frontend::keep_overwritten_volume(base, untracked, nullptr);
+    EXPECT_TRUE(untracked.overwritten_volume.pages);
 }
 
 TEST(RendererVolumePublication, AliasRuleIsTheGuestWriteDrains) {

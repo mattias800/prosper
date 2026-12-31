@@ -7,7 +7,8 @@
 //
 // A completion number of such work may be waited for at once: the submit follows without anyone having to
 // do anything for it. Its fence belongs to the thread until the submit is done, so ask fence_status() and
-// wait_for_fence(). If a submit fails the device counts as lost, and every later call returns the error.
+// wait_for_fence(). If a submit fails for good the device counts as lost, and every later call, also
+// through a SharedQueueLock, returns the error.
 #pragma once
 #include <vulkan/vulkan.h>
 
@@ -34,6 +35,8 @@ public:
     VkResult submit(VkQueue queue, std::span<const VkCommandBuffer> commands, VkFence fence);
     // Returns when the driver has everything that was given before this call.
     void finish();
+    // What went wrong, for whoever is about to use the queue directly.
+    VkResult failure();
     // vkGetFenceStatus and vkWaitForFences, for a fence that may have been given here.
     VkResult fence_status(VkDevice device, VkFence fence);
     VkResult wait_for_fence(VkDevice device, VkFence fence, uint64_t timeout_ns);
@@ -51,7 +54,9 @@ private:
         VkFence fence;
     };
     static constexpr size_t kMostWaiting = 64;
+    static constexpr int kMostRetries = 250;   // about 5 s: by then all earlier work is over
     void run();
+    VkResult submit_now(const Job& job);
     void wait_until_done(std::unique_lock<std::mutex>& lock, uint64_t number);
 
     Driver driver_;

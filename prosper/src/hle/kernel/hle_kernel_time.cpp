@@ -23,6 +23,7 @@
 #include "hle/sync/pthread_slot.hpp"   // #2596: resolve a guest sync slot the way libkernel does
 #include "hle/sync/host_tcb_scope.hpp"   // #3623: clock initialization under the calling host TCB
 #include "hle/sync/sync_futex.hpp"
+#include "host/platform/gpu_submit_gate.hpp"
 #include "hle/sync/sync_retire.hpp"   // #2042: a destroyed guest sync object's storage is retired, not freed
 #include "diagnostics/env_numeric.hpp"   // #3304: a mistyped PROSPER_WAITCAP must not remove the cap
 #include <pthread.h>
@@ -1395,6 +1396,11 @@ void report_guest_fatal_caller(uint64_t entry_rbp, uint64_t entry_rsp) {
                         "unordered by liveness -- disassemble before building on one\n");
 }
 
+// A thread that dies inside an amdgpu submit can freeze the desktop (#3225).
+static void leave_the_gpu_driver() {
+    gpu_submit_gate_begin_shutdown();
+    gpu_submit_gate_drain(500);
+}
 // _exit(status): terminate the process. Previously an unimplemented stub RETURNED 0, so libc's
 // exit path fell through into its deliberate ud2 (SIGILL) — terminate for real, loudly.
 HLE(k_exit) {
@@ -1405,6 +1411,7 @@ HLE(k_exit) {
     host::guest_dmem_write_trace_report();
     prosper::diagnostics::flush_exit_reports();   // _Exit skips atexit (#3353)
     fflush(nullptr);
+    leave_the_gpu_driver();
     _Exit((int)a0);
 }
 // sceKernelDebugRaiseExceptionOnReleaseMode(code, arg) — the guest's FATAL-error raise (UE4 calls
@@ -1422,6 +1429,7 @@ HLE(k_debug_raise_release) {
     host::guest_dmem_write_trace_report();
     prosper::diagnostics::flush_exit_reports();   // _Exit skips atexit (#3353)
     fflush(nullptr);
+    leave_the_gpu_driver();
     _Exit(0x66);
 }
 // Console pthread IDs are small, process-local identities, not native kernel TIDs.  Exposing Linux

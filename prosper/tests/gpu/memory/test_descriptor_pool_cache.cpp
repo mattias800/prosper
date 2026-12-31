@@ -7,9 +7,10 @@
 #include <vector>
 
 namespace prosper::test {
+using prosper::gpu::DescriptorPoolCache;
 namespace {
 
-class DescriptorPoolCache : public ::testing::Test {
+class DescriptorPools : public ::testing::Test {
 protected:
     void SetUp() override {
         if (!ctx_.ok) GTEST_SKIP() << "no Vulkan device";
@@ -39,10 +40,10 @@ protected:
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
 };
 
-TEST_F(DescriptorPoolCache, AReturnedPoolServesASimilarPassFromEmpty) {
-    RenderDescriptorPoolCache cache;
-    const auto first = RenderDescriptorPoolCache::rounded(40, 60, 1, 1);
-    const auto similar = RenderDescriptorPoolCache::rounded(64, 50, 9, 2);
+TEST_F(DescriptorPools, AReturnedPoolServesASimilarPassFromEmpty) {
+    DescriptorPoolCache cache;
+    const auto first = DescriptorPoolCache::rounded(40, 60, 1, 1);
+    const auto similar = DescriptorPoolCache::rounded(64, 50, 9, 2);
     ASSERT_EQ(first, similar);
     const VkDescriptorPool pool = cache.acquire(ctx_.dev, first);
     ASSERT_NE(pool, VK_NULL_HANDLE);
@@ -59,13 +60,22 @@ TEST_F(DescriptorPoolCache, AReturnedPoolServesASimilarPassFromEmpty) {
     vkDestroyDescriptorPool(ctx_.dev, other, nullptr);
 }
 
-TEST_F(DescriptorPoolCache, IdlePoolsAreBounded) {
-    RenderDescriptorPoolCache cache;
-    const auto size = RenderDescriptorPoolCache::rounded(1, 1, 1, 1);
-    std::vector<VkDescriptorPool> pools(RenderDescriptorPoolCache::kMaxIdle + 3);
+TEST_F(DescriptorPools, ADestroyedDeviceTakesItsIdlePoolsAlong) {
+    DescriptorPoolCache cache;
+    const auto size = DescriptorPoolCache::rounded(1, 4, 0, 1);
+    cache.release(ctx_.dev, cache.acquire(ctx_.dev, size));
+    ASSERT_EQ(cache.stats().idle, 1u);
+    cache.forget(ctx_.dev);
+    EXPECT_EQ(cache.stats().idle, 0u);
+}
+
+TEST_F(DescriptorPools, IdlePoolsAreBounded) {
+    DescriptorPoolCache cache;
+    const auto size = DescriptorPoolCache::rounded(1, 1, 1, 1);
+    std::vector<VkDescriptorPool> pools(DescriptorPoolCache::kMaxIdle + 3);
     for (VkDescriptorPool& pool : pools) pool = cache.acquire(ctx_.dev, size);
     for (VkDescriptorPool pool : pools) cache.release(ctx_.dev, pool);
-    EXPECT_EQ(cache.stats().idle, RenderDescriptorPoolCache::kMaxIdle);
+    EXPECT_EQ(cache.stats().idle, DescriptorPoolCache::kMaxIdle);
     for (size_t i = 3; i < pools.size(); ++i) vkDestroyDescriptorPool(ctx_.dev, pools[i], nullptr);
 }
 

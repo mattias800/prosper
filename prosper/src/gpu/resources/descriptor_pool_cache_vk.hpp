@@ -1,7 +1,7 @@
-// Descriptor pools of finished passes, kept for later ones.
+// Descriptor pools of finished passes and dispatches, kept for later ones.
 //
-// A pass sizes one pool for its draws and gives it back when the GPU has finished with it. Creating
-// the pool allocates device memory in the driver, once per pass; resetting it does not.
+// The user sizes a pool for its work and gives it back when the GPU has finished with it. Creating a
+// pool allocates device memory in the driver; resetting it does not.
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -14,27 +14,27 @@
 #include <mutex>
 #include <vector>
 
-namespace prosper::test {
+namespace prosper::gpu {
 
 // Sets, storage buffers, combined image samplers and storage images, rounded up to powers of two so
 // that passes of about the same size share pools.
-struct RenderDescriptorPoolSize {
+struct DescriptorPoolSize {
     std::array<uint32_t, 4> counts{};
-    bool operator==(const RenderDescriptorPoolSize&) const = default;
+    bool operator==(const DescriptorPoolSize&) const = default;
 };
 
-struct RenderDescriptorPoolCacheStats {
+struct DescriptorPoolCacheStats {
     uint64_t created = 0;
     uint64_t reused = 0;
     size_t idle = 0;
 };
 
-class RenderDescriptorPoolCache {
+class DescriptorPoolCache {
 public:
     static constexpr size_t kMaxIdle = 512;
 
-    static RenderDescriptorPoolSize rounded(uint32_t sets, uint32_t buffers, uint32_t sampled,
-                                            uint32_t storage_images) {
+    static DescriptorPoolSize rounded(uint32_t sets, uint32_t buffers, uint32_t sampled,
+                                      uint32_t storage_images) {
         const auto round = [](uint32_t count) {
             constexpr uint32_t kSmallest = 16;
             constexpr uint32_t kLargestPower = 1u << 31;
@@ -43,7 +43,7 @@ public:
         return {{round(sets), round(buffers), round(sampled), round(storage_images)}};
     }
 
-    VkDescriptorPool acquire(VkDevice device, const RenderDescriptorPoolSize& size) {
+    VkDescriptorPool acquire(VkDevice device, const DescriptorPoolSize& size) {
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto found = std::find_if(idle_.rbegin(), idle_.rend(), [&](const Entry& entry) {
             return entry.device == device && entry.size == size;
@@ -92,9 +92,19 @@ public:
         in_use_.erase(found);
     }
 
-    RenderDescriptorPoolCacheStats stats() {
+    // Before `device` is destroyed. Nothing of it may be in use.
+    void forget(VkDevice device) {
         const std::lock_guard<std::mutex> lock(mutex_);
-        RenderDescriptorPoolCacheStats result = stats_;
+        std::erase_if(idle_, [&](const Entry& entry) {
+            if (entry.device != device) return false;
+            vkDestroyDescriptorPool(device, entry.pool, nullptr);
+            return true;
+        });
+    }
+
+    DescriptorPoolCacheStats stats() {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        DescriptorPoolCacheStats result = stats_;
         result.idle = idle_.size();
         return result;
     }
@@ -103,16 +113,16 @@ private:
     struct Entry {
         VkDevice device = VK_NULL_HANDLE;
         VkDescriptorPool pool = VK_NULL_HANDLE;
-        RenderDescriptorPoolSize size;
+        DescriptorPoolSize size;
     };
     std::mutex mutex_;
     std::vector<Entry> idle_, in_use_;
-    RenderDescriptorPoolCacheStats stats_;
+    DescriptorPoolCacheStats stats_;
 };
 
-inline RenderDescriptorPoolCache& render_descriptor_pool_cache() {
-    static RenderDescriptorPoolCache cache;
+inline DescriptorPoolCache& descriptor_pool_cache() {
+    static auto& cache = *new DescriptorPoolCache;   // used while other statics are destroyed
     return cache;
 }
 
-}   // namespace prosper::test
+}   // namespace prosper::gpu

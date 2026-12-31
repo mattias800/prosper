@@ -8,6 +8,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -32,9 +33,10 @@ public:
         constexpr uint64_t kPage = 4096;
         const uint64_t begin = addr & ~(kPage - 1), end = (addr + bytes + kPage - 1) & ~(kPage - 1);
         gpu::GuestMemoryWindow window;
+        const uint64_t serial = host::guest_view_serial();   // before the lookup it covers
         if (on_gpu_) window = memory.window(begin, end - begin);
         if (window)
-            ranges_.push_back({begin, end - begin, written, window});
+            ranges_.push_back({begin, end - begin, written, window, serial});
         else
             host::bring_guest_bytes_home(addr, bytes, reader_);
     }
@@ -54,7 +56,11 @@ public:
         for (const Range& range : ranges_)
             pages.push_back({range.addr, range.bytes, range.written});
         planned_.clear();
-        if (record_plan(command)) {
+        // A range that was mapped anew since is somewhere else now.
+        const uint64_t serial = host::guest_view_serial();
+        const bool mapped_as_before = std::ranges::all_of(
+            ranges_, [&](const Range& range) { return range.serial == serial; });
+        if (mapped_as_before && record_plan(command)) {
             const size_t before = owners.size();
             for (const host::GuestResultHomeCopy& copy : planned_) owners.push_back(copy.owner);
             // Last, and nothing that may take another thread's lock follows before the submit.
@@ -109,6 +115,7 @@ private:
         uint64_t addr, bytes;
         bool written;
         gpu::GuestMemoryWindow window;
+        uint64_t serial;   // of the mapping that `window` belongs to
     };
     std::vector<Range> ranges_;
     std::vector<host::GuestResultHomeCopy> planned_;

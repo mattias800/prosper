@@ -217,7 +217,7 @@ bool read_back_mirror(const Mirror& m, std::vector<uint8_t>& out) {
         VkResult sr;
         {
             const prosper::gpu::SharedQueueLock lock;
-            sr = vkQueueSubmit(ctx.queue, 1, &si, fence);
+            sr = lock.submit(ctx.queue, 1, &si, fence);
         }
         if (sr != VK_SUCCESS) break;
         if (vkWaitForFences(m.device, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) != VK_SUCCESS)

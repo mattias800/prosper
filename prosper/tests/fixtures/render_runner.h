@@ -15,7 +15,7 @@
 #include "gpu_detile_upload.h"
 #include "shared/live/gpu_home_copies.hpp"
 #include "mapped_staging.h"
-#include "render_descriptor_pool_cache.h"
+#include "gpu/resources/descriptor_pool_cache_vk.hpp"
 #include "buffer_range_plan.h"
 #include "backend_color_formats.h"   // guest -> host colour/texture format tables
 #include "gpu/resources/device_storage_reads.hpp"   // published at device creation
@@ -1891,7 +1891,7 @@ inline VkResult render_locked_queue_submit(VkQueue q, uint32_t n, const VkSubmit
     }
     const prosper::gpu::SharedQueueLock lock;
     if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-    return vkQueueSubmit(q, n, s, f);
+    return lock.submit(q, n, s, f);
 }
 inline VkResult render_locked_queue_wait_idle(VkQueue q, BackendQueueCallOrigin* origin = nullptr) {
     if (origin) *origin = BackendQueueCallOrigin::NotAttempted;
@@ -10141,8 +10141,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             stderr,
             "[render] descriptor pool count overflow; no descriptor-bearing draw admission\n");
     if (descriptor_sets && descriptor_pool_counts_fit) {
-        shared_descriptor_pool = render_descriptor_pool_cache().acquire(
-            dev, RenderDescriptorPoolCache::rounded(
+        shared_descriptor_pool = prosper::gpu::descriptor_pool_cache().acquire(
+            dev, prosper::gpu::DescriptorPoolCache::rounded(
                      static_cast<uint32_t>(descriptor_sets), static_cast<uint32_t>(storage_buffers),
                      static_cast<uint32_t>(sampled_images), static_cast<uint32_t>(storage_images)));
         if (shared_descriptor_pool) resource_reuse_stats.descriptor_pools = 1;
@@ -15273,7 +15273,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (v.fs) vkDestroyShaderModule(dev, v.fs, nullptr);
             }
             if (shared_descriptor_pool)
-                render_descriptor_pool_cache().release(dev, shared_descriptor_pool);
+                prosper::gpu::descriptor_pool_cache().release(dev, shared_descriptor_pool);
             for (const auto& [key, layout] : shared_pipeline_layouts)
                 if (layout.handle && !layout.persistent)
                     vkDestroyPipelineLayout(dev, layout.handle, nullptr);
