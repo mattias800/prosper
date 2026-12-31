@@ -156,6 +156,7 @@ public:
         return pwrite(fd_, source.data(), bytes, static_cast<off_t>(kPhys + offset)) ==
                static_cast<ssize_t>(bytes);
     }
+    void unmap_pages(uint8_t* view) const { unmap(view); }
     // Takes the first `bytes` of a view away; the announcement comes first.
     static void unmap_start(uint8_t* view, uint64_t bytes) { munmap(view, bytes); }
     // Other memory, all zero, at an address inside a view. The view is not told.
@@ -229,7 +230,8 @@ inline bool page_writable(uint8_t* at) {
 
 class DeferredResultMapping {
 public:
-    static constexpr uint64_t kPhys = 0x100000;
+    // Views can begin at every 64 KiB only, so that is what stands for a guest page here.
+    static constexpr uint64_t kPhys = 0x100000, kGuestPage = 0x10000;
 
     explicit DeferredResultMapping(uint64_t size) : size_(size) {
         section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
@@ -270,6 +272,30 @@ public:
         }
         return nullptr;
     }
+    // A view that shows the pages of the memory in another order.
+    template <typename Order>
+    uint8_t* map(Order&& shown_at) {
+        for (int tries = 0; tries < 16; ++tries) {
+            void* const place = VirtualAlloc(nullptr, kGap + size_, MEM_RESERVE, PAGE_NOACCESS);
+            VirtualFree(place, 0, MEM_RELEASE);
+            auto* const view = static_cast<uint8_t*>(place) + kGap;
+            uint64_t page = 0;
+            while (page < size_ / kGuestPage && map_page(view + page * kGuestPage, shown_at(page)))
+                ++page;
+            if (page == size_ / kGuestPage) return view;
+            while (page--) unmap_page(view + page * kGuestPage);
+        }
+        return nullptr;
+    }
+    // Lets the page at `at`, in a view made that way, show page `shown` of the memory from now on.
+    bool remap(uint8_t* at, uint64_t shown) const {
+        unmap_page(at);
+        return map_page(at, shown);
+    }
+    void unmap_pages(uint8_t* view) const {
+        for (uint64_t page = 0; page < size_ / kGuestPage; ++page)
+            unmap_page(view + page * kGuestPage);
+    }
     void unmap(uint8_t* view) const {
         if (!view) return;
         host::guest_write_watch_notify_direct_mapping_removed(reinterpret_cast<uint64_t>(view),
@@ -291,6 +317,21 @@ public:
 
 private:
     static constexpr uint64_t kGap = 0x10000;
+    bool map_page(uint8_t* at, uint64_t shown) const {
+        const uint64_t phys = kPhys + shown * kGuestPage;
+        if (!MapViewOfFileEx(section_, FILE_MAP_ALL_ACCESS, 0, static_cast<DWORD>(phys), kGuestPage,
+                             at))
+            return false;
+        const auto addr = reinterpret_cast<uint64_t>(at);
+        host::deferred_guest_results_map(addr, kGuestPage, phys, 3);
+        host::guest_write_watch_notify_direct_mapping_added(addr, kGuestPage, phys, 3);
+        return true;
+    }
+    static void unmap_page(uint8_t* at) {
+        host::guest_write_watch_notify_direct_mapping_removed(reinterpret_cast<uint64_t>(at),
+                                                              kGuestPage);
+        UnmapViewOfFile(at);
+    }
     bool map_half(uint8_t* view, uint64_t offset) const {
         return MapViewOfFileEx(section_, FILE_MAP_ALL_ACCESS, 0, static_cast<DWORD>(kPhys + offset),
                                size_ / 2, view + offset);

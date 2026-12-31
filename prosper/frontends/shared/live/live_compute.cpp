@@ -7158,6 +7158,14 @@ static bool may_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
     return item.may_be_chained &&
            (ctx.borrowed || g_chain_on_own_device_for_test.load(std::memory_order_relaxed));
 }
+// For comparisons: a buffer that the guest mapped in several physical runs is copied by the CPU, and the
+// dispatch that writes it is waited for.
+static bool scattered_results_are_copied_by_cpu() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool by_cpu = PROSPER_ENV_ON("PROSPER_COPY_SCATTERED_RESULTS_BY_CPU");
+    return by_cpu;
+}
+
 static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
                            const DispatchOwned& owned) {
     using namespace prosper::gpu;
@@ -7900,8 +7908,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const auto awaited = [](uint64_t addr, uint64_t bytes) {
                 return prosper::host::pending_gpu_write(addr, bytes) != 0;
             };
+            const bool in_pieces =
+                prosper::frontend::dispatch_buffers_are_copied(ctx, compute_memory_is_discrete()) &&
+                !scattered_results_are_copied_by_cpu();
             const auto window = [&](uint64_t addr, uint64_t bytes) {
-                return ctx.guest_memory.window(addr, bytes);
+                return in_pieces ? ctx.guest_memory.copy_window(addr, bytes)
+                                 : ctx.guest_memory.window(addr, bytes);
             };
             prosper::frontend::take_windows_worth_copying(in_place, ctx.result_history, awaited,
                                                           window);
@@ -11843,7 +11855,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         buffer_infos.resize(buffers.size());
         image_infos.resize(images.size());
         writes.resize(descriptors.size() + images.size());
-        plan_device_buffers(ctx, buffers, compute_memory_is_discrete(), device_buffers);
+        if (!plan_device_buffers(ctx, buffers, compute_memory_is_discrete(), device_buffers)) {
+            report_compute_decline(item, "no-device-memory-for-a-scattered-buffer");
+            break;
+        }
         for (size_t i = 0; i < buffers.size(); i++) {
             buffer_infos[i] = {buffers[i].shader_buffer, buffers[i].shader_offset,
                                buffers[i].bytes};
@@ -14146,6 +14161,11 @@ VulkanComputeContext* numbering_context() {
 bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
     auto* context = numbering_context();
     return context && context->guest_memory.window(addr, bytes);
+}
+
+bool gpu_copies_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
+    auto* context = g_live_compute_context.load(std::memory_order_acquire);
+    return context && context->guest_memory.copy_window(addr, bytes);
 }
 
 uint32_t record_gpu_completion_number(VkCommandBuffer command) {
