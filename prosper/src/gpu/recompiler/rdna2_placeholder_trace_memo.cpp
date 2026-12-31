@@ -62,19 +62,64 @@ void PlaceholderTraceMemo::clear() {
     order_ = 0;
 }
 
-void PlaceholderTraceMemo::refresh(const PlaceholderOriginProgram& program) {
+void PlaceholderTraceMemo::refresh(const PlaceholderOriginTrace& trace) {
+    const PlaceholderOriginProgram& program = trace.program;
     // Another attempt has to assume its loads for itself.
     if (const uint64_t epoch = memory_contract_epoch(); epoch != epoch_) {
         epoch_ = epoch;
         clear();
     }
-    if (!program.observations || program.observations->revision == revision_) return;
-    revision_ = program.observations->revision;
+    if (!program.observations || program.observations->changes.size() == changes_) return;
+    const auto& changes = program.observations->changes;
     if (special_words_ != program.observations->supplied_special_words ||
-        std::ranges::any_of(
-            told_, [&](const auto& known) { return told(program, known.first) != known.second; }))
+        changes.size() < changes_) {
         clear();
-    special_words_ = program.observations->supplied_special_words;
+        special_words_ = program.observations->supplied_special_words;
+    }
+    const auto fresh =
+        changes.begin() + static_cast<std::ptrdiff_t>(std::min(changes_, changes.size()));
+    std::vector<uint32_t> pcs(fresh, changes.end());
+    changes_ = changes.size();
+    if (std::ranges::find(pcs, PlaceholderOriginObservations::kAnyInstruction) != pcs.end()) {
+        pcs.clear();
+        for (const auto& [pc, heard] : told_) pcs.push_back(pc);
+    }
+    std::vector<uint32_t> outdated;
+    for (const uint32_t pc : pcs) {
+        const auto known = told_.find(pc);
+        if (known == told_.end()) continue;
+        Told now = told(program, pc);
+        if (known->second.facts == now) continue;
+        Heard& heard = known->second;   // stays where it is: expand() below meets this pc alone
+        heard.facts = std::move(now);
+        for (auto& [definition, step] : heard.made) {
+            Step after = expand(trace, definition);
+            if (!same_roots(step, after)) outdated.push_back(definition);
+            for (const uint32_t from : after.from) definitions_[from].users.push_back(definition);
+            step = std::move(after);
+        }
+    }
+    forget(std::move(outdated));
+}
+
+bool PlaceholderTraceMemo::same_roots(const Step& one, const Step& other) const {
+    const auto covered = [&](const Step& step, const Step& by) {
+        return std::ranges::all_of(step.from, [&](uint32_t from) {
+            const SharedRoots& roots = definitions_[from].roots;
+            return (roots && roots->empty()) || std::ranges::find(by.from, from) != by.from.end();
+        });
+    };
+    return one.own == other.own && covered(one, other) && covered(other, one);
+}
+
+void PlaceholderTraceMemo::forget(std::vector<uint32_t> definitions) {
+    while (!definitions.empty()) {
+        Definition& definition = definitions_[definitions.back()];
+        definitions.pop_back();
+        if (!definition.order) continue;
+        const std::vector<uint32_t> users = std::exchange(definition, {}).users;
+        definitions.insert(definitions.end(), users.begin(), users.end());
+    }
 }
 
 uint32_t PlaceholderTraceMemo::id(uint32_t at, bool block, PlaceholderWord word, Lanes lanes) {
@@ -146,7 +191,10 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
         if (lanes != Lanes::Active && !full_exec) before(word);
         return step;
     }
-    const Told& known = told_.try_emplace(in.pc, told(program, in.pc)).first->second;
+    const auto [entry, unheard] = told_.try_emplace(in.pc);
+    if (unheard) entry->second.facts = told(program, in.pc);
+    const Told& known = entry->second.facts;
+    step.told = true;
     const auto inputs = trace.sources(in, word);
     const bool supplied_scalar_load = in.fmt == Rdna2Format::SMEM && known.native_input;
     const auto proved = [&] {
@@ -229,9 +277,12 @@ bool PlaceholderTraceMemo::solve(const PlaceholderOriginTrace& trace, uint32_t d
     std::vector<uint32_t> open;
     const auto enter = [&](uint32_t entered) {
         Step step = expand(trace, entered);   // may add definitions
+        if (step.told)
+            told_.at(trace.program.instructions[places_[entered].at].pc).made[entered] = step;
         Definition& fresh = definitions_[entered];
         fresh.own = std::move(step.own);
         fresh.from = std::move(step.from);
+        for (const uint32_t from : fresh.from) definitions_[from].users.push_back(entered);
         fresh.order = fresh.low = ++order_;
         path.push_back({entered});
         open.push_back(entered);

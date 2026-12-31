@@ -90,7 +90,7 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
     auto& memo = program.trace_memo;
     if (!memo || !memo->belongs_to(program, shape.get()))
         memo = std::make_shared<PlaceholderTraceMemo>(&program, shape.get());
-    memo->refresh(program);
+    memo->refresh(*this);
     for (auto word : words) {
         const auto found = memo->roots_before(*this, at->second, word, lanes, work_limit);
         if (found)
