@@ -8434,9 +8434,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             const bool makes_calls = raw_source && program_makes_calls(raw_source->instructions);
             const ShaderResourceTable before_fold = makes_calls ? *table : ShaderResourceTable{};
             compute_srt_uses = fold();
-            if (makes_calls &&
-                (joined = link_shader_calls(code_addr, raw_source->code, raw_source->instructions,
-                                            compute_srt_uses))) {
+            if (makes_calls)
+                joined = link_shader_calls(code_addr, raw_source->code, raw_source->instructions,
+                                           compute_srt_uses);
+            if (joined) {
                 program = joined->data();
                 shader_dwords = joined->size();
                 raw_source = decode_shader_cached(program, shader_dwords);

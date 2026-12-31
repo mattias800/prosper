@@ -599,6 +599,7 @@ TEST(PlaceholderOrigins, KeptAnswersAreTheOnesAFreshTraceGives) {
 
 // The same where the emitter learns about one load at a time, in the middle of a loop.
 TEST(PlaceholderOrigins, KeptAnswersFollowEveryLoadTheEmitterDescribes) {
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): the same programs every time
     std::mt19937 random(20261231);
     const auto any = [&](uint32_t below) { return static_cast<uint32_t>(random() % below); };
     size_t walked_again = 0;

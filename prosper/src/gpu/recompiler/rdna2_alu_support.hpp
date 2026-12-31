@@ -874,13 +874,13 @@ inline uint32_t wave32_word_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
         (!scalar_words_projectable(b, rs, o.value, 1) &&
          !admit_arbitrary_scalar_mask(b, rs, in, 1)))
         return 0;
-    auto word = rs.sreg.find(o.value);
-    if (word == rs.sreg.end() && (word = rs.sreg_input.find(o.value)) == rs.sreg_input.end())
-        return 0;
+    const auto word = rs.sreg.find(o.value), input = rs.sreg_input.find(o.value);
+    if (word == rs.sreg.end() && input == rs.sreg_input.end()) return 0;
+    const uint32_t bits = word != rs.sreg.end() ? word->second : input->second;
     const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(31));
     return b.ucmp(
         Op_INotEqual,
-        b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, word->second, lane), b.uconst(1)),
+        b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, bits, lane), b.uconst(1)),
         b.uconst(0));
 }
 
