@@ -1562,6 +1562,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         fprintf(stderr, "[render] backend target-submit batching enabled (experimental)\n");
     prosper::gpu::set_deferred_graphics_retirer(
         [] { (void)prosper::test::retire_deferred_backend_submission(); });
+    prosper::test::backend_completion_numbers() = {record_gpu_completion_number,
+                                                   gpu_completion_number_failed};
+    prosper::gpu::set_numbered_graphics_leaver(prosper::test::retire_unnumbered_backend_submission);
     // Every registration shares process state; taking this reference initializes only empty slots.
     auto* const callback_state = &CallbackState::instance();
     prosper::gpu::set_submit_renderer(
@@ -1591,12 +1594,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             prosper::frontend::ScopedRendererCallbackTid scoped_renderer_tid;
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::Resources);
-            // #3948 stage 2: a previous span's graphics batch may still be pending (its wait was
-            // deferred past a dispatch). Everything below reads or mutates renderer state its
-            // completion publishes, so retire it first.
+            // #3948: earlier graphics batches may still run. The queue keeps their order with what is
+            // recorded below, and what they use stays until they are finished.
             {
-                const prosper::diagnostics::perf::GpuWaitReason waits("the batch before the next pass");
-                prosper::test::retire_deferred_backend_submission();
+                const prosper::diagnostics::perf::GpuWaitReason waits("room for the next pass");
+                prosper::test::make_room_for_backend_submission();
             }
             // Compute fast-clears update a target's DCC metadata between graphics spans. Associate
             // those ranges before draining the ordered guest-write notifications so a metadata write

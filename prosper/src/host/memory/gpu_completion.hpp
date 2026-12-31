@@ -23,9 +23,10 @@ bool gpu_completion_reached(uint64_t number);
 // The newest number the GPU wrote, also after the word was taken away: a lost GPU's last sign.
 uint64_t last_gpu_completion();
 
-// The newest number that was given to the queue, set ahead of the submit; if that fails, the caller
-// completes the number itself. The wait is for whoever destroys something that any dispatch may use.
+// The newest number that was given to the queue. If its submit fails, the caller completes the number
+// itself (gpu_work_never_ran). The wait is for whoever destroys something that any dispatch may use.
 void note_gpu_work_submitted(uint64_t number);
+uint64_t submitted_gpu_work();
 void wait_for_submitted_gpu_work();
 
 // Who waited, for the summary: a wait that chaining did not save.
@@ -34,11 +35,15 @@ enum class GpuCompletionReader : uint8_t {
     KeptResult,   // the bytes of a kept result, read by the CPU
     Home,   // a kept result goes home to guest memory
     Retire,   // an ordered operation whose effect the guest may see
+    Label,   // a queued completion write, on the thread that lands it
     kCount
 };
 // Returns when the dispatch is complete, or when the word was taken away. Says so after 2 s and gives
 // up after 12: a GPU that hangs must not hang the guest's threads as well.
 void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader);
+// `number` was taken, but its work was never given to the GPU. It counts as done after everything
+// before it.
+void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number);
 
 struct GpuCompletionWaits {
     uint64_t count = 0, nanoseconds = 0;

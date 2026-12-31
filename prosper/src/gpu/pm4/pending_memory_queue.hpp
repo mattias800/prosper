@@ -18,6 +18,7 @@ struct PendingMemoryWrite {
     uint64_t packet_addr = 0;
     uint64_t submit = 0;   // the submit call that queued it
     uint64_t number = 0;   // how many were queued before it
+    uint64_t after = 0;   // the GPU work it completes (host/memory/gpu_completion.hpp)
     std::chrono::steady_clock::time_point queued{};
     // Offsets in the ORIGINAL command and owned payload. Published bytes never rejoin this mask.
     std::vector<PendingMemoryRange> ranges;
@@ -43,20 +44,23 @@ public:
     bool empty() const { return writes_.empty() && flips_.empty(); }
     size_t size() const { return writes_.size() + flips_.size(); }
     // What pop_front() takes next.
-    const PendingMemoryWrite& front() const { return (writes_.empty() ? flips_ : writes_).front(); }
+    const PendingMemoryWrite& front() const { return (flip_is_next() ? flips_ : writes_).front(); }
     auto begin() const { return writes_.begin(); }
     auto end() const { return writes_.end(); }
     void push_back(PendingMemoryWrite write);
+    // The writes of `submit` complete all GPU work up to `number`.
+    void complete_after(uint64_t submit, uint64_t number);
     uint64_t queued_so_far() const { return queued_so_far_; }
     // Whether none of the first `count` writes ever queued is still here.
     bool first_are_gone(uint64_t count) const {
         return (writes_.empty() || writes_.front().number >= count) &&
                (flips_.empty() || flips_.front().number >= count);
     }
-    // The oldest write; a flip only when no write is left. The GPU goes on behind a flip packet,
-    // and the flip itself completes at a later vertical blank: what the stream stores behind the
-    // packet lands before the guest can see the flip. Summer Sports Games ends a command block
-    // with its label after the flip, and reuses the block as soon as the flip is reported.
+    // The oldest write; a flip only when no older write and none of its own submit is left. The GPU
+    // goes on behind a flip packet, and the flip itself completes at a later vertical blank: what
+    // the stream stores behind the packet lands before the guest can see the flip. Summer Sports
+    // Games ends a command block with its label after the flip, and reuses the block as soon as the
+    // flip is reported.
     PendingMemoryWrite pop_front();
     // The resource writes (WRITE_DATA, immediate DMA_DATA) whose packets stand before `place`.
     std::vector<PendingMemoryWrite> renderer_writes(const GuestMappingLease& lease, bool batch,
@@ -76,6 +80,7 @@ public:
     uint64_t geometry_queries() const { return geometry_queries_; }
 
 private:
+    bool flip_is_next() const;
     void prepare_index(const GuestMappingLease& lease);
     void index_write(const GuestMappingLease& lease, const PendingMemoryWrite& write,
                      const PendingMemoryGeometry* whole = nullptr);

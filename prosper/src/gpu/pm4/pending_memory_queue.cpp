@@ -12,8 +12,22 @@ void PendingMemoryQueue::push_back(PendingMemoryWrite write) {
     queue.push_back(std::move(write));
 }
 
+void PendingMemoryQueue::complete_after(uint64_t submit, uint64_t number) {
+    for (auto* queue : {&writes_, &flips_})
+        for (PendingMemoryWrite& write : *queue)
+            if (write.submit == submit) write.after = std::max(write.after, number);
+}
+
+bool PendingMemoryQueue::flip_is_next() const {
+    if (flips_.empty() || writes_.empty()) return writes_.empty();
+    const PendingMemoryWrite& flip = flips_.front();
+    return writes_.front().number > flip.number &&
+           std::ranges::none_of(
+               writes_, [&](const PendingMemoryWrite& w) { return w.submit == flip.submit; });
+}
+
 PendingMemoryWrite PendingMemoryQueue::pop_front() {
-    if (writes_.empty()) {
+    if (flip_is_next()) {
         auto flip = std::move(flips_.front());
         flips_.pop_front();
         return flip;

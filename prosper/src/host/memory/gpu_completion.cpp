@@ -56,9 +56,11 @@ bool gpu_completion_reached(uint64_t number) {
 void note_gpu_work_submitted(uint64_t number) {
     g_submitted.store(number, std::memory_order_release);
 }
+uint64_t submitted_gpu_work() {
+    return g_submitted.load(std::memory_order_acquire);
+}
 void wait_for_submitted_gpu_work() {
-    wait_for_gpu_completion(g_submitted.load(std::memory_order_acquire),
-                            GpuCompletionReader::Retire);
+    wait_for_gpu_completion(submitted_gpu_work(), GpuCompletionReader::Retire);
 }
 
 void note_gpu_completion_wait(GpuCompletionReader reader, uint64_t nanoseconds) {
@@ -80,7 +82,7 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
         if (!announced && waited > std::chrono::seconds(2)) {
             announced = true;
             signal_safe_message(
-                "[gpu-completion] waiting for more than 2 s for a dispatch to finish\n");
+                "[gpu-completion] waiting for more than 2 s for the GPU to finish its work\n");
         }
         // The thread that would notice a hung GPU may be this one, and a fault handler holds the
         // lock of the hidden pages, for which other threads wait 20 s (kFaultPatienceNs).
@@ -89,7 +91,7 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
             const uint64_t all = std::max(number, g_submitted.load(std::memory_order_acquire));
             uint64_t before = g_given_up.load(std::memory_order_relaxed);
             while (before < all && !g_given_up.compare_exchange_weak(before, all)) {}
-            signal_safe_message("[gpu-completion] ERROR: a dispatch did not finish in time; the "
+            signal_safe_message("[gpu-completion] ERROR: the GPU did not finish in time; the "
                                 "guest may now read memory that it had yet to write\n");
         }
     }
@@ -97,6 +99,11 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader) {
         reader,
         static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
+}
+
+void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number) {
+    wait_for_gpu_completion(uint64_t{number} - 1u, GpuCompletionReader::Retire);
+    word.store(number, std::memory_order_release);
 }
 
 void set_gpu_completion_patience_for_test(std::chrono::nanoseconds patience) {
