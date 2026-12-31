@@ -867,11 +867,10 @@ inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
     return lane_bit_of_words(b, lo, hi);
 }
 
-// The same for a mask as wide as the wave, which is one word in Wave32.
-inline uint32_t scalar_mask_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
+// The same for the mask of a Wave32 compute program, which is one word.
+inline uint32_t wave32_word_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                                      const Operand& o) {
-    if (b.wave_size != 32) return scalar_pair_lane_bit(b, rs, in, o);
-    if (!(b.is_compute || b.is_fragment) || o.kind != OperandKind::SGPR ||
+    if (b.wave_size != 32 || !b.is_compute || o.kind != OperandKind::SGPR ||
         (!scalar_words_projectable(b, rs, o.value, 1) &&
          !admit_arbitrary_scalar_mask(b, rs, in, 1)))
         return 0;

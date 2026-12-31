@@ -40,9 +40,9 @@ std::optional<bool> Vop3MaskLowering::route_cndmask() {
         }
     }
     if (!m && s2.value == 106) m = native_compute_vcc_data_mask(b, rs, in);
-    // Numbers select by the lane's bit: functions of ray-tracing programs take such a flag from the
-    // record they were called through (Little Nightmares III).
-    if (!m) m = scalar_mask_lane_bit(b, rs, in, s2);
+    // A number selects by the lane's bit: functions of ray-tracing programs take such a flag from the
+    // record they were called through (Little Nightmares III). No other kind of program has needed it.
+    if (!m) m = wave32_word_lane_bit(b, rs, in, s2);
     // fv (not val): cndmask is float-modifier-capable and compilers emit it with -v/|v|
     // sources (sign-select idioms). Raw val() silently dropped neg/abs — the shader
     // recompiled "successfully" and computed the un-negated value. fv == val when no

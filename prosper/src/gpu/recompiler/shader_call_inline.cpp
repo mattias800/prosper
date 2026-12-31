@@ -6,6 +6,13 @@
 
 #include <algorithm>
 #include <map>
+#include <vector>
+#include <utility>
+#include <string>
+#include <span>
+#include <optional>
+#include <cstdint>
+#include <cstddef>
 #include <set>
 
 namespace prosper::gpu {
@@ -150,7 +157,9 @@ const char* trace_call(std::span<const Rdna2Inst> program, const std::set<uint32
     if (((jump.words[0] >> 16) & 0x7fu) != pair)
         return "the return address goes to another register";
     std::map<uint32_t, uint32_t> from{{pair, pair}, {pair + 1, pair + 1}};   // wanted -> held by
-    for (size_t i = index; i-- > 0 && index - i <= kInstructionsBetween;) {
+    const size_t earliest = index - std::min(index, kInstructionsBetween);
+    for (size_t i = index; i > earliest;) {
+        --i;
         const Rdna2Inst& in = program[i];
         if (in.fmt == Rdna2Format::SMEM && in.opcode == kSmemBufferLoadX4) {
             const uint32_t first = static_cast<uint32_t>(in.dst.value);
@@ -214,16 +223,17 @@ public:
             const auto jump = main.ins.begin() + static_cast<std::ptrdiff_t>(index);
             sites_.back().load.assign(first, jump);
         }
+        bool has_end = false;
         for (const Rdna2Inst& in : main.ins) {
             if (in.pc > last.pc || control_of(in) != Rdna2ControlFlow::End) continue;
-            if (!end_) end_ = in.pc;
-            if (!aim(in.pc, kBranch, in.pc == *end_ ? in.pc + 1 : *end_))
-                return refuse("a far end");
+            if (!has_end) end_ = in.pc;
+            has_end = true;
+            if (!aim(in.pc, kBranch, in.pc == end_ ? in.pc + 1 : end_)) return refuse("a far end");
         }
-        if (!end_) return refuse("a program without an end");
+        if (!has_end) return refuse("a program without an end");
         for (Site& site : sites_)
             if (!functions(site)) return {};
-        if (!move_along() || !aim(*end_, kBranch, here()))
+        if (!move_along() || !aim(end_, kBranch, here()))
             return refuse("an end that is out of reach");
         out_.push_back(kEndpgm);
         return std::move(out_);
@@ -264,8 +274,8 @@ private:
 
     // Nothing runs into the text here, so this is a place for branches of calls whose own are far behind.
     bool move_along() {
-        if (here() - *end_ > kHop) {
-            if (!aim(*end_, kBranch, here())) return false;
+        if (here() - end_ > kHop) {
+            if (!aim(end_, kBranch, here())) return false;
             end_ = here();
             out_.push_back(kBranch);
         }
@@ -404,7 +414,7 @@ private:
     std::string& refusal_;
     std::vector<uint32_t> out_;
     std::vector<Site> sites_;
-    std::optional<uint32_t> end_;   // the branch to the end, which moves along like `enter`
+    uint32_t end_ = 0;   // the branch to the end, which moves along like `enter`
 };
 }   // namespace
 

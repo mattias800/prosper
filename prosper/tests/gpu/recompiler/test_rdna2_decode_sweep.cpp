@@ -1145,7 +1145,9 @@ TEST(Rdna2DecodeSweep, Vop2SdwaWordDestinationF16FamilyAndCndmask) {
         EXPECT_EQ(in.sdwa_src0_sel, 5) << "op=" << op;
         EXPECT_EQ(in.sdwa_src1_sel, 4) << "op=" << op;
         Sdwa byte; byte.dsel = 5; byte.dun = 2; byte.s0sel = 1; byte.s1sel = 4;
-        EXPECT_TRUE(decode(vop2_sdwa_w0(op), byte.word()).has_modifier) << "BYTE source, op=" << op;
+        // Only v_cndmask, whose sources are plain bits, takes bytes.
+        EXPECT_EQ(decode(vop2_sdwa_w0(op), byte.word()).has_modifier, op != 0x01u)
+            << "BYTE source, op=" << op;
     }
 }
 

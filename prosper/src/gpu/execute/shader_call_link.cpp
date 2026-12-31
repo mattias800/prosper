@@ -144,6 +144,7 @@ SharedShaderWords link_shader_calls(uint64_t program, const std::vector<uint32_t
         return found->text;
     }
     std::vector<ShaderCallTarget> targets;
+    targets.reserve(calls.size());
     for (const ShaderCall& call : calls) targets.push_back({call, {}});
     size_t next = 0;
     for (const Part& part : parts) {
