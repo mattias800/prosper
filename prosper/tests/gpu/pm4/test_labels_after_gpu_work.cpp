@@ -126,6 +126,42 @@ TEST_F(LabelsAfterGpuWork, LabelsThatLandAreNoReasonToFinishAllGpuWork) {
     EXPECT_EQ(label, 300u);
 }
 
+// Unreal clears a label's slot in the command stream ahead of the packet that completes it. The slot
+// is still behind the label of an earlier submit, so there is nothing to publish yet.
+TEST_F(LabelsAfterGpuWork, AWriteBehindALabelIsNoReasonToFinishAllGpuWork) {
+    static std::atomic<int> finished;
+    finished = 0;
+    set_deferred_graphics_retirer([] { ++finished; });
+    alignas(8) std::atomic<uint64_t> label{0}, other{0};
+    const auto write = [this](std::atomic<uint64_t>& at, uint32_t value) {
+        const auto address = reinterpret_cast<uint64_t>(&at);
+        const uint32_t packet[] = {packet_header(6, R_WRITE_DATA),
+                                   0,
+                                   static_cast<uint32_t>(address),
+                                   static_cast<uint32_t>(address >> 32),
+                                   1,
+                                   value};
+        ASSERT_EQ(run_command_buffer(packet, std::size(packet), state_), 1u);
+        prosper_gpu_drain_renderer_writes();
+    };
+    prosper_gpu_submit_scope_begin();
+    release(label, 7);
+    host::note_gpu_work_submitted(1);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_submit_scope_begin();
+    write(label, 9);
+    EXPECT_EQ(finished, 0) << "the GPU was finished for a write that stays private";
+    write(other, 5);
+    EXPECT_EQ(finished, 1) << "the draws so far may read what this one replaces";
+    EXPECT_EQ(other, 5u);
+    EXPECT_EQ(label, 0u);
+    prosper_gpu_submit_scope_end();
+    word_ = 1;
+    prosper_gpu_drain_completion_writes();
+    set_deferred_graphics_retirer(nullptr);
+    EXPECT_EQ(label, 9u) << "in the order of the packets";
+}
+
 TEST_F(LabelsAfterGpuWork, WorkThatNeverRanDoesNotFinishWhatCameBeforeIt) {
     alignas(8) std::atomic<uint64_t> label{0};
     prosper_gpu_submit_scope_begin();

@@ -22,7 +22,7 @@ constexpr std::array kRetireReasons{"the end of a submit",
                                     "copies",
                                     "parser stalls",
                                     "shader inputs read by the CPU",
-                                    "renderer results made guest bytes",
+                                    "writes of the command stream",
                                     "fills on the CPU",
                                     "layers written back"};
 static_assert(kRetireReasons.size() == static_cast<size_t>(RetireReason::kCount));

@@ -66,6 +66,9 @@ public:
     std::vector<PendingMemoryWrite> renderer_writes(const GuestMappingLease& lease, bool batch,
                                                     PendingMemoryPlace place = {});
     bool has_renderer_write(PendingMemoryPlace place) const;
+    // Whether renderer_writes() would give anything: a write behind a label that has not landed keeps
+    // all of its bytes private.
+    bool publishes_renderer_write(const GuestMappingLease& lease, PendingMemoryPlace place);
     std::vector<PendingMemoryRange> private_ranges(const GuestMappingLease& lease,
                                                    const PendingMemoryGeometry& geometry);
     std::vector<PendingMemorySourceOverlay> source_overlays(const GuestMappingLease& lease,

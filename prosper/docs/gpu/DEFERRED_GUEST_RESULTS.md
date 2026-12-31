@@ -203,8 +203,12 @@ off against on, switched every 3 s within one run, flips per second new / old, m
 
 Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The waits in
 `finish_submitted_drawing` came to less than 1 ms per run. What remains in Kena is about 4 s of 90 s
-ahead of `WRITE_DATA` packets, which the CPU stores (`[submitted-work]`, "renderer results made guest
-bytes").
+ahead of `WRITE_DATA` packets, which the CPU stores (`[submitted-work]`, "writes of the command
+stream").
+
+Most of those waits had nothing to publish: the write was to a label's slot whose earlier completion had
+not landed, so all of its bytes stayed private. The queue is asked first now, and the GPU is finished
+only for bytes that later draws and dispatches can read.
 
 ## A run of dispatches that write one image
 
