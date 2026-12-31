@@ -357,6 +357,11 @@ that was never read. 1.4 GiB went home on demand, nearly all of it for draws, in
 - **"Taking the waits for labels away is enough"**: falsified for Kena (#3948). With one drawing batch at
   a time the submit thread waited for that batch instead, and the frame rate stayed the same.
 
+- **"The GPU should store `DMA_DATA` fills and `WRITE_DATA` itself, so that nobody waits ahead of
+  them"** (#3948): not worth it. With that wait left out altogether (unsafe, only to find the ceiling;
+  same method as above) Kena ran 1.04 and 1.00 times as fast, ahead in 4 of 6 and 3 of 7 pairs, and
+  Dragon Quest VII 1.00. The time goes into preparing draws and dispatches on the CPU (#5785).
+
 - **"The guest needs the bytes back after a dispatch"**: falsified for Kena and GTA V by the census
   above; guest code read under 0.1 % of them.
 - **"Kept memory is slow to read"** (suspected when image setup got slower with kept results):
