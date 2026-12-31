@@ -235,12 +235,21 @@
     void image_fetch_2d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                                  uint32_t lod_bits, uint32_t out[4]);
 
+    // Which of the levels an image holds that is, and how many levels below it the requested one is.
+    struct HeldLevel {
+        uint32_t level, missing;
+    };
+    HeldLevel image_held_level(uint32_t binding, uint32_t lod_bits);
+    void image_fetch_3d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                 uint32_t z_bits, uint32_t lod_bits, uint32_t out[4]);
+
     void image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                               uint32_t layer_bits, uint32_t out[4], uint32_t lod_bits = 0);
 
     // image_load from a 3D texture (integer texel fetch through the combined sampler — DOLL's
     // color-grade LUT, #273): OpImage strips the sampler; OpImageFetch with (x,y,z) integer coords.
-    void image_fetch_3d(uint32_t binding, uint32_t x_bits, uint32_t y_bits, uint32_t z_bits, uint32_t out[4]);
+    void image_fetch_3d(uint32_t binding, uint32_t x_bits, uint32_t y_bits, uint32_t z_bits, uint32_t out[4],
+                        uint32_t lod_bits = 0);
 
     // --- STORAGE images (MIMG image_load / image_store WITHOUT a sampler; compute copy/blit) ---
     // Integer/packed formats use a UINT-sampled OpTypeImage. The portable host path converts between

@@ -63,6 +63,7 @@ protected:
         item.ps.depth_test_enable = true;
         item.ps.depth_compare_op = VK_COMPARE_OP_GREATER_OR_EQUAL;
         item.ps.depth_read_base = item.ps.depth_write_base = depth_;
+        item.ps.db_depth_size_xy = size_xy_;
         item.ps.has_viewport = true;
         item.ps.viewport_w = item.ps.viewport_h = float(kViewport);
         item.ps.min_depth = item.ps.max_depth = z;
@@ -101,7 +102,10 @@ protected:
         return values;
     }
 
+    static uint32_t size(uint32_t extent) { return (extent - 1) | (extent - 1) << 16; }
+
     uint64_t guest_ = 0, depth_ = 0, color_ = 0;
+    uint32_t size_xy_ = 0;   // DB_DEPTH_SIZE_XY of the draws
     std::vector<uint32_t> vs_, red_;
     prosper::HleFn unmap_ = nullptr;
 };
@@ -117,6 +121,34 @@ TEST_F(DepthSurfaceTwoExtents, ALargerPassTestsAgainstWhatTheSmallerOneDrew) {
     ASSERT_EQ(depth.size(), size_t{kSurface} * kSurface);
     EXPECT_EQ(depth[4 * kSurface + 4], 0.75f);
     EXPECT_EQ(depth[40 * kSurface + 40], 0.0f) << "outside the smaller image: the clear value";
+}
+
+// The guest programs the surface's size: the depth pass takes it, the colour pass its target's.
+TEST_F(DepthSurfaceTwoExtents, ASurfaceOfAProgrammedSizeIsOneSurfaceToo) {
+    size_xy_ = size(kReader);
+    lay_down_depth(0.75f);
+    ASSERT_TRUE(kept_at(depth_, kReader));
+    EXPECT_FALSE(shade(0.25f)) << "a draw behind the depth pass covered it";
+    EXPECT_TRUE(shade(0.875f));
+}
+
+// Two programmed sizes at one address are memory used twice.
+TEST_F(DepthSurfaceTwoExtents, AnotherProgrammedSizeIsAnotherSurface) {
+    size_xy_ = size(kReader);
+    lay_down_depth(0.75f);
+    size_xy_ = size(kSurface);
+    EXPECT_TRUE(shade(0.25f));
+}
+
+// The register holds level zero's size, and the view names the level.
+TEST(DepthLevelSize, IsTheSizeOfTheLevelTheViewNames) {
+    using prosper::gpu::depth_level_size_xy;
+    const uint32_t size = 2047u | 1023u << 16u;
+    EXPECT_EQ(depth_level_size_xy(size, 0), size);
+    EXPECT_EQ(depth_level_size_xy(size, 0x7ffu), size) << "slices are no level";
+    EXPECT_EQ(depth_level_size_xy(size, 1u << 26u), 1023u | 511u << 16u);
+    EXPECT_EQ(depth_level_size_xy(size, 11u << 26u), 0u) << "2048x1024 ends in 1x1";
+    EXPECT_EQ(depth_level_size_xy(0, 1u << 26u), 0u);
 }
 
 TEST_F(DepthSurfaceTwoExtents, ADepthPassWritesIntoTheSurfaceItIsPartOf) {

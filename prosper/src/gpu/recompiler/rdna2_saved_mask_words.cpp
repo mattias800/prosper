@@ -520,6 +520,11 @@ void take_mask_of_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 && in.dst.value == 126 &&
         in.src[0].kind == OperandKind::Special && in.src[0].value == 106)
         take(106);
+    // s_not_b64 of a mask that came back from two spilled dwords. Not in a pixel shader, where
+    // two words of plain data would lose the bits of the lanes the wave lacks.
+    if (!b.is_fragment && in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeNotB64 &&
+        in.src[0].kind == OperandKind::SGPR)
+        take(in.src[0].value);
 }
 }   // namespace
 
@@ -611,6 +616,9 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
 }
 
 bool ballot_sees_every_lane(const SpirvCompute& b, const RegState& rs, uint32_t mask) {
+    // The guest's own word has bits for the lanes of a part wave that were never launched. A NOT
+    // sets them, and no ballot shows it.
+    if (b.part_wave_guard && !b.masks_name_launched_lanes) return false;
     return !b.lost_scalars.loops_lanes_leave || exec_within(rs, mask, rs.exec);
 }
 

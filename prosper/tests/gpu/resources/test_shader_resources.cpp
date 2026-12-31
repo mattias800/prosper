@@ -1788,9 +1788,19 @@ TEST(ShaderResources, Contract) {
                   r.mip_chain_element_width = 512;
                   r.mip_chain_element_height = 512;
               }) == 1,
-              "#4842: a non-tail volume chain is declined (disjoint blocks, unmeasured)");
-        CHECK(volume_levels_after([](ShaderResource& r) { r.in_mip_tail = false; }) == 1,
-              "#4842: denying the tail for a tail-packed volume chain is declined");
+              "#4842: a volume too large for the tail is declined when it claims to start there");
+        CHECK(volume_levels_after([](ShaderResource& r) {
+                  r.width = 512;
+                  r.height = 512;
+                  r.depth = 512;
+                  r.mip_chain_element_width = 512;
+                  r.mip_chain_element_height = 512;
+                  r.in_mip_tail = false;
+              }) == volume.declared_mip_levels,
+              "#5790: a volume chain whose first levels have blocks of their own is planned");
+        CHECK(volume_levels_after([](ShaderResource& r) { r.in_mip_tail = false; }) ==
+                  volume.declared_mip_levels,
+              "#5790: the layout itself says which levels of a volume chain share the tail");
         CHECK(volume_levels_after([](ShaderResource& r) { r.format = DataFormat::Float16; }) == 1,
               "#4842: a converting format keeps one level (carve-out is R8-only)");
         CHECK(volume_levels_after([](ShaderResource& r) { r.declared_mip_levels = 1; }) == 1,

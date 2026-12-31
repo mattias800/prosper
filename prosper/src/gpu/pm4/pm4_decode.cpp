@@ -518,15 +518,21 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
                         static std::mutex sub_mutex;
                         static std::set<uint32_t> seen_sub;
                         bool first = false;
-                        {
+                        // A NOP of nothing but zeros is the guest's own padding, not one of ours.
+                        const bool padding =
+                            c.r == 0 && std::all_of(pl, pl + npl, [](uint32_t w) { return !w; });
+                        if (!padding) {
                             std::lock_guard<std::mutex> lock(sub_mutex);
                             first = seen_sub.insert(c.r).second;
                         }
                         if (first)
                             std::fprintf(stderr,
                                          "[pm4] undecoded prosper sub-op r=0x%02x op=0x%02x "
-                                         "len=%u dwords\n",
+                                         "len=%u dwords:",
                                          c.r, c.op, (unsigned)(npl + 1));
+                        for (uint32_t w = 0; first && w < npl && w < 12; ++w)
+                            std::fprintf(stderr, " %08x", pl[w]);
+                        if (first) std::fputc('\n', stderr);
                     }
                     c.kind = K::Unknown;
                     break;

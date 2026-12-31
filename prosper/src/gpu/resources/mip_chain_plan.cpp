@@ -285,11 +285,12 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
     // The selected level must be the one the resource's own fields describe, or `gpu_addr` and
     // `levels[0]` name different bytes. For a tail-packed selected level that means the two
     // independent derivations -- this plan's, and the descriptor decode's -- must agree on the
-    // in-block placement as well as on the fact of being in the tail.
-    if (plan.levels[0].in_tail != resource.in_mip_tail) return {};
-    if (plan.levels[0].in_tail &&
-        (plan.levels[0].byte_offset != 0u ||
-         plan.levels[0].tail_x != resource.mip_tail_x ||
+    // in-block placement as well as on the fact of being in the tail. An interleaved volume always
+    // names the whole allocation, and only its layout says which levels are in each slab's tail.
+    const bool interleaved = volume && !resource.in_mip_tail;
+    if (!interleaved && plan.levels[0].in_tail != resource.in_mip_tail) return {};
+    if (!interleaved && plan.levels[0].in_tail &&
+        (plan.levels[0].byte_offset != 0u || plan.levels[0].tail_x != resource.mip_tail_x ||
          plan.levels[0].tail_y != resource.mip_tail_y ||
          plan.levels[0].tail_block_bytes != resource.mip_tail_bytes))
         return {};

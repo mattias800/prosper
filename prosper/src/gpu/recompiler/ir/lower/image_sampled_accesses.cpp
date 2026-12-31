@@ -109,7 +109,14 @@ std::optional<bool> ImageCaseRoutes::sample_volume(uint32_t (&out)[4]) {
     const uint32_t cu = coords3[0], cv = coords3[1], cw = coords3[2];
     if (is_sample)
         b.image_sample_3d(res->binding, cu, cv, cw, out);
-    else if (is_load)
+    else if (is_load && dynamic_mip_load && materialized_mip_levels > 1u) {
+        const uint32_t requested = vread(static_cast<int>(dynamic_mip_vgpr));
+        const uint32_t lod = ir::lower_image_mip_clamp(b, requested, materialized_mip_levels);
+        if (b.is_compute && !b.ngg_workgroup_shell)
+            b.image_fetch_3d(res->binding, cu, cv, cw, out, lod);
+        else
+            b.image_fetch_3d_held_lod(res->binding, cu, cv, cw, lod, out);
+    } else if (is_load)
         b.image_fetch_3d(res->binding, cu, cv, cw, out);
     else if (is_sample_l)
         b.image_sample_lod_3d(res->binding, cu, cv, cw, vread(cvg(3)), out);

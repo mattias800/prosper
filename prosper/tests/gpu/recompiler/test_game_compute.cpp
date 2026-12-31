@@ -6480,8 +6480,9 @@ int main() {
 
                 prosper::gpu::ShaderResource volume_chain = chain;
                 volume_chain.img_dim = 2;
-                CHECK(prosper::gpu::shader_resource_compute_mip_chain_levels(volume_chain) == 1,
-                      "a 3D resource plans no chain");
+                CHECK(prosper::gpu::shader_resource_compute_mip_chain_levels(volume_chain) ==
+                          volume_chain.declared_mip_levels,
+                      "a 3D resource in this tile mode plans its whole chain (#5790)");
 
                 // Caching multi-level sampled textures with allocation-spanning validation (#3291)
                 const auto chain_plan = prosper::gpu::shader_resource_mip_chain_plan(chain);

@@ -8,6 +8,7 @@
 #include "gpu/pm4/pm4_decode.hpp"
 #include <cstdio>
 #include <cstdint>
+#include <vector>
 #include <cstring>
 #ifdef _WIN32
 #include <io.h>
@@ -691,8 +692,8 @@ TEST(AgcDcb, Contract) {
     // Guard a legacy multi-register run: the pointer must begin at the first register pair, not at
     // the preceding type hash. DQ copies these exact 16 bytes into its FOV defaults block.
     ShaderRegister* fov = lookup_default(defaults, 0x88f5e915u);
-    CHECK(fov && fov[0].offset == 0xebu && fov[0].value == 0xff00ff00u &&
-          fov[1].offset == 0xecu && fov[1].value == 0,
+    CHECK(fov && fov[0].offset == 0xebu && fov[0].value == 0xff00ff00u && fov[1].offset == 0xecu &&
+              fov[1].value == 0x10000u,
           "SDK 13 preserves legacy multi-register run pointers");
 
     // A pre-13 caller searches for the SAME render-target-zero key. This used to assert the
@@ -721,8 +722,32 @@ TEST(AgcDcb, Contract) {
         // same pointer arithmetic, for every version.
         ShaderRegister* older_fov = lookup_default(older, 0x88f5e915u);
         CHECK(older_fov && older_fov[0].offset == 0xebu && older_fov[0].value == 0xff00ff00u &&
-              older_fov[1].offset == 0xecu && older_fov[1].value == 0,
+                  older_fov[1].offset == 0xecu && older_fov[1].value == 0x10000u,
               "a pre-13 caller keeps the legacy multi-register run pointers");
+    }
+
+    // The depth target entry: a game copies the whole of it and patches pairs by position. SDK 13 has
+    // DB_HTILE_SURFACE before the size; older SDKs do not.
+    const std::vector<uint32_t> common = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x1a,
+                                          0x1b, 0x1c, 0x1d, 0x1e, 0x2,  0x5};
+    for (unsigned version : {7u, 8u, 9u, 10u, 12u, 13u}) {
+        std::vector<uint32_t> want = common;
+        if (version >= 13) want.push_back(0x2af);
+        want.insert(want.end(), {0x7u, 0xbu, 0xau});
+        auto* table = static_cast<RegisterDefaults*>(prosper_agc_reg_defaults(version));
+        ShaderRegister* depth = lookup_default(table, 0x67096014u);
+        bool same = depth != nullptr;
+        for (size_t i = 0; same && i < want.size(); ++i) same = depth[i].offset == want[i];
+        CHECK(same, "the depth target entry has the registers of the SDK the game asks for");
+        CHECK(depth && depth[0].value == 0x80000180u && depth[1].value == 0x20000180u,
+              "the depth target defaults to the 64 KB Z_X tile mode, which games keep");
+        // The scales and guard bands are floats: one, not its bit pattern converted to a float.
+        ShaderRegister* viewport = lookup_default(table, 0x7690af6fu);
+        ShaderRegister* guard = lookup_default(table, 0x95f0e7acu);
+        CHECK(viewport && guard && viewport[0].value == 0x3f800000u &&
+                  viewport[2].value == 0x3f800000u && guard[0].value == 0x3f800000u &&
+                  guard[3].value == 0x3f800000u,
+              "viewport scales and guard bands default to 1.0");
     }
 
     uint64_t interpolant_regs[32];

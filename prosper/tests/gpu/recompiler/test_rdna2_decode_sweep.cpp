@@ -853,13 +853,15 @@ TEST(Rdna2DecodeSweep, DynamicMipShapeConsecutiveFormPutsMipLast) {
     EXPECT_EQ(reg, 12u);
     ASSERT_TRUE(rdna2_mimg_dynamic_mip_shape(mimg_load_mip(5, 10), &reg));   // 2D_ARRAY adds slice
     EXPECT_EQ(reg, 13u);
+    ASSERT_TRUE(rdna2_mimg_dynamic_mip_shape(mimg_load_mip(2, 10), &reg));   // 3D = [x, y, z, mip]
+    EXPECT_EQ(reg, 13u);
     EXPECT_TRUE(rdna2_mimg_dynamic_mip_shape(mimg_load_mip(1, 10)));          // out param optional
 }
 
 TEST(Rdna2DecodeSweep, DynamicMipShapeRejectsOtherDimsAndOpcodes) {
     for (uint32_t dim = 0; dim < 8; ++dim) {
         const bool admitted = rdna2_mimg_dynamic_mip_shape(mimg_load_mip(dim, 4));
-        EXPECT_EQ(admitted, dim == 1 || dim == 5) << "dim=" << dim;
+        EXPECT_EQ(admitted, dim == 1 || dim == 2 || dim == 5) << "dim=" << dim;
     }
     for (uint32_t op = 0; op <= 0xFF; ++op) {
         const Rdna2Inst in = decode(kMimg | ((op >> 7) & 1u) | ((op & 0x7Fu) << 18) | (1u << 3), 4u);

@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <algorithm>
+#include <bit>
 #include <vector>
 
 namespace prosper::gpu {
@@ -54,10 +55,20 @@ bool allocated_vgpr_inventory_fits(const std::vector<Rdna2Inst>& instructions,
             if (rdna2_instruction_effects(in).describes_sources())
                 span = rdna2_valu_vgpr_source_span(in, source);
             if (in.fmt == Rdna2Format::MIMG && source == 0) {
-                // A store and a store at a mip take the address of the load of that shape.
+                // A store and a store at a mip take the address of the load of that shape, and so do
+                // the atomics (0x0f swap to 0x1c dec), which read their data even without a result.
                 Rdna2Inst load = in;
                 if (in.opcode == 0x08u || in.opcode == 0x09u) load.opcode -= 0x08u;
-                const uint32_t addresses = rdna2_mimg_read_address_count(load);
+                if (in.opcode >= 0x0fu && in.opcode <= 0x1cu) {
+                    load.opcode = 0u;
+                    if (!fits(in.dst.value, static_cast<uint32_t>(std::popcount(in.mimg_dmask))))
+                        return false;
+                }
+                // Of a load's 16-bit coordinates a register holds two.
+                const bool packed = in.mimg_a16 && load.opcode <= 0x01u && !in.mimg_nsa;
+                if (packed) load.mimg_a16 = false;
+                uint32_t addresses = rdna2_mimg_read_address_count(load);
+                if (packed) addresses = (addresses + 1u) / 2u;
                 // An unmodelled image-address shape cannot authenticate a complete bank.
                 if (!addresses) return false;
                 for (uint32_t i = 0; i < addresses; ++i)

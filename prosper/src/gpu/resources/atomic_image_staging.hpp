@@ -28,6 +28,7 @@
 // test could reach. It is named and tested here so a future "restoration" of that distinction
 // reddens instead of silently under-bounding the probe.
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/resources/volume_chain_upload.hpp"
 #include "gpu/texture/tile.hpp"
 
 #include <algorithm>
@@ -56,7 +57,7 @@ struct GuestTexelLayout {
 // equation, which is staged in linear order. A level within a mip tail is staged too, so that writing
 // it back leaves the other levels of its block alone.
 inline std::optional<GuestTexelLayout> atomic_image_guest_layout(const ShaderResource& resource) {
-    if (!resource.tile_mode || resource.in_mip_tail ||
+    if (!resource.tile_mode || resource.in_mip_tail || shader_resource_in_volume_chain(resource) ||
         !shader_resource_supports_atomic_image_buffer(resource))
         return {};
     const uint32_t texel = shader_resource_atomic_texel_bytes(resource);
@@ -125,11 +126,10 @@ inline AtomicImageStagingExtents atomic_image_staging_extents(const ShaderResour
                                ? static_cast<size_t>(resource.linear_row_pitch_bytes)
                                : tight_pitch) *
                               resource.height;
-    e.guest_bytes =
-        tiled_volume           ? tiled_volume_bytes(resource.width, resource.height, resource.depth,
-                                                    resource.tile_mode, texel_bytes)
-        : resource.in_mip_tail ? e.slice_bytes * (e.layers - 1) + resource.mip_tail_bytes
-                               : e.slice_bytes * e.layers;
+    e.guest_bytes = tiled_volume ? volume_source_bytes(resource, texel_bytes)
+                    : resource.in_mip_tail
+                        ? e.slice_bytes * (e.layers - 1) + resource.mip_tail_bytes
+                        : e.slice_bytes * e.layers;
     e.valid = !(e.linear_bytes > UINT32_MAX ||
                 (!resource.tile_mode && resource.linear_row_pitch_bytes &&
                  resource.linear_row_pitch_bytes < tight_pitch) ||
@@ -174,8 +174,7 @@ inline bool detile_atomic_image(uint8_t* linear, const uint8_t* guest,
         return true;
     }
     if (resource.img_dim == 2u && resource.tile_mode)
-        return detile_volume(linear, guest, e.guest_bytes, resource.width, resource.height,
-                             resource.depth, resource.tile_mode, texel_bytes);
+        return detile_volume_source(linear, guest, e.guest_bytes, resource, texel_bytes);
     detail::for_each_atomic_image_part(
         resource, e,
         [&](size_t to, size_t from) {
@@ -203,8 +202,7 @@ inline bool tile_atomic_image(uint8_t* guest, const uint8_t* linear, const Shade
         return true;
     }
     if (resource.img_dim == 2u && resource.tile_mode)
-        return tile_volume(guest, e.guest_bytes, linear, resource.width, resource.height,
-                           resource.depth, resource.tile_mode, texel_bytes);
+        return tile_volume_source(guest, e.guest_bytes, linear, resource, texel_bytes);
     detail::for_each_atomic_image_part(
         resource, e,
         [&](size_t from, size_t to) {

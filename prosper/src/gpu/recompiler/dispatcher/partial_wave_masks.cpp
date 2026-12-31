@@ -68,10 +68,28 @@ bool sop2_reaches_absent_lanes(const Rdna2Inst& in, uint32_t launched) {
     }
 }
 
+// `next` is `s_and_b64 D, D, exec`, where D is what `in` writes: only launched lanes are left of it.
+bool limited_to_exec(const Rdna2Inst& in, const Rdna2Inst& next) {
+    const auto names = [](const Operand& operand, int reg) {
+        return (operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special) &&
+               operand.value == reg;
+    };
+    // A SAVEEXEC leaves its absent lanes in EXEC as well, whatever happens to its destination.
+    const bool only_writes_dst = in.fmt == Rdna2Format::SOP2 ||
+                                 (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeNotB64);
+    return next.fmt == Rdna2Format::SOP2 && next.opcode == kSop2OpcodeAndB64 && only_writes_dst &&
+           !writes_exec(in) && names(next.dst, in.dst.value) &&
+           ((names(next.src[0], in.dst.value) && names(next.src[1], kExecLo)) ||
+            (names(next.src[1], in.dst.value) && names(next.src[0], kExecLo)));
+}
+
 }   // namespace
 
 bool masks_name_launched_lanes_only(const std::vector<Rdna2Inst>& ins, uint32_t launched) {
     return std::ranges::none_of(ins, [&](const Rdna2Inst& in) {
+        if (const size_t next = static_cast<size_t>(&in - ins.data()) + 1;
+            next < ins.size() && limited_to_exec(in, ins[next]))
+            return false;
         if (in.fmt == Rdna2Format::SOP1) return sop1_reaches_absent_lanes(in, launched);
         if (in.fmt == Rdna2Format::SOP2) return sop2_reaches_absent_lanes(in, launched);
         return (in.fmt == Rdna2Format::SOPK || in.fmt == Rdna2Format::SMEM) && writes_exec(in);

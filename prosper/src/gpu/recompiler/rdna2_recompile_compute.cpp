@@ -1075,10 +1075,16 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                                        config.threads_z % local_z != 0;
     b.portable_mask_common_partial_entry = config.exact_thread_extent && has_partial_workgroup;
     const BarrierPhasedCompute barrier_phases = analyze_barrier_phased_compute(ins);
+    const bool part_wave = local_count < wave_size;
+    const bool native_requested = config.native_subgroup_size == wave_size;
+    b.native_subgroup_size =
+        native_requested && local_count <= UINT32_MAX && (part_wave || local_count % wave_size == 0)
+            ? wave_size
+            : 0u;
+    // Within one wave a barrier waits for nobody.
     const bool partial_barrier_phases = config.exact_thread_extent && has_partial_workgroup &&
-        barrier_phases.found && !barrier_phases.guarded;
-    b.native_subgroup_size = config.native_subgroup_size == wave_size &&
-        local_count <= UINT32_MAX && local_count % wave_size == 0 ? wave_size : 0u;
+                                        barrier_phases.found && !barrier_phases.guarded &&
+                                        !(part_wave && b.native_subgroup_size);
     const bool reads_first_lane =
         (wave_size == 64 || (wave_size == 32 && attempt.portable_wave32_readfirstlane)) &&
         reads_the_waves_first_lane(ins);
@@ -1094,6 +1100,12 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     // operations cannot be entered by only the real prefix of the final host subgroup.
     if (partial_barrier_phases || exact_partial_dispatcher)
         b.native_subgroup_size = 0;
+    if (part_wave && native_requested && !b.native_subgroup_size) {
+        // The pipeline would still ask for whole subgroups, which this group cannot fill.
+        log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
+                                 "reason=part-wave-without-native-subgroup");
+        return {};
+    }
     b.portable_readfirstlane_shader = reads_first_lane && !b.native_subgroup_size;
     // PROSPER_DBG: report the inputs to that decision, not just its outcome (#2429).
     //
@@ -1182,7 +1194,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
             static_cast<uint32_t>(config.user_sgprs.size()));
     b.allow_b32_masks = wave_size == 32;
     if (const uint32_t last_wave = b.local_count % 64u; wave_size == 64 && last_wave)
-        b.masks_name_launched_lanes = dispatcher::masks_name_launched_lanes_only(ins, last_wave);
+        b.masks_name_launched_lanes = dispatcher::masks_name_launched_lanes_only(
+            ins, part_wave && has_partial_workgroup ? 1u : last_wave);
     if (has_indirect_pointer_relocation &&
         indirect_pointer_proof.bound_kind ==
             IndirectPointerBoundKind::DescriptorRange)
@@ -1194,8 +1207,21 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     if (partial_barrier_phases || exact_partial_dispatcher)
         initial_dispatch_active = b.invocation_within_extent(
             config.threads_x, config.threads_y, config.threads_z);
-    else if (config.exact_thread_extent && has_partial_workgroup)
-        b.guard_invocation_extent(config.threads_x, config.threads_y, config.threads_z);
+    else if (const bool extent = config.exact_thread_extent && has_partial_workgroup;
+             extent || (part_wave && b.native_subgroup_size)) {
+        uint32_t launched = 0;
+        if (extent)
+            launched =
+                b.invocation_within_extent(config.threads_x, config.threads_y, config.threads_z);
+        if (part_wave && b.native_subgroup_size) {
+            // The subgroup is a whole wave: its lanes past the group are the ones not launched.
+            const uint32_t in_group =
+                b.ucmp(Op_ULessThan, b.linear_localid, b.uconst(b.local_count));
+            launched = extent ? b.land(in_group, launched) : in_group;
+            b.part_wave_guard = true;
+        }
+        b.guard_invocations(launched);
+    }
 
     RegState rs;
     rs.vcc = b.bfalse();

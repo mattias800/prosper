@@ -208,8 +208,9 @@ bool Vop3CrossLaneLowering::vertex_mask_high_half() const {
            !rs.sreg_bool_b32.contains(word - 1);
 }
 
-// The high half of a mask completes the pair whose low register holds the same mask already.
-// Anywhere else it is half of something this model has no value for.
+// The high half of a mask completes the pair whose low register holds the same mask already, or
+// waits in its register for the low half. Anywhere else it is half of something this model has no
+// value for.
 std::optional<bool> Vop3CrossLaneLowering::reload_vertex_mask_half(uint32_t slot) {
     const auto whole = b.mask_high_halves.find(slot);
     const bool known = whole != b.mask_high_halves.end();
@@ -217,8 +218,19 @@ std::optional<bool> Vop3CrossLaneLowering::reload_vertex_mask_half(uint32_t slot
     if (!known && (b.is_compute || b.is_fragment || b.wave_size != 64 || in.dst.value % 2 == 0))
         return std::nullopt;
     const auto low = rs.sreg_bool.find(in.dst.value - 1);
-    if (!known || in.dst.value % 2 == 0 || low == rs.sreg_bool.end() ||
-        low->second != whole->second) {
+    const bool completes = low != rs.sreg_bool.end() && known && low->second == whole->second;
+    if (!completes && known && in.dst.value % 2 != 0 && in.dst.value < 106) {
+        // Dragon Quest VII's 0x50b5a50000 reloads s47 before s46. The pair is no mask until then.
+        rs.sreg.erase(in.dst.value);
+        rs.sreg_srt.erase(in.dst.value);
+        rs.sreg_bool.erase(in.dst.value - 1);
+        rs.sreg_bool_narrowed.erase(in.dst.value - 1);
+        rs.sreg_bool[in.dst.value] = slot;
+        rs.sreg_bool_narrowed[in.dst.value] = true;
+        return true;
+    }
+    // No path carries a reload into EXEC itself.
+    if (!completes || in.dst.value % 2 == 0 || in.dst.value == 127) {
         b.stage_reject_pc = in.pc;
         b.stage_reject_reason = "mask-high-half-without-its-low-half";
         ok = false;
@@ -228,7 +240,25 @@ std::optional<bool> Vop3CrossLaneLowering::reload_vertex_mask_half(uint32_t slot
     rs.sreg_bool.erase(in.dst.value);
     rs.sreg_bool_narrowed.erase(in.dst.value);
     rs.sreg_srt.erase(in.dst.value);
+    if (in.dst.value == 107) rs.vcc = whole->second;
     rs.reload_completed_mask = true;
+    return true;
+}
+
+// The low half of a mask arrives where the high half of one may wait: it must be the same mask.
+bool Vop3CrossLaneLowering::meets_waiting_high_half(uint32_t mask) {
+    if (b.is_compute || b.is_fragment || b.wave_size != 64 || in.dst.value % 2 != 0) return true;
+    const auto waiting = rs.sreg_bool.find(in.dst.value + 1);
+    if (waiting == rs.sreg_bool.end()) return true;
+    const auto whole = b.mask_high_halves.find(waiting->second);
+    if (whole == b.mask_high_halves.end() || whole->second != mask) {
+        b.stage_reject_pc = in.pc;
+        b.stage_reject_reason = "mask-halves-of-two-masks";
+        ok = false;
+        return false;
+    }
+    rs.sreg_bool.erase(in.dst.value + 1);
+    rs.sreg_bool_narrowed.erase(in.dst.value + 1);
     return true;
 }
 
@@ -295,6 +325,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
             auto sit = mit->second.find(lane);
             if (sit != mit->second.end()) {
                 if (const auto done = reload_vertex_mask_half(sit->second)) return done;
+                if (!meets_waiting_high_half(sit->second)) return true;
                 const auto proven_half =
                     b.wave64_mask_readlane_half_for_pc.find(in.pc);
                 if (native_mask_half_readlane_has_physical_launch(b, in) &&
@@ -364,8 +395,8 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                         } else if (!b.is_compute) {
                             rs.sreg_bool_b32.erase(in.dst.value);
                         }
-                        // Ends the comparison that was in VCC. Completing the new mask from its high
-                        // half is not implemented for VCC: a reader is refused.
+                        // Ends the comparison that was in VCC. The high half completes the new mask
+                        // (reload_vertex_mask_half); a reader before that is refused.
                         if (!b.is_compute && b.wave_size == 64 && in.dst.value == 106) rs.vcc = 0;
                     }
                 }

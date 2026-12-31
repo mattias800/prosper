@@ -34,6 +34,7 @@
 #include "gpu/execute/graphics_pipeline_batch_vk.hpp"   // missing pipelines, side by side
 #include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
+#include "gpu/state/depth_level_size.hpp"
 #include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
 #include "gpu/execute/float_controls_probe.hpp" // #3479: the device gate on SignedZeroInfNanPreserve
@@ -5410,6 +5411,7 @@ struct PersistentDsImage {
     // guest view with SLICE_MAX > SLICE_START (a whole-array clear, layered rendering) writes
     // layers no key names; this records that they were written (#3893 review).
     uint32_t programmed_slice_max = 0;
+    uint32_t programmed_size_xy = 0;   // depth_level_size_xy of the last pass; 0 = none
     std::array<prosper::GuestDirectAllocation, 5> guest_allocations{};
     bool guest_producer_seen = false;
     // Texel size of the GUEST plane; 0 until a pass has said (gpu/state/guest_depth_plane.hpp).
@@ -8369,8 +8371,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         ds_layout_initialized = cached_ds->layout_initialized;
         depth_was_valid = cached_ds->depth_valid;
         stencil_was_valid = cached_ds->stencil_valid;
-        // A size the guest did program is the surface's own: another size is another surface.
-        if (!identity->db_depth_size_xy) ds_carry = find_persistent_ds_carry(ds_key);
+        const uint32_t size_xy =
+            prosper::gpu::depth_level_size_xy(identity->db_depth_size_xy, identity->db_depth_view);
+        ds_carry = find_persistent_ds_carry(ds_key, size_xy);
+        cached_ds->programmed_size_xy = size_xy;
         depth_was_valid |= ds_carry.depth;
         stencil_was_valid |= ds_carry.stencil;
     }
@@ -9621,10 +9625,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         bool in_place = false;   // guest memory's own window; not this pass's to free
         std::shared_ptr<ResidentRenderBuffer> resident;
     };
-    struct SharedBufferArena {
-        RenderHostBuffer buffer;
-        VkDeviceSize used = 0;
-    };
     struct SharedTextureBinding {
         VkImageView view = VK_NULL_HANDLE;
         VkSampler sampler = VK_NULL_HANDLE;
@@ -9661,7 +9661,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         size_t upload_index = 0;
     };
     std::vector<BufferVerifyRecord> buffer_verify_records;
-    std::vector<SharedBufferArena> shared_buffer_arenas;
+    std::vector<std::shared_ptr<RenderHostArena>> shared_buffer_arenas;
     static const bool use_buffer_lookup_arena =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): process-lifetime read, never set at runtime
         !PROSPER_ENV_ON("PROSPER_NO_BUFFER_LOOKUP_ARENA");
@@ -9759,51 +9759,23 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     const VkDeviceSize storage_buffer_alignment = ctx.storage_buffer_alignment;
     const bool use_buffer_arena = reuse_host_buffers &&
         !PROSPER_ENV_ON("PROSPER_NO_BACKEND_BUFFER_ARENA");
-    auto align_storage_offset = [storage_buffer_alignment](VkDeviceSize value) {
-        const VkDeviceSize remainder = value % storage_buffer_alignment;
-        if (!remainder) return value;
-        const VkDeviceSize padding = storage_buffer_alignment - remainder;
-        return value <= UINT64_MAX - padding ? value + padding : VkDeviceSize{UINT64_MAX};
-    };
     auto acquire_buffer_arena_slice = [&](VkDeviceSize bytes, SharedBufferUpload& upload) {
-        if (!shared_buffer_arenas.empty()) {
-            SharedBufferArena& arena = shared_buffer_arenas.back();
-            const VkDeviceSize offset = align_storage_offset(arena.used);
-            if (offset != UINT64_MAX && offset <= arena.buffer.bytes &&
-                bytes <= arena.buffer.bytes - offset) {
-                upload.buffer = arena.buffer.buffer;
-                upload.mapped = arena.buffer.mapped;
-                upload.offset = offset;
-                upload.arena = true;
-                arena.used = offset + bytes;
-                return true;
-            }
-        }
-        for (SharedBufferArena& arena : shared_buffer_arenas) {
-            const VkDeviceSize offset = align_storage_offset(arena.used);
-            if (offset != UINT64_MAX && offset <= arena.buffer.bytes &&
-                bytes <= arena.buffer.bytes - offset) {
-                upload.buffer = arena.buffer.buffer;
-                upload.mapped = arena.buffer.mapped;
-                upload.offset = offset;
-                upload.arena = true;
-                arena.used = offset + bytes;
-                return true;
-            }
-        }
-        VkDeviceSize request = std::max(render_host_buffer_arena_size(), bytes);
-        if (request < bytes) request = bytes;
-        RenderHostBuffer buffer = acquire_render_host_buffer(ctx, request);
-        if (!buffer.buffer || !buffer.memory || !buffer.mapped) {
-            destroy_render_host_buffer(ctx.dev, buffer);
-            return false;
-        }
-        shared_buffer_arenas.push_back({buffer, bytes});
-        upload.buffer = buffer.buffer;
-        upload.mapped = buffer.mapped;
-        upload.offset = 0;
-        upload.arena = true;
-        return true;
+        const auto place = [&](RenderHostArena& arena) {
+            const auto offset = arena.take(bytes, storage_buffer_alignment);
+            if (!offset) return false;
+            upload.buffer = arena.buffer.buffer;
+            upload.mapped = arena.buffer.mapped;
+            upload.offset = *offset;
+            upload.arena = true;
+            return true;
+        };
+        if (!shared_buffer_arenas.empty() && place(*shared_buffer_arenas.back())) return true;
+        for (const auto& arena : shared_buffer_arenas)
+            if (place(*arena)) return true;
+        auto arena = render_host_arena_for(ctx, bytes, storage_buffer_alignment);
+        if (!arena) return false;
+        shared_buffer_arenas.push_back(arena);
+        return place(*arena);
     };
     auto handle_bits = [](auto handle) {
         uint64_t bits = 0;
@@ -15298,8 +15270,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     if (upload.memory) release_transient_render_memory(dev, upload.memory);
                 }
             }
-            for (SharedBufferArena& arena : shared_buffer_arenas)
-                release_render_host_buffer(dev, arena.buffer);
+            shared_buffer_arenas.clear();
             for (auto& upload : texture_uploads) {
                 if (upload.image && !upload.persistent_hit && !upload.persistent_refresh &&
                     !upload.borrowed_target &&

@@ -191,7 +191,7 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     dynamic_mip_load =
         is_zero_mip_load && (materialized_mip_levels > 1u || only_level) &&
         rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) &&
-        (compute_array ||
+        (compute_array || (in.mimg_dim == 2u && res->img_dim == 2u && !res->in_mip_tail) ||
          (in.mimg_dim == SQ_DIM_2D &&
           prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false))) &&
         // `res->unnormalized` used to be refused here. It is NOT a property of this

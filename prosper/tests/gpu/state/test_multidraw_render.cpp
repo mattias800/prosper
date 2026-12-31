@@ -538,9 +538,9 @@ TEST(MultidrawRender, Contract) {
             {capacity_peer0, capacity_peer1}, W, H);
         const auto pool_after_second = prosper::test::render_host_buffer_pool_stats();
         const auto layout_stats = prosper::test::backend_resource_reuse_stats();
-        CHECK(pool_after_second.hits == pool_before_capacity.hits + 1 &&
-                  pool_after_second.misses == pool_before_capacity.misses &&
-                  pooled_again == shared,
+        // The completed calls' arena is still open, so this one takes nothing from the pool.
+        CHECK(pool_after_second.hits == pool_before_capacity.hits &&
+                  pool_after_second.misses == pool_before_capacity.misses && pooled_again == shared,
               "next logical size reuses the mapped arena byte-identically");
         CHECK(layout_stats.persistent_pipeline_layout_hits >= 1 &&
                   layout_stats.persistent_pipeline_layout_entries >= 1,
@@ -1217,4 +1217,51 @@ TEST(DepthClearDraw, AnUnwrittenClearRegisterIsZeroAndTheValueFitsAViewport) {
     EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 1.0f);
     state.depth_clear_value = std::numeric_limits<float>::quiet_NaN();
     EXPECT_EQ(prosper::gpu::drawn_depth_clear(state), 0.0f);
+}
+
+// Calls whose GPU work is still in flight fill one buffer in turn. Each used to take its own.
+TEST(RenderHostArena, CallsInFlightShareABuffer) {
+    using namespace prosper::test;
+    const auto& ctx = render_vk_ctx();
+    ASSERT_TRUE(ctx.ok);
+    const VkDeviceSize usual = render_host_buffer_arena_size();
+    open_render_host_arena().reset();
+    auto first = render_host_arena_for(ctx, 100, 64);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->take(100, 64), 0u);
+    auto second = render_host_arena_for(ctx, 100, 64);
+    EXPECT_EQ(second, first);
+    EXPECT_EQ(second->take(100, 64), 128u) << "after the first call's bytes, aligned";
+
+    const auto large = render_host_arena_for(ctx, usual + 1, 64);
+    ASSERT_TRUE(large);
+    EXPECT_NE(large, first);
+    EXPECT_EQ(render_host_arena_for(ctx, 100, 64), first) << "a large upload keeps its own";
+
+    const auto rest = render_host_arena_for(ctx, usual - 100, 64);
+    ASSERT_TRUE(rest);
+    EXPECT_NE(rest, first) << "it no longer fits";
+    EXPECT_EQ(rest->take(usual - 100, 64), 0u);
+
+    const auto before = render_host_buffer_pool_stats().cached_buffers;
+    first.reset();
+    EXPECT_EQ(render_host_buffer_pool_stats().cached_buffers, before)
+        << "the second still reads it";
+    second.reset();
+    EXPECT_EQ(render_host_buffer_pool_stats().cached_buffers, before + 1);
+}
+
+TEST(RenderHostArena, ACompletedBufferIsFilledFromItsStart) {
+    using namespace prosper::test;
+    const auto& ctx = render_vk_ctx();
+    ASSERT_TRUE(ctx.ok);
+    open_render_host_arena().reset();
+    auto call = render_host_arena_for(ctx, 100, 64);
+    ASSERT_TRUE(call);
+    call->take(100, 64);
+    const auto* buffer = call.get();
+    call.reset();
+    call = render_host_arena_for(ctx, 100, 64);
+    EXPECT_EQ(call.get(), buffer);
+    EXPECT_EQ(call->take(100, 64), 0u);
 }

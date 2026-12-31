@@ -24,6 +24,7 @@ private:
     bool reads_whole_word() const;
     bool vertex_mask_high_half() const;
     std::optional<bool> reload_vertex_mask_half(uint32_t slot);
+    bool meets_waiting_high_half(uint32_t mask);
 
     decltype(RegState::vreg)& vreg;
 };

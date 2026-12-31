@@ -335,7 +335,7 @@ bool tile_volume_tail_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, 
                             uint32_t height, uint32_t depth, uint32_t tile_mode,
                             uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y);
 
-// One level of a standard-swizzled 3D mip chain (SW_4KB_S, SW_64KB_S). GFX10 cuts the volume into
+// One level of a tiled 3D mip chain (SW_4KB_S, SW_64KB_S, SW_64KB_R_X). GFX10 cuts the volume into
 // slabs one block deep. EVERY slab holds a whole chain: the shared tail block first, then the
 // remaining levels from small to large. So a level is not one contiguous range, and a level that has
 // run out of slices leaves its part of the later slabs empty (AddrLib Gfx10Lib,
@@ -345,7 +345,8 @@ bool tile_volume_tail_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, 
 // 64x64x32 three-level volume repeats every 42 blocks (2 + 8 + 32), its smallest level fills only
 // slab 0 and the middle one only slabs 0-1. MED for the other shapes: they follow the same rule and
 // were compared texel by texel with AddrLib over both modes, every texel size, odd extents and tails
-// spanning several slabs, but not with guest bytes.
+// spanning several slabs, but not with guest bytes. SW_64KB_R_X is a thin layout, whose block is one
+// slice deep: a slab is a slice, with all its levels placed as those of a 2D surface are.
 struct TiledVolumeMipLayout {
     uint64_t slab_bytes = 0;   // one block-deep slab of the whole chain
     uint64_t level_offset = 0;   // where this level starts inside each slab
@@ -364,6 +365,10 @@ TiledVolumeMipLayout tiled_volume_mip_layout(uint32_t width, uint32_t height, ui
 bool detile_volume_mip_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
                              uint32_t height, uint32_t depth, uint32_t tile_mode,
                              uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout);
+// The way back: writes the texels of this level and no byte besides.
+bool tile_volume_mip_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, uint32_t width,
+                           uint32_t height, uint32_t depth, uint32_t tile_mode,
+                           uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout);
 
 // GFX10 volume layouts. SW_64KB_S (mode 9) uses AddrLib's true 3D S3 macroblocks, whose XYZ extent
 // depends on bytes-per-element; SW_64KB_R_X (mode 27) is a thin/view-as-2D volume where each Z slice

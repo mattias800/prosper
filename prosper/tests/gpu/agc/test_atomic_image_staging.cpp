@@ -149,6 +149,24 @@ TEST(AtomicImageStaging, ATiledVolumeIsStagedWhole) {
     EXPECT_FALSE(shader_resource_supports_atomic_image_buffer(r));
 }
 
+// Gollum's 64x64x64 volume of six levels: a level is staged in rows, out of the whole chain's slabs.
+TEST(AtomicImageStaging, ALevelOfAVolumeChainIsStagedInRows) {
+    ShaderResource r = crossworlds_surface();
+    r.img_dim = 2;
+    r.width = r.height = r.depth = 32;
+    r.mip_chain_element_width = r.mip_chain_element_height = 64;
+    r.mip_chain_bytes_per_block = 4;
+    r.mip_chain_max_level = 5;
+    r.mip_chain_base_level = 1;
+    const AtomicImageStagingExtents e = atomic_image_staging_extents(r);
+    EXPECT_TRUE(e.valid);
+    EXPECT_FALSE(e.guest_order);
+    EXPECT_EQ(e.buffer_bytes(), 32u * 32u * 32u * 4u);
+    const TiledVolumeMipLayout chain = tiled_volume_mip_layout(64, 64, 64, 4, r.tile_mode, 5, 1);
+    ASSERT_TRUE(chain.supported);
+    EXPECT_EQ(e.guest_bytes, chain.slab_bytes * 32u);
+}
+
 // Onimusha's 64x64 level of nine layers lies within a block that it shares with the smaller levels.
 TEST(AtomicImageStaging, AnImageInTheMipTailLeavesTheRestOfItsBlock) {
     const TiledMipLevelLayout place = tiled_mip_level_layout(256, 256, 4, 27, 8, 2);

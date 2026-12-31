@@ -85,6 +85,22 @@ TEST(AllocatedMovrels, ADeclaredAllocationCannotSupplyALostCandidate) {
     const auto provided = prosper::test::arbitrary_placeholder::relative_after_writelane(false);
     EXPECT_FALSE(recompile_compute(provided.data(), provided.size(), &resources, c).empty());
 }
+// Gollum's program also adds to a 3D image: three coordinates, and data that it reads.
+TEST(AllocatedMovrels, AnImageAtomicsRegistersAreCounted) {
+    const auto fits = [](uint32_t registers, uint32_t instruction = 0xf0440110u) {
+        const std::vector<uint32_t> words{instruction, registers, 0xbf810000u};
+        std::vector<Rdna2Inst> ins;
+        rdna2_walk(words.data(), words.size(), ins);
+        return allocated_vgpr_inventory_fits(ins, 24);
+    };
+    EXPECT_TRUE(fits(0x1710u)) << "v23, v[16:18]";
+    EXPECT_FALSE(fits(0x1810u)) << "data past the bank";
+    EXPECT_FALSE(fits(0x1016u)) << "the third coordinate past the bank";
+    // RE Village loads with 16-bit coordinates: three of them take two registers.
+    EXPECT_TRUE(fits(0x40001016u, 0xf0000110u)) << "v[22:23]";
+    EXPECT_FALSE(fits(0x40001017u, 0xf0000110u)) << "the second register past the bank";
+}
+
 // A live dispatch names no allocation; its launch register holds it.
 TEST(AllocatedMovrels, TheLaunchRegisterGivesTheBank) {
     const auto words = fixture::program();

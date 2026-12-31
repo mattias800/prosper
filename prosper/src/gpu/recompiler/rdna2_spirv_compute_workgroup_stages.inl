@@ -143,7 +143,7 @@
     // function merge instead of executing guest instructions (and, in particular, memory stores).
     uint32_t invocation_within_extent(uint32_t threads_x, uint32_t threads_y,
                                       uint32_t threads_z);
-    void guard_invocation_extent(uint32_t threads_x, uint32_t threads_y, uint32_t threads_z);
+    void guard_invocations(uint32_t within);   // the others end at once
     // --- Fragment-shader shell: vec4 outputs for the MRT0..MRT7 exports. ---
     //
     // This array WAS sized 2, and that single number was the whole of GTA V's missing 3D world.

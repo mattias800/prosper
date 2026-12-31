@@ -74,8 +74,10 @@ void write_chain(uint64_t guest, uint32_t depth, uint32_t bytes) {
     }
 }
 
-// image_sample_l at the centre of texel (gid, kRow, slice) of `level`, from the 3D T# in s[0:7], image_store to an RGBA32F row.
-ComputeItem load_item(uint64_t source, uint32_t depth, uint32_t slice, uint32_t level,
+enum class Read { Sample, Fetch };
+
+// image_sample_l at the centre of texel (gid, kRow, slice) of `level`, or image_load_mip of it, from the 3D T# in s[0:7], image_store to an RGBA32F row.
+ComputeItem load_item(Read read, uint64_t source, uint32_t depth, uint32_t slice, uint32_t level,
                       uint32_t bytes, const float* output, const uint32_t* indices,
                       const uint32_t* dummy) {
     ShaderResourceTable resources;
@@ -128,7 +130,14 @@ ComputeItem load_item(uint64_t source, uint32_t depth, uint32_t slice, uint32_t 
                                        static_cast<float>(texels));
     };
     const uint32_t size = kSize >> level;
-    const uint32_t code[] = {
+    const std::vector<uint32_t> store{
+        0xbf8c3f70u,   // s_waitcnt
+        0x7e080308u,   // v4 = gid.x
+        0x7e0a0280u,   // v5 = 0
+        0xf0200f08u, 0x00020004u,   // image_store v[0:3], v[4:5], s[8:15] 2D
+        0xbf810000u,
+    };
+    std::vector<uint32_t> code{
         0x7e100300u,   // v8 = gid.x
         0x7e080d00u,   // v4 = float(gid.x)
         0x060808f0u,   // v4 += 0.5
@@ -137,14 +146,14 @@ ComputeItem load_item(uint64_t source, uint32_t depth, uint32_t slice, uint32_t 
         0x7e0c02ffu, centre(slice, std::max(depth >> level, 1u)),
         0x7e0e02ffu, std::bit_cast<uint32_t>(static_cast<float>(level)),
         0xf0900f10u, 0x00800004u,   // image_sample_l v[0:3], v[4:7], s[0:7], s[16:19] 3D
-        0xbf8c3f70u,   // s_waitcnt
-        0x7e080308u,   // v4 = gid.x
-        0x7e0a0280u,   // v5 = 0
-        0xf0200f08u, 0x00020004u,   // image_store v[0:3], v[4:5], s[8:15] 2D
-        0xbf810000u,
     };
+    if (read == Read::Fetch)
+        code = {0x7e100300u, 0x7e080300u, 0x7e0a02ffu, kRow, 0x7e0c02ffu,
+                slice,       0x7e0e02ffu, level,   // v8 = gid.x, v[4:7] = gid.x, kRow, slice, level
+                0xf0040f10u, 0x00000004u};   // image_load_mip v[0:3], v[4:7], s[0:7] 3D
+    code.insert(code.end(), store.begin(), store.end());
     ComputeItem item;
-    item.spirv = recompile_valu(code, std::size(code), 1, 0, &resources);
+    item.spirv = recompile_valu(code.data(), code.size(), 1, 0, &resources);
     item.resources = std::make_shared<ShaderResourceTable>(resources);
     item.launch.threads_x = kSize;
     item.launch.local_x = 64;
@@ -175,15 +184,17 @@ TEST(LiveComputeVolumeChain, EachLevelComesFromItsPlaceInTheSlab) {
     struct Arm {
         uint64_t offset;
         uint32_t depth, slice, level, bytes;
+        Read read = Read::Sample;
     };
     for (const Arm arm : {Arm{0, 32, 9, 0, 4}, Arm{0x100000, 1, 0, 0, 4}, Arm{0, 32, 9, 0, 1},
-                          Arm{0, 32, 9, 1, 4}, Arm{0, 32, 9, 1, 1}}) {
+                          Arm{0, 32, 9, 1, 4}, Arm{0, 32, 9, 1, 1},
+                          Arm{0, 32, 9, 0, 4, Read::Fetch}, Arm{0, 32, 9, 1, 4, Read::Fetch}}) {
         SCOPED_TRACE(testing::Message()
                      << arm.depth << " slices, " << arm.bytes << " bytes, level " << arm.level);
         write_chain(guest.base + arm.offset, arm.depth, arm.bytes);
         std::fill_n(output, kSize * 4u, -99.0f);
-        const ComputeItem item = load_item(guest.base + arm.offset, arm.depth, arm.slice, arm.level,
-                                           arm.bytes, output, indices, dummy);
+        const ComputeItem item = load_item(arm.read, guest.base + arm.offset, arm.depth, arm.slice,
+                                           arm.level, arm.bytes, output, indices, dummy);
         ASSERT_FALSE(item.spirv.empty());
         ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
         uint32_t wrong = 0;

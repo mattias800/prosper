@@ -625,7 +625,7 @@ bool rdna2_program_is_terminator_only(const uint32_t* code, size_t dwords);
 bool rdna2_mimg_zero_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr = nullptr);
 
 // The GENERAL IMAGE_LOAD_MIP address shape, whose mip operand is a real runtime value rather than
-// something a proof may discard: 2D [x,y,mip] or 2D_ARRAY [x,y,slice,mip] in EITHER address
+// something a proof may discard: 2D [x,y,mip], 3D [x,y,z,mip] or 2D_ARRAY [x,y,slice,mip] in EITHER address
 // encoding -- consecutive VGPRs from VADDR, or NSA, where each address after the first names an
 // arbitrary VGPR one per byte of the extra dwords (#3134) -- any DMASK, and no operand-shape
 // modifier (A16/D16/R128/TFE/LWE). Unlike `rdna2_mimg_zero_mip_shape` this deliberately does NOT

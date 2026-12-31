@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <vector>
+#include <vulkan/vulkan.h>
 
 namespace prosper::frontend::submit_renderer {
 
@@ -23,7 +24,8 @@ void decode_block_compressed_volume(
     std::vector<uint8_t>& pixels, const prosper::gpu::ShaderResource& resource,
     const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest);
 
-// Appends levels 1..N-1 of `plan` to `pixels`, which holds the tightly packed RGBA8 level zero. The
+// Appends levels 1..N-1 of `plan` to `pixels`, which holds the tightly packed level zero: RGBA8, or
+// the guest's own texels of an integer format. The
 // result is the layout backend_texture_chain_bytes describes. `read_guest(dst, address, bytes)`
 // returns how many bytes it could read. On false `pixels` is left as it was and one line is logged:
 // the texture then has level zero only.
@@ -32,9 +34,11 @@ bool append_volume_chain_levels(
     const prosper::gpu::ShaderResource& resource,
     const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest);
 
-// The chain of a 3D texture whose smaller levels are uploaded, or an invalid plan: RGBA8, whose
-// texels go to the backend unchanged, and block formats, which are decoded to it. Any other placed
-// chain is sampled at level zero at every distance, and named once per format and extent.
-prosper::gpu::MipChainPlan uploaded_volume_chain(const prosper::gpu::ShaderResource& resource);
+// The chain of a 3D texture whose smaller levels are uploaded, or an invalid plan: RGBA8 and the
+// integers of `integer_format`, whose texels go to the backend unchanged, and block formats, which
+// are decoded to RGBA8. Any other placed chain is sampled at level zero at every distance, and named
+// once per format and extent.
+prosper::gpu::MipChainPlan uploaded_volume_chain(const prosper::gpu::ShaderResource& resource,
+                                                 VkFormat integer_format = VK_FORMAT_UNDEFINED);
 
 }   // namespace prosper::frontend::submit_renderer

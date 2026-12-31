@@ -173,6 +173,7 @@ struct GpuRetileParameters {
         if (r.in_mip_tail)
             return !array && !volume && !r.layer_mip_offset_bytes &&
                    initialize_tail(r, bpe, limits);
+        if (shader_resource_in_volume_chain(r)) return false;   // interleaved with its other levels
         if (volume) return initialize_volume(r.width, r.height, r.depth, bpe, r.tile_mode, limits);
         if (!array && (r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw4KbS) ||
                        (bpe < 4 && r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw64KbS))))

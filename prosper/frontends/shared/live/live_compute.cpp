@@ -6371,7 +6371,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 }
                 retile_copy_ms += std::chrono::duration<double, std::milli>(
                     ComputeClock::now() - retile_copy_start).count();
-            } else if (r->tile_mode && r->img_dim == 2 && r->depth > 1) {
+            } else if (r->tile_mode && prosper::gpu::volume_layout_applies(
+                                           *r, static_cast<uint32_t>(guest_texel))) {
                 if (!prosper::gpu::tile_volume_source(destination, bi.guest_bytes, layout_source,
                                                       *r, static_cast<uint32_t>(guest_texel))) {
                     readback_ok = false;
@@ -10110,9 +10111,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 bi.guest_row_pitch = storage_row_pitch;
                 size_t guest_bytes =
                     r->tile_mode
-                        ? (dim_3d && r->depth > 1
-                               ? tiled_volume_bytes(r->width, r->height, r->depth, r->tile_mode,
-                                                    static_cast<uint32_t>(guest_texel))
+                        ? (volume_layout_applies(*r, static_cast<uint32_t>(guest_texel))
+                               ? volume_source_bytes(*r, static_cast<uint32_t>(guest_texel))
                                : tiled_surface_bytes(r->width, r->height, r->tile_mode, 0,
                                                      static_cast<uint32_t>(guest_texel)))
                         : (storage_row_pitch ? storage_row_pitch * (r->height - 1u) +
@@ -10387,7 +10387,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                     } else if (zero_texels) {
                         unpack_source = linear.get();
-                    } else if (r->tile_mode && dim_3d && r->depth > 1) {
+                    } else if (r->tile_mode && prosper::gpu::volume_layout_applies(
+                                                   *r, static_cast<uint32_t>(guest_texel))) {
                         if (trace) bi.before_hash = fnv1a(src, guest_bytes);
                         if (!prosper::gpu::detile_volume_source(
                                 linear.get(), src, guest_bytes, *r,

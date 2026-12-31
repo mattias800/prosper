@@ -2,6 +2,7 @@
 // reflection probes. The front half reads the table, the module switches on the offset of the load.
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/null_texture.hpp"
+#include "gpu/execute/texture_heap_use.hpp"
 #include "gpu/execute/skippable_instruction.hpp"
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -131,6 +132,52 @@ protected:
     std::vector<SrtUse> uses;
 };
 }   // namespace
+
+// 007 First Light keeps "no texture" as index 0 of its heap, where something else lies. The draw does
+// not sample it, but its program must know what the instruction would read.
+TEST_F(TextureTable, AKnownSlotWithoutATextureIsReadFromTheHeap) {
+    // s14 = s12 * 32; s16:23 = buffer s[0:3][s14]; image_load v3, v[1:2], s[16:23]
+    constexpr std::array<uint32_t, 6> kCode{0x8f0e850cu, 0xf42c0400u, 0x1c000000u,
+                                            0xf0001108u, 0x00040301u, 0xbf810000u};
+    std::vector<Descriptor> heap(3000);
+    heap[0].fill(0x12345678u);
+    heap[1] = texture(first);
+    const auto uses_of = [&](uint32_t index, size_t records) {
+        const uint64_t base = reinterpret_cast<uint64_t>(heap.data());   // NOLINT: guest address
+        std::vector<uint32_t> user(13);
+        user[0] = static_cast<uint32_t>(base);
+        user[1] = static_cast<uint32_t>(base >> 32u) | 32u << 16u;
+        user[2] = static_cast<uint32_t>(records);
+        user[3] = 0x00004facu;
+        user[12] = index;
+        std::vector<SrtUse> found;
+        (void)resolve_dynamic_fetch(kCode.data(), kCode.size(), user.data(), 13, 0, &found);
+        std::erase_if(found, [](const SrtUse& use) { return use.use_pc != 3u; });
+        return found;
+    };
+    const auto none = uses_of(0, heap.size());
+    ASSERT_EQ(none.size(), 2u);
+    EXPECT_EQ(none[0].kind, 0);
+    EXPECT_EQ(none[1].kind, 7) << "kTextureHeapUse";
+    EXPECT_EQ(none[1].table_record_count, heap.size());
+    // The slot's own answer stands (a null texture, say) unless a heap is bound at this pc: a vertex
+    // shader has none.
+    ShaderResourceTable bound;
+    EXPECT_FALSE(texture_heap_serves(bound, none[0]));
+    bound.resources.emplace_back();
+    bound.resources[0].heap_records = 3000;
+    bound.resources[0].fetch_pc = 4;
+    EXPECT_FALSE(texture_heap_serves(bound, none[0]));
+    bound.resources[0].fetch_pc = 3;
+    EXPECT_TRUE(texture_heap_serves(bound, none[0]));
+    const auto held = uses_of(1, heap.size());
+    ASSERT_EQ(held.size(), 1u);
+    EXPECT_EQ(held[0].kind, 0) << "a texture is bound by itself";
+    EXPECT_FALSE(texture_heap_serves(bound, held[0]));
+    const auto few = uses_of(0, 8);
+    ASSERT_EQ(few.size(), 1u);
+    EXPECT_EQ(few[0].kind, 0) << "a short table is no heap";
+}
 
 TEST_F(TextureTable, EveryTextureOfTheTableIsPublished) {
     std::vector<uint32_t> pcs;

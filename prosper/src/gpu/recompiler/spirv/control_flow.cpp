@@ -69,12 +69,23 @@ void SpirvCompute::device_uniform_release_barrier() {
 
 void SpirvCompute::barrier() {
         if (ngg_private_lds) return; // exact one-lane wrapper has no peer requiring synchronization
+        if (part_wave_guard) {
+            // The group is one subgroup, whose lanes past the group have ended.
+            put(code, Op_ControlBarrier,
+                {uconst(Scope_Subgroup), uconst(Scope_Workgroup), uconst(MemSem_WGAcqRel)});
+            return;
+        }
         uses_barrier = true;
         put(code, Op_ControlBarrier, {uconst(Scope_Workgroup), uconst(Scope_Workgroup), uconst(MemSem_WGAcqRel)});
     }
 
     void SpirvCompute::guest_barrier() {
         if (ngg_private_lds) return;
+        if (part_wave_guard) {
+            put(code, Op_ControlBarrier,
+                {uconst(Scope_Subgroup), uconst(Scope_Workgroup), uconst(MemSem_AllAcqRel)});
+            return;
+        }
         uses_barrier = true;
         put(code, Op_ControlBarrier,
             {uconst(Scope_Workgroup), uconst(Scope_Workgroup), uconst(MemSem_AllAcqRel)});

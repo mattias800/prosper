@@ -968,6 +968,38 @@ int main(int argc, char** argv) {
               stats.misses == 2 && stats.hits == 1 && stats.entries == 2,
           "compute cache separates float-atomic modules by PGM_RSRC1 denormal mode");
 
+    // An atomic on a tiled volume indexes the guest's own texel order; on a level that lies between
+    // the others of a mip chain it indexes rows. Otherwise the two descriptors are the same.
+    clear_shader_recompile_cache();
+    static const uint32_t kAtomicVolumeCompute[] = {
+        0x7e020280u, 0x7e040280u, 0x7e060281u,   // v1 = v2 = 0, v3 = 1
+        0xf0440110u, 0x00000300u,   // image_atomic_add v3, v[0:2], s[0:7] 3D
+        0xbf810000u,
+    };
+    ShaderResource volume_image;
+    volume_image.cls = ResourceClass::StorageImage;
+    volume_image.format = DataFormat::Uint32;
+    volume_image.num_components = 1;
+    volume_image.binding = 4;
+    volume_image.sgpr_base = 0;
+    volume_image.img_dim = 2;
+    volume_image.width = volume_image.height = volume_image.depth = 32;
+    volume_image.tile_mode = 27;
+    volume_image.size = 32 * 32 * 32 * 4;
+    ShaderResourceTable plain_volume, chain_level;
+    plain_volume.resources.push_back(volume_image);
+    volume_image.mip_chain_element_width = volume_image.mip_chain_element_height = 64;
+    volume_image.mip_chain_bytes_per_block = 4;
+    volume_image.mip_chain_max_level = 5;
+    volume_image.mip_chain_base_level = 1;
+    chain_level.resources.push_back(volume_image);
+    const auto volume_plain = recompile_compute_shader_cached(
+        kAtomicVolumeCompute, std::size(kAtomicVolumeCompute), &plain_volume, compute_config);
+    const auto volume_chain = recompile_compute_shader_cached(
+        kAtomicVolumeCompute, std::size(kAtomicVolumeCompute), &chain_level, compute_config);
+    CHECK(!volume_plain.empty() && !volume_chain.empty() && volume_plain != volume_chain,
+          "compute cache separates an atomic on a mip chain's level from one on a plain volume");
+
     // Diagnostic provenance is not shader semantics. Force two recompiles of one rejected site so
     // each call must carry its own immutable program identity through the cache wrapper, builder and
     // structurizer, while a direct standalone call must remain explicitly neutral.

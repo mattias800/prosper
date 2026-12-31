@@ -1546,8 +1546,8 @@ TEST(BuildShaderResources, VolumeTailView) {
         EXPECT_FALSE(v.in_mip_tail);
         EXPECT_EQ(v.base, 0x4066a90000ull);
         EXPECT_EQ(v.width, 512u);
-        // The same allocation in a render swizzle has no modelled chain.
-        t[3] = (t[3] & ~(0x1fu << 20)) | (27u << 20);
+        // The same allocation in a depth swizzle has no modelled chain.
+        t[3] = (t[3] & ~(0x1fu << 20)) | (24u << 20);
         EXPECT_FALSE(image_base_level_view(decode_image_descriptor(t), fi).supported);
     }
     // A chain running past MAX_MIP is a contradictory range, not a window: refuse.

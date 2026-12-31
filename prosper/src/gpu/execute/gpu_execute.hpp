@@ -42,6 +42,7 @@
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
 #include "gpu/execute/layered_draw.hpp"   // draws that choose their slice
+#include "gpu/execute/hull_stage_note.hpp"
 #include "gpu/execute/ngg_draw_candidate.hpp"
 #include "gpu/execute/ngg_live_draw.hpp"   // its live producer (#3135 P5)
 #include "gpu/execute/ngg_draw_indices.hpp"   // an indexed draw's index fetch (#3135 P6)
@@ -409,6 +410,9 @@ struct SrtUse {
     // The stage builder binds all `table_record_count` entries and the emitter takes the index from
     // the producer instruction's own live scalar value, so `table_load_pc` is authority, not a hint.
     uint32_t table_record_count = 0;
+    // The slot of a table this instruction reads holds no image: a heap at this pc answers instead,
+    // when one is served (texture_heap_serves).
+    bool heap_answers = false;
     uint32_t table_entry_stride = 0;
     uint32_t table_element_offset = 0;
     uint32_t table_load_pc = 0xFFFFFFFFu;
@@ -1666,10 +1670,12 @@ struct SharedVulkanContext {
 // by compute and every required-subgroup workgroup bound is satisfied. Single-wave workgroups are
 // the default proven fast path; the caller may allow a multi-wave program based on a structural
 // shader proof or the explicit experimental opt-in. `disabled` is the diagnostic/compatibility
-// opt-out.
+// opt-out. With `allow_part_wave`, a workgroup smaller than its wave may run in a subgroup of the
+// whole wave, whose other invocations end at once (compute_fills_part_of_a_wave).
 uint32_t select_native_compute_subgroup_size(const SharedVulkanContext& context,
                                              const ComputeShaderConfig& config,
-                                             bool allow_multiwave, bool disabled);
+                                             bool allow_multiwave, bool disabled,
+                                             bool allow_part_wave = false);
 void set_shared_vulkan_context(const SharedVulkanContext& context);
 SharedVulkanContext shared_vulkan_context();
 
@@ -3035,6 +3041,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         // each rule waits on (#3135 P6: indexed, indirect, vertex offset, ...) is gated on exactly
         // that evidence. A PROSPER_DBG run desyncs the pad route that reaches these draws.
         if (ngg_refusal && first_ngg_refusal_report(rs.es_addr, ngg_refusal)) {
+            if (rs.prim_type == 9u /* DI_PT_PATCH */) note_hull_stage(ds, rs.hs_addr, rs.es_addr);
             std::fprintf(
                 stderr,
                 "[ngg-refused] es=0x%llx chain=0x%llx ps=0x%llx reason=%s "
