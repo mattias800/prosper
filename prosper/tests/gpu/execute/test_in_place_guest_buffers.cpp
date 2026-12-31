@@ -442,7 +442,8 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
     run({13, 14, 15, 16});   // across a bus the CPU looks at the first result
     // Without room on the card nothing is bound in pieces, and the dispatch still runs.
     live::gpu_retile_device_output_failure_for_test().store(true);
-    run({21, 22, 23, 24});
+    const uint64_t without_room = run({21, 22, 23, 24});
+    if (per_dispatch == 1) EXPECT_EQ(without_room, 0u);
     live::gpu_retile_device_output_failure_for_test().store(false);
     const uint64_t bound = run({1, 2, 3, 4});
     EXPECT_EQ(run({5, 6, 7, 8}), bound);
