@@ -15,11 +15,15 @@
 // Off by default; every hook is a single predictable branch on a function-local static.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 #include <x86intrin.h>
 
 namespace prosper::frontend {
@@ -111,7 +115,23 @@ struct TextureReferenceCensus {
     std::chrono::steady_clock::time_point window_start{};
     uint64_t window_tsc = 0;
 
-    void finish(int submit_ordinal, uint64_t key, uint64_t outcome, int klass) {
+    // The references that cost most, by what the descriptor says: the class averages do not tell which
+    // texture is untiled again in every frame, or why no cheaper path takes it.
+    struct Subject {
+        uint64_t address = 0;
+        uint32_t w = 0, h = 0, d = 0, dim = 0, mips = 0, tile = 0, format = 0, components = 0;
+        bool compressed = false, tail = false;
+        bool operator==(const Subject&) const = default;
+    };
+    struct Cost {
+        Subject subject;
+        uint64_t refs = 0, cycles = 0;
+    };
+    std::unordered_map<uint64_t, Cost> costly[kClasses];   // by reference key
+    static constexpr uint64_t kCostlyCycles = 150'000;   // some 50 us
+
+    void finish(int submit_ordinal, uint64_t key, uint64_t outcome, int klass,
+                const Subject& subject) {
         if (!active) return;
         active = false;
         const uint64_t end = __rdtsc();
@@ -132,6 +152,12 @@ struct TextureReferenceCensus {
         }
         PerClass& pc = cls[klass];
         ++pc.refs;
+        if (end - stamps[0] > kCostlyCycles) {
+            Cost& cost = costly[klass][key];
+            cost.subject = subject;
+            ++cost.refs;
+            cost.cycles += end - stamps[0];
+        }
         // Charge each stage the time since the previous SET mark, attributing skipped stages' time
         // (zero-width) to the next set boundary.
         uint64_t previous = stamps[0];
@@ -154,6 +180,28 @@ struct TextureReferenceCensus {
             if (prev->second != outcome) ++pc.prev_submit_changed;
         }
         maybe_report(end);
+    }
+
+    void report_costly(double tsc_per_us) {
+        std::vector<std::pair<int, Cost>> all;
+        for (int c = 0; c < kClasses; ++c) {
+            for (const auto& [key, cost] : costly[c]) all.emplace_back(c, cost);
+            costly[c].clear();
+        }
+        const size_t shown = std::min<size_t>(all.size(), 6);
+        std::partial_sort(
+            all.begin(), all.begin() + static_cast<std::ptrdiff_t>(shown), all.end(),
+            [](const auto& a, const auto& b) { return a.second.cycles > b.second.cycles; });
+        for (size_t i = 0; i < shown; ++i) {
+            const auto& [c, cost] = all[i];
+            const Subject& t = cost.subject;
+            std::fprintf(stderr,
+                         "[texref-census]   costly %-15s 0x%llx %ux%ux%u dim=%u mips=%u tile=%u "
+                         "format=%u.%u compressed=%d tail=%d refs=%llu %.1fms\n",
+                         class_name(c), (unsigned long long)t.address, t.w, t.h, t.d, t.dim, t.mips,
+                         t.tile, t.format, t.components, t.compressed, t.tail,
+                         (unsigned long long)cost.refs, cost.cycles / tsc_per_us / 1000.0);
+        }
     }
 
     void maybe_report(uint64_t now_tsc) {
@@ -206,6 +254,7 @@ struct TextureReferenceCensus {
             std::fprintf(stderr, " cube_cache_hits=%llu cube_gpu_reuses=%llu\n",
                          (unsigned long long)cube_cache_hits, (unsigned long long)cube_gpu_reuses);
         }
+        report_costly(tsc_per_us);
         cube_cache_hits = 0;
         cube_gpu_reuses = 0;
         for (auto& c : aux_cycles) c = 0;

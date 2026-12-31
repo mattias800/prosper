@@ -644,6 +644,22 @@ GuestResultReader exchange_guest_result_reader(GuestResultReader reader) {
     return previous;
 }
 
+bool guest_pages_hide_results(uint64_t addr, uint64_t bytes) {
+    if (nothing_hidden() || !addr || !bytes || addr > UINT64_MAX - bytes) return false;
+    const Locked locked;
+    State& s = state();
+    bool hides = false;
+    for_guest_range(s, addr, addr + bytes,
+                    [&](uint64_t, uint64_t size, uint64_t phys, const Alias&) {
+                        const uint64_t end = std::min(phys + size, s.backing_bytes);
+                        for (; phys < end && !hides; phys = page_down(phys) + kPage) {
+                            const Page* page = page_of(s, phys);
+                            hides = page && page->slot && !page->copied;
+                        }
+                    });
+    return hides;
+}
+
 uint32_t plan_guest_results_home(const GuestPagesInPlace& range,
                                  std::span<GuestResultHomeCopy> copies) {
     const auto [addr, bytes, written] = range;

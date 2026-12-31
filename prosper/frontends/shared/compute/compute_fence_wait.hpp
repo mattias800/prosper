@@ -7,6 +7,8 @@
 #include "host/memory/gpu_completion.hpp"
 #include "shared/compute/stalled_dispatch_dump.hpp"
 
+#include <vulkan/vulkan.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -27,6 +29,17 @@ inline void note_dispatch_submitted(const gpu::ComputeItem& item, uint64_t numbe
     if (!number) return;
     host::note_gpu_work_submitted(number);
     diagnostics::perf::note_gpu_work_started(gpu_work(item), number);
+}
+
+// A chained dispatch that did not complete, with `behind` more after it.
+inline void note_dispatch_unfinished(uint64_t program, uint64_t submit_no, uint64_t order,
+                                     VkResult result, size_t behind) {
+    std::fprintf(stderr,
+                 "[compute] a dispatch of 0x%llx (submit %llu, order %llu) did not finish: "
+                 "result=%d, %zu more behind it. Live compute stops here.\n",
+                 static_cast<unsigned long long>(program),
+                 static_cast<unsigned long long>(submit_no), static_cast<unsigned long long>(order),
+                 static_cast<int>(result), behind);
 }
 
 // `item` is the dispatch whose call returned the loss, `site` where the GPU stopped, when known.

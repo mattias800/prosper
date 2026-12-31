@@ -4038,7 +4038,7 @@ enum class RetireReason : uint8_t {
     DmaCopy,
     ParserStall,
     ProgramInputs,   // a draw's or dispatch's own shader reads guest memory while it is prepared
-    ResourceWrites,   // renderer results that become guest bytes at this point of the order
+    ResourceWrites,   // WRITE_DATA and DMA_DATA that later draws and dispatches read
     ComputeFill,   // a dispatch prosper executes itself, on the CPU
     LayerWriteback,
     kCount

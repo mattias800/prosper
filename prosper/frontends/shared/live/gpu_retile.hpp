@@ -4,6 +4,7 @@
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"   // #3578
 #include "gpu/texture/tile.hpp"
+#include "gpu/resources/descriptor_pool_cache_vk.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/execute/host_read_barrier.hpp"
 #include <vulkan/vulkan.h>
@@ -390,7 +391,7 @@ struct GpuRetilePipeline {
                   VkDescriptorPool& pool, VkDescriptorSet& set,
                   VkImageView image_view = VK_NULL_HANDLE, VkBuffer baseline = VK_NULL_HANDLE,
                   VkBuffer flag = VK_NULL_HANDLE, VkDeviceSize flag_offset = 0,
-                  VkDeviceSize output_offset = 0) const {
+                  VkDeviceSize output_offset = 0, VkDeviceSize source_offset = 0) const {
         const bool from_image = image_source != prosper::gpu::RetileImageSource::LinearBuffer;
         if (from_image && (!image_view || p.kind != prosper::gpu::RetileShaderKind::Words2D || p.words[2]))
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -401,17 +402,15 @@ struct GpuRetilePipeline {
         }
         const auto injected = gpu_retile_bind_failure_for_test().exchange(VK_SUCCESS);
         if (injected != VK_SUCCESS) return injected;
-        const VkDescriptorPoolSize sizes[]{
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, compare_result ? 4u : 2u}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
-        VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        ci.maxSets = 1; ci.poolSizeCount = from_image ? 2 : 1; ci.pPoolSizes = sizes;
-        auto result = vkCreateDescriptorPool(device, &ci, nullptr, &pool);
-        if (result != VK_SUCCESS) return result;
+        // The caller gives it back to the cache.
+        pool = prosper::gpu::descriptor_pool_cache().acquire(
+            device, prosper::gpu::DescriptorPoolCache::rounded(1, 4, 0, 1));
+        if (!pool) return VK_ERROR_OUT_OF_POOL_MEMORY;
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &descriptors;
-        result = vkAllocateDescriptorSets(device, &ai, &set);
+        const VkResult result = vkAllocateDescriptorSets(device, &ai, &set);
         if (result != VK_SUCCESS) return result; // caller releases the partial binding
-        const VkDescriptorBufferInfo infos[]{{source, 0, p.linear_bytes},
+        const VkDescriptorBufferInfo infos[]{{source, source_offset, p.linear_bytes},
                                              {output, output_offset, p.tiled_bytes},
                                              {baseline, 0, p.linear_bytes},
                                              {flag, flag_offset, sizeof(uint32_t)}};

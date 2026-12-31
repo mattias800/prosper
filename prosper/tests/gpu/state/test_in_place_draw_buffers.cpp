@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <string>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -132,6 +133,71 @@ TEST_F(InPlaceDrawBuffers, ADrawReadsAResultThatIsStillKept) {
     const uint64_t page = reinterpret_cast<uint64_t>(at(kVertices)) & ~uint64_t{4095};
     ASSERT_NE(host::defer_guest_result({page, kept->size(), kept->data(), kept, kept->size()}), 0u);
     EXPECT_TRUE(green());
+}
+
+// Nobody waits for a numbered batch, and nobody copies for it either: the GPU takes the result to the
+// guest's pages ahead of the draws.
+TEST_F(InPlaceDrawBuffers, ANumberedBatchBringsAKeptResultHomeItself) {
+    static uint32_t number;
+    number = 0;
+    backend_completion_numbers() = {+[](VkCommandBuffer) { return ++number; }, +[](uint32_t) {}};
+    put(kOutside);
+    EXPECT_FALSE(green());
+    const RenderVkCtx& ctx = render_vk_ctx();
+    constexpr VkDeviceSize kResult = VkDeviceSize{16} * 4096;
+    const auto block = std::make_shared<MappedStagingBlock>(acquire_mapped_staging(
+        ctx.dev, kResult, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint32_t bits) {
+            VkPhysicalDeviceMemoryProperties memory{};
+            vkGetPhysicalDeviceMemoryProperties(ctx.phys, &memory);
+            constexpr VkMemoryPropertyFlags kWanted =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (uint32_t type = 0; type < memory.memoryTypeCount; ++type)
+                if ((bits & (1u << type)) &&
+                    (memory.memoryTypes[type].propertyFlags & kWanted) == kWanted)
+                    return type;
+            return UINT32_MAX;
+        }));
+    ASSERT_NE(block->mapped, nullptr);
+    auto* const bytes = static_cast<uint8_t*>(block->mapped);
+    std::memset(bytes, 0, kResult);
+    std::memcpy(bytes + kVertices % 4096, kCovers.data(), sizeof kCovers);
+    const uint64_t page = reinterpret_cast<uint64_t>(at(kVertices)) & ~uint64_t{4095};
+    ASSERT_NE(host::defer_guest_result({page, kResult, bytes, block, kResult,
+                                        reinterpret_cast<uint64_t>(block->buffer)}),
+              0u);
+    const auto before = host::deferred_guest_result_stats();
+
+    BackendDraw draw;
+    draw.vs = vs_;
+    draw.fs = fs_;
+    draw.ps = &state_;
+    draw.vcount = 4;
+    draw.indices = {0, 1, 2, 2, 3, 0};
+    draw.R.push_back(whole(0, 3, at(kVertices)));
+    const BackendColorTarget target{77, false, false};
+    auto batch = std::make_unique<BackendSubmissionBatch>();
+    (void)render_draws_rgba({draw}, kSide, kSide, nullptr, nullptr, false, &target, nullptr,
+                            nullptr, nullptr, batch.get(), false);
+    EXPECT_FALSE(draw_guest_homes().empty());
+    ASSERT_TRUE(defer_backend_submission_batch(std::move(batch)));
+    EXPECT_TRUE(draw_guest_homes().empty());
+    std::vector<uint8_t> pixels;
+    std::string error;
+    EXPECT_TRUE(
+        readback_persistent_color_target(77, kSide, kSide, VK_FORMAT_R8G8B8A8_UNORM, pixels, error))
+        << error;
+    retire_deferred_backend_submission();
+    invalidate_persistent_color_target(77);
+    backend_completion_numbers() = {};
+    ASSERT_GE(pixels.size(), 4u);
+    EXPECT_GT(pixels[1], 247) << "the draw read the pages before the result was there";
+    const auto after = host::deferred_guest_result_stats();
+    EXPECT_GT(after.home_by_gpu_bytes, before.home_by_gpu_bytes);
+    EXPECT_EQ(after.home_bytes, before.home_bytes) << "the CPU copied it";
+    auto home = kCovers;
+    home.fill(0);
+    std::memcpy(home.data(), at(kVertices), sizeof home);
+    EXPECT_EQ(home, kCovers);
 }
 
 TEST_F(InPlaceDrawBuffers, AMovedMappingIsLookedUpAgain) {

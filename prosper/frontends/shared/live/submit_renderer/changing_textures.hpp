@@ -3,6 +3,7 @@
 // image again. The GPU copies or untiles these from the guest's own pages instead
 // (fixtures/guest_page_detile.h).
 #pragma once
+#include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <vulkan/vulkan.h>
 #include <cstddef>
@@ -34,14 +35,16 @@ private:
 ChangingTextures& changing_textures();
 
 // The kept texels of this texture are out of date: whether the GPU should untile it from here on.
-// Only for one level of a large 2D image whose texels an upload of `format` holds unchanged.
+// Only for a large 2D image whose texels an upload of `format` holds unchanged: `guest_texels`, or RGBA8.
+// One with more levels than one needs a `chain`, which says where they are.
 // PROSPER_NO_CHANGING_TEXTURE_DETILE=1 renews the kept texels on the CPU as before (the A/B switch),
 // and so does any diagnostic that reads or replaces the untiled bytes on the CPU.
 bool left_to_the_gpu(const prosper::gpu::ShaderResource& resource, VkFormat format,
-                     size_t identity);
+                     bool guest_texels, const prosper::gpu::MipChainPlan* chain, size_t identity);
 
 // The upload that does it, or null: then the CPU has to.
 std::shared_ptr<prosper::test::GpuDetileUpload>
-upload_guest_pages(const prosper::gpu::ShaderResource& resource, uint64_t address, VkFormat format);
+upload_guest_pages(const prosper::gpu::ShaderResource& resource, uint64_t address, VkFormat format,
+                   const prosper::gpu::MipChainPlan* chain);
 
 }   // namespace prosper::frontend::submit_renderer

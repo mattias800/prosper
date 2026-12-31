@@ -5,6 +5,7 @@
 #include "imgui_impl_vulkan.h"
 
 #include "gpu/execute/gpu_execute.hpp"   // shared_present_submit_mutex
+#include "gpu/execute/queue_submitter_vk.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -151,7 +152,7 @@ bool FpsOverlay::init(VkInstance instance, VkPhysicalDevice phys, VkDevice devic
     // conditional correctness that stops being true when the flag moves.
     bool uploaded = false;
     {
-        std::lock_guard<std::mutex> lk(gpu::shared_present_submit_mutex());
+        const gpu::SharedQueueLock lock(true);
         uploaded = upload_font_atlas();
     }
     if (!uploaded) {
@@ -277,7 +278,7 @@ bool FpsOverlay::recreate_swapchain(VkFormat format, const std::vector<VkImage>&
         // submit mutex across a vkDeviceWaitIdle would make the renderer wait on a wait.
         bool uploaded = false;
         {
-            std::lock_guard<std::mutex> lk(gpu::shared_present_submit_mutex());
+            const gpu::SharedQueueLock lock(true);
             uploaded = upload_font_atlas();
         }
         if (!uploaded) {
@@ -308,8 +309,7 @@ void FpsOverlay::shutdown() {
     // vkDeviceWaitIdle"). No deadlock: the wait only covers work already submitted, and a renderer
     // blocked on the mutex adds none.
     if (device_) {
-        std::unique_lock<std::mutex> lk(gpu::shared_present_submit_mutex(), std::defer_lock);
-        if (gpu::shared_present_active()) lk.lock();
+        const gpu::SharedQueueLock lock;
         vkDeviceWaitIdle(device_);
     }
     if (context_) {

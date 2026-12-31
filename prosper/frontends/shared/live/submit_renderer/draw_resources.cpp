@@ -789,7 +789,11 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
               mix(image.persistent_depth_target_id);
               mix(reinterpret_cast<uintptr_t>(image.borrowed_compute_image));
               mix(image.borrowed_compute_vertical_stack_layers);
-              texref_census->finish(g_this_submit, texref_census_key, o, klass);
+              texref_census->finish(g_this_submit, texref_census_key, o, klass,
+                                    {r.gpu_addr, r.width, r.height, r.depth, r.img_dim,
+                                     r.declared_mip_levels, r.tile_mode,
+                                     static_cast<uint32_t>(r.format), r.num_components,
+                                     r.compression_enabled, r.in_mip_tail});
           }
           perf_texref_sample.finish();
           if (timing_enabled) {

@@ -735,6 +735,7 @@ PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
 PROSPER_NO_SUBMIT_PARKING  selector  #5671  # fold past an unsatisfied WAIT_REG_MEM instead of letting the other queues run
 PROSPER_NO_SUBMIT_TEXTURE_DECODE_SCOPE  unclassified
 PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified
+PROSPER_NO_SUBMIT_THREAD  diagnostic  # =1 calls vkQueueSubmit on the thread that recorded the work, for comparisons
 PROSPER_NO_SWIZZLE  unclassified
 PROSPER_NO_TAIL_LEVEL_SAMPLING  diagnostic  # control arm: a draw reads a rendered mip-tail level through guest memory
 PROSPER_NO_TEXTURE_DECODE_CACHE  unclassified

@@ -87,6 +87,8 @@ public:
     // The volume was rendered: from here it is newer than all of its guest memory. `every_byte_is_its`:
     // the footprint is exactly this volume's, not a bound that may also cover something else.
     void volume_is_newest(bool every_byte_is_its);
+    // Whether still_the_volumes() can tell. False when the footprint was not mapped.
+    bool knows() const { return samples_ != nullptr; }
     // `parts` without what the game wrote since.
     VolumeParts still_the_volumes(const VolumeParts& parts) const;
 

@@ -212,7 +212,7 @@ Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The 
 5 of 7 and 6 of 7 pairs), Dragon Quest VII 1.00 (6 of 16). Kena's submit thread waited 85 instead of
 330 ms per 3 s in the menu, and about 250 instead of 430 ms in the first scene. What remains is ahead of
 4-byte `DMA_DATA` fills and 256-byte `WRITE_DATA` packets that do land there, which the CPU stores
-(`[submitted-work]`, "renderer results made guest bytes").
+(`[submitted-work]`, "writes of the command stream").
 
 ## A run of dispatches that write one image
 

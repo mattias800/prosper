@@ -110,8 +110,15 @@ struct GpuDetileUpload {
     VkDeviceSize source_bytes = 0, output_bytes = 0;
     // The other kind: no `program`, no `input`, but the guest's pages where they are.
     struct GuestPages {
-        const prosper::frontend::GpuRetilePipeline* kernel = nullptr;   // none for linear rows
-        prosper::frontend::GpuRetileParameters layout;
+        struct Level {
+            const prosper::frontend::GpuRetilePipeline* kernel = nullptr;
+            prosper::frontend::GpuRetileParameters layout;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            VkDescriptorSet descriptors = VK_NULL_HANDLE;
+            VkDeviceSize offset = 0;   // of its rows in `output`
+            uint32_t row_texels = 0;   // whole words, so a narrow level's rows are padded
+        };
+        std::vector<Level> levels;   // none for linear rows, which nothing has to untile
         VkBuffer pages = VK_NULL_HANDLE;
         VkDeviceSize offset = 0;   // of linear rows in `pages`
         uint32_t row_texels = 0;   // from one linear row to the next
@@ -124,13 +131,23 @@ struct GpuDetileUpload {
                            : VK_FORMAT_UNDEFINED;
     }
     bool complete() const {
-        if (guest.pages && !guest.kernel) return guest.row_texels >= width;
-        return output && descriptors &&
-               (guest.pages ? guest.kernel->pipeline != VK_NULL_HANDLE
-                            : program && program->pipeline && input);
+        if (guest.pages && guest.levels.empty()) return guest.row_texels >= width;
+        if (guest.pages)
+            return output && std::ranges::all_of(guest.levels, [](const GuestPages::Level& level) {
+                       return level.descriptors && level.kernel->pipeline != VK_NULL_HANDLE;
+                   });
+        return output && descriptors && program && program->pipeline && input;
+    }
+    uint32_t mip_levels() const {
+        return std::max<uint32_t>(1u, static_cast<uint32_t>(guest.levels.size()));
     }
     // Where the image is copied from, once record() is in the command buffer.
-    VkBuffer copy_source(VkBufferImageCopy& region) const {
+    VkBuffer copy_source(VkBufferImageCopy& region, uint32_t level = 0) const {
+        if (level < guest.levels.size()) {
+            region.bufferOffset = guest.levels[level].offset;
+            region.bufferRowLength = guest.levels[level].row_texels;
+            return output;
+        }
         if (!guest.row_texels) return output;
         region.bufferOffset = guest.offset;
         region.bufferRowLength = guest.row_texels;
@@ -138,6 +155,8 @@ struct GpuDetileUpload {
     }
     ~GpuDetileUpload() {
         if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+        for (const GuestPages::Level& level : guest.levels)
+            prosper::gpu::descriptor_pool_cache().release(device, level.pool);
         if (guest.give_back_output && output && output_memory) {
             guest.give_back_output(device, output_bytes, output, output_memory);
             output = VK_NULL_HANDLE;
@@ -207,19 +226,24 @@ private:
         // output may still be read by the copy of an earlier pass.
         VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         before.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        before.dstAccessMask = guest.kernel ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-                                            : VK_ACCESS_TRANSFER_READ_BIT;
+        const bool tiled = !guest.levels.empty();
+        before.dstAccessMask = tiled ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+                                     : VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
-                             guest.kernel ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                                          : VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             tiled ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                   : VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 1, &before, 0, nullptr, 0, nullptr);
-        if (!guest.kernel) return;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, guest.kernel->pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, guest.kernel->layout, 0, 1,
-                                &descriptors, 0, nullptr);
-        vkCmdPushConstants(cmd, guest.kernel->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(guest.layout.words), guest.layout.words.data());
-        vkCmdDispatch(cmd, guest.layout.groups_x, guest.layout.groups_y, guest.layout.groups_z);
+        if (!tiled) return;
+        for (const GuestPages::Level& level : guest.levels) {
+            const auto* const kernel = level.kernel;
+            const auto& layout = level.layout;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel->pipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel->layout, 0, 1,
+                                    &level.descriptors, 0, nullptr);
+            vkCmdPushConstants(cmd, kernel->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                               sizeof(layout.words), layout.words.data());
+            vkCmdDispatch(cmd, layout.groups_x, layout.groups_y, layout.groups_z);
+        }
         VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         after.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;

@@ -13,8 +13,9 @@
 #include "shared/rtt/mrt_extent.hpp"
 #include <vulkan/vulkan.h>
 #include "gpu_detile_upload.h"
+#include "shared/live/gpu_home_copies.hpp"
 #include "mapped_staging.h"
-#include "render_descriptor_pool_cache.h"
+#include "gpu/resources/descriptor_pool_cache_vk.hpp"
 #include "buffer_range_plan.h"
 #include "backend_color_formats.h"   // guest -> host colour/texture format tables
 #include "gpu/resources/device_storage_reads.hpp"   // published at device creation
@@ -31,6 +32,7 @@
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
 #include "fixtures/render_copy.h"   // IWYU pragma: export
 #include "gpu/execute/graphics_pipeline_batch_vk.hpp"   // missing pipelines, side by side
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
 #include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
@@ -47,6 +49,7 @@
 #include "render_reconvergence_shader.hpp"
 #include "gpu/recompiler/spirv_dual_source.hpp"
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
+#include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/resources/word_hash.hpp"
 #include "host/platform/shared_workers.hpp"
 #include "gpu/recompiler/raster_quad_collector.hpp"
@@ -1886,13 +1889,9 @@ inline VkResult render_locked_queue_submit(VkQueue q, uint32_t n, const VkSubmit
         if (origin) *origin = BackendQueueCallOrigin::ShutdownGateRefused;
         return VK_ERROR_DEVICE_LOST;
     }
-    if (prosper::gpu::shared_present_active()) {
-        std::lock_guard<std::mutex> lk(prosper::gpu::shared_present_submit_mutex());
-        if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-        return vkQueueSubmit(q, n, s, f);
-    }
+    const prosper::gpu::SharedQueueLock lock;
     if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-    return vkQueueSubmit(q, n, s, f);
+    return lock.submit(q, n, s, f);
 }
 inline VkResult render_locked_queue_wait_idle(VkQueue q, BackendQueueCallOrigin* origin = nullptr) {
     if (origin) *origin = BackendQueueCallOrigin::NotAttempted;
@@ -1901,11 +1900,7 @@ inline VkResult render_locked_queue_wait_idle(VkQueue q, BackendQueueCallOrigin*
         if (origin) *origin = BackendQueueCallOrigin::ShutdownGateRefused;
         return VK_ERROR_DEVICE_LOST;
     }
-    if (prosper::gpu::shared_present_active()) {
-        std::lock_guard<std::mutex> lk(prosper::gpu::shared_present_submit_mutex());
-        if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-        return vkQueueWaitIdle(q);
-    }
+    const prosper::gpu::SharedQueueLock lock;
     if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
     return vkQueueWaitIdle(q);
 }
@@ -2223,6 +2218,8 @@ inline void return_backend_timestamp_pool(VkDevice dev, VkQueryPool pool) {
     vkDestroyQueryPool(dev, pool, nullptr);
 }
 
+#include "fixtures/draw_guest_homes.h"   // IWYU pragma: export
+
 class BackendSubmissionBatch {
 public:
     BackendSubmissionBatch() = default;
@@ -2251,8 +2248,8 @@ public:
     // cleanups) not yet retired.
     bool deferred_submitted() const { return deferred_.fence != VK_NULL_HANDLE; }
     bool deferred_fence_signaled() const {
-        return deferred_.fence &&
-               vkGetFenceStatus(deferred_.dev, deferred_.fence) == VK_SUCCESS;
+        return deferred_.fence && prosper::gpu::queue_submitter().fence_status(
+                                      deferred_.dev, deferred_.fence) == VK_SUCCESS;
     }
 
     void enqueue(VkCommandBuffer command) {
@@ -2261,6 +2258,9 @@ public:
             backend_pending_submission_batches().fetch_add(1, std::memory_order_acq_rel);
         commands_.push_back(command);
     }
+
+    // What the GPU has to do ahead of everything recorded so far.
+    void enqueue_first(VkCommandBuffer command) { commands_.insert(commands_.begin(), command); }
 
     void note_draws(std::span<const BackendDraw> draws) { work_.add(draws); }
     void begin_gpu_timestamp(VkDevice dev, VkCommandBuffer command,
@@ -2330,6 +2330,7 @@ public:
             prosper::host::wait_for_submitted_gpu_work();   // its cleanups count on that
         if (!commands_.empty())
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
+        draw_guest_homes().bring_home_by_cpu();   // later draws take it for done
         clear_commands();
         release_gpu_timestamp();
         finish_persistent_state(false);
@@ -2376,7 +2377,7 @@ public:
         if (deferred_.fence) return true;
         BackendSubmissionBatchResult result;
         VkFence fence = VK_NULL_HANDLE;
-        if (!submit_commands(dev, queue, false, result, fence)) return false;
+        if (!submit_commands(dev, queue, false, result, fence, /*nobody_waits=*/true)) return false;
         if (result.submit_result != VK_SUCCESS) {
             wait_and_finish(dev, queue, false, result, fence);
             return false;
@@ -2397,7 +2398,8 @@ private:
     // Returns false when the batch returned early (nothing to wait for): poisoned, empty, or no
     // fence. Otherwise the submit was attempted and wait_and_finish() must run.
     bool submit_commands(VkDevice dev, VkQueue queue, bool backend_trace,
-                         BackendSubmissionBatchResult& result, VkFence& fence) {
+                         BackendSubmissionBatchResult& result, VkFence& fence,
+                         bool nobody_waits = false) {
         result.command_buffers = commands_.size();
         if (pending_resources_abandoned_) {
             result.submit_result = VK_ERROR_DEVICE_LOST;
@@ -2414,6 +2416,7 @@ private:
             return false;
         }
         if (commands_.empty()) return false;
+        draw_guest_homes().bring_home_by_cpu();   // those the GPU does not bring
 
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = static_cast<uint32_t>(commands_.size());
@@ -2430,8 +2433,13 @@ private:
                          commands_.size());
             std::fflush(stderr);
         }
-        result.submit_result = render_locked_queue_submit(queue, 1, &submit, fence,
-                                                         &result.submit_origin);
+        if (nobody_waits && prosper::gpu::submit_thread_enabled()) {
+            result.submit_result = prosper::gpu::queue_submitter().submit(queue, commands_, fence);
+            result.submit_origin = BackendQueueCallOrigin::DriverCalled;
+        } else {
+            result.submit_result =
+                render_locked_queue_submit(queue, 1, &submit, fence, &result.submit_origin);
+        }
         result.queue_submits = 1;
         if (backend_trace) {
             std::fprintf(stderr,
@@ -2449,14 +2457,17 @@ private:
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
             const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
-            result.wait_result = vkWaitForFences(
-                dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
+            result.wait_result = prosper::gpu::queue_submitter().wait_for_fence(
+                dev, fence, 5ull * 1000 * 1000 * 1000);
             result.fence_wait_result = result.wait_result;
             result.fence_waits = 1;
             work.waited(prosper::diagnostics::perf::now_ns() - wait_start_ns, result.wait_result);
             // Preserve lifetime safety even if the bounded diagnostic wait expires.
-            if (result.wait_result != VK_SUCCESS)
-                result.wait_result = render_locked_queue_wait_idle(queue, &result.idle_origin);
+            // Only a wait that expired becomes a success by it: a submit that failed never ran.
+            if (result.wait_result != VK_SUCCESS) {
+                const VkResult idle = render_locked_queue_wait_idle(queue, &result.idle_origin);
+                if (result.wait_result == VK_TIMEOUT) result.wait_result = idle;
+            }
         }
         if (backend_trace) {
             std::fprintf(stderr, "[backend-trace] fence-wait end result=%d\n",
@@ -3845,6 +3856,21 @@ inline void make_room_for_backend_submission() {
         deferred_backend_submissions().numbered ? kMaxDeferredBackendSubmissions - 1 : 0);
 }
 
+// Records the copies that bring kept compute results to the guest pages the batch reads, as part of
+// `number`: whoever touches those pages waits for it from here on, so the submit follows at once.
+inline void record_draw_guest_homes(const RenderVkCtx& ctx, BackendSubmissionBatch& batch,
+                                    uint32_t number) {
+    if (draw_guest_homes().empty()) return;
+    const RenderCommandPoolLease lease = acquire_render_command_pool(ctx.dev, ctx.qfi);
+    if (!lease) return;   // the CPU does it ahead of the submit
+    auto owners = std::make_shared<std::vector<std::shared_ptr<void>>>();
+    batch.add_cleanup([dev = ctx.dev, qfi = ctx.qfi, lease, owners]() {
+        release_render_command_pool(dev, qfi, lease);
+    });
+    if (draw_guest_homes().record(lease.command, number, *owners))
+        batch.enqueue_first(lease.command);
+}
+
 // Submit `batch` and return without waiting for it. A trailing global memory barrier is appended
 // so every later command on the queue -- the dispatch that follows, a readback's copy -- is
 // ordered after, and sees the writes of, the whole batch: the dependency the CPU fence wait used
@@ -3891,11 +3917,19 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         // A refused or failed submit finishes the batch here, and its failure cleanups touch the
         // persistent-resource domain. Same guard as retirement.
         const BackendPersistentResourceGuard guard;
+        if (number) record_draw_guest_homes(ctx, *batch, number);
         if (!batch->submit_deferred(ctx.dev, ctx.queue)) {
             batch.reset();   // completes (runs cleanups) inside the guard
-            if (number) numbers.failed(number);
+            if (number) {
+                // The CPU does what was promised, then says that the batch is over.
+                prosper::host::wait_for_gpu_completion(number - 1,
+                                                       prosper::host::GpuCompletionReader::Retire);
+                draw_guest_homes().submitted(false);
+                numbers.failed(number);
+            }
             return false;
         }
+        draw_guest_homes().submitted(true);
         if (number) prosper::host::note_gpu_work_submitted(number);
     }
     if (prosper::diagnostics::perf::enabled())
@@ -10107,8 +10141,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             stderr,
             "[render] descriptor pool count overflow; no descriptor-bearing draw admission\n");
     if (descriptor_sets && descriptor_pool_counts_fit) {
-        shared_descriptor_pool = render_descriptor_pool_cache().acquire(
-            dev, RenderDescriptorPoolCache::rounded(
+        shared_descriptor_pool = prosper::gpu::descriptor_pool_cache().acquire(
+            dev, prosper::gpu::DescriptorPoolCache::rounded(
                      static_cast<uint32_t>(descriptor_sets), static_cast<uint32_t>(storage_buffers),
                      static_cast<uint32_t>(sampled_images), static_cast<uint32_t>(storage_images)));
         if (shared_descriptor_pool) resource_reuse_stats.descriptor_pools = 1;
@@ -11580,7 +11614,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                            r.tex_rgba && !r.persistent_render_target_id &&
                                            !r.persistent_depth_target_id && !r.gpu_detile &&
                                            !r.has_uniform_color && r.uploaded_mip_levels > 1u;
-                    if (guest_mip_chain) {
+                    if (r.gpu_detile && r.gpu_detile->mip_levels() > 1u) {
+                        guest_mip_chain = true;
+                        tex_mip_levels = r.gpu_detile->mip_levels();
+                    } else if (guest_mip_chain) {
                         uint32_t full = 1;
                         for (uint32_t m = std::max({r.tw, r.th, r.td}); m > 1; m >>= 1) full++;
                         const uint32_t levels = std::min({r.uploaded_mip_levels, full, 16u});
@@ -11959,6 +11996,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             // (Evergate's title froze the publish rate — snapshot-gate catch).
                             if (r.gpu_detile) {
                                 upload.gpu_detile = r.gpu_detile;
+                                upload.guest_mip_levels = guest_mip_chain;
                                 // Borrow the upload owner's separate mapped result buffer. The
                                 // ordinary storage completion/writeback path below remains in charge.
                                 const auto& readback = r.gpu_detile->readback;
@@ -13449,9 +13487,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 const uint32_t ld = std::max(upload.key.depth >> level, 1u);
                 region.imageExtent = {lw, lh, ld};
                 offset += backend_texture_bytes(upload.key.format, lw, lh, ld, layers);
+                if (upload.gpu_detile) (void)upload.gpu_detile->copy_source(region, level);
             }
-            vkCmdCopyBufferToImage(cmd, upload.staging, upload.image,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+            vkCmdCopyBufferToImage(
+                cmd, upload.gpu_detile ? upload.gpu_detile->output : upload.staging, upload.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
         } else if (!upload.assembled_target_mips) {
             VkBufferImageCopy tc{};
             tc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
@@ -15233,7 +15273,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (v.fs) vkDestroyShaderModule(dev, v.fs, nullptr);
             }
             if (shared_descriptor_pool)
-                render_descriptor_pool_cache().release(dev, shared_descriptor_pool);
+                prosper::gpu::descriptor_pool_cache().release(dev, shared_descriptor_pool);
             for (const auto& [key, layout] : shared_pipeline_layouts)
                 if (layout.handle && !layout.persistent)
                     vkDestroyPipelineLayout(dev, layout.handle, nullptr);

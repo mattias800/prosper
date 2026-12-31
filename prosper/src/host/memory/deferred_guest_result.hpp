@@ -96,6 +96,8 @@ uint64_t guest_result_bytes_copied_home();
 // all of them could be noted; then the caller has to wait for the dispatch itself.
 bool add_pending_gpu_write_in_all_views(uint64_t addr, uint64_t bytes, uint64_t number);
 
+// Whether a page of the range still hides a result that nobody has copied or promised home.
+bool guest_pages_hide_results(uint64_t addr, uint64_t bytes);
 // Copy home every deferred byte in [addr, addr+bytes) and open the pages.
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader);
 // The same by the GPU, for a dispatch that works on such memory in place. In two steps, because a

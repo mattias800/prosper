@@ -3145,7 +3145,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool guest_page_detile =
                   resource_persistent_invalidation && !decode_key.renderer_overlay_version &&
                   !cpu_rtt_copy_diagnostics &&
-                  left_to_the_gpu(r, fr.texture_format, TextureDecodeKeyHash{}(decode_key));
+                  left_to_the_gpu(
+                      r, fr.texture_format,
+                      keeps_guest_texels &&
+                          fr.texture_format ==
+                              (native_uint_sampled ? uint_sampled_format : native_texels),
+                      keeps_guest_texels ? packed_plan : nullptr,
+                      TextureDecodeKeyHash{}(decode_key));
               const bool defer_detile_pixels =
                   (gpu_detile_shape || guest_page_detile) && !resource_compute_depth_hybrid &&
                   !resource_compute_image_hit && live_rtt == g_rtt.end() &&
@@ -3900,7 +3906,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   !resource_compute_depth_hybrid;
               if (guest_page_detile && !rtt_hit && !dcc_fast_clear_done &&
                   !resource_compute_depth_hybrid) {
-                  fr.gpu_detile = upload_guest_pages(r, sampled_source_addr, fr.texture_format);
+                  fr.gpu_detile = upload_guest_pages(r, sampled_source_addr, fr.texture_format,
+                                                     keeps_guest_texels ? packed_plan : nullptr);
                   const auto kept = persistent_decoded_textures.find(decode_key);
                   if (kept != persistent_decoded_textures.end()) kept->second.left_behind = true;
               } else if (gpu_detile_candidate) {

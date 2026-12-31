@@ -118,7 +118,7 @@ bool backend_texture_plane_span_valid(const FrameResource& resource) {
                ((resource.img_dim == 3 && upload.faces == 6) ||
                 (resource.img_dim == 1 && upload.faces == 1)) &&
                resource.sample_count == 1 && resource.td == 1 &&
-               resource.declared_mip_levels == 1 &&
+               (resource.declared_mip_levels == 1 || upload.mip_levels() > 1) &&
                resource.tw == upload.width && uint64_t(resource.th) == uint64_t(upload.height) * upload.faces &&
                resource.texture_format == upload.output_format() && upload.complete();
     }

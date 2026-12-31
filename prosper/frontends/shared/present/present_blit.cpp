@@ -4,6 +4,7 @@
 #include "shared/present/present_handoff_trace.hpp"
 #include "fixtures/render_runner.h"            // render_vk_ctx()
 #include "gpu/execute/gpu_execute.hpp"        // shared_present_submit_mutex / shared_present_active
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/present/videoout_present.hpp"    // lock-coherent VideoOut front identity
 #include "host/platform/gpu_submit_gate.hpp"    // #3225: refuse submits once the frontend shuts down
 #include <mutex>
@@ -215,11 +216,10 @@ bool present_blit_publish(VkImage src, VkImageLayout src_layout, VkFormat src_fo
         prosper::GpuSubmitRegion submit_gate;
         if (!submit_gate.admitted()) { trace.emit(prosper::perf::PresentHandoffEvent::PublishShutdownDeclined); return false; }
         // Serialize the host submit CALL against prosper-app's present submits on the shared queue.
-        std::unique_lock<std::mutex> qlk(prosper::gpu::shared_present_submit_mutex(), std::defer_lock);
         const auto queue_begin = trace.now();
-        if (prosper::gpu::shared_present_active()) qlk.lock();
+        const prosper::gpu::SharedQueueLock queue_lock;
         trace.emit(prosper::perf::PresentHandoffEvent::PublishQueueLock, 0, queue_begin);
-        sr = vkQueueSubmit(s.queue, 1, &si, s.blit_fence);
+        sr = queue_lock.submit(s.queue, 1, &si, s.blit_fence);
     }
     trace.emit(prosper::perf::PresentHandoffEvent::PublishSubmit, static_cast<int>(sr));
     if (sr != VK_SUCCESS) return false;
@@ -315,7 +315,10 @@ void present_blit_release(int slot) {
 void present_blit_reset() {
     PresentBlitState& s = S();
     std::lock_guard<std::mutex> lk(s.mx);
-    if (s.dev) vkDeviceWaitIdle(s.dev);
+    if (s.dev) {
+        const prosper::gpu::SharedQueueLock queue_lock;
+        vkDeviceWaitIdle(s.dev);
+    }
     if (s.dev)
         for (auto& sl : s.slots) { destroy_slot_image(s, sl); sl.state = SlotState::Free; sl.cmd = VK_NULL_HANDLE; }
     if (s.dev) {

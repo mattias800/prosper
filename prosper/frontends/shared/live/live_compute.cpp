@@ -44,6 +44,7 @@
 #include "shared/live/dispatch_repeats.hpp"
 #include "shared/live/left_images.hpp"
 #include "shared/live/gpu_home_copies.hpp"
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "shared/live/home_copy_census.hpp"
 #include "shared/live/idle_compute_memory.hpp"
 #include "shared/live/kept_retile_output.hpp"
@@ -1350,7 +1351,10 @@ struct VulkanComputeContext : DispatchObjects {
         persist_pipeline_cache();
         if (pipeline_cache) vkDestroyPipelineCache(device, pipeline_cache, nullptr);
         if (borrowed) return;                       // renderer owns the device/instance
-        if (device) vkDestroyDevice(device, nullptr);
+        if (device) {
+            prosper::gpu::descriptor_pool_cache().forget(device);
+            vkDestroyDevice(device, nullptr);
+        }
         if (instance) vkDestroyInstance(instance, nullptr);
     }
 
@@ -3701,7 +3705,7 @@ struct VulkanComputeContext : DispatchObjects {
 
     // The retile's buffers and descriptors, and the bridge. Only for work never submitted, or completed.
     void release_retile_output(BoundImage& image) {
-        if (image.retile_pool) vkDestroyDescriptorPool(device, image.retile_pool, nullptr);
+        prosper::gpu::descriptor_pool_cache().release(device, image.retile_pool);
         image.retile_pool = VK_NULL_HANDLE;
         image.retile_set = VK_NULL_HANDLE;
         image.retile_device_output.destroy(*this);
@@ -7107,15 +7111,16 @@ bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
     bool any = false;
     while (!chained.empty() && !completion_unproven) {
         ChainedDispatch& oldest = chained.front();
-        VkResult result = vkGetFenceStatus(device, oldest.objects.dispatch_fence);
+        VkResult result =
+            prosper::gpu::queue_submitter().fence_status(device, oldest.objects.dispatch_fence);
         if (result == VK_NOT_READY) {
             if (!wait || chained.size() <= leave) break;
             const auto start = std::chrono::steady_clock::now();
             const prosper::diagnostics::perf::GpuWaitReason waits("room for the next dispatch");
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
-            result = vkWaitForFences(device, 1, &oldest.objects.dispatch_fence, VK_TRUE,
-                                     30ull * 1000 * 1000 * 1000);
+            result = prosper::gpu::queue_submitter().wait_for_fence(
+                device, oldest.objects.dispatch_fence, 30ull * 1000 * 1000 * 1000);
             prosper::host::note_gpu_completion_wait(
                 prosper::host::GpuCompletionReader::Retire,
                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -7125,15 +7130,12 @@ bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
         if (result != VK_SUCCESS) {
             // The guest was already told that these ran, so nothing after them can be trusted. The
             // GPU may still use everything they hold: it stays.
-            std::fprintf(stderr,
-                         "[compute] a dispatch of 0x%llx (submit %llu, order %llu) did not finish: "
-                         "result=%d, %zu more behind it. Live compute stops here.\n",
-                         static_cast<unsigned long long>(oldest.program),
-                         static_cast<unsigned long long>(oldest.submit_no),
-                         static_cast<unsigned long long>(oldest.command_order), int(result),
-                         chained.size() - 1);
             device_lost = true;
             completion_unproven = true;
+            // Earlier work may still be running, and the process is about to end.
+            if (prosper::gpu_submit_gate_shutting_down()) return any;
+            prosper::frontend::note_dispatch_unfinished(
+                oldest.program, oldest.submit_no, oldest.command_order, result, chained.size() - 1);
             prosper::host::set_gpu_completion_word(nullptr);   // nobody waits for them any more
             return any;
         }
@@ -12131,7 +12133,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                    "retile-compare-descriptor");
                     if (bound) bi.fused_retile = &fused;
                     else {
-                        if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
+                        prosper::gpu::descriptor_pool_cache().release(ctx.device, bi.retile_pool);
                         bi.retile_pool = VK_NULL_HANDLE; bi.retile_set = VK_NULL_HANDLE;
                     }
                 }
@@ -13307,11 +13309,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         bool submit_gate_refused = false;
         {
             prosper::GpuSubmitRegion submit_gate;
-            std::unique_lock<std::mutex> lk(prosper::gpu::shared_present_submit_mutex(), std::defer_lock);
             if (!submit_gate.admitted()) {
                 submit_gate_refused = true;
             } else {
-                if (prosper::gpu::shared_present_active()) lk.lock();
+                const bool on_its_thread = running && prosper::gpu::submit_thread_enabled();
+                std::optional<prosper::gpu::SharedQueueLock> lk;
+                if (!on_its_thread) lk.emplace();
                 g_live_compute_queue_submit_attempts.fetch_add(1, std::memory_order_relaxed);
                 submission_entered = true;
                 prosper::frontend::note_dispatch_submitted(item, running);
@@ -13324,7 +13327,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 compute_submit_rc = VkResult(g_forced_queue_submit_result_for_test.exchange(
                     VK_SUCCESS, std::memory_order_acq_rel));
                 if (compute_submit_rc == VK_SUCCESS)
-                    compute_submit_rc = vkQueueSubmit(ctx.queue, 1, &submit, ctx.dispatch_fence);
+                    compute_submit_rc =
+                        on_its_thread
+                            ? prosper::gpu::queue_submitter().submit(
+                                  ctx.queue, {submit.pCommandBuffers, submit.commandBufferCount},
+                                  ctx.dispatch_fence)
+                            : lk->submit(ctx.queue, 1, &submit, ctx.dispatch_fence);
             }
         }
         if (running && !submit_gate_refused && compute_submit_rc != VK_SUCCESS) {
@@ -13360,8 +13368,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
             const auto fence_wait_start = ComputeClock::now();
-            const VkResult wait_result = vkWaitForFences(ctx.device, 1, &ctx.dispatch_fence,
-                                                         VK_TRUE, 30ull * 1000 * 1000 * 1000);
+            const VkResult wait_result = prosper::gpu::queue_submitter().wait_for_fence(
+                ctx.device, ctx.dispatch_fence, 30ull * 1000 * 1000 * 1000);
             const auto fence_waited = ComputeClock::now() - fence_wait_start;
             prosper::frontend::note_compute_fence_wait(item, fence_waited, wait_result);
             prosper::frontend::compute_wait_census().add(
@@ -13384,9 +13392,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // device is lost.
                 prosper::GpuSubmitRegion drain_gate;
                 if (!ctx.device_lost && drain_gate.admitted()) {
-                    std::unique_lock<std::mutex> qlk(prosper::gpu::shared_present_submit_mutex(),
-                                                     std::defer_lock);
-                    if (prosper::gpu::shared_present_active()) qlk.lock();
+                    const prosper::gpu::SharedQueueLock queue_lock;
                     const VkResult drain_result = vkQueueWaitIdle(ctx.queue);
                     completion_proven = drain_result == VK_SUCCESS;
                     // Soft: this drain runs INSIDE the queue-wait failure path, which has already
@@ -14198,11 +14204,9 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
     prosper::GpuSubmitRegion submit_gate;
     bool submitted = vkEndCommandBuffer(command) == VK_SUCCESS && submit_gate.admitted();
     if (submitted) {
-        std::unique_lock<std::mutex> lk(prosper::gpu::shared_present_submit_mutex(),
-                                        std::defer_lock);
-        if (prosper::gpu::shared_present_active()) lk.lock();
+        const prosper::gpu::SharedQueueLock lock;
         prosper::host::note_gpu_work_submitted(number);
-        submitted = vkQueueSubmit(ctx.queue, 1, &submit, ctx.dispatch_fence) == VK_SUCCESS;
+        submitted = lock.submit(ctx.queue, 1, &submit, ctx.dispatch_fence) == VK_SUCCESS;
     }
     if (!submitted) {
         gpu_completion_number_failed(number);
