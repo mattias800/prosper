@@ -1,6 +1,8 @@
 // gpu_submit_gate.cpp — see gpu_submit_gate.hpp (#3225).
 #include "host/platform/gpu_submit_gate.hpp"
 
+#include "diagnostics/perf/gpu_loss.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -74,6 +76,7 @@ void gpu_submit_gate_leave() {
 }
 
 void gpu_submit_gate_begin_shutdown() {
+    diagnostics::perf::note_submissions_closed(true);
     // Under the waiter's mutex so a drain cannot check the flag, decide to sleep, and miss this
     // transition — the same reason prosper_request_stop() takes the lifecycle mutex.
     {
@@ -114,6 +117,7 @@ bool gpu_submit_gate_drain(int timeout_ms) {
 }
 
 void gpu_submit_gate_reset() {
+    diagnostics::perf::note_submissions_closed(false);
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_state.store(0, std::memory_order_seq_cst);
