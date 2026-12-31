@@ -431,8 +431,8 @@ PROSPER_HASH_STATS  unclassified
 PROSPER_HDR  unclassified
 PROSPER_HOSTWRITEWATCH  unclassified
 PROSPER_HOST_DISPLAY_MODE  unclassified
+PROSPER_HOST_KEYBOARD  host-capability  # hand the title the host's keyboard as a keyboard; default: its keys only drive the controller
 PROSPER_HOST_WAIT_OBSERVE  unclassified
-PROSPER_HTILE_UNIFORMLOG  unclassified
 PROSPER_HWBP  unclassified
 PROSPER_HWBP_ALLTHREADS  unclassified
 PROSPER_HWBP_ANOM  unclassified

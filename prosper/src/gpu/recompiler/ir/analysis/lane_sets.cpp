@@ -53,6 +53,8 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     number_dominators(cfg);
     name_loop_left(cfg, ins, values, options.wave_size);
     if (options.follow_flags) follow_flags(cfg, ins, values, options.wave_size);
+    final_ = true;
+    wider_.resize(parent_.size());
 }
 
 // One relation can be what the next one needs. Stopping early only leaves some unproved.
@@ -399,6 +401,34 @@ bool LaneSets::within(LaneSet inner, LaneSet outer) const {
     if (is_union(outer))
         return std::ranges::any_of(unions_[outer - kFirstUnion],
                                    [&](LaneSet member) { return within(inner, member); });
+    if (!final_ || inner >= parent_.size() || outer >= parent_.size())
+        return named_within(inner, outer);
+    return wider_than(inner)[outer];
+}
+
+// named_within() for every outer set in one walk.
+const std::vector<bool>& LaneSets::wider_than(LaneSet set) const {
+    std::vector<bool>& row = wider_[set];
+    if (!row.empty()) return row;
+    row.resize(parent_.size());
+    const auto add = [&](LaneSet outer) {
+        if (outer < row.size()) row[outer] = true;
+    };
+    for (size_t hop = 0; hop < parent_.size() && set < parent_.size(); ++hop) {
+        if (set < whole_quads_.size()) std::ranges::for_each(whole_quads_[set], add);
+        if (const auto also = also_within_.find(set); also != also_within_.end())
+            for (const LaneSet wider : also->second) {
+                add(wider);
+                for (LaneSet outer = 0; outer < row.size(); ++outer)
+                    if (!row[outer] && within(wider, outer)) row[outer] = true;
+            }
+        set = parent_[set];
+        add(set);
+    }
+    return row;
+}
+
+bool LaneSets::named_within(LaneSet inner, LaneSet outer) const {
     // The relation is acyclic by construction; the bound only keeps a defect from hanging.
     for (size_t hop = 0; hop < parent_.size() && inner < parent_.size(); ++hop) {
         if (inner < whole_quads_.size() &&

@@ -79,6 +79,19 @@ void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote wh
 }
 
 namespace {
+// The byte or halfword at byte address `lo` of the dword `word`. A halfword at byte 3 goes on in `next`.
+uint32_t narrow_word(SpirvCompute& b, uint32_t word, uint32_t next, uint32_t lo, uint32_t bits,
+                     bool sign_extend) {
+    const uint32_t shift =
+        b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, lo, b.uconst(3)), b.uconst(3));
+    const uint32_t from_next = b.sel(b.ucmp(Op_IEqual, shift, b.uconst(24)),
+                                     b.ibin(Op_ShiftLeftLogical, next, b.uconst(8)), b.uconst(0));
+    const uint32_t joined =
+        b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, word, shift), from_next);
+    return sign_extend ? b.bfe_s(joined, b.uconst(0), b.uconst(bits))
+                       : b.bfe_u(joined, b.uconst(0), b.uconst(bits));
+}
+
 // What the program or the launch left in a scalar register. sreg_word_may_be_fabricated is no guide
 // here: Astro Bot's cs_500571000 writes both words on every path, and they still carry its mark. An
 // address that is wrong finds no memory and is noted.
@@ -94,6 +107,7 @@ struct LoadedBuffer {
     GuestTableReader table;
     std::array<uint32_t, 4> word;
     uint32_t stride, dwords;
+    GuestAddress bytes;   // the size
     uint32_t missed;   // some dword in range is not in memory
 
     static std::optional<LoadedBuffer> of(SpirvCompute& b, const RegState& rs,
@@ -112,13 +126,13 @@ struct LoadedBuffer {
         const uint32_t unit = b.sel(b.ucmp(Op_IEqual, stride, b.uconst(0)), b.uconst(1), stride);
         // The size as scalar_buffer_dword_count has it. 2^34 bytes or more is no limit.
         const uint32_t high = b.umul_hi(unit, word[2]);
+        const uint32_t low = b.ibin(Op_IMul, unit, word[2]);
         const uint32_t dwords =
             b.sel(b.ucmp(Op_ULessThan, high, b.uconst(4)),
-                  b.ibin(Op_BitwiseOr,
-                         b.ibin(Op_ShiftRightLogical, b.ibin(Op_IMul, unit, word[2]), b.uconst(2)),
+                  b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, low, b.uconst(2)),
                          b.ibin(Op_ShiftLeftLogical, high, b.uconst(30))),
                   b.uconst(~0u));
-        return LoadedBuffer{b, *table, word, stride, dwords, b.bfalse()};
+        return LoadedBuffer{b, *table, word, stride, dwords, {low, high}, b.bfalse()};
     }
     [[nodiscard]] GuestAddress base() const {
         return {word[0], b.ibin(Op_BitwiseAnd, word[1], b.uconst(0xffff))};
@@ -217,7 +231,7 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
 
 // A descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) reads zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
-    if (is_store || is_atomic || is_format || raw_subword) return false;
+    if (is_store || is_atomic || is_format) return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
     if (!buffer) return false;
     const uint32_t index = idxen ? val(in.src[0]) : b.uconst(0);
@@ -245,7 +259,24 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
                b.uconst(0));
     const uint32_t addressable = b.ucmp(Op_ULessThan, in_buffer.hi, b.uconst(4));
     std::array<uint32_t, 4> values{};
-    for (uint32_t k = 0; k < n; ++k) {
+    if (raw_subword) {
+        const uint32_t last = b.uconst(raw_bits / 8 - 1);   // the last byte of the access
+        const uint32_t in_record =
+            b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
+                  b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, last), buffer->stride));
+        const GuestAddress end = in_buffer.plus(b, last, b.uconst(0));
+        const uint32_t in_bytes = b.lor(b.ucmp(Op_ULessThan, end.hi, buffer->bytes.hi),
+                                        b.land(b.ucmp(Op_IEqual, end.hi, buffer->bytes.hi),
+                                               b.ucmp(Op_ULessThan, end.lo, buffer->bytes.lo)));
+        const uint32_t inside =
+            b.land(linear, b.bsel(by_record, b.land(record_exists, in_record), in_bytes));
+        const uint32_t word = buffer->load(start, inside, coherent_load);
+        const uint32_t next =
+            raw_bits == 16 ? buffer->load(start.plus(b, last, b.uconst(0)), inside, coherent_load)
+                           : b.uconst(0);
+        values[0] = narrow_word(b, word, next, start.lo, raw_bits, raw_signed);
+    }
+    for (uint32_t k = 0; k < n && !raw_subword; ++k) {
         const uint32_t in_record =
             b.lor(b.ucmp(Op_IEqual, oob, b.uconst(1)),
                   b.ucmp(Op_ULessThan, b.ibin(Op_IAdd, within, b.uconst(k * 4)), buffer->stride));
@@ -305,18 +336,9 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
         const GuestAddress at = c ? base.plus(b, b.uconst(c * 4), b.uconst(0)) : base;
         values[c] = dword(at);
         if (access.bits == 32) continue;
-        // A halfword at byte 3 continues in the next dword.
         const uint32_t next =
             access.bits == 16 ? dword(at.plus(b, b.uconst(1), b.uconst(0))) : b.uconst(0);
-        const uint32_t shift =
-            b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, at.lo, b.uconst(3)), b.uconst(3));
-        const uint32_t from_next =
-            b.sel(b.ucmp(Op_IEqual, shift, b.uconst(24)),
-                  b.ibin(Op_ShiftLeftLogical, next, b.uconst(8)), b.uconst(0));
-        const uint32_t joined =
-            b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftRightLogical, values[c], shift), from_next);
-        values[c] = access.sign_extend ? b.bfe_s(joined, b.uconst(0), b.uconst(access.bits))
-                                       : b.bfe_u(joined, b.uconst(0), b.uconst(access.bits));
+        values[c] = narrow_word(b, values[c], next, at.lo, access.bits, access.sign_extend);
     }
     table->note(rs, missed, GuestTableNote::NoMemory, base, in.pc);
     for (uint32_t c = 0; c < access.components; ++c) {

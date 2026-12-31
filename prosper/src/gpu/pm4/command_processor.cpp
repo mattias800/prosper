@@ -3860,17 +3860,14 @@ int flush_deferred_streams() {
 // rejection. This is deliberately correctness-first despite the bounded mapping lookups.
 // Tactics Ogre's movie upload is the decisive disjoint case: thousands of row copies target its
 // Y/UV staging textures while later waits and indirect-register packets read separate allocations.
-static bool retained_dma_destination_overlaps(
-        const std::vector<GpuState::DmaCopy>& copies, uint64_t address, uint64_t bytes) {
-    for (const GpuState::DmaCopy& copy : copies) {
+bool GpuState::retained_dma_destination_overlaps(uint64_t address, uint64_t bytes) {
+    dma_destinations_.follow(dma_copies, [](const DmaCopy& copy) -> RetainedDestinations::Range {
         // GDS destinations are offsets into the private 64 KiB share, not guest VAs. Treating the
         // live Astro Bot offset 0x24 as an unknown guest address made it overlap every wait.
-        if ((copy.sels & 0xffu) == kDmaSelGds) continue;
-        if (guest_memory_topology_relation(address, bytes, copy.dst, copy.bytes) !=
-            GuestMemoryTopologyRelation::Disjoint)
-            return true;
-    }
-    return false;
+        if ((copy.sels & 0xffu) == kDmaSelGds) return {};
+        return {copy.dst, copy.bytes};
+    });
+    return dma_destinations_.may_overlap(address, bytes);
 }
 
 // Memory effects retained after the first address DMA are earlier producers too. An eager reader
@@ -3878,21 +3875,18 @@ static bool retained_dma_destination_overlaps(
 // `DMA(A) -> WRITE_DATA(B) -> SET_REGS_INDIRECT(B)` and the immediate-DMA/wait sibling both depend
 // on B. Inspect every earlier retained destination and require the same authoritative physical-
 // topology proof as above. GDS destinations are offsets into the private share, not guest ranges.
-static bool retained_ordered_effect_destination_overlaps(
-        const std::vector<GpuState::MemoryEffect>& effects, uint64_t address, uint64_t bytes) {
-    for (const GpuState::MemoryEffect& effect : effects) {
-        const Pm4Command& command = effect.cmd;
-        if (command.kind == Pm4Command::Kind::DmaData &&
-            dma_data_dst_sel(command) == kDmaSelGds)
-            continue;
-        uint64_t destination = 0, effect_bytes = 0;
-        effect_span(command, &destination, &effect_bytes);
-        if (!destination || !effect_bytes) continue;
-        if (guest_memory_topology_relation(address, bytes, destination, effect_bytes) !=
-            GuestMemoryTopologyRelation::Disjoint)
-            return true;
-    }
-    return false;
+bool GpuState::retained_effect_destination_overlaps(uint64_t address, uint64_t bytes) {
+    effect_destinations_.follow(ordered_memory_effects,
+                                [](const MemoryEffect& effect) -> RetainedDestinations::Range {
+                                    const Pm4Command& command = effect.cmd;
+                                    if (command.kind == Pm4Command::Kind::DmaData &&
+                                        dma_data_dst_sel(command) == kDmaSelGds)
+                                        return {};
+                                    RetainedDestinations::Range range;
+                                    effect_span(command, &range.begin, &range.bytes);
+                                    return range;
+                                });
+    return effect_destinations_.may_overlap(address, bytes);
 }
 
 enum class OrderedQwordOverlay { Untouched, Touched, Ambiguous };
@@ -4243,9 +4237,13 @@ static void diagnose_ordered_wait_acceptance(
 // retention. Called at a DMA-overlap dependency point (WAIT_REG_MEM / SetRegsIndirect / Jump
 // that reads a retained DMA's destination) so the dependent command sees the DMA-written data —
 // in-order execution, matching real hardware where there is no "rejection", only ordering.
-void apply_retained_dma_copies(std::vector<GpuState::DmaCopy>& copies) {
+// `destinations` is the index over the same list: a list that is emptied and filled again to the same
+// length can look like the one it has already taken in.
+void apply_retained_dma_copies(std::vector<GpuState::DmaCopy>& copies,
+                               RetainedDestinations& destinations) {
     for (const auto& copy : copies) execute_ordered_dma_copy(copy, nullptr);
     copies.clear();
+    destinations.clear();
 }
 
 // State-at-draw snapshot (see the declaration). One snapshot is shared by consecutive work items
@@ -4299,17 +4297,17 @@ void GpuState::apply(const Pm4Command& c) {
             if (c.regs_vaddr == 0 || c.num_regs == 0 || c.num_regs > kMaxRegsPerPacket) return;
             const uint64_t regs_bytes =
                 static_cast<uint64_t>(c.num_regs) * sizeof(ShaderReg);
-            const bool overlaps_dma = !dma_copies.empty() &&
-                retained_dma_destination_overlaps(dma_copies, c.regs_vaddr, regs_bytes);
-            const bool overlaps_effect = !ordered_memory_effects.empty() &&
-                retained_ordered_effect_destination_overlaps(
-                    ordered_memory_effects, c.regs_vaddr, regs_bytes);
+            const bool overlaps_dma =
+                !dma_copies.empty() && retained_dma_destination_overlaps(c.regs_vaddr, regs_bytes);
+            const bool overlaps_effect =
+                !ordered_memory_effects.empty() &&
+                retained_effect_destination_overlaps(c.regs_vaddr, regs_bytes);
             // The executor runs the retained work in its order; the fold is taken up again here.
             if ((overlaps_dma || overlaps_effect) && pause_before(c.regs_vaddr)) break;
             if (overlaps_dma) {
                 // In-order execution (#2975): apply the retained DMAs so the reader sees the
                 // copied bytes, then proceed. Real hardware has no "rejection" — only ordering.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (overlaps_effect) {
                 // Effect overlaps are a different mechanism (retained WRITE_DATA, not DMA) and
@@ -4869,12 +4867,11 @@ void GpuState::apply(const Pm4Command& c) {
         case K::WaitRegMem: {
             last_cp_sync_order = command_order; ++cp_sync_packets_seen;   // #3574
             const bool wait_overlaps_dma = !dma_copies.empty() && c.wm_valid && c.wm_addr &&
-                !(c.wm_addr & 3) &&
-                retained_dma_destination_overlaps(dma_copies, c.wm_addr, 8);
+                                           !(c.wm_addr & 3) &&
+                                           retained_dma_destination_overlaps(c.wm_addr, 8);
             const bool wait_overlaps_effect = !ordered_memory_effects.empty() && c.wm_valid &&
-                c.wm_addr && !(c.wm_addr & 3) &&
-                retained_ordered_effect_destination_overlaps(
-                    ordered_memory_effects, c.wm_addr, 8);
+                                              c.wm_addr && !(c.wm_addr & 3) &&
+                                              retained_effect_destination_overlaps(c.wm_addr, 8);
             bool ordered_wait_satisfied = false;
             const bool wait_value_needed =
                 (wait_overlaps_effect && !wait_overlaps_dma) ||
@@ -4912,7 +4909,7 @@ void GpuState::apply(const Pm4Command& c) {
                 // In-order execution (#2975): apply the retained DMAs so the wait observes the
                 // copied bytes. Real hardware has no "rejection" — the DMA engine writes, then
                 // the wait polls the written value and proceeds.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (wait_overlaps_effect && !ordered_wait_satisfied) {
                 dma_execution_rejected = true;
@@ -5224,14 +5221,13 @@ void GpuState::apply(const Pm4Command& c) {
                 c.jump_valid ? static_cast<uint64_t>(c.jump_dwords) * 4u : 0u;
             const bool target_awaits_copy =
                 !dma_copies.empty() && c.jump_addr && jump_bytes &&
-                retained_dma_destination_overlaps(dma_copies, c.jump_addr, jump_bytes);
-            const bool condition_awaits_copy =
-                !dma_copies.empty() && c.jump_pred && pred_cond_addr &&
-                retained_dma_destination_overlaps(dma_copies, pred_cond_addr, 8);
+                retained_dma_destination_overlaps(c.jump_addr, jump_bytes);
+            const bool condition_awaits_copy = !dma_copies.empty() && c.jump_pred &&
+                                               pred_cond_addr &&
+                                               retained_dma_destination_overlaps(pred_cond_addr, 8);
             const bool target_awaits_effect =
                 !ordered_memory_effects.empty() && c.jump_addr && jump_bytes &&
-                retained_ordered_effect_destination_overlaps(ordered_memory_effects, c.jump_addr,
-                                                             jump_bytes);
+                retained_effect_destination_overlaps(c.jump_addr, jump_bytes);
             // The condition as the GPU would read it here: with every earlier write to it, also those
             // that have not landed in guest memory yet. Copies and other writes are kept apart, so
             // which of them came last is known only once they have run.
@@ -5250,7 +5246,7 @@ void GpuState::apply(const Pm4Command& c) {
             if (target_awaits_copy || condition_awaits_copy) {
                 // In-order execution (#2975): apply the retained DMAs so the jump target and
                 // predication reads see the copied bytes.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (condition_awaits_copy && !condition.awaits_effect)
                 condition = read_jump_condition(ordered_memory_effects, pred_cond_addr);

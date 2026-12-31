@@ -41,6 +41,7 @@
 #include "diagnostics/readback_refusal.hpp"        // selected early refusals, without changing authority
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"         // #3891: always-on alarm ledger
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "render_reconvergence_device.hpp"
 #include "render_reconvergence_shader.hpp"
@@ -1210,6 +1211,10 @@ inline const RenderVkCtx& render_vk_ctx() {
         // A pixel program that reads its PERSP_SAMPLE or LINEAR_SAMPLE launch words (#5519).
         feats.sampleRateShading = supported.sampleRateShading;
         r.geometry_shader_enabled = supported.geometryShader;
+        // The clip distances a merged-NGG vertex program exports.
+        feats.shaderClipDistance = supported.shaderClipDistance;
+        r.clip_distance_enabled =
+            supported.shaderClipDistance && phys_props.limits.maxClipDistances >= 8u;
         // Storage-image shaders declare the format-free read/write capabilities. Enable every
         // corresponding core feature advertised by the device; fragment/vertex stores additionally
         // need their pipeline-stage store features.
@@ -2229,6 +2234,7 @@ public:
             (void)retire_deferred();
         } else if (!commands_.empty()) {
             const RenderVkCtx& ctx = render_vk_ctx();
+            const prosper::diagnostics::perf::GpuWaitReason waits("a batch given up unflushed");
             if (ctx.ok) (void)submit_and_wait(ctx.dev, ctx.queue, false);
             else discard();
         }
@@ -2440,6 +2446,8 @@ private:
                          BackendSubmissionBatchResult& result, VkFence fence) {
         const BackendBatchWork work = std::exchange(work_, {});
         if (result.submit_result == VK_SUCCESS) {
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::GpuWait);
             const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
             result.wait_result = vkWaitForFences(
                 dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
@@ -5352,6 +5360,17 @@ struct PersistentDsImage {
     uint64_t last_depth_write = 0;   // sampled-bridge recency (#1275)
     uint64_t last_depth_command_order = 0;
     uint64_t last_depth_present = UINT64_MAX;
+    uint64_t last_stencil_write = 0;   // same clock as last_depth_write
+    // The extents descriptors have read this surface with, the latest few.
+    std::array<std::pair<uint32_t, uint32_t>, 4> read_extents{};
+    uint32_t next_read_extent = 0;
+    bool was_read_at(uint32_t width, uint32_t height) const {
+        return std::ranges::find(read_extents, std::pair{width, height}) != read_extents.end();
+    }
+    void note_read_at(uint32_t width, uint32_t height) {
+        if (was_read_at(width, height)) return;
+        read_extents[next_read_extent++ % read_extents.size()] = {width, height};
+    }
     // Highest DB_DEPTH_VIEW slice any pass attaching this identity ever programmed (inclusive,
     // never lowered). The key carries only SLICE_START and the Vulkan image is one layer, so a
     // guest view with SLICE_MAX > SLICE_START (a whole-array clear, layered rendering) writes
@@ -5428,6 +5447,8 @@ inline PersistentDsImage& persistent_ds_entry_for(const prosper::gpu::ResolvedPi
     prosper::gpu::note_guest_depth_format(image, ps.db_z_info);
     return image;
 }
+
+#include "fixtures/persistent_ds_carry.h"
 
 // Before the first exact consumer supplies a DS layer stride, the ordinary invalidator
 // cannot locate writes to nonzero layers. Keep only an ordering watermark, not a range history:
@@ -5637,11 +5658,12 @@ inline PersistentDsSampled find_persistent_ds_sampled(uint64_t addr, uint32_t wi
     PersistentDsSampled best{};
     uint64_t best_write = 0;
     for (auto& [key, image] : persistent_ds_cache()) {
+        const bool is_depth_plane = key.dr == addr || key.dw == addr;
+        const bool is_stencil_plane = key.sr == addr || key.sw == addr;
+        if (is_depth_plane || is_stencil_plane) image.note_read_at(width, height);
         if (!prosper::frontend::rtt_sampled_extent_compatible(
                 width, height, key.w, key.h, render_scale, normalized_sampling))
             continue;
-        const bool is_depth_plane = key.dr == addr || key.dw == addr;
-        const bool is_stencil_plane = key.sr == addr || key.sw == addr;
         // A surface whose depth and stencil bases coincide cannot be disambiguated by address, so
         // resolve it as depth — the historical behaviour, and the only plane #1275 ever bridged.
         if (!is_depth_plane && !is_stencil_plane) continue;
@@ -5899,172 +5921,27 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
                     (unsigned long long)learned, (unsigned long long)slice_depth_bytes,
                     (unsigned long long)stencil_size, (unsigned long long)htile_size,
                     (long long)((key.sr ? key.sr : key.sw) - (key.dr ? key.dr : key.dw)));
-        // ============================================================================================
-        // CURRENT RULE, stated first because everything below it is stratified history and the last
-        // layer used to contradict the code it annotates (#3580).
+        // Rendered depth lives in a Vulkan image, and prosper never writes the metadata (HTILE) of
+        // what it renders back to guest memory. So a guest write to that metadata is one of two things:
         //
-        // An HTILE write invalidates the retained depth/stencil UNLESS the write is
-        // `gpu-preserving` AND the retained depth was written by the renderer during the CURRENT
-        // presented frame. That is the `(!byte_preserving || !current_frame_depth)` term at the
-        // bottom of this block, and the discriminator that makes it sound is the PRESENTATION EPOCH
-        // (#3281) -- not byte equality and not uniformity, both of which are dead (see below).
+        //   a clear      The tiles are the clear value now: the image no longer holds the surface.
+        //   an update    The program read the metadata, reworked it and stored it. The depth it
+        //                describes is what it was, and so are the bytes prosper sees ("gpu-preserving").
         //
-        //   between frames -- prior-frame depth is stale        -> invalidate  (Blue Prince, #3264)
-        //   within a frame -- geometry just rendered this frame -> preserve    (GTA V, #3121)
+        // The bytes cannot tell them apart: both are zeros over zeros, whole planes of them, in Grand
+        // Theft Auto V (which updates between drawing its depth and lighting with it) and in Blue
+        // Prince (which clears) alike (#3121). What the program looked at can. A dispatch that never
+        // read the plane clears it and says so with another origin (stated_output.hpp).
         //
-        // Two ways this block has misled readers, both worth knowing before editing it:
-        //
-        //   * The #3264 layer below opens by saying the `!byte_preserving` term is "REMOVED, not
-        //     weakened" and argues that keying on that origin is unsound. That was true when written
-        //     on 2026-09-03 and was SUPERSEDED THE SAME DAY by #3281, which reinstated the term
-        //     NARROWED by the epoch test above. The sentence is kept as the record of why the
-        //     UNCONDITIONAL form was wrong; it no longer describes the code beneath it.
-        //   * The invalidation is therefore NOT unconditional, though #3580 summarised it as such
-        //     while quoting the conditional line -- which is what a stale leading comment does to a
-        //     reader who trusts it.
-        //
-        // Still open: decoding HTILE to tell a fast CLEAR from a HiZ REFRESH. Uniformity was
-        // hypothesised as that discriminator and MEASURED FALSE before it shipped -- see the layer
-        // below and GTA5_STATUS.md's Ruled out table. Do not re-derive it.
-        // ============================================================================================
-        //
-        // PROSPER_DS_HTILE_INVALIDATE=0 -- experiment arm, default ON (historical behaviour).
-        //
-        // The retained depth image is a Vulkan image; guest memory does not back it. So a guest
-        // write can only invalidate it by making guest memory authoritative for content the image
-        // claims to hold. For the DEPTH and STENCIL planes that is exactly what a write means. For
-        // HTILE it is true of a fast CLEAR (the metadata says "this tile is value X" and the plane
-        // bytes are then ignored) and false of every other HTILE update -- a compute HiZ refresh
-        // rewrites the metadata while the depth values it describes are unchanged.
-        //
-        // GTA V takes the second path 730 times per 200 s route against 135 real stencil writes,
-        // and each one discards a fully rendered 4K depth buffer that the deferred lighting pass
-        // samples on the very next pass. The arm exists to measure that split before any behaviour
-        // is changed; decoding HTILE to tell a clear from a refresh is the actual fix.
+        // What is left as "gpu-preserving" has read the plane or cannot be proven not to. That keeps
+        // depth drawn since the last presented frame, and drops older depth (#3264, #3281). A clear
+        // must not come here: a game may start its next frame before the last one is presented, and
+        // the frame whose clear is lost is drawn against the depth of the one before.
         static const bool htile_invalidates = []() {
-            const char* v = getenv("PROSPER_DS_HTILE_INVALIDATE");
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, before anything could change it
+            const char* v = getenv("PROSPER_DS_HTILE_INVALIDATE");   // 0: an experiment's arm
             return !(v && v[0] == '0');
         }();
-        // A "gpu-preserving" origin must NOT suppress this invalidation (#3089).
-        //
-        // The rule this replaces read "a byte-preserving HTILE write cannot change the logical
-        // depth/stencil surface". That premise is false here, and the reason is structural rather
-        // than a mistuned threshold: prosper never writes rendered HiZ back into the guest HTILE
-        // plane, so the guest copy is a constant that the guest's own writes keep reproducing. The
-        // comparator therefore reports changed=0 for a fast CLEAR exactly as readily as for the
-        // decompress it was meant to recognise, and byte equality cannot separate the two.
-        //
-        // Measured on Blue Prince (PPSA25009): the compute kernel rewrites each of the three
-        // 196,608-byte HTILE planes with all-zero words -- 49,152 of 49,152 words equal, zero
-        // transitions -- so every write after the first compares equal and every DS invalidation is
-        // suppressed (tally agree=1, suppressed=59,999). The retained depth is then never
-        // discarded, stale depth rejects the scene, and the title renders a pure black frame: 0.00%
-        // non-black across 16,500+ colour readbacks, against a fade-in to ~21% before the change.
-        //
-        // `notify_guest_gpu_write_preserving_bytes` already draws this line, and its contract is
-        // the authority for it: byte-preservation licenses skipping guest-memory watches and the
-        // submit journal, because those bytes provably did not move. It does not license skipping
-        // the alias invalidation -- notifying the owners of renderer-resident aliases is the one
-        // thing that path exists to still do, "which may differ from the exact guest bytes even
-        // when a compute result does not". live_compute.cpp states the same invariant at the site
-        // that produces the classification: "Renderer-alias invalidation and writer provenance
-        // remain unconditional."
-        //
-        // GTA V keeps its picture without the shortcut, so this is not a trade of one title for
-        // another: on the 540 s reach-story-mode route the suppression fires 3,177 times, and
-        // disabling it changes neither the peak colour coverage (99.78% both arms) nor the targets
-        // reaching it. Recovering that pass's retained depth needs the fix the comment above still
-        // names -- decoding HTILE to tell a clear from a refresh -- not an equality test on a plane
-        // prosper does not maintain.
-        // PROSPER_HTILE_UNIFORMLOG (#3121) -- MEASUREMENT ONLY, no behaviour change.
-        //
-        // The comment above says the actual fix is "decoding HTILE to tell a clear from a refresh",
-        // and #3093 removed the byte-preserving exception without one: every HTILE write now
-        // invalidates. That fixed Blue Prince and regressed GTA V's deferred lighting, because
-        // GTA's HiZ refresh loses the 4K depth its next pass samples.
-        //
-        // The candidate discriminator is UNIFORMITY of the written range, not byte equality:
-        // a fast CLEAR states "every tile is value X" and writes one value everywhere, while a HiZ
-        // refresh writes per-tile min/max Z and therefore varies. Blue Prince's measured clear is
-        // uniform (49,152 of 49,152 words equal, ZERO transitions). Whether GTA's refresh is
-        // non-uniform is the open question this logs, and nothing depends on the answer yet.
-        if (htile_overlap) {
-            static const bool uniformlog = getenv("PROSPER_HTILE_UNIFORMLOG") != nullptr;
-            if (uniformlog && size >= 4) {
-                const uint32_t* w = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(addr));
-                const size_t n = static_cast<size_t>(size / 4);
-                const uint32_t first = w[0];
-                size_t equal = 0, transitions = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (w[i] == first) ++equal;
-                    if (i && w[i] != w[i - 1]) ++transitions;
-                }
-                // Tally rather than print per write: this fires thousands of times per route, and a
-                // per-write line would itself perturb the run it is measuring.
-                static size_t calls = 0, uniform_calls = 0;
-                ++calls;
-                const bool uniform = (equal == n);
-                if (uniform) ++uniform_calls;
-                if (calls <= 8 || (calls % 500) == 0)
-                    fprintf(stderr,
-                            "[htile-uniform] call=%zu origin=%s words=%zu equal_to_first=%zu "
-                            "transitions=%zu first=0x%08x uniform=%d  tally uniform=%zu/%zu\n",
-                            calls, prosper::gpu::guest_gpu_write_origin(), n, equal, transitions,
-                            first, (int)uniform, uniform_calls, calls);
-            }
-        }
-        // A byte-preserving HTILE write does NOT discard retained depth (#3121, restoring the
-        // exception that #3093 removed).
-        //
-        // #3093 removed this to fix Blue Prince's black frame, and stated that GTA V was unharmed
-        // because "peak colour coverage (99.78% both arms)" was unchanged. That check could not see
-        // the defect it caused: GTA's world still covered the frame, drawn with no lighting and a
-        // grid artifact where depth-dependent sampling had gone wrong. Bisected to that commit from
-        // a user report, 2026-08-29.
-        //
-        // MEASURED ON CURRENT MASTER, one binary, one environment variable, both titles:
-        //
-        //   suppression OFF (as #3093 left it)  GTA broken      Blue Prince max-nonblack 0.2085
-        //   suppression ON  (this line)         GTA CORRECT     Blue Prince max-nonblack 0.2085
-        //
-        // So there is no trade here. Blue Prince is byte-for-byte as healthy either way -- 0.2085 is
-        // the very "~21%" #3093 called its restored value -- while GTA V's deferred lighting only
-        // survives with the exception. Whatever now carries Blue Prince, it is not this.
-        //
-        // WHAT IS STILL NOT KNOWN, stated so nobody mistakes this for an explanation. The two titles
-        // are INDISTINGUISHABLE at this site. Both arrive as origin=gpu-preserving writing a fully
-        // uniform all-zero plane with zero transitions -- GTA 6,500/6,500 uniform, Blue Prince
-        // 62,000/62,000, first word 0x00000000 in both, differing only in plane size (73,728 vs
-        // 49,152 words, i.e. resolution). A "uniform plane means a fast clear" discriminator was
-        // hypothesised and MEASURED FALSE before it was written; PROSPER_HTILE_UNIFORMLOG below is
-        // the instrument that killed it.
-        // #3264 (SUPERSEDED SAME-DAY BY #3281 -- read the CURRENT RULE at the top of this block).
-        // This layer records why the UNCONDITIONAL byte-preserving suppression was wrong; the term it
-        // says is "REMOVED" was reinstated hours later, narrowed by the presentation-epoch test, and
-        // that narrowed form is what the code below actually does.
-        //
-        // #3264: the `!byte_preserving` term is REMOVED, not weakened. It suppressed the
-        // invalidation whenever the write carried the `gpu-preserving` origin, and that is unsound
-        // for the reason GTA5_STATUS.md's own Ruled out section recorded on 2026-08-28 (#3089), one
-        // day before it was reinstated: prosper never writes rendered HiZ back into the guest HTILE
-        // plane, so the guest copy is a constant the guest's own writes keep reproducing, and the
-        // byte comparator reports `changed=0` for a fast CLEAR exactly as readily as for the
-        // decompress the rule was written for.
-        //
-        // There was never a trade-off between the two titles. Suppressing the invalidation leaves
-        // STALE DEPTH, and the two titles present the same defect differently -- Blue Prince fails
-        // the depth test against it and draws nothing, GTA V samples it and hangs the GPU. Measured
-        // on one binary pair, same session, same routes:
-        //
-        //   Blue Prince title    4/5 frames render (256 distinct)  vs  0/5 (2 distinct)
-        //   GTA V routed world   8/8 render, 0 device losses       vs  3/8 then black, 122 losses
-        //
-        // Dead Cells #611 is the prior counterexample where sparing the invalidation makes gameplay
-        // geometry disappear, so this rule has now cost three titles. Restoring it again needs the
-        // discriminator its own author named and did not build: decode HTILE to tell a clear from a
-        // refresh. A byte comparison cannot, and the `gpu-preserving` origin is a process-global set
-        // by whichever write ran last (gpu_executor.cpp, `g_guest_write_origin`), so keying on it is
-        // order-dependent by construction.
         const bool byte_preserving =
             std::strcmp(prosper::gpu::guest_gpu_write_origin(), "gpu-preserving") == 0;
         const uint64_t current_present = prosper::gpu::present_count();
@@ -6348,6 +6225,9 @@ inline BackendSubmissionState submit_persistent_ds_transfer(
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6511,6 +6391,9 @@ inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6816,6 +6699,9 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -8412,6 +8298,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     PersistentDsImage* cached_ds = nullptr;
     PersistentDsKey ds_key{};
+    PersistentDsCarry ds_carry;   // from this surface's image of another extent
     if (persistent_ds) {
         uint64_t htile_identity = identity->htile_data_base;
         // Captures through v5 did not serialize DB_HTILE_DATA_BASE. The explicit replay migration
@@ -8448,6 +8335,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         ds_layout_initialized = cached_ds->layout_initialized;
         depth_was_valid = cached_ds->depth_valid;
         stencil_was_valid = cached_ds->stencil_valid;
+        // A size the guest did program is the surface's own: another size is another surface.
+        if (!identity->db_depth_size_xy) ds_carry = find_persistent_ds_carry(ds_key);
+        depth_was_valid |= ds_carry.depth;
+        stencil_was_valid |= ds_carry.stencil;
     }
     // A guest may sample the depth plane while that SAME surface remains attached for depth/stencil
     // tests. Bendy's deferred-lighting and glow passes use read-only depth plus writable stencil in
@@ -9161,10 +9052,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     att[ds_attachment].stencilStoreOp = (persistent_ds && format_has_stencil)
         ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att[ds_attachment].initialLayout = self_sampled_depth
-        ? self_depth_layout
-        : (ds_layout_initialized ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                                 : VK_IMAGE_LAYOUT_UNDEFINED);
+    att[ds_attachment].initialLayout =
+        self_sampled_depth
+            ? self_depth_layout
+            : (ds_layout_initialized || ds_carry ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                                 : VK_IMAGE_LAYOUT_UNDEFINED);
     att[ds_attachment].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     std::array<VkAttachmentReference, prosper::gpu::kColorTargetCount> ar{};
     for (uint32_t slot = 0; slot < color_count; ++slot)
@@ -9591,6 +9483,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             });
         if (sizeable_miss) {
             const auto flush_begin = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
+            const prosper::diagnostics::perf::GpuWaitReason waits("room for a pass");
             pressure_batch_result = active_submission.submit_and_wait(
                 dev, queue, PROSPER_ENV_ON("PROSPER_BACKEND_TRACE"));
             if (timing_enabled)
@@ -13340,6 +13233,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     VkCommandBuffer cmd = command_pool_lease.lease.command;   // see RenderCommandPoolEntry
     VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &cbbi);
+    if (ds_carry)
+        record_persistent_ds_carry(cmd, ds_carry, dimg, ds_layout_initialized,
+                                   cached_ds->depth_valid, cached_ds->stencil_valid, DASPECT,
+                                   {depth_clear, stencil_clear});
     // The batch envelope also feeds the perf ledger's GPU-wait split (#3948 stage 0), so it is
     // armed whenever the ledger is: one 2-query pool per batch, not per draw.
     const bool batch_gpu_timestamp = timing_enabled || prosper::diagnostics::perf::enabled();
@@ -14772,6 +14669,18 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         cached_ds->layout_initialized = true;
         cached_ds->depth_valid |= use_depth && depth_used_meaningfully;
         cached_ds->stencil_valid |= use_stencil;
+        if (ds_carry.depth) {
+            cached_ds->depth_valid = true;
+            cached_ds->last_depth_write = ds_carry.from->last_depth_write;
+            cached_ds->last_depth_command_order = ds_carry.from->last_depth_command_order;
+            cached_ds->last_depth_present = ds_carry.from->last_depth_present;
+        }
+        if (ds_carry.stencil) {
+            cached_ds->stencil_valid = true;
+            cached_ds->last_stencil_write = ds_carry.from->last_stencil_write;
+        }
+        if (use_stencil && stencil_may_be_written)
+            cached_ds->last_stencil_write = ++persistent_ds_write_generation();
         // Sampled depth bridge (#1275): recency for find_persistent_ds_sampled — two valid
         // entries can share a plane address (a surface re-keyed D32 -> D32S8 keeps its old
         // entry), and the most recently written one is the live truth.
@@ -14825,6 +14734,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     active_submission.note_draws(draws);
     BackendSubmissionBatchResult batch_result;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a pass that flushes");
     if (flush_now)
         batch_result = active_submission.submit_and_wait(dev, queue, backend_trace);
     if (echo_mapped) {
@@ -15673,6 +15583,8 @@ inline std::vector<uint8_t> render_draws_rgba(const std::vector<BackendDraw>& dr
                                               bool flush_submission_batch = true,
                                               BackendMrtOutputs* mrt_outputs = nullptr,
                                               bool want_color_readback = true) {   // #2283
+    const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::Record);
     std::vector<BackendDraw> ngg_kept;   // #3135 P5: NGG draws this call cannot run are dropped
     const std::span<const BackendDraw> all = ngg_admit_backend_draws(
         draws, persist_depth_stencil, color_target, mrt_outputs, out_rgba1, ngg_kept);

@@ -106,6 +106,12 @@ constexpr uint64_t kFlickerMaxPresentGapNs = kFlickerSustainNs;
 // frames. 8 levels on one cell is a visible change of that 1/576 of the screen.
 constexpr double kFlickerCellMinD1 = 8.0;
 
+// frame-flash: ONE broken frame between two that look alike. Nikoderiko's title lost its mountains
+// for a frame about once every two seconds (d1 15-39 levels, d2 under a third of it), which is no
+// alternation. The step is larger than a flicker's because moving pictures are full of small ones.
+constexpr double kFlashMinD1 = 8.0;
+constexpr double kFlashMaxD2Ratio = 0.35;
+
 struct FlickerThresholds {
     double min_d1 = kFlickerMinD1;
     double max_d2_ratio = kFlickerMaxD2Ratio;
@@ -146,6 +152,7 @@ struct FlickerFrameVerdict {
     bool episode = false;   // >= min_in_window of the last window_frames compared frames flicker
     bool sustained = false;   // ...and the episode has lasted sustain_ns
     bool onset = false;   // the first sustained frame of this episode
+    bool flash = false;   // the frame before this one stood alone; not set inside an episode
 };
 
 // The current (or, once it ended, the last) sustained episode.
@@ -204,6 +211,7 @@ private:
     bool in_episode_ = false;
     bool sustained_ = false;
     uint32_t onset_confirmations_ = 0;
+    bool after_flash_ = false;   // so that a short strobe counts its odd frames once
     FlickerEpisode episode_{};
     std::array<uint32_t, kFlickerCells> cell_hits_{};
 };

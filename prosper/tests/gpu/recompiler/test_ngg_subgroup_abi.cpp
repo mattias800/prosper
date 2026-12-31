@@ -110,6 +110,24 @@ TEST(NggSubgroupAbi, LayoutOrdersParamTargetsAndPlacesPos1) {
     EXPECT_EQ(facts.layout.block_words(2), kNggSubgroupHeaderWords + 128u * 18u);
 }
 
+// What POS1..POS3 mean is for the draw's registers to say, so every channel is recorded.
+TEST(NggSubgroupAbi, LayoutPlacesTheAncillaryPositionVectorsAscending) {
+    // PRIM, POS3.xy, POS2.xyzw, POS0, POS1.x, PARAM0.
+    const std::vector<uint32_t> exports = {0xf8000941u, 0x00000009u, 0xf80000f3u, 0x00000100u,
+                                           0xf80000efu, 0x03020100u, 0xf80000cfu, 0x03020100u,
+                                           0xf80000d1u, 0x00000009u, 0xf8000203u, 0x00000100u};
+    const auto facts = analyze(program({}, true, exports));
+    ASSERT_TRUE(facts.ok()) << facts.refusal;
+    EXPECT_EQ(facts.layout.pos_word(1), 6u);
+    EXPECT_EQ(facts.layout.pos_word(2), 10u);
+    EXPECT_EQ(facts.layout.pos_word(3), 14u);
+    EXPECT_EQ(facts.layout.pos_channels(1), 1u);
+    EXPECT_EQ(facts.layout.pos_channels(2), 0xfu);
+    EXPECT_EQ(facts.layout.pos_channels(3), 3u);
+    EXPECT_EQ(facts.layout.first_param_word, 18u);
+    EXPECT_EQ(facts.layout.words_per_lane, 22u);
+}
+
 TEST(NggSubgroupAbi, LaunchSgprReadsAreRefusedByName) {
     EXPECT_EQ(analyze(program({0xbe940300u})).reason, "ngg-abi-read-s0-s1");   // s_mov s20, s0
     EXPECT_TRUE(analyze(program({0xbe940300u}), 0, true).ok())
@@ -430,16 +448,10 @@ TEST(NggSubgroupAbi, ExportShapesOutsideTheRecordAreRefused) {
               "ngg-export-compressed");   // COMPR MRT0
     EXPECT_EQ(analyze(program({}, true, with({0xf800000fu, 0x03020100u}))).reason,
               "ngg-export-target-unsupported");   // MRT0
-    EXPECT_EQ(analyze(program({}, true, with({0xf80000efu, 0x03020100u}))).reason,
-              "ngg-export-target-unsupported");   // POS2
+    EXPECT_EQ(analyze(program({}, true, with({0xf800010fu, 0x03020100u}))).reason,
+              "ngg-export-target-unsupported");   // POS4
     EXPECT_EQ(analyze(program({}, true, with({0xf80000cfu, 0x03020100u}))).reason,
               "ngg-export-duplicate-target");
-    // POS1.z (the layer) is admitted; POS1.x (point size) and POS1.w (viewport) are not.
-    EXPECT_TRUE(analyze(program({}, true, with({0xf80000d4u, 0x00090000u}))).ok());
-    EXPECT_EQ(analyze(program({}, true, with({0xf80000d1u, 0x00000009u}))).reason,
-              "ngg-export-pos1-channels");
-    EXPECT_EQ(analyze(program({}, true, with({0xf80000d8u, 0x09000000u}))).reason,
-              "ngg-export-pos1-channels");
     EXPECT_EQ(
         analyze(program({}, true, {0xf8000943u, 0x00000009u, 0xf80000cfu, 0x03020100u})).reason,
         "ngg-export-prim-channels");

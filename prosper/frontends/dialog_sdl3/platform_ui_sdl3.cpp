@@ -4,10 +4,11 @@
 // it leaves RUNNING, so Open shows the modal (blocking the guest's dialog thread — intended for a
 // modal), records the result, and reports FINISHED; the next poll returns it.
 #include "dialog_sdl3.hpp"
-#include "diagnostics/env_cache.hpp"
 #include "dialog_helpers.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "hle/input/ime_input.hpp"
 #include "hle/service/platform_ui.hpp"
+#include "text_entry_window.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -34,56 +35,6 @@ int show_box(uint32_t sdl_flags, const char* title, const char* msg, const MsgBu
     int clicked = -1;
     if (!SDL_ShowMessageBox(&d, &clicked)) { SDL_Log("prosper: SDL_ShowMessageBox failed: %s", SDL_GetError()); return -1; }
     return clicked;
-}
-
-// Run a modal text-entry window (MAIN thread only). Returns endStatus (0=OK, 1=CANCELED) and, on OK,
-// writes the entered text (UTF-16) into the request's guest input buffer (bounded by max_text_length).
-int run_ime_modal(const ImeRequest& req) {
-    // A scripted run has nobody to type: PROSPER_IME_DIALOG_TEXT is the answer to every dialog.
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once; nothing changes the environment.
-    if (const char* scripted = PROSPER_ENV_VALUE("PROSPER_IME_DIALOG_TEXT")) {
-        write_ime_text(req.input_buffer, req.max_text_length, scripted);
-        return 0;
-    }
-    SDL_Window* win = nullptr; SDL_Renderer* ren = nullptr;
-    const char* wtitle = req.title.empty() ? "prosper - text entry" : req.title.c_str();
-    if (!SDL_CreateWindowAndRenderer(wtitle, 560, 150, 0, &win, &ren)) {
-        SDL_Log("prosper: ime window failed: %s", SDL_GetError());
-        return 1;   // treat as cancel
-    }
-    SDL_StartTextInput(win);
-    std::string text = req.initial;
-    int endstatus = 1 /*USER_CANCELED*/;
-    bool done = false;
-    while (!done) {
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_EVENT_QUIT) { endstatus = 1; done = true; }
-            else if (ev.type == SDL_EVENT_TEXT_INPUT) { text += ev.text.text; }   // UTF-8; write bounds it
-            else if (ev.type == SDL_EVENT_KEY_DOWN) {
-                SDL_Keycode k = ev.key.key;
-                if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { endstatus = 0 /*OK*/; done = true; }
-                else if (k == SDLK_ESCAPE) { endstatus = 1; done = true; }
-                else if (k == SDLK_BACKSPACE && !text.empty()) {           // pop one UTF-8 code point
-                    size_t n = text.size();
-                    do { n--; } while (n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80);
-                    text.resize(n);
-                }
-            }
-        }
-        SDL_SetRenderDrawColor(ren, 28, 30, 40, 255); SDL_RenderClear(ren);
-        SDL_SetRenderDrawColor(ren, 225, 225, 230, 255);
-        SDL_RenderDebugText(ren, 12, 16, req.title.empty() ? "Enter text:" : req.title.c_str());
-        std::string shown = text + "_";
-        SDL_RenderDebugText(ren, 12, 52, shown.c_str());
-        SDL_RenderDebugText(ren, 12, 118, "Enter = OK     Esc = Cancel");
-        SDL_RenderPresent(ren);
-        SDL_Delay(8);
-    }
-    SDL_StopTextInput(win);
-    SDL_DestroyRenderer(ren); SDL_DestroyWindow(win);
-    if (endstatus == 0) write_ime_text(req.input_buffer, req.max_text_length, text);
-    return endstatus;
 }
 
 // Unlike SDL_ShowMessageBox, this SaveData modal can be invalidated while it is visible. The guest
@@ -402,11 +353,13 @@ struct SdlPlatformUi : PlatformUi {
         return true;
     }
 
-    // Ime keyboard presence: a windowed session runs on a host with a keyboard, so report one (#347).
-    // This makes sceImeKeyboardGetResourceId/GetInfo report a connected keyboard, enabling a title's
-    // keyboard-input option. (Delivering the raw key events to the guest handler is a further step.)
+    // The host's keyboard stands in for a controller. A title that hears of a keyboard as well shows
+    // keyboard prompts and settings, so it is reported only on request (#347).
     int keyboardResourceIds(int32_t /*userId*/, uint32_t* outIds, int max) override {
-        if (max >= 1 && outIds) { outIds[0] = 1; return 1; }
+        if (prosper::host_keyboard_offered() && max >= 1 && outIds) {
+            outIds[0] = 1;
+            return 1;
+        }
         return 0;
     }
 
@@ -458,7 +411,7 @@ struct SdlPlatformUi : PlatformUi {
         }
         if (ime_pending.exchange(false)) {
             ImeRequest r; { std::lock_guard<std::mutex> lk(ime_mx); r = ime_req; }
-            int es = run_ime_modal(r);
+            int es = run_text_entry_window(r);
             ime_endstatus.store(es);
             ime_status.store(2 /*Finished*/);
         }

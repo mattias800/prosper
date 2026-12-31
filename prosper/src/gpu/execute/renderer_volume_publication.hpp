@@ -84,8 +84,9 @@ public:
     // The tracker of this footprint; it outlives the claim, so that a volume published in every frame
     // does not register its pages in every frame.
     static std::shared_ptr<VolumeGuestPages> of(uint64_t base, uint64_t bytes);
-    // The volume was rendered: from here it is newer than all of its guest memory.
-    void volume_is_newest();
+    // The volume was rendered: from here it is newer than all of its guest memory. `every_byte_is_its`:
+    // the footprint is exactly this volume's, not a bound that may also cover something else.
+    void volume_is_newest(bool every_byte_is_its);
     // `parts` without what the game wrote since.
     VolumeParts still_the_volumes(const VolumeParts& parts) const;
 

@@ -434,6 +434,66 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     }
 }
 
+// The same choice, read by the byte and the halfword (Onimusha's hair):
+//   buffer_load_ubyte v4, v0, s[20:23], 0 idxen offset:5
+//   buffer_load_sshort v5, v0, s[20:23], 0 idxen offset:3
+//   buffer_load_ushort v6, v0, s[20:23], 0 idxen offset:7   (one byte past the record)
+//   buffer_load_sbyte v7, v0, s[20:23], 0 idxen offset:2
+// and then, with a descriptor that counts bytes:
+//   buffer_load_ubyte v4, v0, s[20:23], 0 offen
+//   buffer_load_ushort v5, v0, s[20:23], 0 offen
+TEST_F(GuestMemoryLoads, ReadNarrowWordsThroughADescriptorThatTheShaderChose) {
+    constexpr uint32_t kRecordCode[] = {
+        0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u, 0xf42c0400u, 0x30000010u, 0xbf8c0000u,
+        0xe0202005u, 0x80050400u, 0xe02c2003u, 0x80050500u, 0xe0282007u, 0x80050600u, 0xe0242002u,
+        0x80050700u, 0xbf8c0000u, 0xe0782000u, 0x80020400u, 0xbf810000u};
+    constexpr uint32_t kByteCode[] = {0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u,
+                                      0xf42c0400u, 0x30000010u, 0xbf8c0000u, 0xe0201000u,
+                                      0x80050400u, 0xe0281000u, 0x80050500u, 0xbf8c0000u,
+                                      0xe0782000u, 0x80020400u, 0xbf810000u};
+    constexpr uint32_t kChosen = 2, kRecords = 41;
+    const uint64_t base = address(0x3000);
+    std::memcpy(memory.view(0) + kPointers, &kChosen, sizeof kChosen);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, memory.view(0) + kResults, 16)};
+    const auto run_with = [&](std::span<const uint32_t> code, uint32_t stride) {
+        const std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(base),
+                                                 static_cast<uint32_t>(base >> 32) | stride << 16,
+                                                 kRecords, 0};
+        std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, descriptor.data(),
+                    sizeof descriptor);
+        run(code, table, std::vector<uint32_t>(16));
+    };
+    const auto byte = [&](uint64_t offset) { return uint32_t{memory.view(0)[offset]}; };
+    const auto half = [&](uint64_t offset) { return byte(offset) | byte(offset + 1) << 8; };
+    const auto word = [&](uint64_t offset) {
+        uint32_t value = 0;
+        std::memcpy(&value, memory.view(1) + offset, sizeof value);
+        return value;
+    };
+    run_with(kRecordCode, 8);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        const uint64_t record = 0x3000 + i * 8ull, result = kResults + i * 16ull;
+        const bool inside = i < kRecords;
+        const auto extended = [](uint32_t value, uint32_t bits) {
+            return static_cast<uint32_t>(static_cast<int32_t>(value << (32 - bits)) >> (32 - bits));
+        };
+        EXPECT_EQ(word(result), inside ? byte(record + 5) : 0) << i;
+        EXPECT_EQ(word(result + 4), inside ? extended(half(record + 3), 16) : 0) << i;
+        EXPECT_EQ(word(result + 8), 0u) << i << " reaches past its record";
+        EXPECT_EQ(word(result + 12), inside ? extended(byte(record + 2), 8) : 0) << i;
+    }
+    run_with(kByteCode, 0);   // 41 bytes: the last dword is not whole
+    for (uint32_t i = 0; i < kLanes; ++i) {
+        const uint64_t result = kResults + i * 16ull;
+        EXPECT_EQ(word(result), i < kRecords ? byte(0x3000 + i) : 0) << i;
+        EXPECT_EQ(word(result + 4), i + 1 < kRecords ? half(0x3000 + i) : 0) << i;
+    }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
 // The program follows two pointers from its user registers, moves the last one and builds a buffer
 // descriptor from it:
 //   s_load_dwordx2 s[12:13], s[4:5], 0x10

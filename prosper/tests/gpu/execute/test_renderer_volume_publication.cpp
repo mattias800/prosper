@@ -289,7 +289,7 @@ TEST(RendererVolumePublication, WithoutAWatchTheWholeRunBetweenChangesIsTheGames
     const VolumeParts all{{base, guest.size()}};
     VolumeGuestPages pages(base, guest.size());
     EXPECT_EQ(pages.still_the_volumes(all), all) << "nothing is known yet";
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     EXPECT_EQ(pages.still_the_volumes(all), all);
     std::memset(guest.data() + 0x1000, 0x22, 0x1000);
     std::memset(guest.data() + 0x3000, 0x22, 0x1000);
@@ -476,6 +476,24 @@ void watch_fault(int signal, siginfo_t* info, void* context) {
 }
 }   // namespace
 
+// Found in review: a bound that covers more than the volume held another result.
+TEST(RendererVolumePublication, AKeptResultIsForgottenOnlyWhereEveryByteIsTheVolumes) {
+    using namespace prosper::host;
+    constexpr uint64_t kBytes = 0x10000;
+    prosper::test::DeferredResultMapping memory(kBytes);
+    ASSERT_TRUE(memory.ok());
+    if (!deferred_guest_results_enabled()) GTEST_SKIP() << "results are written back at once here";
+    const uint64_t address = reinterpret_cast<uint64_t>(memory.view(0));
+    VolumeGuestPages pages(address, kBytes);
+    for (const bool every_byte_is_its : {true, false}) {
+        std::memset(memory.view(0), 0x11, kBytes);
+        const auto old = std::make_shared<std::vector<uint8_t>>(kBytes, uint8_t{0x5a});
+        ASSERT_NE(defer_guest_result({address, old->size(), old->data(), old, old->size()}), 0u);
+        pages.volume_is_newest(every_byte_is_its);
+        EXPECT_EQ(memory.view(0)[0x4000], every_byte_is_its ? 0x11 : 0x5a);
+    }
+}
+
 // Kena clears a volume in compute and draws into it next. The clear's result stays with the GPU; the
 // publication replaces all of it, so copying it to guest memory first would be wasted work, and the
 // old bytes must not come back afterwards.
@@ -500,10 +518,10 @@ TEST(RendererVolumePublication, PublicationForgetsAnOlderKeptResult) {
         linear = rendered;
         return true;
     };
+    const auto before = deferred_guest_result_stats().home_bytes;
     ASSERT_EQ(publish_volume_to_guest(source, read_volume, memory.view(0)),
               VolumePublication::Published);
-    const DeferredGuestResultStats stats = deferred_guest_result_stats();
-    for (uint64_t copied : stats.home_bytes) EXPECT_EQ(copied, 0u);
+    EXPECT_EQ(deferred_guest_result_stats().home_bytes, before);
     std::vector<uint8_t> expected(tiled_bytes());
     ASSERT_TRUE(
         tile_volume(expected.data(), expected.size(), rendered.data(), kW, kH, kD, kMode, kBpe));
@@ -569,7 +587,7 @@ TEST(RendererVolumePublication, APageTheGameWroteIsNoLongerTheVolumes) {
     if (!prosper::host::GuestWriteWatch::create(base, tiled_bytes()))
         GTEST_SKIP() << "page-protection write watches are unavailable here";
     VolumeGuestPages pages(base, tiled_bytes());
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     EXPECT_EQ(pages.still_the_volumes(all), all);
     auto* bytes = reinterpret_cast<volatile uint8_t*>(base);
     bytes[0x1004] = bytes[0x1004];
@@ -577,7 +595,7 @@ TEST(RendererVolumePublication, APageTheGameWroteIsNoLongerTheVolumes) {
     EXPECT_EQ(pages.still_the_volumes(all),
               (VolumeParts{{base, 0x1000}, {base + 0x3000, tiled_bytes() - 0x3000}}));
     // Drawn again, the volume is the newest version of all its bytes.
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     EXPECT_EQ(pages.still_the_volumes(all), all);
     bytes[0] = 3;
     EXPECT_EQ(pages.still_the_volumes(all), (VolumeParts{{base + 0x1000, tiled_bytes() - 0x1000}}));
@@ -594,10 +612,10 @@ TEST(RendererVolumePublication, UnmappingAnotherViewWritesNothing) {
               0);
     const VolumeParts all{{memory.guest, tiled_bytes()}};
     VolumeGuestPages pages(memory.guest, tiled_bytes());
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     ASSERT_EQ(memory.unmap(other, memory.bytes, 0, 0, 0, 0), 0);
     EXPECT_EQ(pages.still_the_volumes(all), all);
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     reinterpret_cast<volatile uint8_t*>(memory.guest)[0] = 3;
     EXPECT_EQ(pages.still_the_volumes(all),
               (VolumeParts{{memory.guest + 0x1000, tiled_bytes() - 0x1000}}));
@@ -612,7 +630,7 @@ TEST(RendererVolumePublication, UnmappedMemoryIsNotCompared) {
     if (testing::Test::HasFatalFailure()) return;
     const VolumeParts all{{memory.guest, memory.bytes}};
     VolumeGuestPages pages(memory.guest, memory.bytes);
-    pages.volume_is_newest();
+    pages.volume_is_newest(true);
     const auto samples = sample_volume_pages(memory.guest, memory.bytes);
     ASSERT_TRUE(samples);
     ASSERT_EQ(memory.unmap(memory.guest, memory.bytes, 0, 0, 0, 0), 0);

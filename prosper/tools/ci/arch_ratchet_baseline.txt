@@ -180,7 +180,7 @@ getenv|prosper/src/host/symbols/il2cpp_symbols.cpp 1
 getenv|prosper/src/host/tls/guest_tls.cpp 6
 getenv|prosper/src/loader/linker.cpp 1
 getenv|prosper/src/self/module.cpp 5
-getenv|prosper/tests/fixtures/render_runner.h 73
+getenv|prosper/tests/fixtures/render_runner.h 72
 blocking-sync|prosper/frontends/prosper-app/fps_overlay.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkWaitForFences 1
@@ -209,7 +209,7 @@ blocking-sync|prosper/tests/fixtures/render_runner.h|vkWaitForFences 5
 # note #4814: +3 net lines route 3D tail views to the translated-region detile; the
 # placement math and reader live in tile.cpp, and the guest-visible result is the Black Flag
 # 32^3 R8 pyramid uploading its proven level bytes instead of refusing the views.
-file-size|prosper/frontends/shared/live/live_compute.cpp 14766  # #3948: completion numbers for drawing batches and store_image_in_guest_memory, which need the compute context that this file keeps private; #5325 +4: the private compute device enables shaderFloat64 and publishes its F64 verdict, including its enabled float-controls2 feature (ANDed with the renderer's); earlier lowered: transfer-gate stats, parent-scan census, GPU-retile census, mirror copies moved to headers
+file-size|prosper/frontends/shared/live/live_compute.cpp 14788  # +24: names what each GPU wait is for and marks outputs that a dispatch states anew, at the places that wait and write; #3948: completion numbers for drawing batches and store_image_in_guest_memory, which need the compute context that this file keeps private; #5325 +4: the private compute device enables shaderFloat64 and publishes its F64 verdict, including its enabled float-controls2 feature (ANDed with the renderer's); earlier lowered: transfer-gate stats, parent-scan census, GPU-retile census, mirror copies moved to headers
 # note (#4842): +62 are the five volume-chain wiring sites (materializable gate, creation
 # shape, staging offsets, per-level upload arms, copy-region depth); the per-level math
 # itself lives in src/gpu/resources/volume_chain_upload.* so the file grows only by calls.
@@ -272,7 +272,8 @@ test-dep|prosper/frontends/shared/live/submit_renderer/lazy_sampled_color_target
 test-dep|prosper/frontends/shared/live/submit_renderer/mrt_slots.hpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/pass_diagnostics.cpp 14
 test-dep|prosper/frontends/shared/live/submit_renderer/pass_diagnostics.hpp 2
-test-dep|prosper/frontends/shared/live/submit_renderer/per_target_passes.cpp 47
+test-dep|prosper/frontends/shared/live/submit_renderer/metadata_clear.cpp 3  # format helpers of the backend fixture, as in the passes this was split from
+test-dep|prosper/frontends/shared/live/submit_renderer/per_target_passes.cpp 52  # +5: the extent a depth surface is kept at, asked of the depth cache in prosper::test
 test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.cpp 24
 test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.hpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/single_framebuffer.cpp 13

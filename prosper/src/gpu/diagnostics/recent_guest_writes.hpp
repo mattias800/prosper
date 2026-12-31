@@ -11,8 +11,11 @@ namespace prosper::gpu {
 // `origin` must outlive the process (a literal). `preserving`: the bytes did not change.
 void note_recent_guest_write(uint64_t addr, uint64_t size, const char* origin, bool preserving);
 
-// The place in that order of the newest remembered write that touched [addr, addr + size); zero: none.
-uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size);
+// The place in that order of the newest remembered write that touched [addr, addr + size) and came
+// after the place `after`; zero: none. Costs a look at each write since the one it finds.
+uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after = 0);
+// The place of the newest write there is.
+uint64_t latest_guest_write_serial();
 
 // "prosper last wrote here 12.3 ms ago: dma-data 0x... +4096", or that none of the writes still
 // remembered touched [addr, addr + size), with how far back they reach.

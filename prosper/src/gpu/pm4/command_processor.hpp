@@ -10,6 +10,7 @@
 // prosper maps the guest image 1:1, the packet's `regs_vaddr` is directly readable as a host pointer.
 #pragma once
 #include "gpu/pm4/pm4_decode.hpp"
+#include "gpu/pm4/retained_destinations.hpp"
 #include <cstdint>
 #include <memory>
 #include <algorithm>
@@ -415,7 +416,12 @@ struct GpuState {
         parser_stalls.clear();
         dma_execution_rejected = false;
         ordered_memory_effects.clear();
+        dma_destinations_.clear();
+        effect_destinations_.clear();
     }
+    // Whether a retained copy, or a retained memory effect, may write what is about to be read.
+    bool retained_dma_destination_overlaps(uint64_t address, uint64_t bytes);
+    bool retained_effect_destination_overlaps(uint64_t address, uint64_t bytes);
     uint64_t dispatch_count = 0;                          // process-lifetime DispatchDirect count
     uint64_t command_order = 0;                           // process-lifetime applied PM4 ordinal
 
@@ -482,6 +488,9 @@ private:
     // Snapshot sharing: one snapshot is reused by consecutive draws until a register write dirties it.
     std::shared_ptr<const GpuState> last_snapshot_;
     bool state_dirty_ = true;
+
+private:
+    RetainedDestinations dma_destinations_, effect_destinations_;
 };
 
 // Classification shared by the ordered WAIT_REG_MEM evaluator and its default-off GFXLOG

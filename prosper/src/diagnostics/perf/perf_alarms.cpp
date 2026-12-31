@@ -1,4 +1,5 @@
 #include "diagnostics/perf/perf_alarms.hpp"
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 
 #include "diagnostics/env_numeric.hpp"
@@ -539,12 +540,13 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
         // frame-flicker (#5152): presented frames signed, compared, voting flicker, sustained.
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"
-                     "\"flicker_frames\":%llu,\"flicker_sustained\":%llu,\"flat_frames\":%llu,"
+                     "\"flicker_frames\":%llu,\"flicker_sustained\":%llu,\"flash_frames\":%llu,"
+                     "\"flat_frames\":%llu,"
                      "\"sampled_out_draw_submits\":%llu,\"gpu_device_losses\":%llu",
                      n(Counter::FlickerPresentedFrames), n(Counter::FlickerComparedFrames),
                      n(Counter::FlickerFrames), n(Counter::FlickerSustainedFrames),
-                     n(Counter::FlatPresentedFrames), n(Counter::SampledOutDrawSubmits),
-                     n(Counter::GpuDeviceLosses));
+                     n(Counter::FlashFrames), n(Counter::FlatPresentedFrames),
+                     n(Counter::SampledOutDrawSubmits), n(Counter::GpuDeviceLosses));
         {
             uint64_t counts[kWaitRegMemDirectCounterCount];
             for (size_t i = 0; i < kWaitRegMemDirectCounterCount; ++i)
@@ -703,6 +705,13 @@ bool AlarmEngine::write_summary(FILE* out) const {
     {
         const std::string breakdown = format_frame_breakdown(frame_breakdown_);
         if (!breakdown.empty()) std::fprintf(out, "%s\n", breakdown.c_str());
+        const std::string stages = format_submit_stages(
+            submit_stage_totals(), frame_breakdown_.flips, frame_breakdown_.seconds);
+        if (!stages.empty())
+            std::fprintf(out, "[perf-alarm] summary observer=submit-stages %s\n", stages.c_str());
+        const std::string gpu_waits = format_gpu_waits(gpu_wait_totals(), frame_breakdown_.flips);
+        if (!gpu_waits.empty())
+            std::fprintf(out, "[perf-alarm] summary observer=gpu-waits %s\n", gpu_waits.c_str());
     }
     // Observation, not an alarm. This narrow scope neither detects hardware timeouts nor proves
     // completion order; independent relaxed inputs do not certify counter balance/quiescence.

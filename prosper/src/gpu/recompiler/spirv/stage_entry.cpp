@@ -91,6 +91,7 @@ void SpirvCompute::begin_vertex(const ShaderResourceTable* rt) {
     put(deco, Op_Decorate, {v_vid, Dec_BuiltIn, BI_VertexIndex});
     put(deco, Op_Decorate, {v_iid, Dec_BuiltIn, BI_InstanceIndex});
     put(deco, Op_MemberDecorate, {t_pv, 0, Dec_BuiltIn, BI_Position});   // gl_PerVertex.gl_Position
+    put(deco, Op_MemberDecorate, {t_pv, 0, Dec_Invariant});
     put(deco, Op_Decorate, {t_pv, Dec_Block});
     // Geometry-probe: mark gl_Position for transform-feedback capture (xfb buffer 0, one vec4/vertex).
     // These decorations do not change the shader's computation; the host reads back the captured

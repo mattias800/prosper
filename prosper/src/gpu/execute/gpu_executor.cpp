@@ -32,6 +32,7 @@
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: skipped-dispatches, shader-compile alarms
+#include "diagnostics/perf/submit_stages.hpp"
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing (shared with the RTT watch)
 #include "diagnostics/diag_ratelimit.hpp"   // first-N-then-powers-of-two report throttling
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not silently drop an operator-set cap
@@ -1435,6 +1436,7 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     }
 
     std::unique_lock lock(cache.mutex);
+    cache.compiling.wait(lock, key);
     auto double_check = cache.entries.find(key);
     if (double_check != cache.entries.end()) {
         cache.hits.fetch_add(1, std::memory_order_relaxed);
@@ -1448,13 +1450,18 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
         return double_check->second.spirv;
     }
 
+    CompilesInFlight<ShaderCompileKey, std::shared_mutex>::Turn turn(cache.compiling, cache.mutex,
+                                                                     key);
+    lock.unlock();
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<const FragmentCompileCase> producer;
     auto spirv = std::make_shared<const std::vector<uint32_t>>(
         compile_graphics_shader(stage, key, resources, program_address, &producer));
+    const auto end = std::chrono::steady_clock::now();
+    lock.lock();
+    turn.finish();
     if (stage == ShaderProgramStage::Fragment) maybe_dump_fragment_compile_case(producer, program_address, *spirv);
     maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
-    const auto end = std::chrono::steady_clock::now();
     note_shader_variant(program_address, key,
                         std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
@@ -2085,6 +2092,7 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
     }
 
     std::unique_lock lock(cache.mutex);
+    cache.compiling.wait(lock, key);
     auto double_check = cache.entries.find(key);
     if (double_check != cache.entries.end()) {
         cache.hits.fetch_add(1, std::memory_order_relaxed);
@@ -2097,16 +2105,21 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
         return double_check->second.compute_module;
     }
 
+    CompilesInFlight<ShaderCompileKey, std::shared_mutex>::Turn turn(cache.compiling, cache.mutex,
+                                                                     key);
+    lock.unlock();
     const auto start = std::chrono::steady_clock::now();
     const SpirvModule module(compile());
     const SharedShaderWords spirv = module.shared_words();
     // Retain the derived fact with its immutable module, including when this caller
     // did not request it. Later callers may request metadata on the same cache hit.
     const bool witness = analyze_witness(*spirv);
+    const auto end = std::chrono::steady_clock::now();
+    lock.lock();
+    turn.finish();
     if (writes_trip_witness) *writes_trip_witness = witness;
     maybe_dump_successful_shader(ShaderProgramStage::Compute, key, *spirv,
                                  diagnostic.program_address, 0);
-    const auto end = std::chrono::steady_clock::now();
     note_shader_variant(diagnostic.program_address, key,
                         std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
@@ -11030,6 +11043,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             if (!needs.any() && !st.draws[index].indirect) draws.push_back(index);
         }
         draw_run_end = end;
+        const auto stage =
+            diagnostics::perf::SubmitStageScope::within(diagnostics::perf::SubmitStage::Realize);
         draw_run.prepare(st, std::move(draws), scale_x, scale_y);
     };
 
@@ -11396,6 +11411,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // every draw of this submit out of a prepared run.
                     static const bool want_reason = PROSPER_ENV_ON("PROSPER_PRESENT_WHY");
                     const bool collect = capture_trace != nullptr || want_reason;
+                    const auto stage = diagnostics::perf::SubmitStageScope::within(
+                        diagnostics::perf::SubmitStage::Realize);
                     const std::optional<bool> prepared =
                         owned_waves ? std::nullopt : draw_run.take(operation.index, item);
                     realized = prepared

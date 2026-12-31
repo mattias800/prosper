@@ -5,11 +5,16 @@ status: current
 
 # Nikoderiko: The Magical World (`PPSA23760`) — status and evidence
 
-Unreal Engine 4. **Rung 2 — title screen.** The epilepsy warning, the Knights Peak publisher logo and
-the full title screen render at native 3840x2160 on unmodified master with no code changes, and a
-scripted route continues into the legible MY.GAMES EULA dialog. **The 3D world behind the title is
-black.** Tracked on [#1607](https://github.com/mattias800/prosper/issues/1607); the blocker itself is
-[#305](https://github.com/mattias800/prosper/issues/305).
+Unreal Engine 4. **Rung 2 — title screen, with its 3D world** (2026-12-31, default launch, 4K, no
+dropped draws; ten launches of 45 to 100 s all ran to their end). The world was missing because its draws carry a clip
+distance, which prosper refused in merged-NGG programs; it flashed black for single frames until a
+metadata clear of the depth buffer counted in every frame (`GTA5_STATUS.md` § HTILE). The render-thread
+fault of [#4802](https://github.com/mattias800/prosper/issues/4802) no longer appears. Next: past the
+MY.GAMES EULA into the game. Tracked on [#1885](https://github.com/mattias800/prosper/issues/1885).
+
+**What follows describes the title before that and is kept for its evidence.** The world was black
+then; [#1607](https://github.com/mattias800/prosper/issues/1607) and
+[#305](https://github.com/mattias800/prosper/issues/305) are the issues it speaks of.
 
 Read `## Ruled out` before forming a hypothesis. This issue's original premise was falsified and the
 issue was retitled; so was #305's.

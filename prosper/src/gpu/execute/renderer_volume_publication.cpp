@@ -138,9 +138,11 @@ std::shared_ptr<VolumeGuestPages> VolumeGuestPages::of(uint64_t base, uint64_t b
     return tracker;
 }
 
-void VolumeGuestPages::volume_is_newest() {
+void VolumeGuestPages::volume_is_newest(bool every_byte_is_its) {
     // A result the GPU side still keeps for these bytes is older than the volume, and must not arrive
-    // later as if the game had written it.
+    // later as if the game had written it. Nobody reads it any more, so only what shares a page with
+    // other data is copied.
+    if (every_byte_is_its) host::drop_deferred_guest_bytes(base_, bytes_);
     host::bring_guest_bytes_home(base_, bytes_, host::GuestResultReader::Graphics);
     if (samples_ && watch_.query() == host::GuestWriteWatchQuery::Unchanged) return;
     if (!watch_.rearm()) {

@@ -2,6 +2,7 @@
 // go on without waiting, and who has to wait when: docs/gpu/DEFERRED_GUEST_RESULTS.md.
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/exit_census.hpp"
+#include "diagnostics/perf/submit_stages.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "host/memory/gpu_completion.hpp"
 
@@ -15,6 +16,16 @@ namespace {
 std::atomic<void (*)()> g_deferred_graphics_retirer{nullptr};
 std::atomic<void (*)()> g_numbered_graphics_leaver{nullptr};
 std::atomic<void (*)()> g_chained_compute_retirer{nullptr};
+
+constexpr std::array kRetireReasons{"the end of a submit",
+                                    "labels and memory writes",
+                                    "copies",
+                                    "parser stalls",
+                                    "shader inputs read by the CPU",
+                                    "renderer results made guest bytes",
+                                    "fills on the CPU",
+                                    "layers written back"};
+static_assert(kRetireReasons.size() == static_cast<size_t>(RetireReason::kCount));
 
 struct RetireCensus {
     struct Row {
@@ -30,15 +41,6 @@ struct RetireCensus {
         row.nanoseconds.fetch_add(static_cast<uint64_t>(took.count()), std::memory_order_relaxed);
     }
     bool print() const {
-        static constexpr std::array names{"the end of a submit",
-                                          "labels and memory writes",
-                                          "copies",
-                                          "parser stalls",
-                                          "shader inputs read by the CPU",
-                                          "renderer results made guest bytes",
-                                          "fills on the CPU",
-                                          "layers written back"};
-        static_assert(names.size() == static_cast<size_t>(RetireReason::kCount));
         bool any = false;
         for (size_t i = 0; i < rows.size(); ++i) {
             const uint64_t waits = rows[i].waits.load(std::memory_order_relaxed);
@@ -49,7 +51,7 @@ struct RetireCensus {
                 static_cast<double>(rows[i].nanoseconds.load(std::memory_order_relaxed)) / 1e9,
                 static_cast<unsigned long long>(waits),
                 static_cast<unsigned long long>(rows[i].calls.load(std::memory_order_relaxed)),
-                names[i]);
+                kRetireReasons[i]);
         }
         return any;
     }
@@ -78,6 +80,7 @@ void set_chained_compute_retirer(void (*fn)()) {
 }
 void retire_submitted_work(RetireReason reason) {
     const auto began = std::chrono::steady_clock::now();
+    const diagnostics::perf::GpuWaitReason waits(kRetireReasons[static_cast<size_t>(reason)]);
     retire_deferred_graphics();
     if (auto* fn = g_chained_compute_retirer.load(std::memory_order_acquire)) fn();
     retire_census().add(reason, std::chrono::steady_clock::now() - began);

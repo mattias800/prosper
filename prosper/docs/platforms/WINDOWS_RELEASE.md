@@ -89,6 +89,10 @@ control needed a physical pad — in a first-person title you could walk but not
 **This changed WASD.** It used to drive the D-pad *and* the left stick together, so a stick-only
 title responded to it. The two are separate now: WASD is the D-pad, TFGH is the left stick.
 
+The keys act as a controller, and a title is not told that a keyboard is attached. To give it the
+keyboard itself as well, for a title that supports one, set `PROSPER_HOST_KEYBOARD=1`. A title that
+never opens a controller gets the keys as a keyboard in any case.
+
 
 Pause/F10 is host-owned and is not forwarded to guest keyboard input. Alt+Enter is consumed by the
 host window and is not forwarded as the guest Options button. Closing

@@ -98,6 +98,9 @@ private:
     bool is_union(LaneSet set) const {
         return set >= kFirstUnion && set - kFirstUnion < unions_.size();
     }
+    // within() for two sets that are neither equal nor unions nor all or none.
+    bool named_within(LaneSet inner, LaneSet outer) const;
+    const std::vector<bool>& wider_than(LaneSet set) const;   // its row of wider_
     // The name of the union of `sets`: the widest alone where it holds the others.
     LaneSet name_union(std::vector<LaneSet> sets) const;
     void find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
@@ -127,6 +130,10 @@ private:
     std::vector<uint32_t> block_;   // per ExecValue id: the defining block
     std::map<uint32_t, std::vector<LoopLeft>>
         left_loops_;   // by header; the sets are named past the values
+    // Per set, a bit for each set it lies in, made when it is first asked for. The solvers ask millions
+    // of times, and the relation is final once the constructor is done.
+    bool final_ = false;
+    mutable std::vector<std::vector<bool>> wider_;
     // Named as the facts need them. Sorted, no member within another, each list once.
     mutable std::vector<std::vector<LaneSet>> unions_;
     mutable std::map<std::vector<LaneSet>, LaneSet> union_names_;

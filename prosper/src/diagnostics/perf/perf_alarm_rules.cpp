@@ -137,6 +137,7 @@ const std::vector<const char*>& rule_names() {
         "float-mode-unrealized",
         "unsupported-wave64-shaders",
         "frame-flicker",
+        "frame-flash",
         "flat-picture",
         "gpu-lost",
     };
@@ -169,6 +170,7 @@ bool rule_has_data(const char* rule, const WindowSample& w) {
     if (r == "frame-flicker")
         return w.count(Counter::FlickerSustainedFrames) != 0 ||
                w.count(Counter::FlickerComparedFrames) >= kFlickerWindowFrames;
+    if (r == "frame-flash") return w.count(Counter::FlickerComparedFrames) >= kFlickerWindowFrames;
     if (r == "flat-picture")
         return w.count(Counter::FlickerPresentedFrames) >= kFlatPictureMinPresented;
     if (r == "present-cpu-overhead") return w.events(Cost::PresentCpu) != 0;
@@ -214,6 +216,7 @@ uint32_t sustain_windows(const char* rule) {
         r == "diagnostic-path-active" || r == "unsupported-wave64-shaders" || r == "frame-flicker")
         return kCorrectnessSustainWindows;
     if (r == "flat-picture") return kFlatPictureSustainWindows;
+    if (r == "frame-flash") return kFlashSustainWindows;
     if (r == "shader-compile") return kShaderCompileSustainWindows;
     if (r == "texture-reference-cost") return kTextureReferenceSustainWindows;
     return kSustainWindows;
@@ -1029,6 +1032,26 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
                  "(3D layer vs UI). next: a burst of consecutive frames -- Shift+F9, "
                  "PROSPER_SNAP_AT_FLIPS=<first>-<last>, or PROSPER_FLICKER_CAPTURE_DIR -- then an "
                  "F9 bundle on each parity; per-frame d1/d2: PROSPER_FLICKER_TRACE; cf. #5152";
+        out.push_back(std::move(a));
+    }
+
+    // frame-flash (CORRECTNESS: something in the picture is missing or wrong for single frames).
+    if (w.count(Counter::FlashFrames) >= kFlashFramesPerWindow) {
+        AlarmFiring a;
+        a.rule = "frame-flash";
+        a.value = static_cast<double>(w.count(Counter::FlashFrames));
+        a.unit = "lone-broken-frames";
+        a.threshold = static_cast<double>(kFlashFramesPerWindow);
+        a.detail = format("compared=%llu last: d1=%.2f (mean |luma diff| 0-255 on a 32x18 grid) "
+                          "back-at-guest-flip=%llu",
+                          (unsigned long long)w.count(Counter::FlickerComparedFrames),
+                          w.gauge(Gauge::FlashD1Milli) / 1000.0,
+                          (unsigned long long)w.gauge(Gauge::FlashReturnFlip));
+        a.hint = "single frames differ strongly from the frame before AND the frame after, which "
+                 "look alike: a layer drops out for one frame. A screenshot almost never catches "
+                 "it. Usual causes: two passes that disagree on a surface's depth in the last bit, "
+                 "a resource read before this frame's write, a draw skipped once. next: "
+                 "PROSPER_FLICKER_TRACE=<csv> names the flips, then PROSPER_SNAP_AT_FLIPS=<a>-<b>";
         out.push_back(std::move(a));
     }
 

@@ -50,14 +50,14 @@ Last updated: 2026-12-29
 | *ArcRunner* | `PPSA21406` | Unreal Engine 4 | 🔬 Rung 1 on a default launch — **2026-10-09: a plain launch no longer faults** (300 s, one run) and renders the 4K intro cinematic, then holds black frames under "PRESS ANY BUTTON TO SKIP". The title screen has been reached only with one default-off switch | [#1817](https://github.com/mattias800/prosper/issues/1817) |
 | *Asterix &amp; Obelix: Babylon Mission* | `PPSA30490` | Unity 6 / IL2CPP | 🚧 `World_3_10` harbour-level gameplay, reached 1 run in 5 | [#1884](https://github.com/mattias800/prosper/issues/1884) |
 | *R-Type Delta: HD Boosted* | `PPSA26414` | Custom | 🚧 Stage 1 gameplay on a scripted route | [#1810](https://github.com/mattias800/prosper/issues/1810) |
-| *Nikoderiko: The Magical World* | `PPSA23760` | Unreal Engine 4 | 🚧 Title screen and EULA. **Regressed on `main` 2026-10-09:** a default launch faults on the render thread about 30 s in ([#4802](https://github.com/mattias800/prosper/issues/4802)) | [#1885](https://github.com/mattias800/prosper/issues/1885) |
+| *Nikoderiko: The Magical World* | `PPSA23760` | Unreal Engine 4 | 🚧 Title screen over its whole 3D world, no dropped draws (2026-12-31), and the EULA | [#1885](https://github.com/mattias800/prosper/issues/1885) |
 | *The Oregon Trail* | `PPSA19244` | Unreal Engine 4 | 🚧 Title screen reached and rendered. **Not reproducible on `main` 2026-10-09:** the launch presents 2 frames while a duplicate process appears ([#4803](https://github.com/mattias800/prosper/issues/4803)) | [#1886](https://github.com/mattias800/prosper/issues/1886) |
 | *Greak: Memories of Azur* | `PPSA02849` | Unity / IL2CPP | ✅ First-level gameplay | [#1887](https://github.com/mattias800/prosper/issues/1887) |
 | *Rugrats: Adventure in Gameland* | `PPSA23396` | Unity / IL2CPP | ✅ First nursery level | [#1888](https://github.com/mattias800/prosper/issues/1888) |
 | *Syberia: Remastered* | `PPSA30140` | Unity / IL2CPP | 🚧 First playable scene | [#1811](https://github.com/mattias800/prosper/issues/1811) |
 | *Tales of Graces f Remastered* | `PPSA19991` | Unity / IL2CPP | 🚧 Lhant Hill prologue gameplay; movie frames render with collapsed chroma ([#2731](https://github.com/mattias800/prosper/issues/2731)) | [#1889](https://github.com/mattias800/prosper/issues/1889) |
 | *Astro Bot* | `PPSA21564` | ASOBI (in-house) | 🚧 Opening sequence and title screen | [#1809](https://github.com/mattias800/prosper/issues/1809) |
-| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen, and a route into the opening scene up to the name entry, with the night scene in its right colours; skin is too pink | [#1890](https://github.com/mattias800/prosper/issues/1890) |
+| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen, and the whole opening conversation, past the name entry on prosper's on-screen keyboard (2026-12-31); skin is too pink | [#1890](https://github.com/mattias800/prosper/issues/1890) |
 | *Tactics Ogre: Reborn* | `PPSA03839` | — | 🚧 First tutorial battle | [#1892](https://github.com/mattias800/prosper/issues/1892) |
 | *Little Nightmares III* | `PPSA05143` | Unreal Engine 4 | 🚧 Boot splash sequence and title screen with its 3D scene | [#1893](https://github.com/mattias800/prosper/issues/1893) |
 | *Crisis Core –Final Fantasy VII– Reunion* | `PPSA07809` | Unreal Engine 4 | 🚧 Title screen, on a throttled route. **2026-10-09: a default launch survived 300 s without faulting** (one run) and holds on the game's autosave notice, because the route presses Cross before the notice appears | [#1894](https://github.com/mattias800/prosper/issues/1894) |
@@ -73,7 +73,7 @@ Last updated: 2026-12-29
 | *Judgment* | `PPSA02739` | Ryu Ga Gotoku (PAR) | 🔬 Rung 0 — boots and runs indefinitely without faulting, executes real GPU draws and presents 4K frames with zero recompiler rejections, but every frame is pure black ([#2923](https://github.com/mattias800/prosper/issues/2923)) | [#2880](https://github.com/mattias800/prosper/issues/2880) |
 | *BALAN WONDERWORLD* | `PPSA02058` | Unreal Engine 4 | 🔬 Rung 2 — a routed run answers the language menu's own *"Are you sure you want to change the game language to English?"* modal, which needs **Down** and not Cross, and reaches the title screen at t≈15 s, the main menu, and the opening story cutscene, which is a **decoded 4K H.264 movie** (two VA-API access-unit decoders open at t≈126 s, 3070 pictures) composited by prosper. No stage loads in 717 s, and the wrong composite still takes most frames ([#2932](https://github.com/mattias800/prosper/issues/2932)). Route: `prosper/scripts/balan-PPSA02058/`. **Regressed on `main` 2026-10-09:** the launch faults about 10 s in, before anything renders ([#4805](https://github.com/mattias800/prosper/issues/4805)) | [#2882](https://github.com/mattias800/prosper/issues/2882) |
 | *Stray* | `PPSA02101` | Unreal Engine 4 | 🔬 Rung 2 — a Cross-only route accepts the brightness-calibration screen its own `✕ Accept` prompt names, and reaches the first map load (`hk_project_mainstart`, t≈37 s, absent from every default run). The scene with the two cats renders in full; no input has been given to it yet. Route: `prosper/scripts/stray-PPSA02101/` | [#2883](https://github.com/mattias800/prosper/issues/2883) |
-| *Little Nightmares II* | `PPSA02154` | Unreal Engine 4 | 🔬 Rung 1 — a 4K logo sequence (Bandai Namco → Tarsier → Unreal) renders for ~130 s, then the composite is a flat white 4K clear for the remaining 260 s of a 390 s run and no title screen is reached ([#2932](https://github.com/mattias800/prosper/issues/2932)); it also calls the unregistered `sceAgcDcbDrawIndirect` ([#2929](https://github.com/mattias800/prosper/issues/2929)) | [#2884](https://github.com/mattias800/prosper/issues/2884) |
+| *Little Nightmares II* | `PPSA02154` | Unreal Engine 4 | 🚧 Rung 2 — the title screen renders with its 3D scene on a default launch (2026-12-30); the GPU can still be lost there in some runs ([#4810](https://github.com/mattias800/prosper/issues/4810)) | [#2884](https://github.com/mattias800/prosper/issues/2884) |
 | *Spacebase Startopia* | `PPSA02846` | Unity 2020.3.1 / IL2CPP | 🔬 Rung 0 — boots in 447 ms, publishes 3 flips and one black 1080p frame, then stops submitting while its own threads and FMOD audio keep running ([#2933](https://github.com/mattias800/prosper/issues/2933)) | [#2887](https://github.com/mattias800/prosper/issues/2887) |
 | *Sifu* | `PPSA03001` | Unreal Engine 4 | 🔬 Rung 0 — every frame is a flat 4K clear, white then magenta. Two further defects on the same boot: a GPU hard recovery from a compute submit, in 2 of 3 runs and both naming the same program ([#2935](https://github.com/mattias800/prosper/issues/2935)), and the guest's own out-of-memory assert in the third ([#2908](https://github.com/mattias800/prosper/issues/2908) — recorded there as shared with *Khazan*, which is falsified: Sifu does not import `libScePsml` at all, and that is Khazan's cause) | [#2885](https://github.com/mattias800/prosper/issues/2885) |
 | *Unbound: Worlds Apart* | `PPSA03274` | Unreal Engine 4 | 🔬 Rung 2 — the title screen renders continuously on a default launch (40/40 samples over 200 s), and a routed run passes it on Cross and plays the **complete intro cinematic** in full colour to t≈65 s. The first level does not render. **The route needs an isolated `PROSPER_SAVE0`/`PROSPER_SAVEDATA_DIR`**: resuming a stale save at the shared default location turns the whole run black and looks exactly like a composite defect ([#2932](https://github.com/mattias800/prosper/issues/2932)). Route: `prosper/scripts/unbound-PPSA03274/` | [#2886](https://github.com/mattias800/prosper/issues/2886) |
@@ -92,7 +92,7 @@ Last updated: 2026-12-29
 | *MOUSE: P.I. For Hire* | `PPSA26578` | Unity / IL2CPP | 🚧 Rung 3 — a scripted route reaches first-person gameplay and the room renders under the HUD: walls, doors, furniture and lamps. The world was black until the decal buffer began each frame from its real clear colour ([#4621](https://github.com/mattias800/prosper/pull/4621)). It runs at under 10 fps, and the picture has not been compared with a PS5 | [#4556](https://github.com/mattias800/prosper/issues/4556) |
 | *Afterdream* | `PPSA18391` | Clickteam Fusion | 🔬 Rung 1 — the first-boot language menu, the warning card and the in-engine opening dialogue scene render at 60 fps on `scripts/afterdream-PPSA18391/reach-opening-scene.pad`; no title screen seen yet | [#4793](https://github.com/mattias800/prosper/issues/4793) |
 | *The Blood of Dawnwalker* | `PPSA28000` | Unreal Engine (inferred) | 🚧 Rung 2 — content warning, brightness setup, intro cinematic and the 3D title menu at 4K, which the owner checked by eye; about 8 fps, and compute dispatches are still being skipped | [#4792](https://github.com/mattias800/prosper/issues/4792) |
-| *Super Meat Boy 3D* | `PPSA31162` | Unreal Engine | 🚧 Rung 2 — **2026-12-30: the menus and the 3D world map render** with `PROSPER_NULL_PAGE=1`, at about 5 fps | [#4791](https://github.com/mattias800/prosper/issues/4791) |
+| *Super Meat Boy 3D* | `PPSA31162` | Unreal Engine | 🚧 Rung 3 — **2026-12-30: the first level renders and plays** with `PROSPER_NULL_PAGE=1`, at about 5 fps ([picture](assets/screenshots/super-meat-boy-3d-level1-20261230.webp)) | [#4791](https://github.com/mattias800/prosper/issues/4791) |
 | *Uncharted: Legacy of Thieves Collection* | `PPSA05684` | Naughty Dog engine | 🚧 Rung 2 — **2026-12-30: the logos, the 3D key art, the first-run menus and the main menu render** on a default launch; neither of its two games has been started yet ([status](prosper/docs/games/UNCHARTED_STATUS.md)) | [#3616](https://github.com/mattias800/prosper/issues/3616) |
 | *Resident Evil Village* | `PPSA01557` | RE Engine | 🔬 Rung 1 — 2026-12-29: the first-launch menus and the opening cutscene render correctly, up to the house behind the gate; nothing past it has been tried | [#5029](https://github.com/mattias800/prosper/issues/5029) |
 | *Resident Evil 4* | `PPSA07412` | RE Engine | 🔬 Rung 0 — the `GameThread` faults on a null structure pointer (`eboot+0x4b41519`) 2 s into a default launch | [#5030](https://github.com/mattias800/prosper/issues/5030) |
@@ -130,8 +130,8 @@ unmeasured title is never mistaken for a failing one; newly tracked titles start
 **2026-10-09 status sweep, applied as deltas to the counts above.** Three new titles: *Super Meat
 Boy 3D* (rung 0), *Afterdream* (rung 1) and *The Blood of Dawnwalker* (rung 2). *PGA TOUR 2K25*
 (0 → 2) and *Beast of Reincarnation* (1 → 2) moved up. *ArcRunner* (0 → 1 on a default launch) and
-*Assassin's Creed Black Flag Resynced* (0 → 1, on the Windows evidence) moved into rung 1. Three titles
-are left in their recorded bucket even though they regressed on current `main`: *Nikoderiko* (#4802),
+*Assassin's Creed Black Flag Resynced* (0 → 1, on the Windows evidence) moved into rung 1. Two titles
+are left in their recorded bucket even though they regressed on `main` at the time:
 *The Oregon Trail* (#4803) and *BALAN WONDERWORLD* (#4805). The table has 68 rows against a total of
 67, and that one-row gap was already there before this edit; the engine breakdown below was not
 re-derived.
@@ -187,8 +187,7 @@ the engine recorded in the table:
 
 **Unreal dominates this group, and it no longer accounts for all of it.** Fourteen of the 18 rung-2
 rows are Unreal, against 19 Unreal rows in the table overall — the other five are one at gameplay
-(*Dragon Quest VII Reimagined*, whose world renders), two at rung 1 (*Little Nightmares II* and
-*Beast of Reincarnation*) and two at rung 0 (*The First Berserker: Khazan* and *Sifu*). So "every Unreal title stops at a title screen", which this section used to say,
+(*Dragon Quest VII Reimagined*, whose world renders), one at rung 1 (*Beast of Reincarnation*; *Little Nightmares II* has since reached its title) and two at rung 0 (*The First Berserker: Khazan* and *Sifu*). So "every Unreal title stops at a title screen", which this section used to say,
 is not true in either direction: one has passed it and four have not reached it.
 
 The distribution on the other side is the mirror image: the titles at gameplay are overwhelmingly
@@ -541,9 +540,9 @@ The title's input worker sleeps 400 ms before its first `sceUserServiceGetEvent`
 
 ## Nikoderiko: The Magical World — `PPSA23760`
 
-<p align="center"><img src="assets/screenshots/nikoderiko-title.webp" alt="Nikoderiko — title screen"></p>
+<p align="center"><img src="assets/screenshots/nikoderiko-title-world-20261231.webp" alt="Nikoderiko — title screen over floating islands, waterfalls and a mountain"></p>
 
-The warning screen, publisher logo, title screen, and EULA render at native 3840×2160. See the [tracker](https://github.com/mattias800/prosper/issues/1885).
+The warning screen, publisher logo, title screen with its 3D world, and EULA render at native 3840×2160. See the [tracker](https://github.com/mattias800/prosper/issues/1885).
 
 ## The Oregon Trail — `PPSA19244`
 
@@ -796,12 +795,12 @@ See
 
 ## Little Nightmares II — `PPSA02154`
 
+<p align="center"><img src="assets/screenshots/little-nightmares-2-title-20261230.webp" alt="Little Nightmares II — title screen: the logo over a dark blue forest shore"></p>
 <p align="center"><img src="assets/screenshots/little-nightmares-2-tarsier-logo.webp" alt="Little Nightmares II — the Tarsier Studios logo at 3840x2160: a white condensed serif wordmark centred on a dark grey vignetted background"></p>
 
-A direct, unmodified `tools/screenshot` capture at 3840×2160 on a default launch with no pad input.
-The boot logo sequence advances — Bandai Namco, then Tarsier Studios, then Unreal Engine — through
-the first ~130 s. After that the composite is a flat white 4K clear for the remaining 260 s of a
-390 s run, and no title screen is reached
+Both are default launches without input. The title screen is `prosper-app` on 2026-12-30: the logos end
+after about 40 s and the title follows. The Tarsier logo is an older `tools/screenshot` capture, from
+when the picture went flat white after the logos and no title screen was reached
 ([#2932](https://github.com/mattias800/prosper/issues/2932)). See
 [`prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) and the
 [tracker](https://github.com/mattias800/prosper/issues/2884).

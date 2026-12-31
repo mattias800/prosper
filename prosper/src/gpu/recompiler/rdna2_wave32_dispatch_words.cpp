@@ -1,6 +1,7 @@
 #include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 #include "gpu/recompiler/rdna2_wave32_spill_words.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
+#include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -298,7 +299,7 @@ bool analyze_wave32_dispatch_words(
                 }
                 if (in.fmt == Rdna2Format::SOP2 && in.dst.value <= 105) {
                     if (in.opcode == 0x25)
-                        writes_b64_mask = true;
+                        writes_b64_mask = !s_bfm_b64_is_a_number(in, b.wave_size);
                     else if (in.opcode == 0x0b ||
                              (in.opcode >= 0x0f && in.opcode <= 0x1d && (in.opcode & 1u) == 1))
                         writes_b64_mask = source_mask(in.src[0]) && source_mask(in.src[1]);

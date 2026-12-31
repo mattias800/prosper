@@ -3,6 +3,7 @@
 // output struct and report a sane "not signed in / no device" state and success, so the
 // game gets consistent values instead of uninitialized memory.
 // (Game-controller input — libScePad — moved to hle_pad.cpp with a real host backend.)
+#include "diagnostics/env_submit.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/hle_addcontent.hpp"
 #include "hle/fs/save_paths.hpp"   // per-title save roots (#2734)
@@ -10,6 +11,7 @@
 #include "hle/util/hle_json2.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"   // libkernel error encoding (libSceRandom reject arms)
+#include "diagnostics/env_cache.hpp"
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not unregister a default-ON NID family
 #include "hle/dispatch/callback_fs.hpp"
 #include "hle/input/ime_input.hpp"
@@ -142,6 +144,8 @@ struct ImeKeyboardContext {
 };
 std::mutex g_ime_mx;
 std::deque<ImeKeyEvent> g_ime_queue;
+std::set<uint16_t> g_ime_pressed;   // keys the title was told are down
+std::atomic<bool> g_controller_opened{false};
 ImeKeyboardContext g_ime_keyboard;
 
 void ime_deliver(uint64_t handler, uint64_t arg, const ImeKeyEvent& ev, uint64_t guest_fs) {
@@ -403,7 +407,20 @@ bool parse_ime_script_route(const std::string& text, std::vector<ImeScriptWindow
 // Mirrors pad_set_backend's role for libScePad.
 void ime_push_key(uint16_t hid_usage, bool down) {
     std::lock_guard<std::mutex> lk(g_ime_mx);
+    // A release follows its press, also when the controller was opened in between.
+    if (down ? !host_keyboard_offered() && g_controller_opened : !g_ime_pressed.erase(hid_usage))
+        return;
+    if (down) g_ime_pressed.insert(hid_usage);
     g_ime_queue.push_back({hid_usage, down});
+}
+
+void ime_note_controller_opened() {
+    g_controller_opened = true;
+}
+
+bool host_keyboard_offered() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, before anything could change it
+    return PROSPER_ENV_ON("PROSPER_HOST_KEYBOARD");
 }
 
 HLE(s_ime_kbd_open) {
@@ -447,8 +464,8 @@ HLE(s_ime_update) {   // Windows/MinGW: no import-boundary %fs swap -> dispatch 
 }
 #endif
 // sceImeKeyboardGetResourceId(userId, OrbisImeKeyboardResourceIdArray* out): report the user's keyboard
-// resource ids. Headless -> none (all-zero). A registered PlatformUi (a windowed frontend with a host
-// keyboard) reports its own ids, so a title enables keyboard input (#347).
+// resource ids. None (all-zero), unless a registered PlatformUi offers one (#347): the windowed frontend
+// does only under PROSPER_HOST_KEYBOARD.
 HLE(s_ime_kbd_resid) {
     svc_log("sceImeKeyboardGetResourceId", a0,a1,a2,a3,a4,a5);
     if (!a1) return 0x80BC0031ull;   // ORBIS_IME_ERROR_INVALID_ADDRESS
@@ -539,22 +556,48 @@ namespace {
 // the core auto-completes headlessly (below). `g_imedialog_backed` records which path Init chose so a
 // later poll/result/term goes to the same place. See platform_ui.hpp (#347).
 namespace { std::atomic<int> g_imedialog_status{0 /*NONE*/}; std::atomic<int> g_imedialog_backed{0}; }
+// A run without a user has nobody to type, and a game may ask until it gets a name (The Forgotten City
+// does): PROSPER_IME_DIALOG_TEXT, plain ASCII, is then the answer to every dialog. False without it.
+static bool answer_ime_dialog_from_script(uint64_t param) {
+    const char* text = diag::read_switch("PROSPER_IME_DIALOG_TEXT");
+    uint32_t most = 0;
+    uint64_t buffer = 0;
+    if (!text || !param || !svc_copy_bytes(param + 0x24, &most, sizeof(most)) ||
+        !svc_copy_bytes(param + 0x28, &buffer, sizeof(buffer)) || !buffer)
+        return false;
+    std::u16string typed(text, text + std::strlen(text));
+    if (typed.size() > most) typed.resize(most);
+    return svc_write_bytes(buffer, typed.c_str(), (typed.size() + 1) * sizeof(char16_t));
+}
 HLE(s_imedlg_init) {
+    svc_log("sceImeDialogInit", a0, a1, a2, a3, a4, a5);
+    if (answer_ime_dialog_from_script(a0)) {
+        g_imedialog_backed.store(0);
+        g_imedialog_status.store(2);
+        return 0;
+    }
     if (auto* ui = platform_ui(); ui && ui->imeDialogOpen(a0, a1)) { g_imedialog_backed.store(1); return 0; }
     g_imedialog_backed.store(0);
     g_imedialog_status.store(2 /*OrbisImeDialogStatus::Finished — auto-complete, no keyboard UI*/);
     return 0;
+}
+bool ime_dialog_is_open() {
+    if (!g_imedialog_backed.load()) return false;
+    const auto ui = platform_ui_lease();
+    return ui && ui->imeDialogStatus() == 1 /*Running*/;
 }
 HLE(s_imedlg_status) {
     if (g_imedialog_backed.load()) { if (auto* ui = platform_ui()) return (uint64_t)(unsigned)ui->imeDialogStatus(); }
     return (uint64_t)(unsigned)g_imedialog_status.load();
 }
 HLE(s_imedlg_result) {
+    svc_log("sceImeDialogResult", a0, a1, a2, a3, a4, a5);
     if (g_imedialog_backed.load()) { if (auto* ui = platform_ui()) { (void)ui->imeDialogResult(a0); return 0; } }
     if (a0) *(int32_t*)PW(a0) = 0 /*SCE_IME_DIALOG_END_STATUS_OK*/;
     return 0;
 }
 HLE(s_imedlg_term) {
+    svc_log("sceImeDialogTerm", a0, a1, a2, a3, a4, a5);
     if (g_imedialog_backed.exchange(0)) {
         if (auto* ui = platform_ui()) ui->imeDialogClose();
     }
@@ -703,6 +746,34 @@ HLE(s_ime_get_panel_size) {
     *(uint32_t*)PW(a2) = height;
     return 0;
 }
+// int32_t sceImeDialogGetPanelSize(param*, width*, height*) -- from the shipped libSceImeDialog (export
+// wqsJvRXwl58). The parameter block starts like sceIme's; a dialog also shows its text, so it is higher
+// than the bare panel, and higher again with several lines (option bit 0). CONFIDENCE: HIGH, except the
+// option mask of SDKs before 4.00, which allow fewer bits.
+HLE(s_imedlg_panel_size) {
+    svc_log("sceImeDialogGetPanelSize", a0, a1, a2, a3, a4, a5);
+    if (!a0 || !a1 || !a2) return kImeErrInvalidAddr;
+    uint32_t type = 0, option = 0;
+    if (!svc_copy_bytes(a0 + 4, &type, sizeof(type)) ||
+        !svc_copy_bytes(a0 + 0x20, &option, sizeof(option)))
+        return kImeErrInvalidAddr;
+    if (type > 4) return kImeErrInvalidType;
+    if (option & 0xffff9400u) return kImeErrInvalidOption;
+    const uint32_t scale = option & 0x4000u ? 2 : 1;   // for a 4K display
+    const uint32_t width = (type == 4 ? 300u : 872u) * scale;
+    const uint32_t height = (type == 4 ? 548u : option & 1u ? 636u : 556u) * scale;
+    if (!svc_write_bytes(a1, &width, sizeof(width)) ||
+        !svc_write_bytes(a2, &height, sizeof(height)))
+        return kImeErrInvalidAddr;
+    return 0;
+}
+// int32_t sceImeDialogGetPanelSizeExtended(param*, extended*, width*, height*) (export CRD+jSErEJQ). The
+// library answers as above without an extended block. With one it asks the system for the layout that
+// the block chooses; prosper answers with the standard layout. CONFIDENCE: MED on that.
+HLE(s_imedlg_panel_size_extended) {
+    svc_log("sceImeDialogGetPanelSizeExtended", a0, a1, a2, a3, a4, a5);
+    return s_imedlg_panel_size(a0, a2, a3, 0, 0, 0);
+}
 HLE(s_ime_disable_controller) {
     svc_log("sceImeDisableController", a0, a1, a2, a3, a4, a5);
     // No pad-as-keyboard routing exists to disable.
@@ -730,6 +801,9 @@ void register_ime_hle() {
     Hle::register_fn("x01jxu+vxlc", (HleFn)s_imedlg_result, "sceImeDialogGetResult");
     Hle::register_fn("gyTyVn+bXMw", (HleFn)s_imedlg_term,   "sceImeDialogTerm");
     Hle::register_fn("oBmw4xrmfKs", (HleFn)s_imedlg_abort,  "sceImeDialogAbort");
+    Hle::register_fn("wqsJvRXwl58", (HleFn)s_imedlg_panel_size, "sceImeDialogGetPanelSize");
+    Hle::register_fn("CRD+jSErEJQ", (HleFn)s_imedlg_panel_size_extended,
+                     "sceImeDialogGetPanelSizeExtended");
     // libSceIme keyboard API (#186): no physical keyboard -> consistent "none connected" state. Raw NIDs.
     Hle::register_fn("eaFXjfJv3xs", (HleFn)s_ime_kbd_open,  "sceImeKeyboardOpen");
     Hle::register_fn("PMVehSlfZ94", (HleFn)s_ime_kbd_close, "sceImeKeyboardClose");

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "shared/compute/stated_output.hpp"
 #include "shared/live/live_compute.hpp"
 #include "fixtures/render_runner.h"
 #include "hle/dispatch/dispatch.hpp"
@@ -243,6 +244,15 @@ TEST(BroadcastHtileClear, Contract) {
     check(identity_compiled && identity_executed && preserving > 0 && depth_retained,
           "Vulkan identity metadata update preserves current-present rendered depth");
     constants[1] = 0;
+    // The same clear as a program nobody recognises: zero over zero, from a constant buffer. It never
+    // looks at the metadata, so it clears although no byte changes and no frame has been presented.
+    auto unrecognised = item;
+    unrecognised.cpu_fast_path = ComputeCpuFastPath::None;
+    EXPECT_FALSE(green_visible());
+    EXPECT_TRUE(run(unrecognised, 0));
+    EXPECT_TRUE(green_visible()) << "a clear in a frame not yet presented left the old depth";
+    produced = prosper::test::render_draws_rgba({w}, 64, 64, nullptr, nullptr, true);
+    EXPECT_FALSE(green_visible());
     // Exercise the same clear through the public capture roundtrip: replay owns the snapshots
     // and must rederive the semantic proof from retained ISA, rather than losing it or trusting
     // a serialized shortcut. The fake guest addresses are served only by this bounded reader.
@@ -332,4 +342,46 @@ TEST(BroadcastHtileClear, Contract) {
               "capture validation refuses retained raw ISA without the required compute config");
     }
     set_guest_gpu_write_observer({});
+}
+
+TEST(BroadcastHtileClear, WhatADispatchStatesWithoutLooking) {
+    using prosper::frontend::BufferAccess;
+    using prosper::frontend::states_output_anew;
+    // Only memory that is mapped is known to be apart.
+    prosper::register_builtin_hle();
+    const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapNamedFlexibleMemory"));
+    const auto unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"));
+    ASSERT_TRUE(map && unmap);
+    uint64_t base = 0;
+    ASSERT_EQ(map(reinterpret_cast<uint64_t>(&base), 0x20000, 2, 0,
+                  reinterpret_cast<uint64_t>("stated-output"), 0),
+              0u);
+    const BufferAccess plane{.address = base, .bytes = 0x1000, .writes = true};
+    const BufferAccess constants{.address = base + 0x10000, .bytes = 0x100, .reads = true};
+    const std::array clear{constants, plane};
+    EXPECT_TRUE(states_output_anew(clear, 1, false));
+    EXPECT_FALSE(states_output_anew(clear, 0, false)) << "an input states nothing";
+    EXPECT_FALSE(states_output_anew(clear, 1, true)) << "metadata built from a depth image";
+
+    auto update = clear;
+    update[1].reads = true;
+    EXPECT_FALSE(states_output_anew(update, 1, false)) << "read through the output's own binding";
+    const BufferAccess part{.address = base + 0x800, .bytes = 0x10, .reads = true};
+    EXPECT_FALSE(states_output_anew(std::array{constants, plane, part}, 1, false))
+        << "read through another binding";
+    unmap(base, 0x20000, 0, 0, 0, 0);
+}
+
+TEST(BroadcastHtileClear, OnlyWordsOfClearedTilesAreAClear) {
+    using prosper::frontend::states_cleared_tiles;
+    std::array<uint32_t, 5> words{};
+    EXPECT_TRUE(states_cleared_tiles(words.data(), sizeof words));
+    words.fill(0xfffffff0u);   // cleared to the far end of the range
+    EXPECT_TRUE(states_cleared_tiles(words.data(), sizeof words));
+    for (uint32_t& word : words) {
+        const uint32_t cleared =
+            std::exchange(word, 0xffffffffu);   // expanded: depth is in the plane
+        EXPECT_FALSE(states_cleared_tiles(words.data(), sizeof words));
+        word = cleared;
+    }
 }

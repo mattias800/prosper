@@ -6,6 +6,8 @@ The Sony libraries a title calls to read a controller or to ask the player for t
   `.pad` routes for title progression.
 - `ime_input` — the shared queue a host frontend pushes key events into. `ime.cpp` drains it; the
   frontends fill it. It is a header so both sides agree on the event shape without either owning it.
+  A host key is a controller button first: it reaches a title as a key only while the title has opened
+  no controller (Alex Kidd never does) or under `PROSPER_HOST_KEYBOARD`.
 - `ime` — libSceIme (the on-screen keyboard API) and libSceImeDialog (the text-entry dialog). Split
   out of `hle/service/hle_service.cpp` in #3735. Both report an honest "no physical keyboard"
   state; the dialog auto-completes because there is no UI to show.

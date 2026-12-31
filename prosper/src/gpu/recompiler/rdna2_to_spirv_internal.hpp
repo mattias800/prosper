@@ -511,6 +511,7 @@ enum : uint32_t {
     Dec_NoPerspective = 13,
     Dec_Flat = 14,
     Dec_Centroid = 16,
+    Dec_Invariant = 18,
     Dec_Sample = 17,
     Dec_Aliased = 20,
     Dec_Coherent = 23,

@@ -23,5 +23,17 @@ bool parse_ime_script_route(const std::string& text, std::vector<ImeScriptWindow
 
 // Push one keyboard key transition (USB HID usage id) into the IME event queue. Thread-safe;
 // drained on the next sceImeUpdate on the guest thread. `down` = key press, else release.
+// A press is dropped once the title has opened a controller: the frontend has the same key drive that
+// controller, and a title that sees both answers to a keyboard the player does not have (The Forgotten
+// City changes its button prompts to keyboard and mouse).
 void ime_push_key(uint16_t hid_usage, bool down);
+
+// The title has opened a controller (libScePad).
+void ime_note_controller_opened();
+
+// The on-screen keyboard is up. The controller is its own until it closes, as on the console.
+bool ime_dialog_is_open();
+
+// PROSPER_HOST_KEYBOARD: the title gets the host's keyboard as a keyboard, whatever else it opens.
+bool host_keyboard_offered();
 }

@@ -106,7 +106,8 @@ struct StageKey {
     uint8_t topology = 0, route = 0, float_transport = 0;
     bool native_wave64 = false, provoking_vertex_last = false, layer_from_pos1 = false;
     bool count_violations = false, interpolation = false, user_data_address = false;
-    bool rect_list = false;
+    bool rect_list = false, edge_flag_from_pos1 = false;
+    NggVertexDistances distances;
     uint64_t interpolation_layout = 0;
     bool operator==(const StageKey&) const = default;
 };
@@ -129,6 +130,10 @@ struct StageKeyHash {
         hash = mix(hash, key.float32_rte);
         hash = mix(hash, key.float_mode_support);
         hash = mix(hash, key.interpolation_layout);
+        hash = mix(hash, key.distances.clip | (uint32_t{key.distances.cull} << 8) |
+                             (uint32_t{key.distances.vector[0]} << 16) |
+                             (uint32_t{key.distances.vector[1]} << 18) |
+                             (uint32_t{key.edge_flag_from_pos1} << 20));
         hash = mix(
             hash, key.topology | (key.route << 8) | (key.float_transport << 16) |
                       (uint64_t{key.native_wave64} << 24) |
@@ -421,6 +426,8 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     key.wave_lanes = admission.limits.wave_lanes;
     key.provoking_vertex_last = admission.provoking_vertex_last;
     key.layer_from_pos1 = admission.layer_from_pos1;
+    key.distances = admission.distances;
+    key.edge_flag_from_pos1 = admission.edge_flag_from_pos1;
     key.count_violations = admission.count_violations;
     key.interpolation = interpolation;
     key.rect_list = rect_list;
@@ -439,6 +446,8 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     request.raster.topology = admission.topology;
     request.raster.provoking_vertex_last = admission.provoking_vertex_last;
     request.raster.layer_from_pos1 = admission.layer_from_pos1;
+    request.raster.distances = admission.distances;
+    request.raster.edge_flag_from_pos1 = admission.edge_flag_from_pos1;
     request.raster.layer_slices = admission.layer_slices;
     request.raster.route = admission.route;
     request.raster.pixel_inputs = input.pixel_inputs;

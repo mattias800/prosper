@@ -43,6 +43,7 @@ struct BoundBuffer {
     size_t guest_bytes = 0;             // physical guest backing (may exceed logical image bytes)
     bool output_conflict = false;       // independent buffer writeback can overwrite this range
     bool writable = false;              // reflected OpStore/writing-atomic reachability
+    bool stated_anew = false;   // see stated_output.hpp
     bool atomic_image = false;   // an integer image exposed as an atomic SSBO
     uint32_t atomic_layers = 1;          // #2265: array layers staged for that view (1 when plain 2D)
     size_t atomic_slice_bytes = 0;       // physical guest bytes PER LAYER (tiled slices are padded)

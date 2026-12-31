@@ -185,6 +185,7 @@ enum class Counter : uint8_t {
     FlickerComparedFrames,
     FlickerFrames,
     FlickerSustainedFrames,
+    FlashFrames,   // frame-flash: single frames unlike both neighbours, which look alike
     // flat-picture (frame_flicker.hpp): presented frames whose whole grid is one brightness.
     FlatPresentedFrames,
     // Draw submits PROSPER_RENDER_EVERY left undrawn: the pictures of this window are incomplete.
@@ -216,6 +217,9 @@ enum class Gauge : uint8_t {
     FlickerEpisodeMs,
     FlickerEpisodeRegion,
     FlickerOnsetSourceFlip,
+    // The last flash: how far it stood out, and the guest flip at which the picture came back.
+    FlashD1Milli,
+    FlashReturnFlip,
     // flat-picture: the brightness of the latest flat frame (thousandths of a luma level) and how
     // long the picture had been flat when it was presented.
     FlatPictureLumaMilli,

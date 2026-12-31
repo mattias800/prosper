@@ -82,6 +82,7 @@ struct NggHostCapabilities {
     bool vertex_pipeline_stores = false;   // the pass-through stage may count violations
     bool shader_output_layer = false;   // vertex-stage gl_Layer
     bool geometry_shader = false;
+    bool clip_distance = false;   // shaderClipDistance, eight of them
     bool native_wave64 = false;   // compute requiredSubgroupSize 64 with full subgroups
     bool native_wave32 = false;   // compute requiredSubgroupSize 32 with full subgroups
     uint32_t max_compute_workgroup_subgroups = 0;
@@ -182,6 +183,8 @@ struct NggDrawAdmission {
     // stage, which synthesizes the fourth corner (VS-only draws).
     bool rect_list = false;
     bool layer_from_pos1 = false;
+    NggVertexDistances distances;
+    bool edge_flag_from_pos1 = false;
     uint32_t layer_slices = 1;
     NggLayerRoute route = NggLayerRoute::None;
     bool count_violations = false;
@@ -213,8 +216,14 @@ struct NggDrawAdmission {
 //   ngg-index-element-size / ngg-index-count / ngg-index-restart
 //                                 the index decode refused (ngg_draw_indices.hpp)
 //   ngg-indirect                  the arguments have not been read (the ordered executor reads them)
-//   ngg-viewport-index / ngg-point-size / ngg-clip-cull-distance / ngg-user-clip-plane /
+//   ngg-viewport-index / ngg-point-size / ngg-user-clip-plane /
 //   ngg-vertex-kill-flag          per-vertex state the pass-through stage does not model
+//   ngg-distance-vector-missing   a clip or cull distance is enabled and its position vector is not,
+//                                 or the layer's vector is not and takes the distances' place
+//   ngg-clip-distance-clip-disabled  clip distances with PA_CL_CLIP_CNTL.CLIP_DISABLE: whether they
+//                                 still cut is not known
+//   ngg-clip-distance-geometry    clip distances on a draw with a geometry stage, which would lose them
+//   ngg-host-clip-distance        the device has no shaderClipDistance
 //   ngg-vs-out-undecoded          PA_CL_VS_OUT_CNTL bits [31:25], until each is decoded
 //   ngg-layer-target-not-layered  the layer is read and colour target 0 is neither a layered volume
 //                                 nor a proven one-slice view (a 2D array, or a view not programmed)
@@ -267,7 +276,7 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
 
 // Whether `draw` fits the device `host` describes. Null when it does; otherwise one of
 // ngg-backend-no-compute, ngg-backend-description, ngg-backend-vertex-stores-unavailable,
-// ngg-backend-layer-route-unavailable, ngg-backend-wave64-unavailable, ngg-backend-lds-limit,
+// ngg-backend-layer-route-unavailable, ngg-backend-clip-distance-unavailable, ngg-backend-wave64-unavailable, ngg-backend-lds-limit,
 // ngg-backend-workgroup-limit, ngg-backend-buffer-range.
 const char* ngg_device_refusal(const NggSubgroupDraw& draw, const NggHostCapabilities& host);
 

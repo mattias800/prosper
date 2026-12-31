@@ -2003,6 +2003,10 @@ if(TARGET prosper_core)
                                      frontends/dialog_sdl3/dialog_helpers.cpp)
   target_link_libraries(test_dialog_helpers PRIVATE prosper_core)
   add_test(NAME dialog_helpers COMMAND test_dialog_helpers)
+  # The keys of the on-screen keyboard; SDL-free as well.
+  prosper_add_gtest(test_text_entry_keys
+    SOURCES frontends/dialog_sdl3/test_text_entry_keys.cpp
+            frontends/dialog_sdl3/text_entry_keys.cpp)
 
   # libSceImeDialog lifecycle + libSceSaveData memory API round-trip (#191): auto-completing dialog
   # (no hang) + a real per-(user,slot) Set->Get memory block with verified shadPS4 struct layouts.
@@ -2145,6 +2149,7 @@ if(TARGET prosper_core)
   # Pure, no game dump.
   prosper_add_gtest(test_ime_panel
     SOURCES tests/hle/service/test_ime_panel.cpp
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/tests
     LIBRARIES prosper_core)
 
   # pthread scheduling getters fill their out-param (not a shadowing no-op): scePthreadGetprio/
@@ -2891,6 +2896,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_frame_breakdown
     SOURCES tests/diagnostics/test_frame_breakdown.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_submit_stages
+    SOURCES tests/diagnostics/test_submit_stages.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
     LIBRARIES prosper_core)
@@ -3004,6 +3012,10 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_readfirst_route
     SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_position_agreement
+    SOURCES tests/gpu/recompiler/test_position_agreement.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_vertex_export_lanes
@@ -3605,6 +3617,9 @@ if(TARGET prosper_core)
     SOURCES tests/hle/test_retrack_reservation.cpp
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_retained_destinations
+    SOURCES tests/gpu/pm4/test_retained_destinations.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_guest_memory_topology
     SOURCES tests/hle/memory/test_guest_memory_topology.cpp
     LIBRARIES prosper_core)
@@ -3907,6 +3922,10 @@ if(TARGET prosper_core)
   set_tests_properties(shader_source_window_both_off PROPERTIES
     ENVIRONMENT "PROSPER_NO_SHADER_ANALYSIS_CACHE=1;PROSPER_NO_SHADER_DECODE_CACHE=1;PROSPER_NO_SHADER_CACHE=1")
 
+  prosper_add_gtest(test_compiles_in_flight
+    SOURCES tests/gpu/execute/test_compiles_in_flight.cpp
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 120)
   add_executable(test_shader_recompile_cache tests/gpu/execute/test_shader_recompile_cache.cpp)
   add_executable(fragment_compile_replay tools/fragment_compile_replay/main.cpp)
   target_link_libraries(fragment_compile_replay PRIVATE prosper_core)
@@ -6103,6 +6122,7 @@ endif()
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/metadata_clear.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
@@ -6548,6 +6568,7 @@ endif()
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/metadata_clear.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
@@ -6933,6 +6954,11 @@ endif()
         SOURCES tests/shared/live/test_target_byte_reader.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer)
+      prosper_add_gtest(test_depth_surface_two_extents
+        SOURCES tests/shared/live/test_depth_surface_two_extents.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_volume_memory_reuse
         SOURCES tests/shared/live/test_volume_memory_reuse.cpp
         INCLUDES tests frontends
@@ -9139,7 +9165,9 @@ if(PROSPER_APP AND TARGET SDL3::SDL3)
     # the PlatformUi hook. The layout parsing (dialog_helpers) is pure + unit-tested (see below); this
     # module adds the SDL glue and needs SDL3 video (already required by prosper-app).
     add_library(prosper_dialog_sdl3 STATIC
-                frontends/dialog_sdl3/platform_ui_sdl3.cpp frontends/dialog_sdl3/dialog_helpers.cpp)
+                frontends/dialog_sdl3/platform_ui_sdl3.cpp frontends/dialog_sdl3/dialog_helpers.cpp
+                frontends/dialog_sdl3/text_entry_window.cpp
+                frontends/dialog_sdl3/text_entry_keys.cpp)
     target_include_directories(prosper_dialog_sdl3 PUBLIC frontends/dialog_sdl3 src)
     target_link_libraries(prosper_dialog_sdl3 PUBLIC prosper_core SDL3::SDL3)
     target_link_libraries(prosper-app PRIVATE prosper_dialog_sdl3)

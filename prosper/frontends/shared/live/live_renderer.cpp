@@ -70,6 +70,7 @@
 #include "shared/live/submit_renderer/backend_timing.hpp" // record_backend_timing_stats, print_rtt_timing (#3892)
 #include "shared/live/submit_renderer/backend_draws.hpp"  // build_backend_draws, clear_for (#3892)
 #include "shared/live/submit_renderer/per_target_passes.hpp" // render_per_target_passes (#3892)
+#include "shared/live/submit_renderer/metadata_clear.hpp"
 #include "shared/live/submit_renderer/rtt_dcc_capture.hpp"
 #include "shared/live/output_write_content.hpp"
 #include "shared/live/submit_renderer/callback_prelude.hpp" // load_shader_overrides, materialize_dirty_dcc_clears (#3892)
@@ -85,6 +86,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "fixtures/render_runner.h"              // offscreen Vulkan backend (render_draws_rgba) + dump_bmp
 #include "diagnostics/perf/perf_ledger.hpp"       // #3891: always-on alarm ledger
+#include "diagnostics/perf/submit_stages.hpp"
 #include "fixtures/retained_depth_array_gpu.h"   // GPU-resident retained depth-array snapshots
 #include "fixtures/retained_depth_cube_gpu.h"    // GPU-resident retained depth-cube snapshots
 
@@ -1590,13 +1592,19 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // would overwrite it, so the reader treats a mismatch as "outside" rather than
             // asserting -- a wrong attribution is better than a crash in a diagnostic.
             prosper::frontend::ScopedRendererCallbackTid scoped_renderer_tid;
+            const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
+                prosper::diagnostics::perf::SubmitStage::Resources);
             // #3948: earlier graphics batches may still run. The queue keeps their order with what is
             // recorded below, and what they use stays until they are finished.
-            prosper::test::make_room_for_backend_submission();
+            {
+                const prosper::diagnostics::perf::GpuWaitReason waits("room for the next pass");
+                prosper::test::make_room_for_backend_submission();
+            }
             // Compute fast-clears update a target's DCC metadata between graphics spans. Associate
             // those ranges before draining the ordered guest-write notifications so a metadata write
             // cannot leave the previous frame's retained target authoritative.
             register_cpu_rtt_dcc_metadata(g_rtt, items);
+            adopt_bound_dcc_planes(g_rtt, items, configured_render_scale());
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             const prosper::gpu::LiveRenderPhase phase = prosper::gpu::live_render_phase();
             static const auto& write_watch_promotion_budget_bytes = callback_state->write_watch_promotion_budget_bytes();

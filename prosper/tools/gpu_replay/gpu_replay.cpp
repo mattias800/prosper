@@ -4794,6 +4794,10 @@ int main(int argc, char** argv) {
                 std::snprintf(path, sizeof path, "%s_depth%zu_%ux%u.bmp", ddump, si,
                               s.width, s.height);
                 prosper::test::dump_bmp(path, rgba, s.width, s.height);
+                // The picture is 8 bits of a reversed, far plane: the values themselves go beside it.
+                std::ofstream(std::string(path) + ".f32", std::ios::binary)
+                    .write(reinterpret_cast<const char*>(s.depth.data()),
+                           static_cast<std::streamsize>(nz * sizeof(float)));
                 std::fprintf(stderr,
                              "[depth-dump] ds%zu dr=%016llx dw=%016llx %ux%u "
                              "min=%g max=%g nonzero=%zu/%zu -> %s\n",

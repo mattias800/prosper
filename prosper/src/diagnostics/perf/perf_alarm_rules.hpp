@@ -276,6 +276,11 @@ constexpr uint32_t kRttColorlessPublicationSustainWindows = 1;
 // alarm has no sensitivity to scale: either the picture alternated for a second or it did not.
 constexpr uint64_t kFlickerSustainedFramesPerWindow = 1;
 
+// frame-flash: CORRECTNESS class. Two or more lone broken frames in each of two windows running. A
+// lightning bolt, a cut to one inserted frame or a hit flash does not keep that up for ten seconds.
+constexpr uint64_t kFlashFramesPerWindow = 2;
+constexpr uint32_t kFlashSustainWindows = 2;
+
 // flat-picture: CORRECTNESS class. EVERY presented frame of the window is one flat colour
 // (kFlatPictureMaxRange), and that has lasted three windows (15 s). Fades, cuts and ordinary loading
 // screens are shorter or show an icon. Quiet while PROSPER_RENDER_EVERY skips draw submits: *Blasphemous

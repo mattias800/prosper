@@ -18,6 +18,7 @@
 #include "gpu/resources/fold_control_plan.hpp"
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/capture/fragment_compile_case.hpp"
+#include "gpu/execute/compiles_in_flight.hpp"
 #include "gpu/execute/constant_samplers.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
@@ -641,7 +642,8 @@ struct CachedShader {
 };
 
 struct ShaderCache {
-    std::shared_mutex mutex;
+    std::shared_mutex mutex;   // never held while a module compiles
+    CompilesInFlight<ShaderCompileKey, std::shared_mutex> compiling;
     std::unordered_map<ShaderCompileKey, CachedShader, ShaderCompileKeyHash> entries;
     std::atomic<uint64_t> hits{0};
     std::atomic<uint64_t> bypasses{0};

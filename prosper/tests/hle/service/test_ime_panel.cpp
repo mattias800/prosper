@@ -8,10 +8,16 @@
 // acknowledgement would succeed in every error arm below.
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "hle/service/platform_ui.hpp"
+#include "input/pad.hpp"
+
+#include "fixtures/savedata_test_env.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <utility>
+#include <array>
 #include <cstring>
 
 using namespace prosper;
@@ -75,6 +81,98 @@ TEST(ImePanel, ParamInitZeroesAndInvalidatesUser) {
     for (size_t i = sizeof(user); i < sizeof(param); ++i) {
         EXPECT_EQ(param[i], 0u) << "ParamInit zeroes the block at byte " << i;
     }
+}
+
+// The Forgotten City asks for the size before it opens the keyboard its hero's name is typed on.
+TEST(ImePanel, ADialogSaysHowLargeItWillBe) {
+    register_builtin_hle();
+    std::array<uint8_t, 0x60> param{};
+    uint32_t w = 0, h = 0;
+    const auto put = [&](size_t at, uint32_t value) {
+        std::memcpy(param.data() + at, &value, sizeof(value));
+    };
+    const auto size = [&] {
+        return call_nid("sceImeDialogGetPanelSize", addr(param.data()), addr(&w), addr(&h));
+    };
+    using Size = std::pair<uint32_t, uint32_t>;
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(872, 556));
+    put(0x20, 1);   // several lines
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(872, 636));
+    put(0x20, 0x4000);   // for a 4K display
+    EXPECT_EQ(size(), 0u);
+    EXPECT_EQ(Size(w, h), Size(1744, 1112));
+    put(4, 4);   // digits
+    put(0x20, 0);
+    EXPECT_EQ(
+        call_nid("sceImeDialogGetPanelSizeExtended", addr(param.data()), 0, addr(&w), addr(&h)),
+        0u);
+    EXPECT_EQ(Size(w, h), Size(300, 548));
+    put(4, 5);
+    EXPECT_EQ(size(), 0x80BC0011u);
+    put(4, 0);
+    put(0x20, 0x400);
+    EXPECT_EQ(size(), 0x80BC0015u);
+    EXPECT_EQ(call_nid("sceImeDialogGetPanelSize", 0, addr(&w), addr(&h)), 0x80BC0031u);
+}
+
+TEST(ImePanel, AScriptAnswersADialogThatNobodyCanTypeInto) {
+    register_builtin_hle();
+    prosper_test::set_env("PROSPER_IME_DIALOG_TEXT", "Karen");
+    std::array<char16_t, 5> text{u'?', u'?', u'?', u'?', u'?'};
+    std::array<uint8_t, 0x60> param{};
+    const uint32_t most = 3;   // and the end mark
+    const uint64_t buffer = addr(text.data());
+    std::memcpy(param.data() + 0x24, &most, sizeof(most));
+    std::memcpy(param.data() + 0x28, &buffer, sizeof(buffer));
+    EXPECT_EQ(call_nid("sceImeDialogInit", addr(param.data()), 0), 0u);
+    prosper_test::set_env("PROSPER_IME_DIALOG_TEXT", nullptr);
+    EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 2u) << "finished";
+    EXPECT_EQ(text, (std::array<char16_t, 5>{u'K', u'a', u'r', u'\0', u'?'}));
+    uint32_t end = 7;
+    EXPECT_EQ(call_nid("sceImeDialogGetResult", addr(&end)), 0u);
+    EXPECT_EQ(end, 0u);
+    EXPECT_EQ(call_nid("sceImeDialogTerm"), 0u);
+    EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 0u);
+}
+
+// The buttons that pick a letter must not also move the game's menu.
+TEST(ImePanel, TheControllerIsTheKeyboardsWhileItIsOpen) {
+    struct Keyboard : PlatformUi {
+        int status = 0;
+        bool imeDialogOpen(uint64_t, uint64_t) override {
+            status = 1;
+            return true;
+        }
+        int imeDialogStatus() override { return status; }
+    } keyboard;
+    struct Pad : input::PadBackend {
+        bool poll(int, input::HostPadState& out) override {
+            out.connected = true;
+            out.buttons = input::SCE_PAD_BUTTON_CROSS;
+            out.left_x = 0;
+            return true;
+        }
+    } pad;
+    register_builtin_hle();
+    input::pad_set_backend(&pad);
+    set_platform_ui(&keyboard);
+    const uint64_t handle = call_nid("scePadOpen", 1, 0, 0, 0);
+    const auto read = [&] {
+        input::ScePadData data{};
+        EXPECT_EQ(call_nid("scePadReadState", handle, addr(&data)), 0u);
+        return std::pair<uint32_t, int>(data.buttons, data.left_stick_x);
+    };
+    using Pressed = std::pair<uint32_t, int>;
+    EXPECT_EQ(read(), Pressed(input::SCE_PAD_BUTTON_CROSS, 0));
+    EXPECT_EQ(call_nid("sceImeDialogInit", 0, 0), 0u);
+    EXPECT_EQ(read(), Pressed(0, 0x80));
+    keyboard.status = 2;
+    EXPECT_EQ(read(), Pressed(input::SCE_PAD_BUTTON_CROSS, 0));
+    call_nid("sceImeDialogTerm");
+    set_platform_ui(nullptr);
+    input::pad_set_backend(nullptr);
 }
 
 TEST(ImePanel, OpenCloseLifecycle) {

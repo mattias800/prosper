@@ -54,6 +54,14 @@ bool emit_s_cmov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
 // emit_alu's entry for it: true (with `ok` set) when `in` is s_cmov_b64 into EXEC; any other
 // instruction, including s_cmov_b64 to another destination, returns false and falls through.
 bool emit_exec_cmov(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok);
+// S_BFM_B64 of two constants in Wave32, where a lane mask is one word: 64 bits of data and no mask.
+inline bool s_bfm_b64_is_a_number(const Rdna2Inst& in, uint32_t wave_size) {
+    const auto constant = [](const Operand& source) {
+        return source.kind == OperandKind::InlineInt || source.kind == OperandKind::Literal;
+    };
+    return wave_size == 32 && in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfmB64 &&
+           in.dst.value <= 105 && constant(in.src[0]) && constant(in.src[1]);
+}
 void record_s_bfm_b64_scalar_data(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                                   uint32_t width, uint32_t offset, bool ok);
 bool numeric_vcc_move_has_lane_context(const SpirvCompute& b);

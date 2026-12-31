@@ -28,7 +28,8 @@ bool same_layout(const NggExportRecordLayout& a, const NggExportRecordLayout& b)
     return a.words_per_lane == b.words_per_lane && a.pos1_word == b.pos1_word &&
            a.first_param_word == b.first_param_word && a.param_targets == b.param_targets &&
            a.prim_channels == b.prim_channels && a.pos0_channels == b.pos0_channels &&
-           a.pos1_channels == b.pos1_channels && a.param_channels == b.param_channels;
+           a.pos1_channels == b.pos1_channels && a.param_channels == b.param_channels &&
+           a.pos23_word == b.pos23_word && a.pos23_channels == b.pos23_channels;
 }
 
 }   // namespace
@@ -154,6 +155,8 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
     NggRasterCommitInterface published;
     auto vertex = build_ngg_raster_commit_vertex(raster, &published, &why);
     if (vertex.empty()) return refuse(why);
+    if (raster.distances.clip && request.interpolation_geometry)
+        return refuse("reason=ngg-clip-distance-geometry");
     stages->raster_vertex = std::make_shared<const std::vector<uint32_t>>(std::move(vertex));
     stages->vertices_per_primitive = published.vertices_per_primitive;
     if (raster.route == NggLayerRoute::ForwardingGeometry)
@@ -196,6 +199,7 @@ assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
     draw->topology = request.raster.topology;
     draw->route = request.raster.route;
     draw->count_violations = request.raster.count_violations;
+    draw->clip_distances = request.raster.distances.clip != 0;
     draw->native_wave64 = request.shell.native_wave64;
     draw->wave_lanes = request.limits.wave_lanes;
     draw->lds_bytes = request.shell.rsrc2_gs_lds_size * kNggLdsGranuleDwords * 4u;

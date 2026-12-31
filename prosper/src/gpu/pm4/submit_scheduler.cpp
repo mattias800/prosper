@@ -2,6 +2,7 @@
 #include "gpu/pm4/submit_scheduler.hpp"
 
 #include "diagnostics/env_cache.hpp"
+#include "diagnostics/perf/submit_stages.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -116,6 +117,7 @@ void SubmitScheduler::run_ready(uint64_t first, uint64_t now_ms) {
 }
 
 void SubmitScheduler::submit(SubmitStream stream, uint64_t now_ms) {
+    const diagnostics::perf::SubmitStageScope stage(diagnostics::perf::SubmitStage::Commands);
     const uint64_t id = stream.queue;
     if (submit_queue_log_enabled())
         std::fprintf(stderr, "[queue] %llx submits %s, %zu buffers\n",
@@ -127,6 +129,7 @@ void SubmitScheduler::submit(SubmitStream stream, uint64_t now_ms) {
 
 void SubmitScheduler::poll(uint64_t now_ms) {
     if (!parked()) return;
+    const diagnostics::perf::SubmitStageScope stage(diagnostics::perf::SubmitStage::Commands);
     run_ready(0, now_ms);
     for (auto& [id, queue] : queues_) {
         if (queue.streams.empty() || !queue.wait) continue;

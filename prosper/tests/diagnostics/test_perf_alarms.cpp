@@ -1183,7 +1183,7 @@ void test_engine() {
     const std::string quiet = slurp(logp);
     check("...saying no rule fired", quiet.find("no rule fired in 1 windows") != std::string::npos);
     check("...and listing the rules that had no data as NOT quiet",
-          quiet.find("17 of 33 rules had data") != std::string::npos &&
+          quiet.find("17 of 34 rules had data") != std::string::npos &&
               quiet.find("NO DATA (not measured in any window, so not quiet): "
                          "texture-reference-cost,present-cpu-overhead,present-path-fallback,"
                          "present-slot-trouble,color-target-count-ceiling,gpu-sync-wait,"
@@ -1191,7 +1191,7 @@ void test_engine() {
                          "arbitrary-placeholder-admitted,missing-register-read,"
                          "readfirstlane-own-lane,float-mode-unrealized,"
                          "unsupported-wave64-shaders,"
-                         "frame-flicker,flat-picture") != std::string::npos);
+                         "frame-flicker,frame-flash,flat-picture") != std::string::npos);
     std::fclose(s);
     std::remove(jsonl.c_str());
     std::remove(logp.c_str());
@@ -2218,8 +2218,9 @@ TEST(PerfAlarms, Contract) {
           "unsupported-wave64-shaders (#3992) and frame-flicker (#5152) and "
           "arbitrary-placeholder-admitted (#5497) and "
           "missing-register-read (#3867), readfirstlane-own-lane, "
-          "float-mode-unrealized (#4059), flat-picture, gpu-lost and device-memory-churn",
-          rule_names().size() == 33);
+          "float-mode-unrealized (#4059), flat-picture, gpu-lost, device-memory-churn and "
+          "frame-flash",
+          rule_names().size() == 34);
     check("every rule reaches the on-screen alarm line, the last one included", [] {
         const auto& names = rule_names();
         for (const char* name : names) {
