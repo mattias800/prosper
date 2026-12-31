@@ -324,8 +324,7 @@ TEST(DeviceMemoryHolders, AreTheSitesWhoseMemoryWasNotGivenBack) {
                         std::to_string(second.line()) +
                         ": 100 MiB in 1 pieces (at most 100 MiB)\n"
                         "[gpu-mem] test: held by test_gpu_memory_budget.cpp:" +
-                        std::to_string(first.line()) +
-                        ": 70 MiB in 1 pieces (at most 170 MiB)\n");
+                        std::to_string(first.line()) + ": 70 MiB in 1 pieces (at most 170 MiB)\n");
     note_device_memory_returned(0x11);
     note_device_memory_returned(0x12);
     EXPECT_EQ(held_by(second), Holding(0, 0));

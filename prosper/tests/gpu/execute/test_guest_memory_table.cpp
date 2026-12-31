@@ -10,8 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +23,7 @@
 #include <random>
 #include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace gpu = prosper::gpu;
@@ -513,7 +516,7 @@ TEST_P(TypedLoadedBuffer, IsDecodedByTheFormatOfItsDescriptor) {
             uint32_t got = 0;
             std::memcpy(&got, memory.view(1) + kResults + i * 16ull + k * 4ull, sizeof got);
             std::array<uint8_t, 16> element{};   // a read past the last record gives zeros
-            if (i < kRecords) std::memcpy(element.data(), data + i * c.stride, c.stride);
+            if (i < kRecords) std::memcpy(element.data(), data + size_t{i} * c.stride, c.stride);
             const uint32_t want = expected(c, element.data(), c.select.at(k));
             if (c.kind == TypedCase::Unorm || c.kind == TypedCase::Snorm)
                 EXPECT_FLOAT_EQ(std::bit_cast<float>(got), std::bit_cast<float>(want))

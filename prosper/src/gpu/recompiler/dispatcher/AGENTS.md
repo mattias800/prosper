@@ -21,6 +21,11 @@ with unreachable groups keeps the switch, which alone compiles those.
 the wave, which takes no further case until every wave of the workgroup that has not ended is parked
 too (`WaveVoteService::emit_phase`). That needs all invocations in one loop, so such a program always
 keeps the switch.
+**A vector 64-bit shift of a lane mask is a service** (`MaskShift`) where the host's wave is not the
+guest's: every lane needs the bits of all the others.
+**A merge waits for its branch.** `emit_selmerge` and `emit_loopmerge` only note the merge; the branch
+writes it. So a condition may be computed in between. `find_stray_merge` refuses a module where one stands
+alone, because a driver may crash on it.
 **No form bounds a guest loop** unless `PROSPER_CFG_TRIP_BOUND` is armed, which selects the switch.
 
 | part | files |

@@ -89,8 +89,7 @@ bool MaskShiftService::emit_phase(DispatchEmission& e, const WavePosition& at) c
             bit = b.sel(launched, b.cfg_scratch_load(b.sel(launched, index, e.zero)), e.zero);
         }
         uint32_t& word = words.at(lane / 32);
-        word =
-            b.ibin(Op_BitwiseOr, word, b.ibin(Op_ShiftLeftLogical, bit, b.uconst(lane % 32)));
+        word = b.ibin(Op_BitwiseOr, word, b.ibin(Op_ShiftLeftLogical, bit, b.uconst(lane % 32)));
     }
     b.cfg_scratch_store(base, words[0]);
     b.cfg_scratch_store(b.ibin(Op_IAdd, base, b.uconst(1)), words[1]);
@@ -106,9 +105,8 @@ bool MaskShiftService::emit_phase(DispatchEmission& e, const WavePosition& at) c
     for (const uint32_t shift : kShifts) {
         const auto& def = *ir::find_integer64_shift(Rdna2Format::VOP3, shift);
         const auto shifted = ir::emit_integer64_shift_words(
-            b, ir::emit_integer64_shift_result(b, def, [&](uint32_t source) {
-                return source == 2 ? count : mask.at(source);
-            }));
+            b, ir::emit_integer64_shift_result(
+                   b, def, [&](uint32_t source) { return source == 2 ? count : mask.at(source); }));
         const uint32_t is_this = b.ucmp(Op_IEqual, opcode, b.uconst(shift));
         for (size_t half = 0; half < 2; ++half)
             result.at(half) = b.sel(is_this, shifted.at(half), result.at(half));

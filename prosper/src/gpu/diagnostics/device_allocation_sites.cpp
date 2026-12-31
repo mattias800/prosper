@@ -112,7 +112,8 @@ void report_device_memory_holders(const char* why) {
     for (size_t i = 0; i < std::min(most.size(), kMost); ++i) {
         const DeviceAllocationSite& site = most[i];
         if (site.held_bytes < kWorthALine) break;
-        std::fprintf(stderr, "[gpu-mem] %s: held by %s:%u: %llu MiB in %llu pieces (at most %llu MiB)\n",
+        std::fprintf(stderr,
+                     "[gpu-mem] %s: held by %s:%u: %llu MiB in %llu pieces (at most %llu MiB)\n",
                      why, file_name(site), site.line,
                      static_cast<unsigned long long>(site.held_bytes >> 20u),
                      static_cast<unsigned long long>(site.held),

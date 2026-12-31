@@ -112,8 +112,7 @@ TEST(ModuleIds, TheBuilderKeepsAMergeForItsBranch) {
     b.begin(1);
     const uint32_t then = b.id(), after = b.id();
     b.emit_selmerge(after);
-    b.emit_condbranch(b.ucmp(Op_IEqual, b.ibin(Op_IAdd, b.gidx, b.gidx), b.uconst(3)), then,
-                      after);
+    b.emit_condbranch(b.ucmp(Op_IEqual, b.ibin(Op_IAdd, b.gidx, b.gidx), b.uconst(3)), then, after);
     b.emit_label(then);
     b.emit_branch(after);
     b.emit_label(after);

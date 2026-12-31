@@ -57,8 +57,8 @@ struct Search {
     // Whichever bits the mask keeps: those that were zero stay zero.
     static ScalarOffsetForm masked(const ScalarOffsetForm& of, uint32_t mask) {
         if (of.multiple == 0) return {0, of.constant & mask};
-        const int zeros = std::max(std::countr_zero(mask),
-                                   std::countr_zero(of.multiple | of.constant));
+        const int zeros =
+            std::max(std::countr_zero(mask), std::countr_zero(of.multiple | of.constant));
         return zeros >= 32 ? ScalarOffsetForm{0, 0} : ScalarOffsetForm{1u << zeros, 0};
     }
 
@@ -74,8 +74,7 @@ struct Search {
         }
         if (in.fmt != Rdna2Format::SOP2) return {};
         const auto a = operand(in, in.src[0], at, depth), b = operand(in, in.src[1], at, depth);
-        if (in.opcode == kSop2OpcodeAddI32 || in.opcode == kSop2OpcodeAddU32)
-            return sum(a, b);
+        if (in.opcode == kSop2OpcodeAddI32 || in.opcode == kSop2OpcodeAddU32) return sum(a, b);
         if (in.opcode >= kLshl1AddU32 && in.opcode <= kLshl4AddU32)
             return sum(scaled(a, 2u << (in.opcode - kLshl1AddU32)), b);
         if (in.opcode == kAndB32 && b.multiple == 0) return masked(a, b.constant);

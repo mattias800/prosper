@@ -45,6 +45,8 @@ struct Kind {
     uint32_t type;
     uint32_t layers;
 };
+// image_sample_c_lz v[0:3], v[0:2], s[16:23], s[8:11]: the reference, then the coordinates
+constexpr Kind kCompare{0xf0bc0f08u, 9, 1};
 constexpr Kind kLoadMip{0xf0041f08u, 9, 1};   // image_load_mip v[0:3], v[0:2], s[16:23]
 constexpr Kind kPlane{0xf09c0f08u, 9, 1}, kPlanes{0xf09c0f28u, 13, 3}, kCube{0xf09c0f18u, 11, 6};
 
@@ -120,7 +122,8 @@ protected:
         const uint64_t heap = address(0);
         const std::array<uint32_t, 16> user{static_cast<uint32_t>(heap),
                                             static_cast<uint32_t>(heap >> 32u) | kStride << 16u,
-                                            records_, 0x00004facu};
+                                            records_, 0x00004facu, 0u, 0u, 0u, 0u,
+                                            sampler_[0], 0u, sampler_[1], 0u};
         std::vector<SrtUse> uses;
         (void)resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses);
         ShaderResourceTable table;
@@ -234,6 +237,7 @@ protected:
     ResolvedPipelineState state_;
     uint64_t span_ = 0;
     uint32_t records_ = kRecords;   // of the table that the program reads
+    std::array<uint32_t, 2> sampler_{};   // words 0 and 2 of the S#
 };
 }   // namespace
 
@@ -332,6 +336,22 @@ TEST_F(TextureHeapDraws, ADispatchReadsTheElementItPicks) {
     EXPECT_EQ(dispatch(4), kNothing) << "an empty element";
     EXPECT_EQ(dispatch(kRecords), kNothing) << "behind the heap";
     EXPECT_EQ(dispatch(3, kLoadMip), kRed);
+}
+
+// Grand Theft Auto V picks a light's shadow map from its texture table: 0.5 < what the map holds.
+TEST_F(TextureHeapDraws, AShadowLookupComparesTheElementItPicks) {
+    paint(0, kRed);
+    paint(1, kGreen);
+    put(3, texture(0, kPlane));
+    put(4, texture(1, kPlane));
+    constexpr Colour kLit{255, 255, 255, 255}, kShadowed{0, 0, 0, 0};
+    for (const uint32_t linear : {0u, 1u << 20u}) {
+        sampler_ = {1u << 12u, linear};   // less
+        EXPECT_EQ(dispatch(3, kCompare, 0.5f), kLit);
+        EXPECT_EQ(dispatch(4, kCompare, 0.5f), kShadowed);
+        EXPECT_EQ(draw(3, kCompare, 0.5f), kLit);
+        EXPECT_EQ(draw(4, kCompare, 0.5f), kShadowed);
+    }
 }
 
 TEST_F(TextureHeapDraws, ADispatchFollowsTheHeapAndItsTextures) {

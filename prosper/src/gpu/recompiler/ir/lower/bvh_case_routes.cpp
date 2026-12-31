@@ -26,10 +26,9 @@ bool BvhCaseRoutes::load() {
     const bool in_a_row = in.len_dwords == 2u;
     if ((in.words[0] | 6u) != 0xf1989f07u || !(in_a_row || in.len_dwords == 5u) ||
         in.mimg_dmask != 0xfu || !in.mimg_unorm || in.mimg_dim != 0u || in.mimg_glc ||
-        in.mimg_a16 || in.src[2].value != 0 ||
-        (!in_a_row && (in.words[4] & 0xffff0000u) != 0u) || !bvh || bvh->cls != ResourceClass::ConstantBuffer ||
-        bvh->format != DataFormat::Uint32 || bvh->num_components != 1u || bvh->size < 64u ||
-        (bvh->size & 3u) != 0u) {
+        in.mimg_a16 || in.src[2].value != 0 || (!in_a_row && (in.words[4] & 0xffff0000u) != 0u) ||
+        !bvh || bvh->cls != ResourceClass::ConstantBuffer || bvh->format != DataFormat::Uint32 ||
+        bvh->num_components != 1u || bvh->size < 64u || (bvh->size & 3u) != 0u) {
         ok = false;
         return true;
     }

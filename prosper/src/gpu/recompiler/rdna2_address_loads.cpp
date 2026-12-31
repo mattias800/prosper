@@ -21,7 +21,8 @@ bool scalar_buffer_load(const Rdna2Inst& in) {
 // buffer_load_format_x .. _xyzw, buffer_load_ubyte .. _dwordx3 and buffer_store_dword .. _dwordx3
 bool vector_buffer_access(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::MUBUF &&
-           (in.opcode <= 0x03 || (in.opcode >= 0x08 && in.opcode <= 0x0f) || (in.opcode >= 0x1c && in.opcode <= 0x1f));
+           (in.opcode <= 0x03 || (in.opcode >= 0x08 && in.opcode <= 0x0f) ||
+            (in.opcode >= 0x1c && in.opcode <= 0x1f));
 }
 bool scalar_register(const Operand& operand) {
     return operand.kind == OperandKind::SGPR ||

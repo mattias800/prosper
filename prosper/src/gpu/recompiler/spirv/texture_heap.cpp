@@ -103,6 +103,15 @@ uint32_t SpirvCompute::load_sampled_image(uint32_t binding) {
     put(code, Op_SampledImage, {tex_binding_simg[binding], loaded, image, sampler});
     for (const uint32_t value : {pointer, image, loaded})
         put(deco, Op_Decorate, {value, Dec_NonUniform});
+    nonuniform_images.insert(loaded);
     return loaded;
+}
+
+uint32_t SpirvCompute::image_of(uint32_t type, uint32_t sampled_image) {
+    const uint32_t image = id();
+    put(code, Op_Image, {type, image, sampled_image});
+    if (nonuniform_images.contains(sampled_image))
+        put(deco, Op_Decorate, {image, Dec_NonUniform});
+    return image;
 }
 }   // namespace prosper::gpu

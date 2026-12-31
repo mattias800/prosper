@@ -29,6 +29,9 @@
     bool declare_heap_texture(uint32_t binding, uint32_t dim, bool is_uint, bool arrayed, bool depth);
     // The sampled image of a declared texture binding, for one instruction.
     uint32_t load_sampled_image(uint32_t binding);
+    // The image in a sampled image, for a fetch or a query. A heap's is marked non-uniform like it.
+    uint32_t image_of(uint32_t type, uint32_t sampled_image);
+    std::set<uint32_t> nonuniform_images;
     uint32_t t_v3f_cache = 0;
     uint32_t t_v3f() { if (!t_v3f_cache) { t_v3f_cache = id(); put(types, Op_TypeVector, {t_v3f_cache, t_f32, 3}); } return t_v3f_cache; }
     uint32_t t_v3i_cache = 0;

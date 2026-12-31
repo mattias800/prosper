@@ -13,6 +13,7 @@ namespace {
 enum Kind : uint32_t { kUint, kSint, kUnorm, kSnorm, kFloat };
 enum Layout : uint32_t { k8, k16, k32, k10_11_11, k2_10_10_10 };
 constexpr uint32_t kFormats = 128, kLayouts = 5;
+constexpr size_t kFields = size_t{kLayouts} * 4;
 
 struct Shape {
     Kind kind;
@@ -53,8 +54,8 @@ std::array<uint32_t, kFormats> make_formats() {
         const auto shape = shape_of(format);
         if (!shape) continue;
         const uint32_t bytes = shape->layout > k32 ? 4 : components << shape->layout;
-        all.at(number) = components | shape->kind << kKindBit | shape->layout << kLayoutBit |
-                         bytes << kBytesBit;
+        all.at(number) =
+            components | shape->kind << kKindBit | shape->layout << kLayoutBit | bytes << kBytesBit;
     }
     return all;
 }
@@ -69,8 +70,9 @@ constexpr Field field_of(uint32_t layout, uint32_t c) {
     if (layout == k10_11_11) return {0, c * 11, c == 2 ? 10u : 11u};
     return {0, c * 10, c == 3 ? 2u : 10u};
 }
-template <class Fn> std::array<uint32_t, kLayouts * 4> for_fields(Fn&& fn) {
-    std::array<uint32_t, kLayouts * 4> all{};
+template <class Fn>
+std::array<uint32_t, kFields> for_fields(Fn&& fn) {
+    std::array<uint32_t, kFields> all{};
     for (uint32_t i = 0; i < all.size(); ++i) all.at(i) = fn(field_of(i / 4, i % 4));
     return all;
 }
@@ -92,14 +94,14 @@ uint32_t LoadedBufferFormat::field(uint32_t word, uint32_t offset, uint32_t bits
     return b.bfe_u(word, b.uconst(offset), b.uconst(bits));
 }
 
-uint32_t
-LoadedBufferFormat::component(uint32_t k, uint32_t start,
-                              const std::function<uint32_t(uint32_t)>& load) const {
+uint32_t LoadedBufferFormat::component(uint32_t k, uint32_t start,
+                                       const std::function<uint32_t(uint32_t)>& load) const {
     static const auto places = for_fields([](Field f) {
-        return f.byte | f.bit << 8u | f.width << 16u | (f.width == 11   ? 4u
-                                                        : f.width == 10 ? 5u
-                                                                        : 0u)
-                                                           << 24u;
+        return f.byte | f.bit << 8u | f.width << 16u |
+               (f.width == 11   ? 4u
+                : f.width == 10 ? 5u
+                                : 0u)
+                   << 24u;
     });
     static const auto unorms = for_fields([](Field f) {
         return std::bit_cast<uint32_t>(
@@ -116,8 +118,7 @@ LoadedBufferFormat::component(uint32_t k, uint32_t start,
     const uint32_t chosen = field(word3, k * 3, 3);
     const uint32_t of_element = b.ucmp(Op_UGreaterThanEqual, chosen, b.uconst(4));
     const uint32_t source = b.ibin(Op_BitwiseAnd, chosen, b.uconst(3));
-    const uint32_t at =
-        b.ibin(Op_IAdd, b.ibin(Op_ShiftLeftLogical, layout, b.uconst(2)), source);
+    const uint32_t at = b.ibin(Op_IAdd, b.ibin(Op_ShiftLeftLogical, layout, b.uconst(2)), source);
     const uint32_t place = b.constant_table_word(places, at);
     const uint32_t byte = field(place, 0, 8);
     const uint32_t word = load(byte);
@@ -134,8 +135,8 @@ LoadedBufferFormat::component(uint32_t k, uint32_t start,
     const uint32_t snorm =
         b.fext2(Glsl_FMax, b.fbin(Op_FMul, b.cvt_i2f(integer), b.constant_table_word(snorms, at)),
                 b.uconst(0xbf800000u));
-    const uint32_t half = b.unpack_format_half(
-        b.ibin(Op_ShiftLeftLogical, number, field(place, 24, 8)), 0);
+    const uint32_t half =
+        b.unpack_format_half(b.ibin(Op_ShiftLeftLogical, number, field(place, 24, 8)), 0);
     const uint32_t real = b.sel(is(layout, k32), number, half);
     const uint32_t value =
         b.sel(is(kind, kUint), number,

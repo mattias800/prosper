@@ -129,11 +129,10 @@ TEST(DiscreteComputeMemory, AMuchLargerBlockStaysIdle) {
     constexpr VkDeviceSize kMiB = 1u << 20;
     const auto none = [](VkDeviceMemory) { ADD_FAILURE(); };
     for (const uint64_t mib : {64, 5})
-        ASSERT_TRUE(
-            idle.keep(Idle::Place::Host, {{mib * kMiB, 0}, handle(mib)}, 100 * kMiB, none));
+        ASSERT_TRUE(idle.keep(Idle::Place::Host, {{mib * kMiB, 0}, handle(mib)}, 100 * kMiB, none));
     EXPECT_FALSE(idle.take(Idle::Place::Host, {3 * kMiB, 0}, false));
     const auto block = idle.take(Idle::Place::Host, {4 * kMiB, 0}, false);
-    ASSERT_TRUE(block);
+    if (!block) FAIL();
     EXPECT_EQ(block->key.bytes, 5 * kMiB);
     EXPECT_FALSE(idle.take(Idle::Place::Host, {4 * kMiB, 0}, false));
 }

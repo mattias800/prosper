@@ -77,7 +77,11 @@ same module.
   and `buffer_load_dword*` with such an address go through the table too. A load that supplies part of the
   address must bring what memory holds, or the program is refused: a placeholder there would make a
   plausible, wrong address. Draws get their user registers as numbers for this. Left out: tables inside the
-  program itself (`s_getpc_b64`), typed loads and atomics, and texture descriptors.
+  program itself (`s_getpc_b64`), typed atomics, and texture descriptors.
+- **Typed loads (2026-12-31).** `buffer_load_format_*` through such a descriptor needs the format, which is
+  in the descriptor too: `ir/lower/loaded_buffer_format` decodes FORMAT and DST_SEL when the shader runs, with
+  constant tables made from `rdna2_buffer_format`. A format that function does not translate is
+  noted (`GuestTableNote::UnknownFormat`) and reads as zero. *Grand Theft Auto V*'s Fidelity mode needs it.
 - **Memory in pieces.** Where a buffer's range is mapped in several physical runs, no single import shows it
   as the guest does. A sparse buffer now does, bound page by page
   (`gpu/memory/guest_memory_mirror_vk.hpp`). It serves windows with a known address; the table does not

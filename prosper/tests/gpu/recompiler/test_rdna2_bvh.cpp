@@ -319,6 +319,7 @@ void run_bvh_checks() {
 
         // Grand Theft Auto V also puts the eleven operands in registers in a row, in two dwords.
         std::vector<uint32_t> row_code;
+        row_code.reserve(14);
         const uint32_t operands[11] = {3, 63, 13, 68, 67, 64, 65, 66, 70, 71, 72};
         for (uint32_t k = 0; k < 11; ++k)   // v_mov_b32 v[80 + k], v[operand]
             row_code.push_back(0x7e000300u | ((80u + k) << 17) | operands[k]);
@@ -329,8 +330,8 @@ void run_bvh_checks() {
         for (uint32_t component = 0; component < 4; ++component) {
             const std::vector<uint32_t> module = recompile_valu(
                 row_code.data(), row_code.size(), inputs_per_lane, 3u + component, &row_rt);
-            const std::vector<float> output = prosper::test::run_compute(
-                module, bvh_inputs, lanes, lanes, box_words);
+            const std::vector<float> output =
+                prosper::test::run_compute(module, bvh_inputs, lanes, lanes, box_words);
             row_ok &= output.size() == lanes;
             for (float value : output) row_ok &= bits_of(value) == box_expect[component];
         }

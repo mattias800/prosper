@@ -237,9 +237,9 @@ private:
         for (uint32_t lane = 0; lane < lanes_; ++lane) {
             if (!active(lane)) continue;
             const uint32_t by = source(inst.a, inst, lane) & 63;
-            const uint64_t shifted =
-                inst.op == Op::VLshl64   ? value << by
-                : inst.op == Op::VLshr64 ? value >> by
+            const uint64_t shifted = inst.op == Op::VLshl64 ? value << by
+                                     : inst.op == Op::VLshr64
+                                         ? value >> by
                                          : static_cast<uint64_t>(static_cast<int64_t>(value) >> by);
             vgprs_[inst.dst - kVgpr][lane] = {static_cast<uint32_t>(shifted), true};
             vgprs_.at(inst.dst - kVgpr + 1)[lane] = {static_cast<uint32_t>(shifted >> 32), true};
