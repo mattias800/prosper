@@ -414,6 +414,8 @@ inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t 
             done += held;
         }
     }
+    runs_.assign(runs.begin(), runs.begin() + static_cast<ptrdiff_t>(count));
+    in_place_use().note(runs_);
     return scattered;
 }
 

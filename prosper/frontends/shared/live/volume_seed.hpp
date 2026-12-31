@@ -9,6 +9,7 @@
 
 #include "diagnostics/env_cache.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/renderer_volume_publication.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
@@ -22,6 +23,15 @@
 #include <limits>
 
 namespace prosper::frontend {
+
+// Why a dispatch needs the texels an image had. Null when it writes every one and reads none.
+inline const char* full_overwrite_gap(const prosper::gpu::ComputeItem& item, bool storage,
+                                      const prosper::gpu::SpirvDescriptorBinding& declared,
+                                      uint32_t binding) {
+    if (!storage || !declared.writable || declared.readable || declared.atomic_access)
+        return "the program can read the image";
+    return prosper::gpu::compute_item_full_image_store_gap(item, binding);
+}
 
 // The whole of one tiled volume with one level, and a program that declares a volume.
 inline bool claimed_volume_shape(const BoundImage& image, const prosper::gpu::ShaderResource& r,

@@ -490,9 +490,23 @@ TEST_F(InPlaceGuestBuffers, APageThatTheGuestSeesTwiceIsLeftToTheCpu) {
     const auto page = [&](uint64_t n) { return reinterpret_cast<uint64_t>(doubled) + n * kPage; };
     EXPECT_FALSE(live::gpu_copies_guest_memory_for_test(page(8), kPage + 64))
         << "8 and 9 are the same";
-    if (live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(at(0)), 128))
+    if (live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(at(0)), 128)) {
+        // A CPU store into a page waits for the work that uses it (in_place_use.hpp).
+        auto& uses = prosper::gpu::in_place_use();
+        const auto newest = [&](uint64_t n) {
+            return uses.newest(prosper::gpu::direct_memory_behind(page(n), 64));
+        };
+        EXPECT_EQ(
+            uses.newest(prosper::gpu::direct_memory_behind(reinterpret_cast<uint64_t>(at(0)), 128)),
+            std::nullopt);
+        uses.settle(0);
+        EXPECT_NE(newest(9), std::nullopt);
         EXPECT_TRUE(live::gpu_copies_guest_memory_for_test(page(9), kPage + 64))
             << "9 and 10 differ, and lie apart";
+        EXPECT_EQ(newest(9), std::nullopt);
+        EXPECT_EQ(newest(10), std::nullopt);
+        EXPECT_NE(newest(4), std::nullopt) << "nobody asked for that one";
+    }
     memory.unmap_pages(doubled);
 }
 

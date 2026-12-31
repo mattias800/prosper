@@ -281,7 +281,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/texture_heap_binding.cpp 
 test-dep|prosper/frontends/shared/live/submit_renderer/timing_report.cpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/volume_target_contents.cpp 6  # new file: asks the shared backend whether it holds the slices (its target cache and formats still live in prosper::test); 6: the device the borrowed compute image must belong to
 test-dep|prosper/frontends/shared/live/target_byte_reader.hpp 3  # moved from live_renderer.cpp, net zero
-test-dep|prosper/frontends/shared/live/volume_publisher.hpp 6  # #3948 +1: finishes the running drawing batches before a CPU store; one moved from live_renderer.cpp; +4: completing the open batch moved here from image_resources.cpp
+test-dep|prosper/frontends/shared/live/volume_publisher.hpp 5  # #3948 +1: finishes the running drawing batches before a CPU store; one moved from live_renderer.cpp; +4: completing the open batch moved here from image_resources.cpp
 test-dep|prosper/frontends/shared/present/compute_scanout.cpp 6
 test-dep|prosper/frontends/shared/present/present_blit.cpp 2
 test-dep|prosper/frontends/video_mf/test_videodec2_mf.cpp 1

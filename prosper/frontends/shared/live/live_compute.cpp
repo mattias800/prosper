@@ -8644,20 +8644,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 (prosper::frontend::seed_from_claimed_volume(bi, *r, image_descriptors[i],
                                                              native_storage_format, ctx.device) ||
                  prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
-            // Null when the dispatch writes every texel and reads none, so the old ones do not matter.
-            const auto full_overwrite_gap = [&]() -> const char* {
-                const auto& access = image_descriptors[i];
-                const bool write_only =
-                    bi.storage && access.writable && !access.readable && !access.atomic_access;
-                return write_only
-                           ? prosper::gpu::compute_item_full_image_store_gap(item, r->binding)
-                           : "the program can read the image";
-            };
             const bool volume_bytes_needed =
                 !volume_seed && (dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned);
             if (const char* why = compute_renderer_volume_refusal(r->gpu_addr, resource_bytes,
                                                                   volume_bytes_needed)) {
-                if (const char* gap = full_overwrite_gap()) {
+                if (const char* gap = prosper::frontend::full_overwrite_gap(
+                        item, bi.storage, image_descriptors[i], r->binding)) {
                     skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
                     break;
                 }
@@ -9056,10 +9048,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // are then in guest memory, once the volume is published.
                 const bool volume_here =
                     !snapshot && flat && overlaps_unpublished_renderer_volume(r->gpu_addr, 1);
-                if (volume_here &&
-                    !compute_renderer_volume_refusal(r->gpu_addr, resource_bytes, true)) {
-                    renderer_owned = false;
-                } else if (!snapshot && !full_overwrite_gap()) {
+                if ((volume_here &&
+                     !compute_renderer_volume_refusal(r->gpu_addr, resource_bytes, true)) ||
+                    (!snapshot && !prosper::frontend::full_overwrite_gap(
+                                      item, bi.storage, image_descriptors[i], r->binding))) {
                     renderer_owned = false;
                 } else if (!snapshot) {
                     skip_image(r, "renderer-owned RTT has no readable snapshot"); break;
