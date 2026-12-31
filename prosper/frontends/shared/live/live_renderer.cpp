@@ -1594,7 +1594,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // #3948 stage 2: a previous span's graphics batch may still be pending (its wait was
             // deferred past a dispatch). Everything below reads or mutates renderer state its
             // completion publishes, so retire it first.
-            prosper::test::retire_deferred_backend_submission();
+            {
+                const prosper::diagnostics::perf::GpuWaitReason waits("the batch before the next pass");
+                prosper::test::retire_deferred_backend_submission();
+            }
             // Compute fast-clears update a target's DCC metadata between graphics spans. Associate
             // those ranges before draining the ordered guest-write notifications so a metadata write
             // cannot leave the previous frame's retained target authoritative.

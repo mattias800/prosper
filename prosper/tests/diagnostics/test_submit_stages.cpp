@@ -41,6 +41,32 @@ TEST(SubmitStages, TheStagesOfASubmitAddUpToAllOfIt) {
     EXPECT_GE(all, 11'000'000u);
 }
 
+TEST(SubmitStages, AWaitIsNamedByTheOutermostReason) {
+    const auto of = [](const char* reason) {
+        for (const GpuWaitTotal& total : gpu_wait_totals())
+            if (total.reason == reason) return total;
+        return GpuWaitTotal{};
+    };
+    {
+        const SubmitStageScope submit(SubmitStage::Commands);
+        {
+            const GpuWaitReason outer("a copy");
+            const GpuWaitReason inner("something within it");
+            const auto wait = SubmitStageScope::within(SubmitStage::GpuWait);
+            spend(2'000'000);
+        }
+        const auto wait = SubmitStageScope::within(SubmitStage::GpuWait);
+        spend(1'000'000);
+    }
+    EXPECT_EQ(of("a copy").waits, 1u);
+    EXPECT_GE(of("a copy").ns, 2'000'000u);
+    EXPECT_EQ(of("something within it").waits, 0u);
+    EXPECT_GE(of("unexplained").ns, 1'000'000u);
+    EXPECT_EQ(format_gpu_waits({{"a copy", 6'000'000, 3}, {"a label", 1'000'000, 1}}, 2),
+              "per flip, waiting for the GPU: a copy 3.00ms (1.5), a label 0.50ms (0.5)");
+    EXPECT_EQ(format_gpu_waits({}, 2), "");
+}
+
 TEST(SubmitStages, OutsideASubmitNothingCounts) {
     const SubmitStageTotals before = submit_stage_totals();
     {

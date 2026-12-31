@@ -2233,6 +2233,7 @@ public:
             (void)retire_deferred();
         } else if (!commands_.empty()) {
             const RenderVkCtx& ctx = render_vk_ctx();
+            const prosper::diagnostics::perf::GpuWaitReason waits("a batch given up unflushed");
             if (ctx.ok) (void)submit_and_wait(ctx.dev, ctx.queue, false);
             else discard();
         }
@@ -4037,6 +4038,8 @@ inline PersistentColorTargetImage* ensure_persistent_color_target_for_compute_ov
     // both counts as pending (refusing that eviction) and still owes its own completion-time
     // eviction. Retire it first -- before the resource guard (its cleanups may take it) and before
     // any entry of this call exists for those cleanups to touch.
+    const prosper::diagnostics::perf::GpuWaitReason waits(
+        "the batch before a new target");
     retire_deferred_backend_submission();
     const BackendPersistentResourceGuard guard;
     if (!id || !width || !height || backend_has_unproven_submission()) return nullptr;
@@ -6155,6 +6158,10 @@ inline BackendSubmissionState submit_persistent_ds_transfer(
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage =
+        prosper::diagnostics::perf::SubmitStageScope::within(
+            prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6318,6 +6325,10 @@ inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage =
+        prosper::diagnostics::perf::SubmitStageScope::within(
+            prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6620,6 +6631,10 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
+    const auto wait_stage =
+        prosper::diagnostics::perf::SubmitStageScope::within(
+            prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -9395,6 +9410,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             });
         if (sizeable_miss) {
             const auto flush_begin = timing_enabled ? TimingClock::now() : TimingClock::time_point{};
+            const prosper::diagnostics::perf::GpuWaitReason waits("room for a pass");
             pressure_batch_result = active_submission.submit_and_wait(
                 dev, queue, PROSPER_ENV_ON("PROSPER_BACKEND_TRACE"));
             if (timing_enabled)
@@ -14644,6 +14660,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     active_submission.note_draws(draws);
     BackendSubmissionBatchResult batch_result;
+    const prosper::diagnostics::perf::GpuWaitReason waits("a pass that flushes");
     if (flush_now)
         batch_result = active_submission.submit_and_wait(dev, queue, backend_trace);
     if (echo_mapped) {

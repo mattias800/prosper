@@ -7095,6 +7095,8 @@ bool VulkanComputeContext::retire_chained(bool wait, size_t leave) {
         if (result == VK_NOT_READY) {
             if (!wait || chained.size() <= leave) break;
             const auto start = std::chrono::steady_clock::now();
+            const prosper::diagnostics::perf::GpuWaitReason waits(
+                "room for the next dispatch");
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
             result = vkWaitForFences(device, 1, &oldest.objects.dispatch_fence, VK_TRUE,
@@ -13344,6 +13346,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
         if (trace) std::fprintf(stderr, "[compute]   waiting for dispatch\n");
         const auto wait_for_dispatch = [&]() -> bool {
+            const prosper::diagnostics::perf::GpuWaitReason waits("a dispatch's results");
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
             const auto fence_wait_start = ComputeClock::now();

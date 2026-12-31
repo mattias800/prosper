@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace prosper::diagnostics::perf {
 
@@ -41,6 +42,26 @@ private:
     int outer_ = -1;   // the stage to go back to
     bool counts_ = false;
 };
+
+// Says what the waits below it are for: the time in GpuWait is also counted under the outermost
+// reason, a string literal. A wait that nobody explains counts as "unexplained".
+class GpuWaitReason {
+public:
+    explicit GpuWaitReason(const char* reason);
+    ~GpuWaitReason();
+    GpuWaitReason(const GpuWaitReason&) = delete;
+    GpuWaitReason& operator=(const GpuWaitReason&) = delete;
+
+private:
+    bool outermost_;
+};
+struct GpuWaitTotal {
+    std::string reason;
+    uint64_t ns = 0, waits = 0;
+};
+std::vector<GpuWaitTotal> gpu_wait_totals();   // longest first
+// Empty without flips or without a wait.
+std::string format_gpu_waits(const std::vector<GpuWaitTotal>& totals, uint64_t flips);
 
 struct SubmitStageTotals {
     std::array<uint64_t, kSubmitStageCount> ns{};

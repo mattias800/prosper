@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
+#include <functional>
 #include <numeric>
 
 namespace prosper::diagnostics::perf {
@@ -27,8 +29,33 @@ struct Now {
 };
 thread_local Now t_now;
 
+struct Waits {
+    std::atomic<const char*> reason{nullptr};
+    std::atomic<uint64_t> ns{0}, waits{0};
+};
+constexpr size_t kWaitReasons = 24;   // the last one takes what no longer fits
+std::array<Waits, kWaitReasons>& waits() {
+    static auto* const kept = new std::array<Waits, kWaitReasons>;
+    return *kept;
+}
+thread_local const char* t_waits_for = nullptr;
+
+void count_wait(uint64_t ns) {
+    const char* const reason = t_waits_for ? t_waits_for : "unexplained";
+    for (size_t i = 0; i < kWaitReasons; ++i) {
+        Waits& row = waits()[i];
+        const char* named = row.reason.load(std::memory_order_acquire);
+        if (!named && row.reason.compare_exchange_strong(named, reason)) named = reason;
+        if (std::strcmp(named, reason) != 0 && i + 1 < kWaitReasons) continue;
+        row.ns.fetch_add(ns, std::memory_order_relaxed);
+        row.waits.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+}
+
 void switch_to(int stage) {
     const uint64_t now = now_ns();
+    if (t_now.stage == static_cast<int>(SubmitStage::GpuWait)) count_wait(now - t_now.since);
     if (t_now.stage != kOutside)
         totals().ns[static_cast<size_t>(t_now.stage)].fetch_add(now - t_now.since,
                                                                 std::memory_order_relaxed);
@@ -49,6 +76,37 @@ SubmitStageScope SubmitStageScope::within(SubmitStage stage) {
 }
 SubmitStageScope::~SubmitStageScope() {
     if (counts_ && outer_ != t_now.stage) switch_to(outer_);
+}
+
+GpuWaitReason::GpuWaitReason(const char* reason) : outermost_(!t_waits_for) {
+    if (outermost_) t_waits_for = reason;
+}
+GpuWaitReason::~GpuWaitReason() {
+    if (outermost_) t_waits_for = nullptr;
+}
+
+std::vector<GpuWaitTotal> gpu_wait_totals() {
+    std::vector<GpuWaitTotal> read;
+    for (const Waits& row : waits())
+        if (const char* reason = row.reason.load(std::memory_order_acquire))
+            read.push_back({reason, row.ns.load(std::memory_order_relaxed),
+                            row.waits.load(std::memory_order_relaxed)});
+    std::ranges::stable_sort(read, std::greater{}, &GpuWaitTotal::ns);
+    return read;
+}
+
+std::string format_gpu_waits(const std::vector<GpuWaitTotal>& read, uint64_t flips) {
+    std::string line;
+    if (!flips) return line;
+    std::array<char, 160> text{};
+    for (const GpuWaitTotal& wait : read) {
+        std::snprintf(text.data(), text.size(), "%s%s %.2fms (%.1f)", line.empty() ? "" : ", ",
+                      wait.reason.c_str(),
+                      static_cast<double>(wait.ns) / 1e6 / static_cast<double>(flips),
+                      static_cast<double>(wait.waits) / static_cast<double>(flips));
+        line += text.data();
+    }
+    return line.empty() ? line : "per flip, waiting for the GPU: " + line;
 }
 
 SubmitStageTotals submit_stage_totals() {
