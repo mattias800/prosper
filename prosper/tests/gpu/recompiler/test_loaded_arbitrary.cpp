@@ -364,7 +364,7 @@ TEST(LoadedArbitrary, ALoadFromAnAddressIsArbitraryThroughAGenuineBase) {
     EXPECT_TRUE(arbitrary_read_form(in[0]));
     EXPECT_TRUE(arbitrary_read_form(in[1]));
     EXPECT_FALSE(arbitrary_read_form(in[2]));
-    EXPECT_FALSE(arbitrary_read_form(in[3]));
+    EXPECT_TRUE(arbitrary_read_form(in[3])) << "the lane's own memory, bounded";
     EXPECT_TRUE(dispatcher_arbitrary_read(in[0], {}, {}, true, nullptr));
     EXPECT_FALSE(dispatcher_arbitrary_read(in[0], {}, {13}, true, nullptr)) << "a relayed base";
     EXPECT_TRUE(dispatcher_arbitrary_read(in[1], {}, {13}, true, nullptr)) << "no base to relay";

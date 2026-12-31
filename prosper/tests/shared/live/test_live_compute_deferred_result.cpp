@@ -537,7 +537,7 @@ protected:
         uint8_t* const pointers = mapping_.view(0) + 14 * kBytes;
         for (uint32_t lane = 0; lane < kLanes; ++lane) {
             const uint64_t at = reinterpret_cast<uint64_t>(mapping_.view(1)) + offset(lane);
-            std::memcpy(pointers + lane * 8, &at, 8);
+            std::memcpy(pointers + size_t{lane} * 8, &at, 8);
         }
         const auto buffer = [](uint8_t* at, uint32_t sgpr, uint32_t stride) {
             ShaderResource r{};
@@ -597,13 +597,13 @@ TEST_F(LiveComputeByAddress, FindsEveryKeptResult) {
             << "image " << i << " would be read without what the program stored";
     }
 
-    std::vector<std::vector<uint8_t>> expected;
-    for (const uint32_t key : keys_) expected.push_back(tiled(key));
+    std::vector<std::vector<uint8_t>> expected(kImages);
+    for (uint32_t i = 0; i < kImages; ++i) expected[i] = tiled(keys_[i]);
     for (uint32_t lane = 0; lane < kLanes; ++lane) {
         const uint32_t image = lane % kImages;
-        EXPECT_EQ(std::memcmp(results() + lane * 4, expected[image].data() + lane * 0x200, 4), 0)
-            << "lane " << lane;
-        std::memcpy(expected[image].data() + lane * 0x200 + 4, &lane, 4);
+        uint8_t* const word = expected[image].data() + size_t{lane} * 0x200;
+        EXPECT_EQ(std::memcmp(results() + size_t{lane} * 4, word, 4), 0) << "lane " << lane;
+        std::memcpy(word + 4, &lane, 4);
     }
     for (uint32_t i = 0; i < kImages; ++i)
         EXPECT_EQ(std::memcmp(mapping_.view(0) + i * kBytes, expected[i].data(), kBytes), 0)

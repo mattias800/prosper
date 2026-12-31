@@ -686,7 +686,7 @@ TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
         SCOPED_TRACE(high);
         std::vector<uint64_t> addresses(kLanes);
         for (uint32_t i = 0; i < kLanes; ++i)
-            addresses[i] = high << 32 | (i % 2 ? 0xfffff000ull + i * 4 : 0x10000ull + i * 4);
+            addresses[i] = high << 32 | ((i % 2 ? 0xfffff000ull : 0x10000ull) + i * 4ull);
         std::memcpy(memory.view(0) + kPointers, addresses.data(), addresses.size() * 8);
         (void)gpu::take_guest_table_miss();
         gpu::ShaderResourceTable table;

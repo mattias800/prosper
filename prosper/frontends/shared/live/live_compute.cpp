@@ -13315,7 +13315,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!ctx.guest_pages_needed.empty() &&
                     ctx.guest_pages_needed.record(ctx.home_copies, number, owned->copied_home)) {
                     if (!running) prosper::host::note_gpu_work_submitted(promised);
-                    submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 2, commands.data()};
+                    submit.commandBufferCount = 2, submit.pCommandBuffers = commands.data();
                 }
                 compute_submit_rc = VkResult(g_forced_queue_submit_result_for_test.exchange(
                     VK_SUCCESS, std::memory_order_acq_rel));
