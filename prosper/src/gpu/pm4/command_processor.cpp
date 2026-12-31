@@ -3222,29 +3222,30 @@ void publish_resource_writes_before(uint64_t command_order) {
     PendQueue& p = pend_q();
     static const bool batch_enabled =
         std::getenv("PROSPER_NO_BATCH_RENDERER_WRITE_DRAIN") == nullptr;
-    // The draws and dispatches so far come first and may read the bytes in place. They are waited for
-    // once, and only when there are bytes to publish: not to land a label, nor for a write that stays
-    // behind one.
-    enum : uint8_t { Unasked, Needed, Done } gpu = Unasked;
     for (;;) {
         {
+            // Another thread that lands labels is waited for, but only a write is a reason to wait
+            // for the GPU.
             std::unique_lock<std::mutex> lk(p.mx);
             p.cv.wait(lk, [&] { return p.inflight == 0; });
             if (!p.q.has_renderer_write(place)) return;
         }
-        if (gpu == Needed) {
-            retire_submitted_work(RetireReason::ResourceWrites);
-            gpu = Done;
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it
+        if (!PROSPER_ENV_ON_PER_SUBMIT("PROSPER_WAIT_BEFORE_PRIVATE_WRITES")) {
+            // Kena clears every label with a fill right before the packet that sets it. Such a fill
+            // lands together with its label, so there is nothing to wait for the GPU for.
+            const GuestMappingLease lease;
+            const std::scoped_lock lk(p.mx);
+            if (p.inflight > 0) continue;
+            if (!p.q.renderer_write_can_land(lease, place)) return;
         }
+        retire_submitted_work(
+            RetireReason::ResourceWrites);   // its draws come first and may read the bytes in place
         // Before the completion lock. No mapping changes while selection and publication use it.
         const GuestMappingLease lease;
         std::unique_lock<std::mutex> lk(p.mx);
         if (p.inflight > 0) {
             p.cv.wait(lk);
-            continue;
-        }
-        if (gpu == Unasked && p.q.publishes_renderer_write(lease, place)) {
-            gpu = Needed;
             continue;
         }
         auto ready = p.q.renderer_writes(lease, batch_enabled, place);

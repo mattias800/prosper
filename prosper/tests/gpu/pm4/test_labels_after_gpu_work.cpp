@@ -48,6 +48,16 @@ protected:
                                    0x04};
         ASSERT_EQ(run_command_buffer(packet, std::size(packet), state_), 1u);
     }
+    void write(void* target, std::vector<uint32_t> words) {
+        const auto address = reinterpret_cast<uint64_t>(target);
+        std::vector<uint32_t> packet{
+            packet_header(static_cast<uint32_t>(words.size()) + 5u, R_WRITE_DATA), 0u,
+            static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32u),
+            static_cast<uint32_t>(words.size())};
+        packet.insert(packet.end(), words.begin(), words.end());
+        ASSERT_EQ(run_command_buffer(packet.data(), packet.size(), state_), 1u);
+        prosper_gpu_drain_renderer_writes();
+    }
     static bool becomes(const std::atomic<uint64_t>& label, uint64_t value) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (label != value && std::chrono::steady_clock::now() < until)
@@ -126,37 +136,46 @@ TEST_F(LabelsAfterGpuWork, LabelsThatLandAreNoReasonToFinishAllGpuWork) {
     EXPECT_EQ(label, 300u);
 }
 
-// Unreal clears a label's slot in the command stream ahead of the packet that completes it. The slot
-// is still behind the label of an earlier submit, so there is nothing to publish yet.
-TEST_F(LabelsAfterGpuWork, AWriteBehindALabelIsNoReasonToFinishAllGpuWork) {
+TEST_F(LabelsAfterGpuWork, OnlyAWriteThatLandsNowFinishesAllGpuWork) {
     static std::atomic<int> finished;
     finished = 0;
     set_deferred_graphics_retirer([] { ++finished; });
-    alignas(8) std::atomic<uint64_t> label{0}, other{0};
-    const auto write = [this](std::atomic<uint64_t>& at, uint32_t value) {
-        const auto address = reinterpret_cast<uint64_t>(&at);
-        const uint32_t packet[] = {
-            packet_header(6, R_WRITE_DATA),       0, static_cast<uint32_t>(address),
-            static_cast<uint32_t>(address >> 32), 1, value};
-        ASSERT_EQ(run_command_buffer(packet, std::size(packet), state_), 1u);
-        prosper_gpu_drain_renderer_writes();
-    };
+    alignas(8) std::atomic<uint64_t> label{5};
+    alignas(8) uint32_t upload[4] = {1, 1, 1, 1};
     prosper_gpu_submit_scope_begin();
     release(label, 7);
-    host::note_gpu_work_submitted(1);
+    write(&label, {9, 0});   // stays behind the label
+    write(&label, {8});
+    EXPECT_EQ(finished, 0);
+    alignas(8) std::atomic<uint64_t> next{5};
+    {   // cleared and set by one command buffer, as Kena does it
+        const auto at = reinterpret_cast<uint64_t>(&next);
+        const auto low = static_cast<uint32_t>(at), high = static_cast<uint32_t>(at >> 32u);
+        const uint32_t both[] = {packet_header(7, R_WRITE_DATA),  0,   low,  high, 2, 0, 0,
+                                 packet_header(7, R_RELEASE_MEM), low, high, 2,    1, 0, 0x04};
+        ASSERT_EQ(run_command_buffer(both, std::size(both), state_), 2u);
+        prosper_gpu_drain_renderer_writes();
+    }
+    EXPECT_EQ(finished, 0);
+    EXPECT_EQ(next, 5u);
+    write(upload, {2, 3});
+    EXPECT_EQ(finished, 1);
+    EXPECT_EQ(upload[1], 3u);
+    write(&label, {6});
+    EXPECT_EQ(finished, 1);
+    release(*reinterpret_cast<std::atomic<uint64_t>*>(&upload[2]), 4);
+    write(&upload[1], {5, 5});   // half of it lies under a label
+    EXPECT_EQ(finished, 2);
+    EXPECT_EQ(upload[1], 5u);
+    EXPECT_EQ(upload[2], 1u);
+    EXPECT_EQ(label, 5u);
     prosper_gpu_submit_scope_end();
-    prosper_gpu_submit_scope_begin();
-    write(label, 9);
-    EXPECT_EQ(finished, 0) << "the GPU was finished for a write that stays private";
-    write(other, 5);
-    EXPECT_EQ(finished, 1) << "the draws so far may read what this one replaces";
-    EXPECT_EQ(other, 5u);
-    EXPECT_EQ(label, 0u);
-    prosper_gpu_submit_scope_end();
-    word_ = 1;
     prosper_gpu_drain_completion_writes();
     set_deferred_graphics_retirer(nullptr);
-    EXPECT_EQ(label, 9u) << "in the order of the packets";
+    EXPECT_EQ(label, 6u) << "in the order of the stream";
+    EXPECT_EQ(next, 1u);
+    EXPECT_EQ(upload[2], 5u);
+    EXPECT_EQ(upload[3], 0u);
 }
 
 TEST_F(LabelsAfterGpuWork, WorkThatNeverRanDoesNotFinishWhatCameBeforeIt) {

@@ -180,17 +180,21 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   has the texels already.
 - **Another thread that lands labels is no reason to finish the GPU's work.** Ahead of resource writes
   the submit thread waits for a write that is landing, and for the GPU only when a resource write is
-  queued.
+  queued that can land now (`renderer_write_can_land`). One that shares its bytes with a queued label
+  lands together with the label. Kena clears every label with a 4-byte fill right before the packet
+  that sets it, about 50,000 times in 100 s, and used to finish all GPU work for each run of them.
 - **The CPU finishes all drawing before it stores into guest memory itself**
   (`finish_submitted_drawing`, `publish_uncompressed_storage_dcc`), because draws read guest memory
   in place.
 - **Known limit:** a shader of the next submit that reads a label itself, or bytes of a `WRITE_DATA`
   that overlaps one, can still see the old value, because the write lands when the GPU is done and not
-  before the next submit starts. Label waits and DMA sources do see it.
+  before the next submit starts. Label waits and DMA sources do see it. The submit thread waits for the
+  GPU less often than it did, so an earlier submit's label is more often still queued at that point.
 - Work that was numbered but never ran counts as done only after everything before it
   (`gpu_work_never_ran`).
 - Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off), `PROSPER_SMALL_TARGETS_BY_CPU=1`,
-  and `PROSPER_WAIT_AT_PARSER_STALLS=1` for the dispatches ahead of a parser stall.
+  `PROSPER_WAIT_AT_PARSER_STALLS=1` for the dispatches ahead of a parser stall, and
+  `PROSPER_WAIT_BEFORE_PRIVATE_WRITES=1` for writes that land together with a label.
 
 Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), `PROSPER_WAIT_AT_SUBMIT_END`
 off against on, switched every 3 s within one run, flips per second new / old, median of the pairs:
@@ -202,13 +206,13 @@ off against on, switched every 3 s within one run, flips per second new / old, m
 | Dragon Quest VII, gameplay | 1.00 | 10 of 21 pairs |
 
 Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The waits in
-`finish_submitted_drawing` came to less than 1 ms per run. What remains in Kena is about 4 s of 90 s
-ahead of `WRITE_DATA` packets, which the CPU stores (`[submitted-work]`, "writes of the command
-stream").
+`finish_submitted_drawing` came to less than 1 ms per run.
 
-Most of those waits had nothing to publish: the write was to a label's slot whose earlier completion had
-not landed, so all of its bytes stayed private. The queue is asked first now, and the GPU is finished
-only for bytes that later draws and dispatches can read.
+`PROSPER_WAIT_BEFORE_PRIVATE_WRITES` off against on, measured the same way: Kena 1.11 and 1.03 (ahead in
+5 of 7 and 6 of 7 pairs), Dragon Quest VII 1.00 (6 of 16). Kena's submit thread waited 85 instead of
+330 ms per 3 s in the menu, and about 250 instead of 430 ms in the first scene. What remains is ahead of
+4-byte `DMA_DATA` fills and 256-byte `WRITE_DATA` packets that do land there, which the CPU stores
+(`[submitted-work]`, "renderer results made guest bytes").
 
 ## A run of dispatches that write one image
 
@@ -352,6 +356,11 @@ that was never read. 1.4 GiB went home on demand, nearly all of it for draws, in
 
 - **"Taking the waits for labels away is enough"**: falsified for Kena (#3948). With one drawing batch at
   a time the submit thread waited for that batch instead, and the frame rate stayed the same.
+
+- **"The GPU should store `DMA_DATA` fills and `WRITE_DATA` itself, so that nobody waits ahead of
+  them"** (#3948): not worth it. With that wait left out altogether (unsafe, only to find the ceiling;
+  same method as above) Kena ran 1.04 and 1.00 times as fast, ahead in 4 of 6 and 3 of 7 pairs, and
+  Dragon Quest VII 1.00. The time goes into preparing draws and dispatches on the CPU (#5785).
 
 - **"The guest needs the bytes back after a dispatch"**: falsified for Kena and GTA V by the census
   above; guest code read under 0.1 % of them.
