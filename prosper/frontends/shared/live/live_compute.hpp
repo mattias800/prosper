@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <functional>
 #include <span>
@@ -68,6 +69,16 @@ compute_buffer_materialization_discriminator(
 constexpr uint64_t compute_image_cache_default_minimum_bytes(
     ComputeImageCacheClass image_class) {
     return 4ull * 1024ull;
+}
+
+// In KiB, as in PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB; anything else means `fallback`.
+inline VkDeviceSize compute_image_cache_minimum(const char* value, VkDeviceSize fallback) {
+    if (!value || !*value) return fallback;
+    char* end = nullptr;
+    const uint64_t kib = std::strtoull(value, &end, 10);
+    if (!end || *end) return fallback;
+    if (kib > UINT64_MAX / 1024ull) return VkDeviceSize{UINT64_MAX};
+    return static_cast<VkDeviceSize>(kib) * 1024ull;
 }
 
 constexpr bool compute_image_cache_default_eligible(

@@ -11,11 +11,20 @@
 #include "gpu/execute/host_read_barrier.hpp"
 #include "gpu/memory/memory_type_select.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 
 namespace prosper::frontend {
+
+inline VkDeviceSize largest_device_local_heap(const VkPhysicalDeviceMemoryProperties& memory) {
+    VkDeviceSize largest = 0;
+    for (uint32_t index = 0; index < memory.memoryHeapCount; ++index)
+        if (memory.memoryHeaps[index].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            largest = std::max(largest, memory.memoryHeaps[index].size);
+    return largest;
+}
 
 // Retiles whose shader wrote device memory first; every other retile wrote the host buffer.
 inline std::atomic<uint64_t>& gpu_retile_device_output_copies() {
