@@ -1156,7 +1156,8 @@ PcrelDispatchSelection select_pcrel_dispatch(const uint32_t* code, size_t dwords
 // none while a capture runs: its modules have to work on any device. A recorded compile case does not
 // have the formats either.
 uint32_t draw_storage_formats(const ShaderResourceTable* resources) {
-    if (!resources || std::ranges::none_of(resources->resources, [](const ShaderResource& resource) {
+    if (!resources ||
+        std::ranges::none_of(resources->resources, [](const ShaderResource& resource) {
             return resource.cls == ResourceClass::StorageImage;
         }))
         return 0;

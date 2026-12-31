@@ -343,13 +343,14 @@ inline std::shared_ptr<GpuDetileUpload> prepare_gpu_detile_upload(
                                           upload->output, upload->output_memory))
         return {};
     if (writable) {
-        upload->readback = acquire_mapped_staging(program.device, upload->output_bytes,
-            VK_BUFFER_USAGE_TRANSFER_DST_BIT, [&](uint32_t bits) {
+        upload->readback = acquire_mapped_staging(
+            program.device, upload->output_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            [&](uint32_t bits) {
                 // The CPU reads it, which takes many times as long from uncached memory.
-                return prosper::gpu::select_memory_type(
-                    memory, bits,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                return prosper::gpu::select_memory_type(memory, bits,
+                                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
             });
         if (!upload->readback.mapped) return {};
     }

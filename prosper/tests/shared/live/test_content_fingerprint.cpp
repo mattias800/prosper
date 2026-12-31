@@ -24,6 +24,7 @@ ContentFingerprint of(const std::vector<uint8_t>& bytes, size_t part = SIZE_MAX)
 TEST(ContentFingerprint, EveryBitCounts) {
     for (const bool zeros : {true, false}) {
         std::vector<uint8_t> bytes(200);
+        // NOLINTNEXTLINE(bugprone-random-generator-seed): the same cases every time
         std::mt19937 random(7);
         if (!zeros)
             for (uint8_t& byte : bytes) byte = static_cast<uint8_t>(random());
@@ -56,6 +57,7 @@ TEST(ContentFingerprint, LengthAndOrderCount) {
 
 TEST(ContentFingerprint, PartsMakeNoDifference) {
     std::vector<uint8_t> bytes(1000);
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): the same cases every time
     std::mt19937 random(8);
     for (uint8_t& byte : bytes) byte = static_cast<uint8_t>(random());
     EXPECT_EQ(of(bytes), of(bytes, 32));

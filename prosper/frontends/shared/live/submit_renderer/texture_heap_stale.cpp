@@ -54,10 +54,11 @@ void note(uint64_t address, bool depth, uint32_t width, uint32_t height, uint64_
                   static_cast<unsigned long long>(address), width, height);
     target.what = text.data();
     if (seen().size() <= 40)
-        std::fprintf(stderr,
-                     "[texture-heap] stale: %s is a texture of a heap, which shows guest memory and "
-                     "not what was drawn\n",
-                     text.data());
+        std::fprintf(
+            stderr,
+            "[texture-heap] stale: %s is a texture of a heap, which shows guest memory and "
+            "not what was drawn\n",
+            text.data());
 }
 }   // namespace
 
@@ -66,8 +67,8 @@ void note_stale_heap_textures(const TextureHeapContents& contents) {
         if (may_be_written_back(surface) && contents.reads(base) &&
             !surface.drawn->overwritten_by_game())
             note(base, false, surface.w, surface.h, surface.drawn->number);
-    for (const auto& [key, image] : prosper::test::persistent_ds_cache())
-        if (image.depth_valid && image.last_depth_write && contents.reads(key.dr))
-            note(key.dr, true, key.w, key.h, image.last_depth_write);
+    for_each_drawn_depth([&](uint64_t base, uint32_t width, uint32_t height, uint64_t drawn) {
+        if (contents.reads(base)) note(base, true, width, height, drawn);
+    });
 }
 }   // namespace prosper::frontend::submit_renderer

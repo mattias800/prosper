@@ -7839,7 +7839,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
         for (size_t k = 0; k < in_place.size(); ++k)
             if (prosper::frontend::MissNoteBuffer::is_note(buffer_resources[k]))
-                in_place[k].window = ctx.miss_note.bind(ctx.device, ctx.memory, buffer_resources[k]);
+                in_place[k].window =
+                    ctx.miss_note.bind(ctx.device, ctx.memory, buffer_resources[k]);
         drop_overwritten_windows(in_place);
         if (choose_windows) {
             const auto awaited = [](uint64_t addr, uint64_t bytes) {
@@ -13362,8 +13363,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (running) {
             // Before anything of this dispatch is announced: a reader waits from here on.
             for (const BoundBuffer& buffer : buffers)
-                if (running && buffer.in_place && buffer.writable && !buffer.resource->guest_table &&
-                    buffer.alias_of == SIZE_MAX &&
+                if (running && buffer.in_place && buffer.writable &&
+                    !buffer.resource->guest_table && buffer.alias_of == SIZE_MAX &&
                     !prosper::host::add_pending_gpu_write_in_all_views(buffer.resource->gpu_addr,
                                                                        buffer.bytes, running) &&
                     !settle())

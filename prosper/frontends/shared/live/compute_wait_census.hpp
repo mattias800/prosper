@@ -98,19 +98,20 @@ struct ComputeWaitCensus {
                              static_cast<unsigned long long>(n),
                              static_cast<double>(rows[i].nanoseconds.load()) / 1e9, names[i]);
         std::vector<std::pair<std::pair<uint64_t, std::string_view>, Copied>> costly(copied.begin(),
-                                                                                    copied.end());
+                                                                                     copied.end());
         std::ranges::sort(costly, std::ranges::greater{},
                           [](const auto& row) { return row.second.nanoseconds; });
         for (size_t i = 0; i < std::min<size_t>(costly.size(), 10); ++i) {
             const auto& [key, row] = costly[i];
-            std::fprintf(stderr,
-                         "[compute-waits]   program 0x%llx: %llu dispatches, %.2f s, for binding %u "
-                         "(%llu bytes): %.*s\n",
-                         static_cast<unsigned long long>(key.first),
-                         static_cast<unsigned long long>(row.dispatches),
-                         static_cast<double>(row.nanoseconds) / 1e9, row.binding,
-                         static_cast<unsigned long long>(row.bytes),
-                         static_cast<int>(key.second.size()), key.second.data());
+            std::fprintf(
+                stderr,
+                "[compute-waits]   program 0x%llx: %llu dispatches, %.2f s, for binding %u "
+                "(%llu bytes): %.*s\n",
+                static_cast<unsigned long long>(key.first),
+                static_cast<unsigned long long>(row.dispatches),
+                static_cast<double>(row.nanoseconds) / 1e9, row.binding,
+                static_cast<unsigned long long>(row.bytes), static_cast<int>(key.second.size()),
+                key.second.data());
         }
         const uint64_t not_waited = chained.load(std::memory_order_relaxed);
         if (!not_waited) return;

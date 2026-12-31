@@ -337,9 +337,21 @@ inline bool color_image_is_retained(uint64_t address, const RttSurf& target, uin
                                                        true, depth) != nullptr;
 }
 
+inline const auto& kept_depth_targets() {
+    return prosper::test::persistent_ds_cache();
+}
+
+// Calls `visit(address, width, height, number of the write)` for every one that holds drawn depth.
+template <typename Visit>
+inline void for_each_drawn_depth(Visit visit) {
+    for (const auto& [key, image] : kept_depth_targets())
+        if (image.depth_valid && image.last_depth_write)
+            visit(key.dr, key.w, key.h, image.last_depth_write);
+}
+
 template <typename Visit>
 inline bool any_depth_target_at(uint64_t address, Visit visit) {
-    const auto& cache = prosper::test::persistent_ds_cache();
+    const auto& cache = kept_depth_targets();
     return std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
         return (entry.first.dr == address || entry.first.dw == address) &&
                visit(entry.first, entry.second);

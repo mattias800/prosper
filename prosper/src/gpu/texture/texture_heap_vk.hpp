@@ -292,9 +292,8 @@ private:
             return false;
         reads_ = static_cast<uint32_t*>(mapped);
         std::memset(reads_, 0, bytes);
-        for (const auto& [binding, buffer] :
-             {std::pair{kTextureHeapSlotsBinding, slot_buffer_},
-              std::pair{kTextureHeapReadsBinding, reads_buffer_}}) {
+        for (const auto& [binding, buffer] : {std::pair{kTextureHeapSlotsBinding, slot_buffer_},
+                                              std::pair{kTextureHeapReadsBinding, reads_buffer_}}) {
             const VkDescriptorBufferInfo info{buffer, 0, bytes};
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = set_;

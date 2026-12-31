@@ -431,17 +431,16 @@ static bool keeps_unobserved_barycentrics(const uint32_t* code, size_t dwords,
            barycentric_words(*inputs, program, InterpolationWordUse::Observed).bound;
 }
 
-std::vector<uint32_t>
-recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
-                        const PixelSystemInputMapping* system_inputs,
-                        uint32_t pcrel_dispatch_target,
-                        const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
-                        const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
-                        FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                        FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
-                        uint32_t native_storage_format_support,
-                        InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches,
-                        bool* structure_cannot_hold_a_mask) {
+// NOLINTNEXTLINE(readability-function-size): it was this long before the changed parameter
+std::vector<uint32_t> recompile_fragment_impl(
+    const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
+    const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
+    const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
+    const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
+    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
+    FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
+    uint32_t native_storage_format_support, InterpolationWordUse::Lanes barycentric_lanes,
+    BranchRoute branches, bool* structure_cannot_hold_a_mask) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -887,11 +886,11 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
     bool structure_cannot_hold_a_mask = false;
     std::span<const uint32_t> program(code, dwords);
     const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches) {
-        return recompile_fragment_impl(
-            program.data(), program.size(), rt, system_inputs, pcrel_dispatch_target, interpolation,
-            wave32 ? 32u : 64u, diagnostic, float_mode, float_transport, float_flags,
-            export_formats, launch, native_storage_format_support, barycentric_lanes, branches,
-            &structure_cannot_hold_a_mask);
+        return recompile_fragment_impl(program.data(), program.size(), rt, system_inputs,
+                                       pcrel_dispatch_target, interpolation, wave32 ? 32u : 64u,
+                                       diagnostic, float_mode, float_transport, float_flags,
+                                       export_formats, launch, native_storage_format_support,
+                                       barycentric_lanes, branches, &structure_cannot_hold_a_mask);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         RecompileDiagnosticAttempt observed;

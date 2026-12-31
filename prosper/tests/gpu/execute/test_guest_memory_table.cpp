@@ -849,9 +849,8 @@ TEST_F(GuestMemoryLoads, TheWindowsOfScratchAndSharedMemoryEnd) {
             EXPECT_EQ(results[lane],
                       (std::array<uint32_t, 4>{0, 0, 0, static_cast<uint32_t>(high)}))
                 << "lane " << lane;
-        EXPECT_EQ(noted().what, high == 0x70000000ull
-                                                         ? gpu::GuestTableNote::BeyondScratch
-                                                         : gpu::GuestTableNote::Nothing);
+        EXPECT_EQ(noted().what, high == 0x70000000ull ? gpu::GuestTableNote::BeyondScratch
+                                                      : gpu::GuestTableNote::Nothing);
     }
 }
 

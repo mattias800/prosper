@@ -340,8 +340,7 @@ struct ShaderCompileKey {
                compute_lds_bytes == other.compute_lds_bytes &&
                compute_native_subgroup_size == other.compute_native_subgroup_size &&
                compute_wave64_exchange_width == other.compute_wave64_exchange_width &&
-               native_storage_format_support ==
-                   other.native_storage_format_support &&
+               native_storage_format_support == other.native_storage_format_support &&
                compute_storage_buffer_int64_atomics == other.compute_storage_buffer_int64_atomics &&
                compute_packed_r11_storage == other.compute_packed_r11_storage &&
                compute_choices == other.compute_choices &&

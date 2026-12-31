@@ -576,7 +576,9 @@ struct GuestBytes {
     size_t bytes = 0;
     uint8_t& operator[](size_t i) const { return data[i]; }
 };
-uint64_t image_address(const GuestBytes& image) { return reinterpret_cast<uint64_t>(image.data); }
+uint64_t image_address(const GuestBytes& image) {
+    return reinterpret_cast<uint64_t>(image.data);
+}
 GuestBytes guest_bytes(size_t bytes, uint8_t fill) {
     static uint64_t base = 0, used = 0;
     constexpr uint64_t Arena = 1u << 20;
@@ -602,9 +604,9 @@ bool render_storage_draw(const std::vector<uint32_t>& ps, std::vector<ShaderReso
     DrawItem draw;
     draw.vs = recompile_vertex(kFullscreenVs, std::size(kFullscreenVs));
     const PixelSystemInputMapping positions{0x300u, 0x300u};   // v0, v1 = pixel position
-    draw.fs =
-        recompile_fragment(ps.data(), ps.size(), table.get(), &positions, UINT32_MAX, nullptr, false,
-                           {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {}, {}, native_formats);
+    draw.fs = recompile_fragment(ps.data(), ps.size(), table.get(), &positions, UINT32_MAX, nullptr,
+                                 false, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {}, {},
+                                 native_formats);
     if (draw.vs.empty() || draw.fs.empty()) return false;
     auto& colour = keep_alive(size_t{64} * 1024u, 0);
     draw.prt = table;
@@ -726,8 +728,8 @@ TEST(ComputeLinearRowPitch, GraphicsStorageKeepsTheGuestsTexels) {
                 const size_t row = size_t{W} * c.texel;
                 const size_t padded = padded_linear_row_pitch(image, W, c.texel);
                 const size_t pitch = padded ? padded : row;
-                const size_t bytes = tile_mode ? tiled_surface_bytes(W, H, tile_mode, 0, c.texel)
-                                               : pitch * H;
+                const size_t bytes =
+                    tile_mode ? tiled_surface_bytes(W, H, tile_mode, 0, c.texel) : pitch * H;
                 static std::vector<GuestBytes> images;   // one pair for all cases
                 if (images.empty())
                     for (int i = 0; i < 2; ++i) images.push_back(guest_bytes(65536, 0));
