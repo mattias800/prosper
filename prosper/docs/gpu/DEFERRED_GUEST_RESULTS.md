@@ -188,7 +188,8 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   in place.
 - **Known limit:** a shader of the next submit that reads a label itself, or bytes of a `WRITE_DATA`
   that overlaps one, can still see the old value, because the write lands when the GPU is done and not
-  before the next submit starts. Label waits and DMA sources do see it.
+  before the next submit starts. Label waits and DMA sources do see it. The submit thread waits for the
+  GPU less often than it did, so an earlier submit's label is more often still queued at that point.
 - Work that was numbered but never ran counts as done only after everything before it
   (`gpu_work_never_ran`).
 - Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off), `PROSPER_SMALL_TARGETS_BY_CPU=1`,

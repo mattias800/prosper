@@ -54,9 +54,10 @@ void PendingMemoryQueue::index_write(const GuestMappingLease& lease,
     if (pending_memory_completion(write.cmd)) {
         const auto shape = geometry(lease, span);
         // The guest gave the page back: this store is skipped, so it hides nothing. Should the page
-        // return before then, the mapping generation changes and the write is indexed again.
+        // return before then, the mapping generation changes and the write is indexed again. Asked
+        // without waiting for the GPU: the caller holds the queue's lock.
         if (shape.coverage == GuestMemoryMappingCoverage::Incomplete &&
-            !(guest_readable(span.address, static_cast<uint32_t>(span.bytes)) &&
+            !(guest_mapped_readable(span.address, static_cast<uint32_t>(span.bytes)) &&
               guest_writable(span.address, static_cast<uint32_t>(span.bytes))))
             return;
         index_.add(shape);

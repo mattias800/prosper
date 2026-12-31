@@ -161,7 +161,7 @@ TEST_F(LabelsAfterGpuWork, OnlyAWriteThatLandsNowFinishesAllGpuWork) {
     write(upload, {2, 3});
     EXPECT_EQ(finished, 1);
     EXPECT_EQ(upload[1], 3u);
-    write(&label, {6});   // the label and what stands behind it are looked at once
+    write(&label, {6});
     EXPECT_EQ(finished, 1);
     release(*reinterpret_cast<std::atomic<uint64_t>*>(&upload[2]), 4);
     write(&upload[1], {5, 5});   // half of it lies under a label
