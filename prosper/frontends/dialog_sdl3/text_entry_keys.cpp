@@ -39,7 +39,7 @@ float centre(const std::vector<TextEntryKeys::Key>& row, size_t column) {
 }   // namespace
 
 TextEntryKeys::TextEntryKeys(std::string text, uint32_t max_units, bool digits)
-    : text_(std::move(text)), max_units_(max_units) {
+    : text_(std::move(text)), max_units_(max_units), digits_(digits) {
     const auto letters = [&](std::string_view keys) {
         auto& row = rows_.emplace_back();
         for (const char key : keys) row.push_back({std::string(1, key), key, 1});
@@ -105,6 +105,10 @@ void TextEntryKeys::type(const std::string& utf8) {
     uint32_t have = units(text_);
     for (size_t at = 0; at < utf8.size();) {
         const auto [bytes, wide] = character(utf8, at);
+        if (digits_ && (utf8[at] < '0' || utf8[at] > '9')) {
+            at += bytes;
+            continue;
+        }
         if (have + wide > max_units_) return;
         text_.append(utf8, at, bytes);
         have += wide;

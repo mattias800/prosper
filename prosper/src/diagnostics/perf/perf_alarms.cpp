@@ -709,8 +709,7 @@ bool AlarmEngine::write_summary(FILE* out) const {
             submit_stage_totals(), frame_breakdown_.flips, frame_breakdown_.seconds);
         if (!stages.empty())
             std::fprintf(out, "[perf-alarm] summary observer=submit-stages %s\n", stages.c_str());
-        const std::string gpu_waits =
-            format_gpu_waits(gpu_wait_totals(), frame_breakdown_.flips);
+        const std::string gpu_waits = format_gpu_waits(gpu_wait_totals(), frame_breakdown_.flips);
         if (!gpu_waits.empty())
             std::fprintf(out, "[perf-alarm] summary observer=gpu-waits %s\n", gpu_waits.c_str());
     }

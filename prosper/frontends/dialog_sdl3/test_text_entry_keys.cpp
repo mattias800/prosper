@@ -54,7 +54,8 @@ TEST(TextEntryKeys, ANumberHasNoLetters) {
         for (const auto& key : row)
             EXPECT_TRUE(!key.types || (key.types >= '0' && key.types <= '9'));
     keys.press();
-    EXPECT_EQ(keys.text(), "41");
+    keys.type("a2\xC3\xA5-3");   // from a real keyboard
+    EXPECT_EQ(keys.text(), "4123");
     keys.cancel();
     EXPECT_EQ(keys.result(), Result::Cancelled);
 }

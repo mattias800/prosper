@@ -579,6 +579,11 @@ HLE(s_imedlg_init) {
     g_imedialog_status.store(2 /*OrbisImeDialogStatus::Finished — auto-complete, no keyboard UI*/);
     return 0;
 }
+bool ime_dialog_is_open() {
+    if (!g_imedialog_backed.load()) return false;
+    const auto ui = platform_ui_lease();
+    return ui && ui->imeDialogStatus() == 1 /*Running*/;
+}
 HLE(s_imedlg_status) {
     if (g_imedialog_backed.load()) { if (auto* ui = platform_ui()) return (uint64_t)(unsigned)ui->imeDialogStatus(); }
     return (uint64_t)(unsigned)g_imedialog_status.load();

@@ -462,6 +462,11 @@ void pad_record(int64_t frame, int64_t read, uint32_t buttons, uint32_t sticks) 
 HostPadState poll_controller(int /*handle*/, const char* what, bool consume_input_read) {
     HostPadState s;   // filled by the backend below (default: one connected, neutral controller)
     pad_backend()->poll(0, s);
+    if (ime_dialog_is_open()) {
+        const bool connected = s.connected;
+        s = {};
+        s.connected = connected;
+    }
     if (getenv("PROSPER_PAD_PRESS")) {
         s.connected = true;
         s.buttons  |= SCE_PAD_BUTTON_CROSS;

@@ -120,17 +120,25 @@ void on_click(TextEntryKeys& keys, float x, float y) {
         }
 }
 
+// The app's to handle: it goes back to the queue. Closing the game's window is meant for the app too.
+bool quit_was_asked(const SDL_Event& event, SDL_WindowID own) {
+    if (event.type != SDL_EVENT_QUIT &&
+        (event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED || event.window.windowID == own))
+        return false;
+    SDL_Event quit{};
+    quit.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&quit);
+    return true;
+}
+
 // The button that ended the entry is still down, and the game would take it for its own.
-void wait_for_release(int button) {
+void wait_for_release(int button, SDL_WindowID own) {
     const Uint64 until = SDL_GetTicks() + 1000;
     SDL_Event event;
     while (SDL_GetTicks() < until) {
         if (!SDL_WaitEventTimeout(&event, 20)) continue;
         if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP && event.gbutton.button == button) return;
-        if (event.type == SDL_EVENT_QUIT) {
-            SDL_PushEvent(&event);
-            return;
-        }
+        if (quit_was_asked(event, own)) return;
     }
 }
 }   // namespace
@@ -157,15 +165,8 @@ int run_text_entry_window(const ImeRequest& request) {
         while (keys.result() == TextEntryKeys::Result::Editing && SDL_PollEvent(&event)) {
             switch (event.type) {
                 case SDL_EVENT_QUIT:
-                    SDL_PushEvent(&event);   // the app's to handle
-                    keys.cancel();
-                    break;
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-                    if (event.window.windowID != own) {
-                        SDL_Event quit{};
-                        quit.type = SDL_EVENT_QUIT;
-                        SDL_PushEvent(&quit);
-                    }
+                    quit_was_asked(event, own);
                     keys.cancel();
                     break;
                 case SDL_EVENT_TEXT_INPUT: keys.type(event.text.text); break;
@@ -186,7 +187,7 @@ int run_text_entry_window(const ImeRequest& request) {
         draw(renderer, keys, request.title);
         SDL_Delay(8);
     }
-    if (pad_button >= 0) wait_for_release(pad_button);
+    if (pad_button >= 0) wait_for_release(pad_button, own);
     SDL_StopTextInput(window);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

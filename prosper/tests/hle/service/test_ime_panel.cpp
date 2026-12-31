@@ -8,6 +8,8 @@
 // acknowledgement would succeed in every error arm below.
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "hle/service/platform_ui.hpp"
+#include "input/pad.hpp"
 
 #include "fixtures/savedata_test_env.h"
 
@@ -133,6 +135,44 @@ TEST(ImePanel, AScriptAnswersADialogThatNobodyCanTypeInto) {
     EXPECT_EQ(end, 0u);
     EXPECT_EQ(call_nid("sceImeDialogTerm"), 0u);
     EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 0u);
+}
+
+// The buttons that pick a letter must not also move the game's menu.
+TEST(ImePanel, TheControllerIsTheKeyboardsWhileItIsOpen) {
+    struct Keyboard : PlatformUi {
+        int status = 0;
+        bool imeDialogOpen(uint64_t, uint64_t) override {
+            status = 1;
+            return true;
+        }
+        int imeDialogStatus() override { return status; }
+    } keyboard;
+    struct Pad : input::PadBackend {
+        bool poll(int, input::HostPadState& out) override {
+            out.connected = true;
+            out.buttons = input::SCE_PAD_BUTTON_CROSS;
+            out.left_x = 0;
+            return true;
+        }
+    } pad;
+    register_builtin_hle();
+    input::pad_set_backend(&pad);
+    set_platform_ui(&keyboard);
+    const uint64_t handle = call_nid("scePadOpen", 1, 0, 0, 0);
+    const auto read = [&] {
+        input::ScePadData data{};
+        EXPECT_EQ(call_nid("scePadReadState", handle, addr(&data)), 0u);
+        return std::pair<uint32_t, int>(data.buttons, data.left_stick_x);
+    };
+    using Pressed = std::pair<uint32_t, int>;
+    EXPECT_EQ(read(), Pressed(input::SCE_PAD_BUTTON_CROSS, 0));
+    EXPECT_EQ(call_nid("sceImeDialogInit", 0, 0), 0u);
+    EXPECT_EQ(read(), Pressed(0, 0x80));
+    keyboard.status = 2;
+    EXPECT_EQ(read(), Pressed(input::SCE_PAD_BUTTON_CROSS, 0));
+    call_nid("sceImeDialogTerm");
+    set_platform_ui(nullptr);
+    input::pad_set_backend(nullptr);
 }
 
 TEST(ImePanel, OpenCloseLifecycle) {

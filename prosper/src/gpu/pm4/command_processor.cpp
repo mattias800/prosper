@@ -4237,9 +4237,13 @@ static void diagnose_ordered_wait_acceptance(
 // retention. Called at a DMA-overlap dependency point (WAIT_REG_MEM / SetRegsIndirect / Jump
 // that reads a retained DMA's destination) so the dependent command sees the DMA-written data —
 // in-order execution, matching real hardware where there is no "rejection", only ordering.
-void apply_retained_dma_copies(std::vector<GpuState::DmaCopy>& copies) {
+// `destinations` is the index over the same list: a list that is emptied and filled again to the same
+// length can look like the one it has already taken in.
+void apply_retained_dma_copies(std::vector<GpuState::DmaCopy>& copies,
+                               RetainedDestinations& destinations) {
     for (const auto& copy : copies) execute_ordered_dma_copy(copy, nullptr);
     copies.clear();
+    destinations.clear();
 }
 
 // State-at-draw snapshot (see the declaration). One snapshot is shared by consecutive work items
@@ -4303,7 +4307,7 @@ void GpuState::apply(const Pm4Command& c) {
             if (overlaps_dma) {
                 // In-order execution (#2975): apply the retained DMAs so the reader sees the
                 // copied bytes, then proceed. Real hardware has no "rejection" — only ordering.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (overlaps_effect) {
                 // Effect overlaps are a different mechanism (retained WRITE_DATA, not DMA) and
@@ -4905,7 +4909,7 @@ void GpuState::apply(const Pm4Command& c) {
                 // In-order execution (#2975): apply the retained DMAs so the wait observes the
                 // copied bytes. Real hardware has no "rejection" — the DMA engine writes, then
                 // the wait polls the written value and proceeds.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (wait_overlaps_effect && !ordered_wait_satisfied) {
                 dma_execution_rejected = true;
@@ -5242,7 +5246,7 @@ void GpuState::apply(const Pm4Command& c) {
             if (target_awaits_copy || condition_awaits_copy) {
                 // In-order execution (#2975): apply the retained DMAs so the jump target and
                 // predication reads see the copied bytes.
-                apply_retained_dma_copies(dma_copies);
+                apply_retained_dma_copies(dma_copies, dma_destinations_);
             }
             if (condition_awaits_copy && !condition.awaits_effect)
                 condition = read_jump_condition(ordered_memory_effects, pred_cond_addr);

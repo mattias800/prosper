@@ -31,6 +31,9 @@ void ime_push_key(uint16_t hid_usage, bool down);
 // The title has opened a controller (libScePad).
 void ime_note_controller_opened();
 
+// The on-screen keyboard is up. The controller is its own until it closes, as on the console.
+bool ime_dialog_is_open();
+
 // PROSPER_HOST_KEYBOARD: the title gets the host's keyboard as a keyboard, whatever else it opens.
 bool host_keyboard_offered();
 }

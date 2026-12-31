@@ -6225,9 +6225,8 @@ inline BackendSubmissionState submit_persistent_ds_transfer(
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
     const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
-    const auto wait_stage =
-        prosper::diagnostics::perf::SubmitStageScope::within(
-            prosper::diagnostics::perf::SubmitStage::GpuWait);
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6392,9 +6391,8 @@ inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = fenced && render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
     const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
-    const auto wait_stage =
-        prosper::diagnostics::perf::SubmitStageScope::within(
-            prosper::diagnostics::perf::SubmitStage::GpuWait);
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;
@@ -6701,9 +6699,8 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
     submit.commandBufferCount = 1; submit.pCommandBuffers = &command;
     const bool submitted = render_locked_queue_submit(ctx.queue, 1, &submit, fence) == VK_SUCCESS;
     const prosper::diagnostics::perf::GpuWaitReason waits("a target read back");
-    const auto wait_stage =
-        prosper::diagnostics::perf::SubmitStageScope::within(
-            prosper::diagnostics::perf::SubmitStage::GpuWait);
+    const auto wait_stage = prosper::diagnostics::perf::SubmitStageScope::within(
+        prosper::diagnostics::perf::SubmitStage::GpuWait);
     bool finished = submitted &&
         vkWaitForFences(ctx.dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000) == VK_SUCCESS;
     if (submitted && !finished) finished = render_locked_queue_wait_idle(ctx.queue) == VK_SUCCESS;

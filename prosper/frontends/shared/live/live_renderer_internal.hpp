@@ -1391,7 +1391,9 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
         if (surface.volume_guest_bytes) {
             surface.volume_guest_pages =
                 prosper::gpu::VolumeGuestPages::of(base, surface.volume_guest_bytes);
-            surface.volume_guest_pages->volume_is_newest();
+            // An earlier, larger volume here may have left the claim larger than this one.
+            surface.volume_guest_pages->volume_is_newest(proven &&
+                                                         bytes == surface.volume_guest_bytes);
         }
     }
     if (surface.volume_guest_bytes) g_volume_targets.note(base);

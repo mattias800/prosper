@@ -1,6 +1,7 @@
 // Whether a retained write may land in the bytes about to be read: whole areas at once, with the
 // answer that comparing every write gives. On the real mapping table, where two addresses can be the
 // same memory.
+#include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/retained_destinations.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -9,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <vector>
 
 using namespace prosper;
@@ -18,6 +20,11 @@ using Range = RetainedDestinations::Range;
 namespace {
 constexpr uint64_t kPage = 0x10000;
 constexpr uint64_t kSpan = 4 * kPage;
+
+uint32_t packet(uint32_t dwords, uint32_t kind) {
+    return 0xC0000000u | ((dwords - 2u) << 16u) | (gpu::IT_NOP << 8u) |
+           ((kind & (gpu::R_NUM - 1u)) << 2u);
+}
 
 class RetainedDestinationsTest : public ::testing::Test {
 protected:
@@ -102,6 +109,43 @@ TEST_F(RetainedDestinationsTest, AnotherSubmitsListStartsOver) {
     list_.clear();
     follow();
     EXPECT_FALSE(index_.may_overlap(other_ + 64, 8));
+}
+
+// Found in review: applying the copies empties the list in the middle of a submit. Filled again to the
+// same length and with the same last copy, it looked like the one already taken in.
+TEST_F(RetainedDestinationsTest, CopiesRetainedAfterOthersWereAppliedAreNew) {
+    auto* source = reinterpret_cast<uint32_t*>(other_ + 2 * kPage);
+    const uint64_t a = writes_, b = writes_ + 64, c = other_;
+    const auto reg = [](uint64_t address) { return reinterpret_cast<gpu::ShaderReg*>(address); };
+    *reg(a) = {0x44, 1};
+    *reg(b) = {0x45, 1};
+    *reg(c) = {0x46, 1};
+    std::vector<uint32_t> stream;
+    uint32_t value = 0;
+    const auto copy = [&](uint64_t to) {
+        *source = ++value;   // copied when it is applied, so each copy has its own source
+        const auto from = reinterpret_cast<uint64_t>(source++);
+        to += offsetof(gpu::ShaderReg, value);
+        for (const uint32_t word : {packet(7, gpu::R_DMA_DATA), static_cast<uint32_t>(to),
+                                    static_cast<uint32_t>(to >> 32), static_cast<uint32_t>(from),
+                                    static_cast<uint32_t>(from >> 32), 4u, 0u})
+            stream.push_back(word);
+    };
+    const auto read = [&](uint64_t from) {
+        for (const uint32_t word : {packet(4, gpu::R_SH_REGS_INDIRECT), 1u,
+                                    static_cast<uint32_t>(from), static_cast<uint32_t>(from >> 32)})
+            stream.push_back(word);
+    };
+    copy(a);   // 1
+    copy(b);   // 2
+    read(b);
+    copy(c);   // 3
+    copy(b);   // 4
+    read(c);
+    gpu::GpuState state;
+    gpu::run_command_buffer(stream.data(), stream.size(), state);
+    EXPECT_EQ(state.sh[0x45], 2u);
+    EXPECT_EQ(state.sh[0x46], 3u) << "the register was read before the copy into it";
 }
 
 TEST_F(RetainedDestinationsTest, AWriteThatNoAddressRangeHoldsIsNeverProvenApart) {

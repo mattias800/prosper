@@ -42,6 +42,7 @@ private:
     std::vector<std::vector<Key>> rows_;
     std::string text_;
     uint32_t max_units_;
+    bool digits_ = false;
     size_t row_ = 1, column_ = 0;
     bool shifted_ = false;
     Result result_ = Result::Editing;
