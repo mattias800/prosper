@@ -821,7 +821,7 @@ TEST(RefusedGraphicsInputs, TheGuestMemoryTableIsLeftOut) {
     own.cls = ResourceClass::ConstantBuffer;
     own.sgpr_base = 8;
     table.resources = {own};
-    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    add_guest_memory_table(table, *all, /*to_dispatch*/ false);
     ASSERT_GT(table.resources.size(), 1u);
     RefusedGraphicsInputs recorded;
     own_refused_graphics_resources(recorded, &table);

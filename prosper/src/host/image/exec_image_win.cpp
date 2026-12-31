@@ -142,6 +142,7 @@ __asm__(
     "    movq  %r8,  %rsi\n"           // a1 -> SysV rsi
     "    movq  %r10, %rdx\n"           // a2 -> SysV rdx
     "    movq  48(%rbp), %rcx\n"       // a3 -> SysV rcx (5th MS argument)
+    "    xorl  %ebp, %ebp\n"           // where the guest's own stack walker stops
     "    callq *%rax\n"
     "    movaps    0(%rsp), %xmm6\n"
     "    movaps   16(%rsp), %xmm7\n"

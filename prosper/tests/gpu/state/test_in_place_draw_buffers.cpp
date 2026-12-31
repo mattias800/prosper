@@ -278,7 +278,7 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
     table.resources = {pointer};
     const auto all = current_guest_memory_table();
     ASSERT_TRUE(all);
-    add_guest_memory_table(table, *all, /*with_misses*/ false);
+    add_guest_memory_table(table, *all, /*to_dispatch*/ false);
     for (uint32_t i = 0; i < table.resources.size(); ++i) table.resources[i].binding = 4 + i;
 
     BackendDraw draw;

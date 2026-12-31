@@ -18,6 +18,7 @@ struct FlatCaseRoutes : LoweringContext {
     std::optional<bool> packed();
     std::optional<bool> window();
     std::optional<bool> guest_table();
+    bool computed_scratch();
     bool scratch();
     bool lower();
 };

@@ -578,9 +578,14 @@ inline FlatAccessInfo flat_access_info(uint32_t opcode) {
     }
 }
 
+// What a lane may address when the program computes its scratch addresses: a stack for a ray
+// traversal needs about 200 bytes. A program that allocates more is refused.
+inline constexpr uint32_t kDynamicScratchBytes = 4096;
+
 struct StaticScratchLayout {
     bool valid = true;
     bool used = false;
+    bool dynamic = false;   // the offsets are numbers of the program, from byte zero
     int32_t min_byte = 0;
     uint32_t dwords = 0;
     int32_t saddr = -1;
@@ -592,28 +597,37 @@ inline StaticScratchLayout analyze_static_scratch(const std::vector<Rdna2Inst>& 
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (in.fmt != Rdna2Format::FLAT) continue;
+        if (in.flat_segment == 2u) continue;   // global memory cannot name scratch
+        if (in.flat_segment == 0u) {           // an address in the scratch window does
+            out.dynamic = true;
+            continue;
+        }
         const FlatAccessInfo access = flat_access_info(in.opcode);
         // The common compiler spill form is a static byte offset from one entry-provided scratch
-        // base: `scratch_* ..., off, sN`. Dynamic VADDR, multiple/rewritten bases, D16-high forms,
-        // atomics, and arbitrary flat/global pointers stay fail-closed.
-        if (in.flat_segment != 1u || in.flat_lds || !access.valid ||
-            in.src[0].kind != OperandKind::None ||
-            in.src[1].kind != OperandKind::SGPR) {
+        // base: `scratch_* ..., off, sN`. Any other address makes the layout a dynamic one. D16-high
+        // forms and atomics stay fail-closed.
+        if (in.flat_segment != 1u || in.flat_lds || !access.valid) {
             out.valid = false;
             return out;
         }
-        if (out.saddr < 0) out.saddr = in.src[1].value;
-        else if (out.saddr != in.src[1].value) {
-            out.valid = false;
-            return out;
+        out.used = true;
+        if (in.src[0].kind != OperandKind::None || in.src[1].kind != OperandKind::SGPR ||
+            (out.saddr >= 0 && out.saddr != in.src[1].value)) {
+            out.dynamic = true;
+            continue;
         }
+        out.saddr = in.src[1].value;
         const int32_t begin = static_cast<int32_t>(in.literal);
         const int32_t end = begin + static_cast<int32_t>(access.bytes());
         min_byte = std::min(min_byte, begin);
         max_byte = std::max(max_byte, end);
-        out.used = true;
     }
     if (!out.used) return out;
+    if (out.dynamic) {
+        out.min_byte = 0;
+        out.dwords = kDynamicScratchBytes / 4;
+        return out;
+    }
     auto floor4 = [](int32_t value) {
         return value >= 0 ? (value / 4) * 4 : -(((-value + 3) / 4) * 4);
     };

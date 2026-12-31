@@ -408,6 +408,9 @@
     // Returning atomic RMW on a descriptor-backed storage buffer. BUFFER_ATOMIC_* writes memory and
     // returns the pre-operation value in VDATA. Inactive EXEC lanes neither access the buffer nor
     // clobber VDATA, hence the predicated path joins the old destination through OpPhi.
+    // Into one buffer of an array, where `pred`: the guest memory table's.
+    void cbuf_store_in_element(uint32_t element, uint32_t idx, uint32_t value, uint32_t binding,
+                               uint32_t pred, bool coherent_access);
     uint32_t cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback);
     template <typename Emit>

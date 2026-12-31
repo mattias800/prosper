@@ -18,8 +18,10 @@ bool raw_scalar_load(const Rdna2Inst& in) {
 bool scalar_buffer_load(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SMEM && in.opcode >= 0x08 && in.opcode <= 0x0c;
 }
-bool vector_buffer_load(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x08 && in.opcode <= 0x0f;
+// buffer_load_ubyte .. _dwordx3 and buffer_store_dword .. _dwordx3
+bool vector_buffer_access(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::MUBUF && ((in.opcode >= 0x08 && in.opcode <= 0x0f) ||
+                                            (in.opcode >= 0x1c && in.opcode <= 0x1f));
 }
 bool scalar_register(const Operand& operand) {
     return operand.kind == OperandKind::SGPR ||
@@ -204,12 +206,13 @@ std::vector<AddressLoad> address_loads(const std::vector<Rdna2Inst>& program) {
     for (const Rdna2Inst& in : program) {
         const FlatAccessInfo access = flat_access_info(in.opcode);
         if (in.fmt == Rdna2Format::FLAT
-                ? in.flat_segment != 1u && access.valid && !access.store && !in.flat_lds
+                ? in.flat_segment != 1u && access.valid && !in.flat_lds &&
+                      (!access.store || access.bits == 32u)
                 : rdna2_mimg_is_bvh(in))
             loads.push_back({.pc = in.pc});
     }
     const auto candidate = [](const Rdna2Inst& in) {
-        return raw_scalar_load(in) || scalar_buffer_load(in) || vector_buffer_load(in);
+        return raw_scalar_load(in) || scalar_buffer_load(in) || vector_buffer_access(in);
     };
     if (std::ranges::none_of(program, candidate)) return loads;
     const ScalarOrigins origins(program);
@@ -225,7 +228,7 @@ std::vector<AddressLoad> address_loads(const std::vector<Rdna2Inst>& program) {
              rdna2_x2_load_feeds_only_descriptors(program, i)) ||
             !origins.reachable(i))
             continue;
-        const Operand& base = in.src[vector_buffer_load(in) ? 1 : 0];
+        const Operand& base = in.src[vector_buffer_access(in) ? 1 : 0];
         AddressLoad load{.pc = in.pc};
         if (!scalar_register(base) ||
             !origins.own_numbers(i, base.value, raw ? 2 : 4, load.through))

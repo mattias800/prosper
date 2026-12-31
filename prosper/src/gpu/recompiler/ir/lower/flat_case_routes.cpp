@@ -200,7 +200,53 @@ std::optional<bool> FlatCaseRoutes::window() {
     return std::nullopt;
 }
 
+// `scratch_*` whose address is a number of the program: vaddr + saddr + offset, in this lane's memory.
+// CONFIDENCE: MED on alignment: an access is taken to be naturally aligned, as the stacks that ray
+// traversals keep here are.
+bool FlatCaseRoutes::computed_scratch() {
+    const bool vector = in.src[0].kind == OperandKind::VGPR;
+    const bool scalar = in.src[1].kind == OperandKind::SGPR;
+    if ((!vector && in.src[0].kind != OperandKind::None) ||
+        (!scalar && !(in.src[1].kind == OperandKind::Special && in.src[1].value == 125))) {
+        ok = false;
+        return true;
+    }
+    uint32_t address = b.uconst(in.literal);
+    if (vector) address = b.ibin(Op_IAdd, address, val(in.src[0]));
+    if (scalar) address = b.ibin(Op_IAdd, address, val(in.src[1]));
+    const uint32_t first = b.ibin(Op_ShiftRightLogical, address, b.uconst(2));
+    const uint32_t shift = b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, address, b.uconst(3)),
+                                  b.uconst(3));
+    for (uint32_t c = 0; c < access.components; ++c) {
+        const uint32_t index = c ? b.ibin(Op_IAdd, first, b.uconst(c)) : first;
+        const int reg = in.dst.value + static_cast<int>(c);
+        if (access.store) {
+            uint32_t value = read_vector_for_arbitrary_retry(b, rs, in, reg, ok);
+            if (access.bits != 32) {
+                const uint32_t mask = b.ibin(Op_ShiftLeftLogical,
+                                             b.uconst((1u << access.bits) - 1u), shift);
+                value = b.ibin(Op_BitwiseOr,
+                               b.ibin(Op_BitwiseAnd, b.guest_scratch_load_at(index),
+                                      b.ibin(Op_BitwiseXor, mask, b.uconst(~0u))),
+                               b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftLeftLogical, value, shift), mask));
+            }
+            b.guest_scratch_store_at(index, value, rs.exec);
+            continue;
+        }
+        const uint32_t old_value = vreg_old(b, rs, reg);
+        const uint32_t word = b.guest_scratch_load_at(index);
+        rs.vreg[reg] = access.bits == 32    ? word
+                       : access.sign_extend ? b.bfe_s(word, shift, b.uconst(access.bits))
+                                            : b.bfe_u(word, shift, b.uconst(access.bits));
+        predicate_write(b, rs, reg, old_value);
+    }
+    return true;
+}
+
 bool FlatCaseRoutes::scratch() {
+    if (b.guest_scratch && b.guest_scratch_dynamic && access.valid && in.flat_segment == 1u &&
+        !in.flat_lds)
+        return computed_scratch();
     // Model the compiler's private spill area only. Each generated shader invocation owns
     // one Function-storage array, so the entry-provided hardware base has no host-visible
     // address to preserve. Other FLAT/GLOBAL forms remain deliberately unsupported.

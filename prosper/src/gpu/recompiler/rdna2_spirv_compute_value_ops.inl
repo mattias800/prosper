@@ -142,6 +142,10 @@
     uint32_t constant_table_word(std::span<const uint32_t> words, uint32_t index);
     void declare_guest_scratch(const StaticScratchLayout& layout);
     uint32_t guest_scratch_load_word(uint32_t index);
+    // The same for a dword index that is a value. Outside the array a load gives zero and a store
+    // does nothing.
+    uint32_t guest_scratch_load_at(uint32_t index_value);
+    void guest_scratch_store_at(uint32_t index_value, uint32_t value, uint32_t pred);
     void guest_scratch_store_word(uint32_t index, uint32_t value,
                                   bool predicated, uint32_t pred);
     uint32_t guest_scratch_load_bits(int32_t byte_offset, uint32_t bits, bool sign_extend);

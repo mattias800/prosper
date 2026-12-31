@@ -1,3 +1,4 @@
+#include "shared/live/address_store_publish.hpp"
 #include "shared/live/bridged_image_copy.hpp"
 #include "shared/live/compute_wait_census.hpp"
 #include "shared/live/compressed_base_proof.hpp"
@@ -203,8 +204,8 @@ LiveComputeBufferDescriptorPlan plan_live_compute_buffer_descriptors(
         if (descriptor.descriptor_count == kDescriptorArityUnknown ||
             (array && descriptor.descriptor_count != runtime_count) ||
             (!array && descriptor.descriptor_count != 1u) ||
-            (array && (!descriptor_indexing_support || descriptor.writable ||
-                       descriptor.atomic_access)))
+            (array && (!descriptor_indexing_support || descriptor.atomic_access ||
+                       (descriptor.writable && !resource->guest_table))))
             return plan;
         if (total + runtime_count > UINT32_MAX) return plan;
 
@@ -5578,6 +5579,7 @@ static void notify_unchanged_buffer_for(const KnownFillProof* known_fill, const 
 static void publish_in_place_output(const prosper::gpu::ComputeItem& item,
                                     const BoundBuffer& buffer) {
     const prosper::gpu::ShaderResource& r = *buffer.resource;
+    if (r.guest_table) return;   // see publish_stores_by_address
     prosper::gpu::set_guest_gpu_write_origin("compute-writeback(in-place)");
     notify_output_write(&r, reinterpret_cast<uint8_t*>(r.gpu_addr), buffer.bytes);
     prosper::gpu::set_guest_gpu_write_origin(nullptr);
@@ -7676,7 +7678,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         if (trace)
             std::fprintf(stderr,
                          "[compute] program 0x%llx has an unsupported buffer-array binding "
-                         "(descriptor-indexing=%u; arrays must be read-only)\n",
+                         "(descriptor-indexing=%u; only the guest memory table may be written)\n",
                          static_cast<unsigned long long>(item.code_addr),
                          ctx.descriptor_indexing_support ? 1u : 0u);
         return decline("buffer-array-binding-unsupported");
@@ -13465,6 +13467,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         ctx.results_refreshed(buffers);
         finish_dispatch_tail(tail_state);
         if (running && !ok) settle();
+        if (ok) prosper::frontend::publish_stores_by_address(item);
         if (ok) prosper::frontend::leave_images(ctx, item, images);
         if (running) {
             ctx.chained.push_back({ctx.hand_over_objects(), std::move(owned), running,

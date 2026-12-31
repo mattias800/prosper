@@ -273,10 +273,10 @@ uint32_t rdna2_vgpr_source_span(const Rdna2Inst& in, uint32_t source_index) {
         return 0;
     // Ordinary FLAT/GLOBAL pointers consume both physical words. Inventory the high word
     // before dispatcher storage can turn its absence into an unmarked reload.
-    // Beside an SADDR the VGPR is one unsigned 32-bit offset (ISA 70648 9.3).
-    if (in.fmt == Rdna2Format::FLAT && source_index == 0 &&
-        (in.flat_segment == 0 || in.flat_segment == 2))
-        return rdna2_flat_saddr_words(in) ? 1 : 2;
+    // Beside an SADDR the VGPR is one unsigned 32-bit offset (ISA 70648 9.3), and so is the offset
+    // in scratch memory.
+    if (in.fmt == Rdna2Format::FLAT && source_index == 0)
+        return in.flat_segment == 1 || rdna2_flat_saddr_words(in) ? 1 : 2;
     // Buffer packets select zero, one or two VADDR words; unused encoded fields are not reads.
     if ((in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) && source_index == 0)
         return ((in.literal >> 12) & 1u) + ((in.literal >> 13) & 1u);

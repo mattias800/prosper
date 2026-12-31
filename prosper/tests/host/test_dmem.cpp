@@ -1373,6 +1373,34 @@ TEST(Dmem, Contract) {
     CHECK((uint32_t)dm_query(0, 0, (uint64_t)(uintptr_t)dmq_info, 0x18, 0, 0) == 0x8002000du,
           "DirectMemoryQuery(0, exact) on an empty pool -> EACCES");
 
+    // sceKernelVirtualQuery outside every mapping: the next one with "find next", else EACCES. Star
+    // Wars: Galactic Racer ends its process on any other error (#5034).
+    {
+        auto vquery = Hle::lookup(nid_hash("sceKernelVirtualQuery"));
+        CHECK(vquery != nullptr, "VirtualQuery registered");
+        uint64_t info[9] = {};
+        const auto ask = [&](uint64_t address, uint64_t flags) {
+            memset(info, 0xa5, sizeof(info));
+            return (uint32_t)vquery(address, flags, (uint64_t)(uintptr_t)info, 0x48, 0, 0);
+        };
+        const uint64_t top = 0x7ffffffff000ull;   // above everything the test has mapped
+        CHECK(ask(top, 1) == 0x8002000du, "VirtualQuery find-next above the last mapping -> EACCES");
+        CHECK(ask(0x10000, 0) == 0x8002000du, "VirtualQuery of an unmapped address -> EACCES");
+        CHECK(ask((uint64_t)(uintptr_t)&vquery, 0) == 0, "VirtualQuery of the caller's stack");
+        CHECK(info[0] <= (uint64_t)(uintptr_t)&vquery && info[1] > (uint64_t)(uintptr_t)&vquery,
+              "VirtualQuery names the range of the stack");
+        uint64_t mapped = 0;
+        auto map_flexible = Hle::lookup(nid_hash("sceKernelMapFlexibleMemory"));
+        CHECK(map_flexible &&
+                  map_flexible((uint64_t)(uintptr_t)&mapped, 0x8000, 2, 0, 0, 0) == 0 && mapped,
+              "map flexible memory for VirtualQuery");
+        CHECK(ask(mapped + 0x4010, 1) == 0 && info[0] == mapped && info[1] == mapped + 0x8000,
+              "VirtualQuery inside a mapping gives the mapping");
+        CHECK(ask(0x10000, 1) == 0 && info[0] > 0x10000 && (info[4] & 0xff) != 0,
+              "VirtualQuery find-next gives a mapping, not the hole before it");
+        CHECK(unmap(mapped, 0x8000, 0, 0, 0, 0) == 0, "unmap it again");
+    }
+
     CHECK((uint32_t)unmap(0, 0x4000, 0, 0, 0, 0) == 0x80020016u,
           "Munmap rejects a null address");
     CHECK((uint32_t)unmap(0x4000, 0, 0, 0, 0, 0) == 0x80020016u,

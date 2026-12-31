@@ -72,10 +72,9 @@ bool arbitrary_read_form(const Rdna2Inst& in) {
         case Rdna2Format::MIMG:
             return !rdna2_instruction_may_write_memory(in) && rdna2_vgpr_write_count(in) != 0;
         case Rdna2Format::FLAT:
-            // CONFIDENCE: HIGH -- a load from an address is served by a window or by the table of
-            // guest memory, and both read zero where there is nothing.
-            return (in.flat_segment == 0 || in.flat_segment == 2) && !in.flat_lds &&
-                   in.opcode >= 0x08 && in.opcode <= 0x0f;
+            // CONFIDENCE: HIGH -- a load from an address is served by a window, by the table of guest
+            // memory or by the lane's scratch, and all read zero where there is nothing.
+            return !in.flat_lds && in.opcode >= 0x08 && in.opcode <= 0x0f;
         case Rdna2Format::DS:
             if (in.ds_gds) return false;
             // CONFIDENCE: HIGH -- the plain LDS reads: each EXEC lane loads at its own VGPR address

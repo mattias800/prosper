@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -22,6 +23,15 @@ constexpr uint64_t kPhysical = 1ull << 47;
 // {GuestTableNote, address low, address high, pc}, written by shaders.
 std::vector<uint8_t>& miss_note() {
     static std::vector<uint8_t> note(4 * sizeof(uint32_t));
+    return note;
+}
+
+// GuestMemoryTableLayout::kWrittenShift, for the most elements a table has.
+constexpr size_t written_bytes(size_t elements) {
+    return elements << (Layout::kElementBytesShift - Layout::kWrittenShift - 3);
+}
+std::vector<uint8_t>& written_note() {
+    static std::vector<uint8_t> note(written_bytes(Layout::kMostElements));
     return note;
 }
 
@@ -113,7 +123,7 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
 }
 
 void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTable& table,
-                            bool with_misses) {
+                            bool to_dispatch) {
     resources.owned_host_data.push_back(table.directory);
     resources.resources.push_back(
         raw_words(table.directory->data(), table.directory->size(), GuestTableResource::Directory));
@@ -146,9 +156,11 @@ void add_guest_memory_table(ShaderResourceTable& resources, const GuestMemoryTab
     memory.size = first.size;
     resources.resources.push_back(std::move(memory));
 
-    if (!with_misses) return;
+    if (!to_dispatch) return;
     resources.resources.push_back(
         raw_words(miss_note().data(), miss_note().size(), GuestTableResource::Misses));
+    resources.resources.push_back(
+        raw_words(written_note().data(), written_bytes(length), GuestTableResource::Written));
 }
 
 std::optional<uint64_t> guest_table_element(const ShaderResource& element) {
@@ -184,6 +196,52 @@ GuestTableMiss take_guest_table_miss() {
     std::ranges::fill(miss_note(), uint8_t{0});
     return {static_cast<GuestTableNote>(note[0]), static_cast<uint64_t>(note[2]) << 32u | note[1],
             note[3]};
+}
+
+std::vector<GuestRange> take_guest_table_writes(const ShaderResourceTable& resources,
+                                                std::span<const host::DirectMemoryRun> runs) {
+    const ShaderResource* const memory =
+        guest_table_resource(resources, GuestTableResource::Memory);
+    const ShaderResource* const written =
+        guest_table_resource(resources, GuestTableResource::Written);
+    if (!memory || !written) return {};
+    constexpr uint64_t kBlock = 1ull << Layout::kWrittenShift;
+    std::map<uint64_t, uint64_t> changed;   // physical address -> end
+    for (size_t word = 0; word < written->host_data_size / sizeof(uint32_t); ++word) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, written->host_data + word * sizeof bits, sizeof bits);
+        if (!bits) continue;
+        std::memset(written->host_data + word * sizeof bits, 0, sizeof bits);
+        for (; bits; bits &= bits - 1) {
+            const uint64_t block = word * 32 + static_cast<uint32_t>(std::countr_zero(bits));
+            const uint64_t element = block >> (Layout::kElementBytesShift - Layout::kWrittenShift);
+            const uint64_t phys = (memory->table_entries.at(element).gpu_addr & ~kPhysical) +
+                                  (block * kBlock) % Layout::kElementBytes;
+            changed[phys] = phys + kBlock;
+        }
+    }
+    if (changed.empty()) return {};
+    for (auto at = changed.begin(); std::next(at) != changed.end();) {
+        const auto next = std::next(at);
+        if (next->first != at->second) {
+            at = next;
+            continue;
+        }
+        at->second = next->second;
+        changed.erase(next);
+    }
+    std::vector<GuestRange> seen;
+    for (const host::DirectMemoryRun& run : runs) {
+        const uint64_t run_end = run.phys + run.bytes;
+        auto at = changed.upper_bound(run.phys);
+        if (at != changed.begin()) --at;
+        for (; at != changed.end() && at->first < run_end; ++at) {
+            const uint64_t begin = std::max(at->first, run.phys);
+            const uint64_t end = std::min(at->second, run_end);
+            if (begin < end) seen.push_back({run.addr + (begin - run.phys), end - begin});
+        }
+    }
+    return seen;
 }
 
 }   // namespace prosper::gpu

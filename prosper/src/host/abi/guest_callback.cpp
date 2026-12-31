@@ -10,6 +10,31 @@
 #ifdef _WIN32
 extern "C" uint64_t prosper_call_guest_sysv4(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2,
                                              uint64_t a3);
+#else
+#ifdef __APPLE__
+#define PROSPER_ENTER_GUEST "_prosper_enter_guest"
+#else
+#define PROSPER_ENTER_GUEST "prosper_enter_guest"
+#endif
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl " PROSPER_ENTER_GUEST "\n" PROSPER_ENTER_GUEST ":\n"
+        "  .cfi_startproc\n"
+        "  pushq %rbp\n"   // also aligns the stack for the call
+        "  .cfi_def_cfa_offset 16\n"
+        "  .cfi_offset %rbp, -16\n"
+        "  movq %rdi, %rax\n"
+        "  movq %rsi, %rdi\n"
+        "  movq %rdx, %rsi\n"
+        "  movq %rcx, %rdx\n"
+        "  xorl %ebp, %ebp\n"
+        "  callq *%rax\n"
+        "  popq %rbp\n"
+        "  .cfi_def_cfa_offset 8\n"
+        "  .cfi_restore %rbp\n"
+        "  retq\n"
+        "  .cfi_endproc\n");
+#undef PROSPER_ENTER_GUEST
 #endif
 
 namespace prosper {
@@ -42,8 +67,7 @@ struct GuestFsScope {
 
 void call_guest_callback(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t guest_fs) {
     GuestFsScope scope(guest_fs);
-    reinterpret_cast<void (*)(uint64_t, uint64_t, uint64_t)>(static_cast<uintptr_t>(fn))(a0, a1,
-                                                                                         a2);
+    prosper_enter_guest(fn, a0, a1, a2);
 }
 #else
 void call_guest_callback(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2,

@@ -79,11 +79,14 @@ std::array<uint32_t, 2> source_words(SpirvCompute& b, const RegState& rs, const 
                 b.uconst(source.value < 0 ? UINT32_MAX : 0u)};
     if (source.kind == OperandKind::Literal && in.has_literal)
         return {b.uconst(in.literal), b.uconst(0)};
-    if (!ordinary_pair(source) || marked_source(rs, source)) return {};
+    if (!ordinary_pair(source)) return {};
     std::array<uint32_t, 2> result{};
     for (int half = 0; half < 2; ++half) {
         const int word = source.value + half;
-        if (sreg_word_may_be_fabricated(rs, word)) return {};
+        // A word that came from memory is exact as DATA; the result keeps that mark.
+        if (rs.sreg_merge_placeholder.contains(word) ||
+            rs.unavailable_saved_mask_words.contains(word) || sreg_word_may_be_fabricated(rs, word))
+            return {};
         const auto current = rs.sreg.find(word);
         if (current != rs.sreg.end())
             result[half] = current->second;
@@ -315,8 +318,7 @@ std::array<uint32_t, 2> native_logical_result_words(SpirvCompute& b, const RegSt
 void record_native_logical_word_gaps(const SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     if (!is_native_b64_logical(b, in)) return;
     for (int word : {in.dst.value, in.dst.value + 1})
-        if (!rs.sreg.contains(word) || sreg_word_may_be_fabricated(rs, word) ||
-            rs.sreg_memory_pattern.contains(word))
+        if (!rs.sreg.contains(word) || sreg_word_may_be_fabricated(rs, word))
             rs.unavailable_saved_mask_words.insert(word);
 }
 }   // namespace prosper::gpu
