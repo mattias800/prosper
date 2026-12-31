@@ -6,6 +6,7 @@
 #include "gpu/recompiler/compute_full_image_store.hpp"
 #include "gpu/texture/tile.hpp"
 #include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/direct_memory_export.hpp"
 #include "host/memory/guest_write_watch.hpp"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -89,19 +91,36 @@ uint64_t sample_page(uint64_t address) {
     }
     return hash;
 }
+
+// Calls `each(page, hash)` for every page of [base, base + pages * kSamplePage), which is readable.
+template <class Each>
+void sample_pages(uint64_t base, size_t pages, Each&& each) {
+    // The view below has no page faults, and so nothing else would fetch a result nobody read yet.
+    host::bring_guest_bytes_home(base, pages * kSamplePage, host::GuestResultReader::Graphics);
+    std::array<host::DirectMemoryRun, 64> runs;
+    const size_t known =
+        base % kSamplePage ? 0 : host::guest_direct_memory_pieces(base, pages * kSamplePage, runs);
+    size_t page = 0;
+    for (const host::DirectMemoryRun& run : std::span(runs).first(known)) {
+        const size_t end = static_cast<size_t>((run.addr + run.bytes - base) / kSamplePage);
+        const uint8_t* const view = host::direct_memory_view(run.phys, run.bytes);
+        const uint64_t from = view ? reinterpret_cast<uint64_t>(view) : run.addr;
+        for (; page < end; ++page)
+            each(page, sample_page(from + (base + page * kSamplePage - run.addr)));
+    }
+    for (; page < pages; ++page) each(page, sample_page(base + page * kSamplePage));
+}
 }   // namespace
 
 std::shared_ptr<const VolumePageSamples> sample_volume_pages(uint64_t base, uint64_t bytes) {
     if (!base || !bytes || bytes > std::numeric_limits<uint32_t>::max() ||
         !guest_readable(base, static_cast<uint32_t>(bytes)))
         return nullptr;
-    // One of the pending results may be the very write that is about to take over part of the volume.
-    host::bring_guest_bytes_home(base, bytes, host::GuestResultReader::Graphics);
     auto samples = std::make_shared<VolumePageSamples>();
     samples->base = base;
     samples->pages.resize(static_cast<size_t>(bytes / kSamplePage));
-    for (size_t page = 0; page < samples->pages.size(); ++page)
-        samples->pages[page] = sample_page(base + page * kSamplePage);
+    sample_pages(base, samples->pages.size(),
+                 [&](size_t page, uint64_t hash) { samples->pages[page] = hash; });
     return samples;
 }
 
@@ -160,12 +179,12 @@ VolumeParts VolumeGuestPages::still_the_volumes(const VolumeParts& parts) const 
         // Samples miss a page whose sampled words happen to be equal. What replaced the volume is one
         // run of memory, so the pages between two changed ones are its as well.
         uint64_t first = UINT64_MAX, end = 0;
-        for (size_t page = 0; page < samples_->pages.size(); ++page) {
+        sample_pages(base_, samples_->pages.size(), [&](size_t page, uint64_t hash) {
+            if (hash == samples_->pages[page]) return;
             const uint64_t at = base_ + page * kSamplePage;
-            if (sample_page(at) == samples_->pages[page]) continue;
             first = std::min(first, at);
             end = at + kSamplePage;
-        }
+        });
         written.emplace();
         if (end) written->emplace_back(first, end - first);
     }

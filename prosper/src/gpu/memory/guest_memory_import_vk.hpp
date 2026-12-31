@@ -30,12 +30,34 @@ namespace prosper::gpu {
 // One object per device, used by the thread that records for it. A window stays valid until
 // `destroy`; its pages are never handed back to the system before that
 // (host/memory/direct_memory_export.hpp).
+
+// One physical run of a range that the guest mapped in several: `at` bytes into the range.
+struct GuestMemoryPiece {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0, at = 0, bytes = 0;
+};
+
 struct GuestMemoryWindow {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
+    // Only from `copy_window`, and only for a range in several runs: all of them, in order. The three
+    // members above then name the first one, and nothing may be bound to them.
+    std::vector<GuestMemoryPiece> pieces{};
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
+
+// Calls `each(buffer, offset, at, bytes)` for every run of [begin, begin + size) of a window.
+template <class Each>
+void for_window_runs(const GuestMemoryWindow& window, VkDeviceSize begin, VkDeviceSize size,
+                     Each&& each) {
+    if (window.pieces.empty()) return each(window.buffer, window.offset + begin, begin, size);
+    for (const GuestMemoryPiece& piece : window.pieces) {
+        const VkDeviceSize from = std::max(begin, piece.at);
+        const VkDeviceSize to = std::min(begin + size, piece.at + piece.bytes);
+        if (from < to) each(piece.buffer, piece.offset + (from - piece.at), from, to - from);
+    }
+}
 
 // The device extensions this needs, when `available` has all of them; otherwise nothing.
 std::vector<const char*>
@@ -84,6 +106,9 @@ public:
     // runs where the device cannot put them together (guest_memory_mirror_vk.hpp), not aligned for a
     // storage buffer, or not importable here.
     GuestMemoryWindow window(uint64_t addr, uint64_t bytes);
+    // The same for a caller that only copies, run by run (`for_window_runs`): several physical runs
+    // will do then, on every device.
+    GuestMemoryWindow copy_window(uint64_t addr, uint64_t bytes);
     // The same for physical [phys, phys+bytes).
     GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
     // The physical memory of the latest window, which is noted as in use (in_place_use.hpp). Whoever
@@ -114,6 +139,8 @@ private:
     };
     const Import* import_for(uint64_t phys, uint64_t bytes);
     GuestMemoryWindow mirrored_window(uint64_t addr, uint64_t bytes);
+    static constexpr uint64_t kGuestPage = 16384;   // the guest maps nothing smaller
+    static constexpr size_t kMostRuns = 512;
     bool create(Import& import);
     void release_imports();
     GuestMemoryWindow refuse(Refusal why) {
@@ -335,10 +362,9 @@ inline GuestMemoryWindow GuestMemoryImport::window(uint64_t addr, uint64_t bytes
 }
 
 inline GuestMemoryWindow GuestMemoryImport::mirrored_window(uint64_t addr, uint64_t bytes) {
-    constexpr uint64_t kPage = 16384;   // the guest maps nothing smaller
-    std::array<host::DirectMemoryRun, 512> pieces;
-    const uint64_t begin = addr / kPage * kPage;
-    const uint64_t end = (addr + bytes + kPage - 1) / kPage * kPage;
+    std::array<host::DirectMemoryRun, kMostRuns> pieces;
+    const uint64_t begin = addr / kGuestPage * kGuestPage;
+    const uint64_t end = (addr + bytes + kGuestPage - 1) / kGuestPage * kGuestPage;
     const size_t count = host::guest_direct_memory_pieces(begin, end - begin, pieces);
     if (!count) return refuse(Refusal::NotDirect);
     if (!mirror_.ready()) return refuse(Refusal::Pieces);
@@ -357,6 +383,38 @@ inline GuestMemoryWindow GuestMemoryImport::mirrored_window(uint64_t addr, uint6
     runs_.assign(pieces.begin(), pieces.begin() + static_cast<ptrdiff_t>(count));
     in_place_use().note(runs_);
     return {place.buffer, place.memory, place.offset};
+}
+
+inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t bytes) {
+    GuestMemoryWindow whole = window(addr, bytes);
+    if (whole || refusal_ != Refusal::Pieces) return whole;
+    std::array<host::DirectMemoryRun, kMostRuns> runs;
+    const size_t count = host::guest_direct_memory_pieces(addr, bytes, runs);
+    if (!count) return refuse(Refusal::Pieces);   // more runs than that
+    // The same page twice: which of the two copies back lasts would be anybody's guess. Asked first,
+    // because an import locks memory for good.
+    auto by_phys = runs;
+    std::ranges::sort(by_phys.begin(), by_phys.begin() + count, {}, &host::DirectMemoryRun::phys);
+    for (size_t i = 1; i < count; ++i)
+        if (by_phys[i].phys < by_phys[i - 1].phys + by_phys[i - 1].bytes)
+            return refuse(Refusal::Pieces);
+    GuestMemoryWindow scattered;
+    for (const host::DirectMemoryRun& run : std::span(runs).first(count)) {
+        for (uint64_t done = 0; done < run.bytes;) {
+            // Within one step of the export, so that one import holds it.
+            constexpr uint64_t step = host::kDirectMemoryExportStep;
+            const uint64_t phys = run.phys + done;
+            const uint64_t held = std::min(run.bytes - done, step - phys % step);
+            const Import* import = import_for(phys, held);
+            if (!import) return refuse(Refusal::NotImportable);
+            if (scattered.pieces.empty())
+                scattered = {import->buffer, import->memory, phys - import->phys};
+            scattered.pieces.push_back(
+                {import->buffer, phys - import->phys, run.addr + done - addr, held});
+            done += held;
+        }
+    }
+    return scattered;
 }
 
 inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint64_t bytes) {

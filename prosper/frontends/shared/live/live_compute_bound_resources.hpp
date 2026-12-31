@@ -63,10 +63,12 @@ struct BoundBuffer {
     uint64_t before_hash = 0, after_hash = 0;
     uint64_t changed_bytes = 0;
 
-    void bind(const prosper::gpu::GuestMemoryWindow& window) {
-        buffer = window.buffer;
-        memory = window.memory;
-        buffer_offset = window.offset;
+    prosper::gpu::GuestMemoryWindow window;   // where `in_place`
+    void bind(const prosper::gpu::GuestMemoryWindow& guest) {
+        window = guest;
+        buffer = guest.buffer;
+        memory = guest.memory;
+        buffer_offset = guest.offset;
         in_place = true;
     }
 };

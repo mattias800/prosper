@@ -756,14 +756,6 @@ bool persistent_compute_buffer_result_enabled(uint32_t bytes, uint64_t default_m
     return enabled && (bytes >> 20) >= requested.value_or(default_minimum_mib);
 }
 
-VkDeviceSize largest_device_local_heap(const VkPhysicalDeviceMemoryProperties& memory) {
-    VkDeviceSize largest = 0;
-    for (uint32_t index = 0; index < memory.memoryHeapCount; ++index)
-        if (memory.memoryHeaps[index].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-            largest = std::max(largest, memory.memoryHeaps[index].size);
-    return largest;
-}
-
 VkDeviceSize persistent_compute_buffer_limit(const VkPhysicalDeviceMemoryProperties& memory) {
     static const VkDeviceSize limit = [&]() -> VkDeviceSize {
         // A cache CAP: `-1` saturated this to UINT64_MAX, i.e. unbounded, and `1gb` to 1 MiB.
@@ -771,20 +763,13 @@ VkDeviceSize persistent_compute_buffer_limit(const VkPhysicalDeviceMemoryPropert
         const char* value = std::getenv("PROSPER_COMPUTE_BUFFER_CACHE_MB");
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
             "PROSPER_COMPUTE_BUFFER_CACHE_MB", value,
-            compute_buffer_cache_default_limit_bytes(largest_device_local_heap(memory)) >> 20,
+            compute_buffer_cache_default_limit_bytes(
+                prosper::frontend::largest_device_local_heap(memory)) >>
+                20,
             UINT64_MAX / (1024ull * 1024ull), "MiB");
         return static_cast<VkDeviceSize>(mib) * 1024ull * 1024ull;
     }();
     return limit;
-}
-
-VkDeviceSize compute_image_cache_minimum(const char* value, VkDeviceSize fallback) {
-    if (!value || !*value) return fallback;
-    char* end = nullptr;
-    const uint64_t kib = std::strtoull(value, &end, 10);
-    if (!end || *end) return fallback;
-    if (kib > UINT64_MAX / 1024ull) return VkDeviceSize{UINT64_MAX};
-    return static_cast<VkDeviceSize>(kib) * 1024ull;
 }
 
 bool persistent_compute_image_enabled(VkDeviceSize bytes,
@@ -833,7 +818,8 @@ VkDeviceSize persistent_compute_image_limit(
     }();
     if (override_limit) return *override_limit;
 
-    return compute_image_cache_default_limit_bytes(largest_device_local_heap(memory));
+    return compute_image_cache_default_limit_bytes(
+        prosper::frontend::largest_device_local_heap(memory));
 }
 
 uint32_t compute_write_watch_promotion_validations() {
@@ -7903,7 +7889,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 return prosper::host::pending_gpu_write(addr, bytes) != 0;
             };
             const auto window = [&](uint64_t addr, uint64_t bytes) {
-                return ctx.guest_memory.window(addr, bytes);
+                return prosper::frontend::window_for_dispatch(ctx, compute_memory_is_discrete(),
+                                                              addr, bytes);
             };
             prosper::frontend::take_windows_worth_copying(in_place, ctx.result_history, awaited,
                                                           window);
@@ -11853,7 +11840,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         buffer_infos.resize(buffers.size());
         image_infos.resize(images.size());
         writes.resize(descriptors.size() + images.size());
-        plan_device_buffers(ctx, buffers, compute_memory_is_discrete(), device_buffers);
+        if (!plan_device_buffers(ctx, buffers, compute_memory_is_discrete(), device_buffers)) {
+            report_compute_decline(item, "no-device-memory");
+            break;
+        }
         for (size_t i = 0; i < buffers.size(); i++) {
             buffer_infos[i] = {buffers[i].shader_buffer, buffers[i].shader_offset,
                                buffers[i].bytes};
@@ -14156,6 +14146,12 @@ VulkanComputeContext* numbering_context() {
 bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
     auto* context = numbering_context();
     return context && context->guest_memory.window(addr, bytes);
+}
+
+bool gpu_copies_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
+    auto* context = g_live_compute_context.load(std::memory_order_acquire);
+    return context && context->guest_memory.copies_only() &&
+           context->guest_memory.copy_window(addr, bytes);
 }
 
 uint32_t record_gpu_completion_number(VkCommandBuffer command) {

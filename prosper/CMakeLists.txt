@@ -181,6 +181,9 @@ include(cmake/ProsperBuildRevision.cmake)
 prosper_add_build_revision_library(prosper_build_revision WORK_TREE "${CMAKE_SOURCE_DIR}/..")
 
 file(GLOB_RECURSE PROSPER_SRC CONFIGURE_DEPENDS src/*.cpp)
+if(NOT TARGET Vulkan::Vulkan)   # its only users are not built then either
+  list(FILTER PROSPER_SRC EXCLUDE REGEX "src/gpu/execute/queue_submitter\\.cpp$")
+endif()
 if(WIN32)
   list(FILTER PROSPER_SRC EXCLUDE REGEX "src/host/memory/committed_section_unavailable\\.cpp$")
   list(FILTER PROSPER_SRC EXCLUDE REGEX "src/host/platform/mapping_class_posix\\.cpp$")
@@ -228,6 +231,12 @@ if(PROSPER_SRC)
   # of prosper_core's interface. BOTH headers are on the guest path and parse bytes a title
   # supplies, so treat them as parsers of untrusted input; see third_party/stb/README.md.
   target_include_directories(${_prosper_core_impl} PRIVATE third_party/stb)
+  # queue_submitter.cpp needs Vulkan's types; core does not link Vulkan. Linux finds the headers in
+  # /usr/include, Windows has them in the SDK only.
+  if(TARGET Vulkan::Vulkan)
+    target_include_directories(${_prosper_core_impl} SYSTEM PRIVATE
+      $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+  endif()
   target_link_libraries(${_prosper_core_impl} PUBLIC libatrac9 PRIVATE prosper_build_revision)
   target_compile_definitions(${_prosper_core_impl} PRIVATE PROSPER_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   if(PROSPER_NATIVE_CLANG_TLS)

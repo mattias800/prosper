@@ -182,6 +182,7 @@ PROSPER_COMPUTE_WATCH_DEFER_MIN_KB  unclassified
 PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS  unclassified
 PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB  unclassified
 PROSPER_COMPUTE_ZERO_BEFORE  unclassified
+PROSPER_COPY_SCATTERED_RESULTS_BY_CPU  diagnostic  # control arm: a compute buffer that the guest mapped in several physical runs is copied by the CPU, which waits for the dispatch; guest-visible result identical
 PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS  diagnostic  # control arm: a compute result is copied to host memory even when the last one was unchanged, and only buffers from 8 MiB are compared on the GPU; guest-visible result identical
 PROSPER_CPU_RTT_PUBLICATION_CENSUS  unclassified
 PROSPER_CPU_RTT_SNAPSHOT_POOL_MB  unclassified

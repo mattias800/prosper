@@ -112,6 +112,20 @@ TEST_F(DeferredGuestResultTest, SamplingAVolumeKeepsAPendingResult) {
     EXPECT_EQ(load(view_[0]), 0x11);
 }
 
+// The samples are read through a view that has no page faults, so the fault that fetches a result
+// never comes. Without a watch's answer they alone say that something took over part of the volume.
+TEST_F(DeferredGuestResultTest, AVolumeLosesThePagesOfAResultNobodyRead) {
+    std::memset(view_[0], 0x11, kSize);
+    prosper::gpu::VolumeGuestPages pages(address(view_[0]), kSize);
+    pages.volume_is_newest(true);
+    mapping_.unmap_view(1);   // the watch cannot answer after that
+    ASSERT_TRUE(defer(view_[0] + 16 * kPage, result(16 * kPage, 0x40)));
+    const uint64_t base = address(view_[0]);
+    EXPECT_EQ(
+        pages.still_the_volumes({{base, kSize}}),
+        (prosper::gpu::VolumeParts{{base, 16 * kPage}, {base + 32 * kPage, kSize - 32 * kPage}}));
+}
+
 TEST_F(DeferredGuestResultTest, NothingIsCopiedUntilSomebodyLooks) {
     std::memset(view_[0], 0xee, kSize);
     ASSERT_TRUE(defer(view_[0], result(kSize, 1)));

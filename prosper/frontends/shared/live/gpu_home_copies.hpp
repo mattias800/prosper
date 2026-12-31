@@ -34,7 +34,7 @@ public:
         const uint64_t begin = addr & ~(kPage - 1), end = (addr + bytes + kPage - 1) & ~(kPage - 1);
         gpu::GuestMemoryWindow window;
         const uint64_t serial = host::guest_view_serial();   // before the lookup it covers
-        if (on_gpu_) window = memory.window(begin, end - begin);
+        if (on_gpu_) window = memory.copy_window(begin, end - begin);
         if (window)
             ranges_.push_back({begin, end - begin, written, window, serial});
         else
@@ -96,10 +96,15 @@ private:
             const uint32_t count =
                 host::plan_guest_results_home({range.addr, range.bytes, range.written}, copies);
             for (host::GuestResultHomeCopy& copy : std::span(copies).first(count)) {
-                const VkBufferCopy region{
-                    copy.gpu_offset, range.window.offset + (copy.addr - range.addr), copy.bytes};
-                vkCmdCopyBuffer(command, reinterpret_cast<VkBuffer>(copy.gpu_handle),
-                                range.window.buffer, 1, &region);
+                const uint64_t begin_of_copy = copy.addr - range.addr;
+                gpu::for_window_runs(
+                    range.window, begin_of_copy, copy.bytes,
+                    [&](VkBuffer buffer, VkDeviceSize offset, VkDeviceSize at, VkDeviceSize bytes) {
+                        const VkBufferCopy region{copy.gpu_offset + (at - begin_of_copy), offset,
+                                                  bytes};
+                        vkCmdCopyBuffer(command, reinterpret_cast<VkBuffer>(copy.gpu_handle),
+                                        buffer, 1, &region);
+                    });
                 planned_.push_back(std::move(copy));
             }
         }
