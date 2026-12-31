@@ -6,6 +6,7 @@
 #include "gpu/diagnostics/memory_placement_log.hpp"  // allocate_gpu_only_memory
 #include "diagnostics/diag_ratelimit.hpp"
 #include "gpu/execute/gpu_execute.hpp"               // shared_present_submit_mutex
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/present/videoout_present.hpp"
 #include "gpu/texture/tile.hpp"                      // videoout_scanout_tile_mode
 #include "host/memory/gpu_completion.hpp"
@@ -215,9 +216,7 @@ bool read_back_mirror(const Mirror& m, std::vector<uint8_t>& out) {
         si.pCommandBuffers = &cb;
         VkResult sr;
         {
-            std::unique_lock<std::mutex> qlk(prosper::gpu::shared_present_submit_mutex(),
-                                             std::defer_lock);
-            if (prosper::gpu::shared_present_active()) qlk.lock();
+            const prosper::gpu::SharedQueueLock lock;
             sr = vkQueueSubmit(ctx.queue, 1, &si, fence);
         }
         if (sr != VK_SUCCESS) break;

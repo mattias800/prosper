@@ -106,6 +106,10 @@ void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number) {
     word.store(number, std::memory_order_release);
 }
 
+void give_up_on_gpu_completion() {
+    g_given_up.store(UINT64_MAX, std::memory_order_release);
+}
+
 void set_gpu_completion_patience_for_test(std::chrono::nanoseconds patience) {
     g_patience_ns.store(patience.count(), std::memory_order_relaxed);
 }

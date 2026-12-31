@@ -18,8 +18,7 @@ namespace prosper::frontend {
 
 class GuestPagesNeeded {
 public:
-    explicit GuestPagesNeeded(
-        host::GuestResultReader reader = host::GuestResultReader::Compute)
+    explicit GuestPagesNeeded(host::GuestResultReader reader = host::GuestResultReader::Compute)
         : reader_(reader) {}
     // Forgets the previous dispatch. Without `on_gpu` everything is brought home at once.
     void begin(bool on_gpu) {

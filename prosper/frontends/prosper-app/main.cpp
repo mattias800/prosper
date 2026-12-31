@@ -21,6 +21,7 @@
 #include "diagnostics/exit_reports.hpp"         // flush_exit_reports before std::_Exit (#3353)
 #include "gpu/present/videoout_present.hpp"   // present_acquire_rendered_frame / present_write_frame
 #include "gpu/execute/gpu_execute.hpp"         // shared_vulkan_context / gpu-present activation (#1270)
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/capture/gpu_capture.hpp"         // request_interactive_gpu_capture (F9 frame grab)
 #include "gpu/diagnostics/gpu_memory_budget_vk.hpp"  // #3533: count what we hold on each heap
 #include "diagnostics/perf/perf_alarms.hpp"  // #3891: --fps alarm marker
@@ -838,8 +839,7 @@ prosper::frontend::PresentAttempt present_frame(Vk& vk, const uint8_t* rgba, uin
     {
         // #1270: when this CPU present runs on the renderer's shared queue (the GPU-present miss fallback),
         // serialize the submit + present CALLS against the renderer's submits. No-op on a private device.
-        std::unique_lock<std::mutex> lk(gpu::shared_present_submit_mutex(), std::defer_lock);
-        if (gpu::shared_present_active()) lk.lock();
+        const gpu::SharedQueueLock lock;
         submitResult = vkQueueSubmit(vk.queue, 1, &su, vk.inFlight);
         if (submitResult == VK_SUCCESS) pr = vkQueuePresentKHR(vk.queue, &pi);
     }
@@ -1055,9 +1055,8 @@ present_frame_gpu(Vk& vk, const prosper::frontend::GpuScanoutFrame& gf, int& pre
     VkResult pr = VK_SUCCESS;
     {
         // Serialize the present submit + present CALL against the renderer's submits on a shared queue.
-        std::unique_lock<std::mutex> lk(gpu::shared_present_submit_mutex(), std::defer_lock);
         const auto queue_begin = trace.now();
-        if (vk.queue_shared) lk.lock();
+        const gpu::SharedQueueLock lock(vk.queue_shared);
         trace.emit(prosper::perf::PresentHandoffEvent::ConsumerQueueLock, 0, queue_begin);
         submitResult = vkQueueSubmit(vk.queue, 1, &su, vk.inFlight);
         if (submitResult == VK_SUCCESS) pr = vkQueuePresentKHR(vk.queue, &pi);
@@ -3902,8 +3901,7 @@ int main(int argc, char** argv) {
                 // #1270: on a shared present queue, hold the submit mutex across the device drain so no
                 // guest submit races vkDeviceWaitIdle (which waits on all queues). Only the wait needs it;
                 // the swapchain destroy/create below do not touch the render queue.
-                std::unique_lock<std::mutex> lk(gpu::shared_present_submit_mutex(), std::defer_lock);
-                if (vk.gpu_present && vk.queue_shared) lk.lock();
+                const gpu::SharedQueueLock lock(vk.gpu_present && vk.queue_shared);
                 vkDeviceWaitIdle(vk.device);
             }
             if (vk.gpu_present && gpuPrevSlot >= 0) {
@@ -4700,6 +4698,7 @@ int main(int argc, char** argv) {
             // delay against the unbounded, invisible one this whole path exists to prevent; if it
             // ever becomes the bigger nuisance, deleting it is safe and loses only that guarantee.
             shutdownStages.enter("the GPU's last work");
+            gpu::queue_submitter().finish();
             if (vk.device) vkDeviceWaitIdle(vk.device);
         } else {
             fprintf(stderr,

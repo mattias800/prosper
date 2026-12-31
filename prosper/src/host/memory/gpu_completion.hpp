@@ -44,6 +44,8 @@ void wait_for_gpu_completion(uint64_t number, GpuCompletionReader reader);
 // `number` was taken, but its work was never given to the GPU. It counts as done after everything
 // before it.
 void gpu_work_never_ran(std::atomic<uint32_t>& word, uint32_t number);
+// The queue is lost: nothing outstanding will complete, so nobody waits for it any more.
+void give_up_on_gpu_completion();
 
 struct GpuCompletionWaits {
     uint64_t count = 0, nanoseconds = 0;

@@ -32,6 +32,7 @@
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
 #include "fixtures/render_copy.h"   // IWYU pragma: export
 #include "gpu/execute/graphics_pipeline_batch_vk.hpp"   // missing pipelines, side by side
+#include "gpu/execute/queue_submitter_vk.hpp"
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
 #include "gpu/state/depth_stencil_clear.hpp"
 #include "gpu/state/guest_depth_plane.hpp"   // a retained depth plane's guest size (#4556)
@@ -1888,11 +1889,7 @@ inline VkResult render_locked_queue_submit(VkQueue q, uint32_t n, const VkSubmit
         if (origin) *origin = BackendQueueCallOrigin::ShutdownGateRefused;
         return VK_ERROR_DEVICE_LOST;
     }
-    if (prosper::gpu::shared_present_active()) {
-        std::lock_guard<std::mutex> lk(prosper::gpu::shared_present_submit_mutex());
-        if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-        return vkQueueSubmit(q, n, s, f);
-    }
+    const prosper::gpu::SharedQueueLock lock;
     if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
     return vkQueueSubmit(q, n, s, f);
 }
@@ -1903,11 +1900,7 @@ inline VkResult render_locked_queue_wait_idle(VkQueue q, BackendQueueCallOrigin*
         if (origin) *origin = BackendQueueCallOrigin::ShutdownGateRefused;
         return VK_ERROR_DEVICE_LOST;
     }
-    if (prosper::gpu::shared_present_active()) {
-        std::lock_guard<std::mutex> lk(prosper::gpu::shared_present_submit_mutex());
-        if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
-        return vkQueueWaitIdle(q);
-    }
+    const prosper::gpu::SharedQueueLock lock;
     if (origin) *origin = BackendQueueCallOrigin::DriverCalled;
     return vkQueueWaitIdle(q);
 }
@@ -2255,8 +2248,8 @@ public:
     // cleanups) not yet retired.
     bool deferred_submitted() const { return deferred_.fence != VK_NULL_HANDLE; }
     bool deferred_fence_signaled() const {
-        return deferred_.fence &&
-               vkGetFenceStatus(deferred_.dev, deferred_.fence) == VK_SUCCESS;
+        return deferred_.fence && prosper::gpu::queue_submitter().fence_status(
+                                      deferred_.dev, deferred_.fence) == VK_SUCCESS;
     }
 
     void enqueue(VkCommandBuffer command) {
@@ -2384,7 +2377,7 @@ public:
         if (deferred_.fence) return true;
         BackendSubmissionBatchResult result;
         VkFence fence = VK_NULL_HANDLE;
-        if (!submit_commands(dev, queue, false, result, fence)) return false;
+        if (!submit_commands(dev, queue, false, result, fence, /*nobody_waits=*/true)) return false;
         if (result.submit_result != VK_SUCCESS) {
             wait_and_finish(dev, queue, false, result, fence);
             return false;
@@ -2405,7 +2398,8 @@ private:
     // Returns false when the batch returned early (nothing to wait for): poisoned, empty, or no
     // fence. Otherwise the submit was attempted and wait_and_finish() must run.
     bool submit_commands(VkDevice dev, VkQueue queue, bool backend_trace,
-                         BackendSubmissionBatchResult& result, VkFence& fence) {
+                         BackendSubmissionBatchResult& result, VkFence& fence,
+                         bool nobody_waits = false) {
         result.command_buffers = commands_.size();
         if (pending_resources_abandoned_) {
             result.submit_result = VK_ERROR_DEVICE_LOST;
@@ -2439,8 +2433,13 @@ private:
                          commands_.size());
             std::fflush(stderr);
         }
-        result.submit_result = render_locked_queue_submit(queue, 1, &submit, fence,
-                                                         &result.submit_origin);
+        if (nobody_waits && prosper::gpu::submit_thread_enabled()) {
+            result.submit_result = prosper::gpu::queue_submitter().submit(queue, commands_, fence);
+            result.submit_origin = BackendQueueCallOrigin::DriverCalled;
+        } else {
+            result.submit_result =
+                render_locked_queue_submit(queue, 1, &submit, fence, &result.submit_origin);
+        }
         result.queue_submits = 1;
         if (backend_trace) {
             std::fprintf(stderr,
@@ -2458,14 +2457,17 @@ private:
             const auto stage = prosper::diagnostics::perf::SubmitStageScope::within(
                 prosper::diagnostics::perf::SubmitStage::GpuWait);
             const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
-            result.wait_result = vkWaitForFences(
-                dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
+            result.wait_result = prosper::gpu::queue_submitter().wait_for_fence(
+                dev, fence, 5ull * 1000 * 1000 * 1000);
             result.fence_wait_result = result.wait_result;
             result.fence_waits = 1;
             work.waited(prosper::diagnostics::perf::now_ns() - wait_start_ns, result.wait_result);
             // Preserve lifetime safety even if the bounded diagnostic wait expires.
-            if (result.wait_result != VK_SUCCESS)
-                result.wait_result = render_locked_queue_wait_idle(queue, &result.idle_origin);
+            // Only a wait that expired becomes a success by it: a submit that failed never ran.
+            if (result.wait_result != VK_SUCCESS) {
+                const VkResult idle = render_locked_queue_wait_idle(queue, &result.idle_origin);
+                if (result.wait_result == VK_TIMEOUT) result.wait_result = idle;
+            }
         }
         if (backend_trace) {
             std::fprintf(stderr, "[backend-trace] fence-wait end result=%d\n",
@@ -13487,10 +13489,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 offset += backend_texture_bytes(upload.key.format, lw, lh, ld, layers);
                 if (upload.gpu_detile) (void)upload.gpu_detile->copy_source(region, level);
             }
-            vkCmdCopyBufferToImage(cmd,
-                                   upload.gpu_detile ? upload.gpu_detile->output : upload.staging,
-                                   upload.image,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+            vkCmdCopyBufferToImage(
+                cmd, upload.gpu_detile ? upload.gpu_detile->output : upload.staging, upload.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
         } else if (!upload.assembled_target_mips) {
             VkBufferImageCopy tc{};
             tc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,

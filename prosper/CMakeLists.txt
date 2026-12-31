@@ -7143,6 +7143,10 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_queue_submitter
+        SOURCES tests/gpu/execute/test_queue_submitter.cpp
+        INCLUDES src tests
+        LIBRARIES prosper_core Vulkan::Vulkan)
       prosper_add_gtest(test_changing_textures
         SOURCES tests/gpu/execute/test_changing_textures.cpp
         INCLUDES src tests frontends

@@ -135,12 +135,9 @@ TEST_F(LabelsAfterGpuWork, AWriteBehindALabelIsNoReasonToFinishAllGpuWork) {
     alignas(8) std::atomic<uint64_t> label{0}, other{0};
     const auto write = [this](std::atomic<uint64_t>& at, uint32_t value) {
         const auto address = reinterpret_cast<uint64_t>(&at);
-        const uint32_t packet[] = {packet_header(6, R_WRITE_DATA),
-                                   0,
-                                   static_cast<uint32_t>(address),
-                                   static_cast<uint32_t>(address >> 32),
-                                   1,
-                                   value};
+        const uint32_t packet[] = {
+            packet_header(6, R_WRITE_DATA),       0, static_cast<uint32_t>(address),
+            static_cast<uint32_t>(address >> 32), 1, value};
         ASSERT_EQ(run_command_buffer(packet, std::size(packet), state_), 1u);
         prosper_gpu_drain_renderer_writes();
     };

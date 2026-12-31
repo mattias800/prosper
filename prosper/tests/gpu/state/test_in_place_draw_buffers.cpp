@@ -183,8 +183,8 @@ TEST_F(InPlaceDrawBuffers, ANumberedBatchBringsAKeptResultHomeItself) {
     EXPECT_TRUE(draw_guest_homes().empty());
     std::vector<uint8_t> pixels;
     std::string error;
-    EXPECT_TRUE(readback_persistent_color_target(77, kSide, kSide, VK_FORMAT_R8G8B8A8_UNORM, pixels,
-                                                 error))
+    EXPECT_TRUE(
+        readback_persistent_color_target(77, kSide, kSide, VK_FORMAT_R8G8B8A8_UNORM, pixels, error))
         << error;
     retire_deferred_backend_submission();
     invalidate_persistent_color_target(77);

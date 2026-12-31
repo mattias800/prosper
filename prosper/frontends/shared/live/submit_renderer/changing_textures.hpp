@@ -39,8 +39,8 @@ ChangingTextures& changing_textures();
 // One with more levels than one needs a `chain`, which says where they are.
 // PROSPER_NO_CHANGING_TEXTURE_DETILE=1 renews the kept texels on the CPU as before (the A/B switch),
 // and so does any diagnostic that reads or replaces the untiled bytes on the CPU.
-bool left_to_the_gpu(const prosper::gpu::ShaderResource& resource, VkFormat format, bool guest_texels,
-                     const prosper::gpu::MipChainPlan* chain, size_t identity);
+bool left_to_the_gpu(const prosper::gpu::ShaderResource& resource, VkFormat format,
+                     bool guest_texels, const prosper::gpu::MipChainPlan* chain, size_t identity);
 
 // The upload that does it, or null: then the CPU has to.
 std::shared_ptr<prosper::test::GpuDetileUpload>
