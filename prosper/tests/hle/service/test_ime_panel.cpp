@@ -119,7 +119,6 @@ TEST(ImePanel, ADialogSaysHowLargeItWillBe) {
 
 TEST(ImePanel, AScriptAnswersADialogThatNobodyCanTypeInto) {
     register_builtin_hle();
-    // Read once per process, so it has to be there before the first dialog.
     prosper_test::set_env("PROSPER_IME_DIALOG_TEXT", "Karen");
     std::array<char16_t, 5> text{u'?', u'?', u'?', u'?', u'?'};
     std::array<uint8_t, 0x60> param{};
@@ -128,6 +127,7 @@ TEST(ImePanel, AScriptAnswersADialogThatNobodyCanTypeInto) {
     std::memcpy(param.data() + 0x24, &most, sizeof(most));
     std::memcpy(param.data() + 0x28, &buffer, sizeof(buffer));
     EXPECT_EQ(call_nid("sceImeDialogInit", addr(param.data()), 0), 0u);
+    prosper_test::set_env("PROSPER_IME_DIALOG_TEXT", nullptr);
     EXPECT_EQ(call_nid("sceImeDialogGetStatus"), 2u) << "finished";
     EXPECT_EQ(text, (std::array<char16_t, 5>{u'K', u'a', u'r', u'\0', u'?'}));
     uint32_t end = 7;

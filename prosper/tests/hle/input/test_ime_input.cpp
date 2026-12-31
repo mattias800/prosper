@@ -152,6 +152,7 @@ TEST(ImeInput, Contract) {
 
 // The Forgotten City: a host key that also drives the controller is not a keyboard's key.
 TEST(ImeInput, ATitleWithAControllerGetsNoKeyPress) {
+    register_builtin_hle();
     const auto update = reinterpret_cast<UpdateFn>(Hle::lookup(nid_hash("sceImeUpdate")));
     const auto pad_open = Hle::lookup(nid_hash("scePadOpen"));
     ASSERT_TRUE(update && pad_open);

@@ -1,7 +1,7 @@
 // retained_destinations.cpp -- see retained_destinations.hpp.
 #include "gpu/pm4/retained_destinations.hpp"
 
-#include "hle/memory/guest_memory_topology.hpp"
+#include "host/memory/guest_memory_topology.hpp"
 
 #include <algorithm>
 

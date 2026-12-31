@@ -916,7 +916,8 @@ bool find_deferred_guest_result(uint64_t addr, uint64_t bytes, GuestResultView& 
         s, addr, addr + bytes, [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
             if (at != cursor || phys + size > s.backing_bytes) whole = false;
             cursor = at + size;
-            for (uint64_t done = 0; done < size && (whole || !index);) {
+            // Most textures asked about have no kept result: their third open page answers.
+            for (uint64_t done = 0; done < size && whole;) {
                 const uint64_t here = phys + done, want = at + done - addr;
                 const uint64_t step = std::min(page_down(here) + kPage - here, size - done);
                 const Page* page = page_of(s, here);

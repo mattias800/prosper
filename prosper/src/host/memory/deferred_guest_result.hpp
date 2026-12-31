@@ -196,7 +196,7 @@ struct DeferredGuestResultStats {
     uint64_t faults = 0;
     uint64_t protect_calls = 0, protect_bytes = 0, protect_ns = 0;
     uint64_t declined = 0;   // wanted to defer, could not
-    uint64_t split_lookups = 0;   // a consumer's range was only partly one result
+    uint64_t split_lookups = 0;   // a consumer's range began in one result and ended elsewhere
     uint64_t refused_writes = 0;   // the backing file refused bytes: data lost
     uint64_t refused_calls = 0;   // see note_host_call_refused_guest_memory
 };

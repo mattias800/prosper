@@ -3,6 +3,7 @@
 // output struct and report a sane "not signed in / no device" state and success, so the
 // game gets consistent values instead of uninitialized memory.
 // (Game-controller input — libScePad — moved to hle_pad.cpp with a real host backend.)
+#include "diagnostics/env_submit.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/hle_addcontent.hpp"
 #include "hle/fs/save_paths.hpp"   // per-title save roots (#2734)
@@ -557,7 +558,7 @@ namespace { std::atomic<int> g_imedialog_status{0 /*NONE*/}; std::atomic<int> g_
 // A run without a user has nobody to type, and a game may ask until it gets a name (The Forgotten City
 // does): PROSPER_IME_DIALOG_TEXT, plain ASCII, is then the answer to every dialog. False without it.
 static bool answer_ime_dialog_from_script(uint64_t param) {
-    const char* text = PROSPER_ENV_VALUE("PROSPER_IME_DIALOG_TEXT");
+    const char* text = diag::read_switch("PROSPER_IME_DIALOG_TEXT");
     uint32_t most = 0;
     uint64_t buffer = 0;
     if (!text || !param || !svc_copy_bytes(param + 0x24, &most, sizeof(most)) ||
