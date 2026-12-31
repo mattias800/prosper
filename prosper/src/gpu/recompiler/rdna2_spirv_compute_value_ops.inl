@@ -122,17 +122,37 @@
 
     // --- Structured control-flow primitives (for counted-loop reconstruction) ---
     uint32_t cur_block = 0;   // label id of the block currently being emitted (predecessor for OpPhi)
-    void emit_label(uint32_t l)          { put(code, Op_Label, {l}); cur_block = l; }
-    void emit_branch(uint32_t t)         { put(code, Op_Branch, {t}); }
+    // A merge has to stand right in front of its branch, and the branch's operands are often emitted in
+    // between. So it waits here and the next terminator writes it.
+    std::array<uint32_t, 4> waiting_merge{};
+    uint32_t waiting_merge_words = 0;
+    void hold_merge(std::initializer_list<uint32_t> words) {
+        write_merge();
+        waiting_merge_words = static_cast<uint32_t>(words.size());
+        std::copy(words.begin(), words.end(), waiting_merge.begin());
+    }
+    void write_merge() {
+        code.insert(code.end(), waiting_merge.begin(), waiting_merge.begin() + waiting_merge_words);
+        waiting_merge_words = 0;
+    }
+    void emit_label(uint32_t l) {
+        write_merge();   // one without a branch: find_stray_merge refuses the module
+        put(code, Op_Label, {l});
+        cur_block = l;
+    }
+    void emit_branch(uint32_t t)         { write_merge(); put(code, Op_Branch, {t}); }
     void emit_unreachable()              { put(code, Op_Unreachable, {}); }
-    void emit_condbranch(uint32_t c, uint32_t t, uint32_t f) { put(code, Op_BranchConditional, {c, t, f}); }
-    void emit_loopmerge(uint32_t m, uint32_t c)              { put(code, Op_LoopMerge, {m, c, 0}); }
+    void emit_condbranch(uint32_t c, uint32_t t, uint32_t f) {
+        write_merge();
+        put(code, Op_BranchConditional, {c, t, f});
+    }
+    void emit_loopmerge(uint32_t m, uint32_t c) { hold_merge({(4u << 16u) | Op_LoopMerge, m, c, 0}); }
     // OpPhi with two predecessors; the back-edge (value,label) is patched later via patch_phi(). Returns
     // the phi result id and sets `patch_off` to where the placeholder back-edge value word is, counted from
     // `function_var_insert`: a variable made later moves both.
     uint32_t emit_phi2(uint32_t type, uint32_t v0, uint32_t l0, size_t& patch_off);
     void patch_phi(size_t patch_off, uint32_t v1, uint32_t l1);
-    void emit_selmerge(uint32_t m) { put(code, Op_SelectionMerge, {m, 0}); }   // structured if (before condbranch)
+    void emit_selmerge(uint32_t m) { hold_merge({(3u << 16u) | Op_SelectionMerge, m, 0}); }   // structured if
     void emit_switch(uint32_t selector, uint32_t fallback,
                      const std::vector<std::pair<uint32_t, uint32_t>>& cases);
     uint32_t function_var(uint32_t type, uint32_t& ptr_type, uint32_t initializer = 0);

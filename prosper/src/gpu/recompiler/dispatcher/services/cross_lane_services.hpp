@@ -232,6 +232,25 @@ struct MaskReductionService {
     bool emit_phase(DispatchEmission& e, const WavePosition& at) const;
 };
 
+// A vector 64-bit shift of a wave mask (mask_shifts.cpp).
+struct MaskShiftService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t mask_var = 0;
+    uint32_t write_var = 0;
+    uint32_t count_var = 0;
+    uint32_t opcode_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    // The predicate the instruction shifts, or 0 if its operand is no lane mask here.
+    static uint32_t mask_of(const RegState& state, const Rdna2Inst& in);
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    bool emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
 // V_FFBH_U32 of one 32-bit half of a saved wave mask.
 struct MaskFfbhService {
     bool present = false;
@@ -355,6 +374,7 @@ struct CrossLaneServices {
     PacketWqmService packet_wqm;
     MaskReductionService mask_reduction;
     MaskFfbhService mask_ffbh;
+    MaskShiftService mask_shift;
     ReadlaneService readlane;
     ReadfirstlaneService readfirstlane;
 

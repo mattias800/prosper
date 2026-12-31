@@ -14,7 +14,8 @@ namespace prosper::gpu {
 
 void note_device_alloc_site(const std::source_location& where, uint64_t memory, uint64_t bytes,
                             std::chrono::nanoseconds took);
-// Memory that `where` gets without asking the driver, and memory that whoever has it gives back.
+// Memory that `where` gets without asking the driver, from a pool or from another site, and memory that
+// whoever has it gives back.
 void note_device_memory_taken(const std::source_location& where, uint64_t memory, uint64_t bytes);
 void note_device_memory_returned(uint64_t memory);
 

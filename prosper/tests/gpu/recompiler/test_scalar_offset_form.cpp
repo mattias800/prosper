@@ -42,6 +42,24 @@ TEST(ScalarOffsetForm, AProductAndASum) {
 }
 
 // Resident Evil Requiem keeps the offset in VCC_HI across a compare.
+// Grand Theft Auto V keeps other bits above a texture's number: (s20 << 5) & 0x1fffffe0.
+TEST(ScalarOffsetForm, AMaskKeepsTheZerosBelow) {
+    constexpr uint32_t kAnd = 0x0e, kLshl2Add = 0x2f;
+    const auto and_of = [&](uint32_t shift, uint32_t mask) {
+        return form({sop2(kShift, 4, 20, number(shift)), sop2(kAnd, 4, 4, 255), mask, kEnd});
+    };
+    EXPECT_EQ(and_of(5, 0x1fffffe0u), (ScalarOffsetForm{32, 0}));
+    EXPECT_EQ(and_of(5, 0xffffffffu), (ScalarOffsetForm{32, 0}));
+    EXPECT_EQ(and_of(2, 0xffu << 4), (ScalarOffsetForm{16, 0}));
+    EXPECT_EQ(and_of(5, 0), (ScalarOffsetForm{0, 0}));
+    // ((s20 << 4) + 8) & ~3: the 8 may reach any bit from 3 on.
+    EXPECT_EQ(form({sop2(kShift, 4, 20, number(4)), sop2(kAdd, 4, 4, number(8)),
+                    sop2(kAnd, 4, 4, 255), 0xfffffffcu, kEnd}),
+              (ScalarOffsetForm{8, 0}));
+    // (s20 << 2) + 48
+    EXPECT_EQ(form({sop2(kLshl2Add, 4, 20, number(48)), kEnd}), (ScalarOffsetForm{4, 48}));
+}
+
 TEST(ScalarOffsetForm, ACompareLeavesVccHiInWave32) {
     constexpr uint32_t kVccLo = 106, kVccHi = 107,
                        kCompare = 0x7c041480u;   // v_cmp_eq_f32 vcc, 0, v10

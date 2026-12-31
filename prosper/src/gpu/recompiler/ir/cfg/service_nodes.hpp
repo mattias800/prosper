@@ -29,6 +29,7 @@ enum class ServiceKind : uint8_t {
     ComputeDppQuadOr,
     ComputeDppAddRowMask,
     MaskFfbh,
+    MaskShift,
     MaskReduction,
     PacketWqm,
     Readlane,

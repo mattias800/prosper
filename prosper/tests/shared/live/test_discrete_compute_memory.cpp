@@ -122,6 +122,22 @@ TEST(IdleComputeMemory, ReusesTheSmallestThatIsLargeEnough) {
     EXPECT_FALSE(idle.take(Idle::Place::Card, {301, 0}, false));
 }
 
+// Whoever gets a block may keep it for good and counts only what it asked for.
+TEST(DiscreteComputeMemory, AMuchLargerBlockStaysIdle) {
+    using Idle = prosper::frontend::IdleComputeMemory;
+    Idle idle;
+    constexpr VkDeviceSize kMiB = 1u << 20;
+    const auto none = [](VkDeviceMemory) { ADD_FAILURE(); };
+    for (const uint64_t mib : {64, 5})
+        ASSERT_TRUE(
+            idle.keep(Idle::Place::Host, {{mib * kMiB, 0}, handle(mib)}, 100 * kMiB, none));
+    EXPECT_FALSE(idle.take(Idle::Place::Host, {3 * kMiB, 0}, false));
+    const auto block = idle.take(Idle::Place::Host, {4 * kMiB, 0}, false);
+    ASSERT_TRUE(block);
+    EXPECT_EQ(block->key.bytes, 5 * kMiB);
+    EXPECT_FALSE(idle.take(Idle::Place::Host, {4 * kMiB, 0}, false));
+}
+
 TEST(DiscreteComputeMemory, IntegratedGpuKeepsOneHostBuffer) {
     // An APU can list host types without DEVICE_LOCAL; they are still the same physical memory.
     EXPECT_FALSE(host_memory_crosses_bus(false, kNvidia, kAnyType));

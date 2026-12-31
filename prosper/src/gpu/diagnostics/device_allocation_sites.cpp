@@ -34,7 +34,16 @@ struct Sites {
         site.line = where.line();
         return site;
     }
+    void give_back(uint64_t memory) {
+        const auto found = held.find(memory);
+        if (found == held.end()) return;   // imported: it was never counted here
+        --found->second.site->held;
+        found->second.site->held_bytes -= found->second.bytes;
+        held.erase(found);
+    }
+    // Whoever had it before, a pool passed it on.
     void hold(DeviceAllocationSite& site, uint64_t memory, uint64_t bytes) {
+        give_back(memory);
         held[memory] = {&site, bytes};
         ++site.held;
         site.held_bytes += bytes;
@@ -74,11 +83,7 @@ void note_device_memory_taken(const std::source_location& where, uint64_t memory
 void note_device_memory_returned(uint64_t memory) {
     Sites& all = sites();
     const std::scoped_lock lock(all.mutex);
-    const auto found = all.held.find(memory);
-    if (found == all.held.end()) return;   // imported: it was never counted here
-    --found->second.site->held;
-    found->second.site->held_bytes -= found->second.bytes;
-    all.held.erase(found);
+    all.give_back(memory);
 }
 
 std::vector<DeviceAllocationSite> device_allocation_sites() {

@@ -435,6 +435,114 @@ TEST_F(GuestMemoryLoads, ReadThroughADescriptorThatTheShaderChose) {
     }
 }
 
+// Grand Theft Auto V picks typed buffers the same way, so the shader decodes FORMAT and DST_SEL:
+//   buffer_load_format_xyzw v[4:7], v0, s[20:23], 0 idxen
+struct TypedCase {
+    const char* name;
+    uint32_t format, stride;
+    enum Kind : uint8_t { Uint, Sint, Unorm, Snorm, Float } kind;
+    std::vector<uint32_t> widths;   // of the components, from bit 0 on
+    std::array<uint32_t, 4> select{4, 5, 6, 7};
+};
+class TypedLoadedBuffer : public GuestMemoryLoads, public testing::WithParamInterface<TypedCase> {
+public:
+    static uint32_t expected(const TypedCase& c, const uint8_t* element, uint32_t select) {
+        const bool integer = c.kind == TypedCase::Uint || c.kind == TypedCase::Sint;
+        const uint32_t one = integer ? 1u : std::bit_cast<uint32_t>(1.0f);
+        if (select < 4) return select == 1 ? one : 0;
+        const uint32_t component = select - 4;
+        if (component >= c.widths.size()) return component == 3 ? one : 0;
+        uint32_t first = 0;
+        for (uint32_t i = 0; i < component; ++i) first += c.widths[i];
+        const uint32_t width = c.widths[component];
+        uint64_t raw = 0;
+        for (uint32_t bit = 0; bit < width; ++bit)
+            raw |= uint64_t{element[(first + bit) / 8] >> ((first + bit) % 8) & 1u} << bit;
+        const int64_t number = raw >> (width - 1) & 1 ? static_cast<int64_t>(raw) - (1ll << width)
+                                                      : static_cast<int64_t>(raw);
+        const double top = std::ldexp(1.0, static_cast<int>(width)) - 1;
+        const double half = std::ldexp(1.0, static_cast<int>(width) - 1) - 1;
+        const auto bits = [](double value) {
+            return std::bit_cast<uint32_t>(static_cast<float>(value));
+        };
+        switch (c.kind) {
+            case TypedCase::Uint: return static_cast<uint32_t>(raw);
+            case TypedCase::Sint: return static_cast<uint32_t>(number);
+            case TypedCase::Unorm: return bits(static_cast<double>(raw) / top);
+            case TypedCase::Snorm: return bits(std::max(-1.0, static_cast<double>(number) / half));
+            default: break;
+        }
+        if (width == 32) return static_cast<uint32_t>(raw);
+        // Five bits of exponent below the sign, which the 10 and 11 bit floats do not have.
+        const uint32_t mantissa_bits = width == 16 ? 10 : width - 5;
+        const uint32_t exponent = static_cast<uint32_t>(raw >> mantissa_bits) & 31;
+        const double mantissa = std::ldexp(static_cast<double>(raw & ((1ull << mantissa_bits) - 1)),
+                                           -static_cast<int>(mantissa_bits));
+        const double size = exponent ? std::ldexp(1 + mantissa, static_cast<int>(exponent) - 15)
+                                     : std::ldexp(mantissa, -14);
+        return bits(width == 16 && raw >> 15 ? -size : size);
+    }
+};
+
+TEST_P(TypedLoadedBuffer, IsDecodedByTheFormatOfItsDescriptor) {
+    constexpr uint32_t kCode[] = {0xf4200600u, 0xfa000000u, 0xbf8c0000u, 0x9318b018u, 0xf42c0400u,
+                                  0x30000010u, 0xbf8c0000u, 0xe00c2000u, 0x80050400u, 0xbf8c0000u,
+                                  0xe0782000u, 0x80020400u, 0xbf810000u};
+    const TypedCase& c = GetParam();
+    constexpr uint32_t kChosen = 2, kRecords = 40;
+    const uint64_t base = address(0x3000);
+    uint32_t word3 = c.format << 12;
+    for (uint32_t k = 0; k < 4; ++k) word3 |= c.select.at(k) << (3 * k);
+    const std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(base),
+                                             static_cast<uint32_t>(base >> 32) | c.stride << 16,
+                                             kRecords, word3};
+    std::memcpy(memory.view(0) + kPointers, &kChosen, sizeof kChosen);
+    std::memcpy(memory.view(0) + kPointers + uint64_t{kChosen} * 48 + 32, descriptor.data(),
+                sizeof descriptor);
+    // No infinities and no NaNs among the small floats: every byte's exponent bits stay mixed.
+    uint8_t* data = memory.view(0) + 0x3000;
+    for (uint32_t i = 0; i < kRecords * c.stride; ++i)
+        data[i] = static_cast<uint8_t>((i * 37 + 11) & (c.kind == TypedCase::Float ? 0xbb : 0xff));
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 8),
+                       buffer(8, memory.view(0) + kResults, 16)};
+    run(kCode, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t i = 0; i < kLanes; ++i)
+        for (uint32_t k = 0; k < 4; ++k) {
+            uint32_t got = 0;
+            std::memcpy(&got, memory.view(1) + kResults + i * 16ull + k * 4ull, sizeof got);
+            std::array<uint8_t, 16> element{};   // a read past the last record gives zeros
+            if (i < kRecords) std::memcpy(element.data(), data + i * c.stride, c.stride);
+            const uint32_t want = expected(c, element.data(), c.select.at(k));
+            if (c.kind == TypedCase::Unorm || c.kind == TypedCase::Snorm)
+                EXPECT_FLOAT_EQ(std::bit_cast<float>(got), std::bit_cast<float>(want))
+                    << i << " " << k;
+            else
+                EXPECT_EQ(got, want) << i << " " << k;
+        }
+    EXPECT_EQ(gpu::take_guest_table_miss().what, gpu::GuestTableNote::Nothing);
+}
+
+using enum TypedCase::Kind;
+INSTANTIATE_TEST_SUITE_P(
+    Formats, TypedLoadedBuffer,
+    testing::Values(TypedCase{"R8Uint", 5, 1, Uint, {8}}, TypedCase{"RG8Sint", 19, 2, Sint, {8, 8}},
+                    TypedCase{"RGBA8Unorm", 56, 4, Unorm, {8, 8, 8, 8}, {6, 5, 4, 7}},
+                    TypedCase{"RGBA8Snorm", 57, 4, Snorm, {8, 8, 8, 8}},
+                    TypedCase{"R16Uint", 11, 2, Uint, {16}, {4, 0, 0, 1}},
+                    TypedCase{"RG16Float", 29, 4, Float, {16, 16}},
+                    TypedCase{"RGBA16Snorm", 66, 8, Snorm, {16, 16, 16, 16}},
+                    TypedCase{"RGBA16Unorm", 65, 8, Unorm, {16, 16, 16, 16}},
+                    TypedCase{"R32Uint", 20, 4, Uint, {32}, {4, 1, 0, 1}},
+                    TypedCase{"R32Float", 22, 4, Float, {32}},
+                    TypedCase{"RGB32Float", 74, 12, Float, {32, 32, 32}},
+                    TypedCase{"RGBA32Sint", 76, 16, Sint, {32, 32, 32, 32}, {7, 6, 5, 4}},
+                    TypedCase{"RG11B10Float", 36, 4, Float, {11, 11, 10}},
+                    TypedCase{"RGB10A2Unorm", 50, 4, Unorm, {10, 10, 10, 2}},
+                    TypedCase{"RGB10A2Sint", 55, 4, Sint, {10, 10, 10, 2}}),
+    [](const auto& test) { return std::string(test.param.name); });
+
 // The same choice, read by the byte and the halfword (Onimusha's hair):
 //   buffer_load_ubyte v4, v0, s[20:23], 0 idxen offset:5
 //   buffer_load_sshort v5, v0, s[20:23], 0 idxen offset:3

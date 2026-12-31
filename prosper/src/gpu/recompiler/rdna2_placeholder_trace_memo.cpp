@@ -191,6 +191,16 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
         if (lanes != Lanes::Active && !full_exec) before(word);
         return step;
     }
+    // Nor has DS_BPERMUTE_B32, whose first operand picks the lane.
+    if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32 && !in.ds_gds &&
+        word.file == PlaceholderFile::Vector && in.src[0].kind == OperandKind::VGPR &&
+        in.src[1].kind == OperandKind::VGPR) {
+        before({PlaceholderFile::Vector, in.src[0].value});
+        search(trace, step, shape.block_of[index], index,
+               {PlaceholderFile::Vector, in.src[1].value}, Lanes::All);
+        if (lanes != Lanes::Active && !full_exec) before(word);
+        return step;
+    }
     const auto [entry, unheard] = told_.try_emplace(in.pc);
     if (unheard) entry->second.facts = told(program, in.pc);
     const Told& known = entry->second.facts;

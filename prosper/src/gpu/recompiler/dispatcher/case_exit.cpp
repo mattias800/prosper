@@ -121,6 +121,7 @@ const char* successor_reject_reason(ServiceKind kind) {
         case ServiceKind::ComputeDppQuadOr: return "dpp-quad-or-successor";
         case ServiceKind::ComputeDppAddRowMask: return "dpp-add-row-mask-successor";
         case ServiceKind::MaskFfbh: return "mask-ffbh-successor";
+        case ServiceKind::MaskShift: return "mask-shift-successor";
         case ServiceKind::MaskReduction: return "mask-reduction-successor";
         case ServiceKind::PacketWqm: return "packet-wqm-successor";
         case ServiceKind::Readlane: return "portable-readlane-successor";

@@ -33,7 +33,11 @@ std::string scalar_name(uint16_t code, uint32_t width) {
 }
 
 std::string operand(uint16_t code, uint32_t width, uint32_t literal) {
-    if (is_vgpr(code)) return "v" + std::to_string(code - kVgpr);
+    if (is_vgpr(code)) {
+        const std::string first = std::to_string(code - kVgpr);
+        return width == 2 ? "v[" + first + ":" + std::to_string(code - kVgpr + 1) + "]"
+                          : "v" + first;
+    }
     if (code == kLiteral) {
         std::array<char, 16> text{'0', 'x'};
         const auto end = std::to_chars(text.data() + 2, text.data() + text.size(), literal, 16);
@@ -80,6 +84,10 @@ std::optional<uint16_t> read_operand(std::string_view text, uint32_t& literal) {
         const auto first = number(text.substr(2, text.find(':') - 2));
         return first && *first < kVccLo ? std::optional(static_cast<uint16_t>(*first))
                                         : std::nullopt;
+    }
+    if (text.starts_with("v[")) {
+        const auto first = number(text.substr(2, text.find(':') - 2));
+        return first && *first < 255 ? std::optional(vgpr(*first)) : std::nullopt;
     }
     if (text.starts_with('s') || text.starts_with('v')) {
         const auto index = number(text.substr(1));

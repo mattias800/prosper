@@ -84,8 +84,27 @@ std::optional<ZeroIdOperand> find_zero_id_operand(const std::vector<uint32_t>& s
     return std::nullopt;
 }
 
+std::optional<size_t> find_stray_merge(const std::vector<uint32_t>& section) {
+    std::optional<size_t> merge;
+    for (size_t at = 0; at < section.size() && section[at] >> 16;) {
+        const uint32_t opcode = section[at] & 0xffffu;
+        if (merge && opcode != Op_Branch && opcode != Op_BranchConditional && opcode != Op_Switch)
+            break;
+        merge.reset();
+        if (opcode == Op_SelectionMerge || opcode == Op_LoopMerge) merge = at;
+        at += section[at] >> 16;
+    }
+    return merge;
+}
+
 // Refuses the module by name when an instruction uses an id that was never made.
 bool SpirvCompute::refuse_zero_id_operand() {
+    if (const auto merge = find_stray_merge(code)) {
+        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                 "mode=emitted-stray-merge reason=emitted-stray-merge pc=-1 at=%zu",
+                                 *merge);
+        return true;
+    }
     for (const auto* section : {&extimp, &entry, &exec, &deco, &types, &code}) {
         const auto zero = find_zero_id_operand(*section);
         if (!zero) continue;

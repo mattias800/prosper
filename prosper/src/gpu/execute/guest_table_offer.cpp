@@ -21,6 +21,8 @@ void offer_guest_memory_table(ShaderResourceTable& resources, uint64_t program) 
                 ? "used an address where no direct memory is mapped:"
             : miss.what == GuestTableNote::SwizzledBuffer
                 ? "did nothing through a loaded descriptor that swizzles, buffer"
+            : miss.what == GuestTableNote::UnknownFormat
+                ? "read zeros through a loaded descriptor of a format that is not translated, buffer"
             : miss.what == GuestTableNote::BeyondScratch
                 ? "went beyond the 4 KiB of scratch memory that a lane has here:"
                 : "tested a ray through a descriptor that is not translated, node",

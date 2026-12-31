@@ -103,6 +103,10 @@ std::optional<bool> BufferCaseRoutes::resolve_format() {
     // (#3137).
     const bool srsrc_rewritten = sreg_range_written(rs, in.src[1].value, 4);
     const ShaderResource* res = find_format_resource(srsrc_rewritten);
+    if (!res && rt && through_loaded_descriptor()) {
+        buf_op.how = "by-address";
+        return true;
+    }
     if (!res) {
         // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
         if (getenv("PROSPER_DBG")) {   // which provenance step failed for this format load

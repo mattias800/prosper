@@ -12,7 +12,7 @@ bool lower_vop3_integer64_shift(SpirvCompute& b, RegState& rs, const Rdna2Inst& 
         lower.shift();
         return true;
     }
-    if (in.opcode == 0x301) {
+    if (in.opcode == kVop3OpcodeAshrrevI64) {
         // v_ashrrev_i64: only the canonical form, with an unused SRC2 of zero.
         if (in.has_modifier || in.has_dpp || in.has_sdwa || (in.words[1] & (0x1ffu << 18))) {
             ok = false;

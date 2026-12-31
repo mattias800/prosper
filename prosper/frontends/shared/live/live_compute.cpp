@@ -1550,6 +1550,8 @@ struct VulkanComputeContext : DispatchObjects {
                 const auto& [allocation_key, allocation] = *idle;
                 ++memory_pool.hits;
                 memory_pool.active.emplace(allocation, allocation_key);
+                prosper::gpu::note_device_memory_taken(where, (uint64_t)allocation,
+                                                       allocation_key.bytes);
                 if (persistently_map && persistent_mapping_enabled() &&
                     memory_pool.persistent_mappings.find(allocation) ==
                         memory_pool.persistent_mappings.end()) {
@@ -1653,6 +1655,9 @@ struct VulkanComputeContext : DispatchObjects {
         const IdleComputeMemory::Place place = memory_place(key.memory_type);
         if (!memory_pool.idle.keep(place, {key, allocation}, compute_memory_pool_limit(), discard))
             discard(allocation);
+        else   // the pool has it now, not the place that asked for it
+            prosper::gpu::note_device_memory_taken(std::source_location::current(),
+                                                   (uint64_t)allocation, key.bytes);
     }
 
     ComputeMemoryPoolStats memory_pool_stats() {

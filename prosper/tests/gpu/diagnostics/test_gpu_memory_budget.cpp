@@ -312,6 +312,10 @@ TEST(DeviceMemoryHolders, AreTheSitesWhoseMemoryWasNotGivenBack) {
     note_device_memory_taken(second, 0x11, 100 * kMiB);   // out of what was freed before
     EXPECT_EQ(held_by(first), Holding(1, 70));
     EXPECT_EQ(held_by(second), Holding(1, 100));
+    note_device_memory_taken(first, 0x11, 100 * kMiB);   // a pool passes it on
+    EXPECT_EQ(held_by(first), Holding(2, 170));
+    EXPECT_EQ(held_by(second), Holding(0, 0));
+    note_device_memory_taken(second, 0x11, 100 * kMiB);
 
     testing::internal::CaptureStderr();
     report_device_memory_holders("test");

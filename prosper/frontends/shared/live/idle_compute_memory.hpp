@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,8 +41,15 @@ public:
         VkDeviceMemory memory;
     };
 
+    // The largest block that a request takes. Its new owner may keep the block for good, and counts what
+    // it asked for: with any larger block allowed, the buffer cache of Grand Theft Auto V held 11 GB
+    // under a limit of 5.5 GB.
+    static constexpr VkDeviceSize largest_for(VkDeviceSize bytes) {
+        return bytes + std::max<VkDeviceSize>(bytes / 4, 64u << 10);
+    }
+
     // Vulkan permits an allocation larger than what is bound to it. Without `exact`, a size that is
-    // not there gets the smallest larger one of the same memory type.
+    // not there gets the smallest slightly larger one of the same memory type.
     std::optional<Block> take(Place place, const ComputeMemoryKey& wanted, bool exact) {
         Share& share = share_of(place);
         auto found = share.available.find(wanted);
@@ -49,6 +57,7 @@ public:
             for (auto it = share.available.begin(); it != share.available.end(); ++it)
                 if (it->first.memory_type == wanted.memory_type &&
                     it->first.bytes >= wanted.bytes &&
+                    it->first.bytes <= largest_for(wanted.bytes) &&
                     (found == share.available.end() || it->first.bytes < found->first.bytes))
                     found = it;
         if (found == share.available.end()) return std::nullopt;

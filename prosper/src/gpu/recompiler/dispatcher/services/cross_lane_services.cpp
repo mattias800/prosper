@@ -24,6 +24,7 @@ void CrossLaneServices::declare(DispatchEmission& e) {
     quad_or.begin(b, e.ptr_bool, e.ptr_u32);
     raw_masks.begin(b, e.plan.scratch.raw_mask_result_base);
     mask_ffbh.declare(e);
+    mask_shift.declare(e);
     mask_reduction.declare(e);
     packet_wqm.declare(e);
     readlane.declare(e);
@@ -42,6 +43,7 @@ void CrossLaneServices::initialize(DispatchEmission& e) const {
     quad_or.reset(b);
     dpp_row_ror8.initialize(e);
     mask_ffbh.initialize(e);
+    mask_shift.initialize(e);
     mask_reduction.initialize(e);
     packet_wqm.initialize(e);
     readlane.initialize(e);
@@ -71,6 +73,7 @@ void CrossLaneServices::reset(DispatchEmission& e) const {
     dpp_row_ror8.reset(e);
     raw_masks.reset(b);
     mask_ffbh.reset(e);
+    mask_shift.reset(e);
     mask_reduction.reset(e);
     packet_wqm.reset(e);
     readlane.reset(e);
@@ -105,6 +108,7 @@ bool CrossLaneServices::emit_workgroup_phases(DispatchEmission& e, uint32_t& gro
     raw_masks.phase(b, e.vars.sgprs, e.vars.masks);
     if (!mask_reduction.emit_phase(e, at)) return false;
     if (!mask_ffbh.emit_phase(e, at)) return false;
+    if (!mask_shift.emit_phase(e, at)) return false;
     if (!readfirstlane.emit_phase(e, at)) return false;
     if (!readlane.emit_phase(e)) return false;
     mbcnt.emit_phase(e, at);

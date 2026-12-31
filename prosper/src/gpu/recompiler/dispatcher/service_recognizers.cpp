@@ -186,6 +186,21 @@ bool ServiceRecognizers::portable_vcc_half_move_candidate(const Rdna2Inst& in) c
            (in.src[0].value == 106 || in.src[0].value == 107) && !in.has_sdwa && !in.has_dpp;
 }
 
+// A 64-bit vector shift with a scalar pair for its value. Lanes that were never launched are fine: the
+// plan takes only masks that compares wrote, which leave those bits clear.
+bool ServiceRecognizers::portable_mask_shift_candidate(const Rdna2Inst& in) const {
+    const Operand &count = in.src[0], &value = in.src[1];
+    return b.is_compute && !b.is_fragment_packet() && b.has_workgroup_execution() &&
+           b.wave_size == 64 && !b.native_subgroup_size && b.local_count % 64 != 1 &&
+           in.fmt == Rdna2Format::VOP3 && in.opcode >= kVop3OpcodeLshlrevB64 &&
+           in.opcode <= kVop3OpcodeAshrrevI64 &&
+           ((value.kind == OperandKind::SGPR && value.value % 2 == 0) ||
+            (value.kind == OperandKind::Special && value.value == 106)) &&
+           (count.kind == OperandKind::VGPR || count.kind == OperandKind::InlineInt) &&
+           in.dst.value < 255 && !in.src_abs[0] && !in.src_abs[1] && !in.src_neg[0] &&
+           !in.src_neg[1] && !in.clamp && !in.omod && !in.has_dpp && !in.has_sdwa;
+}
+
 bool ServiceRecognizers::portable_mask_reduction_candidate(const Rdna2Inst& in) const {
     return b.has_workgroup_execution() && b.wave_size == 64 && !b.native_subgroup_size &&
            !initial_active && mask_counts_exact(b) &&

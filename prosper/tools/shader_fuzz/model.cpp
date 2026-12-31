@@ -231,7 +231,23 @@ private:
         write_scalar(kVccLo, mask_words(), carry_out);
     }
 
+    // The value is a pair of SGPRs: the same for every lane.
+    void wide_shift_step(const Inst& inst) {
+        const uint64_t value = wide(inst.b, 2, inst);
+        for (uint32_t lane = 0; lane < lanes_; ++lane) {
+            if (!active(lane)) continue;
+            const uint32_t by = source(inst.a, inst, lane) & 63;
+            const uint64_t shifted =
+                inst.op == Op::VLshl64   ? value << by
+                : inst.op == Op::VLshr64 ? value >> by
+                                         : static_cast<uint64_t>(static_cast<int64_t>(value) >> by);
+            vgprs_[inst.dst - kVgpr][lane] = {static_cast<uint32_t>(shifted), true};
+            vgprs_.at(inst.dst - kVgpr + 1)[lane] = {static_cast<uint32_t>(shifted >> 32), true};
+        }
+    }
+
     void vector_step(const Inst& inst, const OpInfo& op) {
+        if (op.dst == 2) return wide_shift_step(inst);
         const bool masked = op.format == Format::Vop2Mask || op.format == Format::Vop3Mask;
         const uint64_t mask =
             masked ? wide(op.format == Format::Vop2Mask ? kVccLo : inst.c, mask_words(), inst) : 0;

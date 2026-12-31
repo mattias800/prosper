@@ -41,6 +41,7 @@ struct ServiceRecognizers {
     bool b64_mask_logical_opcode(const Rdna2Inst& in) const;
     bool portable_mask_ffbh_candidate(const Rdna2Inst& in) const;
     bool portable_vcc_half_move_candidate(const Rdna2Inst& in) const;
+    bool portable_mask_shift_candidate(const Rdna2Inst& in) const;
     bool portable_mask_reduction_candidate(const Rdna2Inst& in) const;
     bool packet_wqm_candidate(const Rdna2Inst& in) const;
     bool portable_wqm_candidate(const Rdna2Inst& in) const;
