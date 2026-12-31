@@ -1,4 +1,5 @@
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
+#include "shared/live/submit_renderer/texture_heap_stale.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/texture_heap_vk.hpp"
@@ -32,6 +33,7 @@ bool refresh_texture_heap(uint32_t region, uint64_t span) {
     static TextureHeapContents contents(*store,
                                         &prosper::test::backend_native_bc_sampled_supported);
     contents.refresh(region, span);
+    note_stale_heap_textures(contents);
     return true;
 }
 

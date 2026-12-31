@@ -406,6 +406,7 @@ inline bool materialize_uniform_rtt(RttSurf& surface) {
 }
 
 using RttCache = std::unordered_map<uint64_t, RttSurf>;
+RttCache& graphics_raw_source_rtt();   // the one of the run
 
 // "Does any renderer-only volume footprint satisfy `visit`?" -- asked per sampled texture
 // reference, per compute unpublished-volume query and per live byte-range read. The indexed walk

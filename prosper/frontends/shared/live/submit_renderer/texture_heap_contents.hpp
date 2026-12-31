@@ -13,6 +13,7 @@ struct TextureHeapStats {
     uint64_t textures = 0;   // held now
     uint64_t uploads = 0;   // since the start, those of changed textures included
     uint64_t tables_read = 0;
+    uint64_t same = 0;   // pages were written, but with the bytes they had
 };
 
 class TextureHeapContents {
@@ -26,6 +27,8 @@ public:
     // that follow. `span` changes when guest memory may have changed; a heap is read once per span.
     void refresh(uint32_t region, uint64_t span);
     TextureHeapStats stats() const;
+    // Whether a texture of a heap starts at `address`.
+    bool reads(uint64_t address) const;
 
 private:
     struct State;

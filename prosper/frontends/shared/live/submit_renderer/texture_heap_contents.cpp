@@ -5,6 +5,7 @@
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/srgb_views_vk.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "shared/live/content_fingerprint.hpp"
 #include "shared/live/submit_renderer/guest_layers.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/native_texel_format.hpp"
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -111,6 +113,8 @@ struct Texture {
     std::optional<LayeredSource> source;   // none: reads as zero
     ShaderResource resource;
     GuestWriteWatch watch;
+    // Of the bytes that the slot shows. Taken at the first change: most textures never have one.
+    std::optional<ContentFingerprint> content;
     uint64_t span = 0;
     std::vector<uint32_t> entries;   // of the slot buffer that name it
 };
@@ -135,6 +139,22 @@ void watch_again(GuestWriteWatch& watch, uint64_t address, uint64_t bytes) {
     if (!watch) watch = GuestWriteWatch::create(address, bytes);
     if (watch && !watch.rearm()) watch = {};
 }
+
+ContentFingerprint fingerprint(const LayeredSource& source) {
+    constexpr size_t kPart = size_t{64} << 10;
+    static std::vector<uint8_t> part(kPart);   // on the renderer's thread
+    ContentFingerprinter all;
+    for (uint64_t at = 0, left = source.bytes(); left;) {
+        const size_t want = std::min<uint64_t>(left, kPart);
+        const size_t got = safe_copy(part.data(), source.base + at, want);
+        std::fill(part.begin() + static_cast<ptrdiff_t>(got),
+                  part.begin() + static_cast<ptrdiff_t>(want), uint8_t{0});
+        all.add(part.data(), want);
+        at += want;
+        left -= want;
+    }
+    return all.result();
+}
 }   // namespace
 
 struct TextureHeapContents::State {
@@ -142,6 +162,7 @@ struct TextureHeapContents::State {
     bool (*can_sample_blocks)(VkFormat);
     std::map<uint32_t, Heap> heaps;   // by region
     Textures textures;
+    std::unordered_map<uint64_t, uint32_t> starts;   // how many textures start at an address
     TextureHeapStats stats;
     uint64_t span = 0;
     std::map<std::string_view, uint64_t> unusable;   // elements that read as zero, by reason
@@ -201,6 +222,7 @@ Textures::iterator TextureHeapContents::State::texture_of(TextureHeapShape shape
         ++unusable[decoded.unusable];
         return found;
     }
+    ++starts[texture.source->layer.gpu_addr];
     texture.slot = upload(shape, texture);
     return found;
 }
@@ -222,6 +244,10 @@ void TextureHeapContents::State::show(Heap& heap, uint32_t region, uint32_t elem
     }
     if (!entries.empty()) return;
     store.remove(before->first.first, before->second.slot);
+    if (before->second.source)
+        if (const auto at = starts.find(before->second.source->layer.gpu_addr);
+            at != starts.end() && !--at->second)
+            starts.erase(at);
     textures.erase(before);
 }
 
@@ -254,17 +280,28 @@ void TextureHeapContents::State::follow_textures() {
         if (!texture.source || texture.span == span) continue;
         texture.span = span;
         if (unchanged(texture.watch)) continue;
+        watch_again(texture.watch, texture.source->base, texture.source->bytes());
+        const ContentFingerprint now = fingerprint(*texture.source);
+        if (texture.content == now) {
+            ++stats.same;
+            continue;
+        }
         const uint32_t before = std::exchange(texture.slot, upload(key.first, texture));
+        // The upload read the memory again. If it changed in between, the slot shows other bytes.
+        texture.content = fingerprint(*texture.source) == now ? std::optional(now) : std::nullopt;
         store.remove(key.first, before);
         for (const uint32_t entry : texture.entries) store.point(entry, texture.slot);
     }
 }
 
 void TextureHeapContents::State::report() const {
-    std::fprintf(stderr, "[texture-heap] %zu textures, %llu MiB, after %llu uploads (%llu MiB)",
+    std::fprintf(stderr,
+                 "[texture-heap] %zu textures, %llu MiB, after %llu uploads (%llu MiB), %llu more "
+                 "had the same bytes",
                  textures.size(), static_cast<unsigned long long>(store.image_bytes() >> 20),
                  static_cast<unsigned long long>(stats.uploads),
-                 static_cast<unsigned long long>(store.uploaded_bytes() >> 20));
+                 static_cast<unsigned long long>(store.uploaded_bytes() >> 20),
+                 static_cast<unsigned long long>(stats.same));
     for (const auto& [why, count] : unusable)
         std::fprintf(stderr, "; %llu read as zero: %.*s", static_cast<unsigned long long>(count),
                      static_cast<int>(why.size()), why.data());
@@ -299,6 +336,10 @@ void TextureHeapContents::refresh(uint32_t region, uint64_t span) {
         state.reported = std::max<uint64_t>(state.stats.uploads, 1u);
         state.report();
     }
+}
+
+bool TextureHeapContents::reads(uint64_t address) const {
+    return state_->starts.contains(address);
 }
 
 TextureHeapStats TextureHeapContents::stats() const {

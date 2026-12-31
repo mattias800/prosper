@@ -567,7 +567,7 @@ prosper::gpu::GraphicsProducerStatus live_graphics_producer_status() {
         prosper::test::backend_failed_publication_generation().load(std::memory_order_acquire)};
 }
 
-static RttCache& graphics_raw_source_rtt() {
+RttCache& graphics_raw_source_rtt() {
     static RttCache g_rtt;   // render-to-texture cache (#167)
     return g_rtt;
 }

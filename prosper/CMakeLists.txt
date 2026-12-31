@@ -4068,6 +4068,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/memory/test_spill_recovery.cpp
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_content_fingerprint
+    SOURCES tests/shared/live/test_content_fingerprint.cpp
+    INCLUDES frontends
+    LIBRARIES prosper_core)
+
   # #3888: GPU-only images/buffers prefer a DEVICE_LOCAL memory type (pure; Vulkan headers only).
   if(TARGET Vulkan::Vulkan)
     prosper_add_gtest(test_memory_type_select
@@ -6137,6 +6142,7 @@ endif()
                                                frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_stale.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp
@@ -6583,6 +6589,7 @@ endif()
                                                frontends/shared/live/cleared_depth_array.cpp
                                                frontends/shared/live/submit_renderer/guest_layers.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_contents.cpp
+                                               frontends/shared/live/submit_renderer/texture_heap_stale.cpp
                                                frontends/shared/live/submit_renderer/texture_heap_binding.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/changing_textures.cpp

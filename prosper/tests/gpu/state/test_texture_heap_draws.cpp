@@ -288,6 +288,26 @@ TEST_F(TextureHeapDraws, FollowTheTexelsOfATexture) {
     EXPECT_EQ(draw(3), kBlue);
 }
 
+// A write watch also reports the same bytes written again.
+TEST_F(TextureHeapDraws, DoNotUploadTheSameBytesAgain) {
+    paint(0, kRed);
+    put(3, texture(0, kPlane));
+    ASSERT_EQ(draw(3), kRed);
+    paint(0, kBlue);
+    ASSERT_EQ(draw(3), kBlue);
+    ASSERT_EQ(contents_->stats().uploads, 2u);
+    for (int again = 0; again < 3; ++again) {
+        paint(0, kBlue);
+        EXPECT_EQ(draw(3), kBlue);
+    }
+    EXPECT_EQ(contents_->stats().uploads, 2u);
+    *at(kTextures + kTextureBytes - 1) = 0;   // one byte, at the very end
+    (void)draw(3);
+    EXPECT_EQ(contents_->stats().uploads, 3u);
+    paint(0, kGreen);
+    EXPECT_EQ(draw(3), kGreen);
+}
+
 TEST_F(TextureHeapDraws, ReadTheLayersOfAnArray) {
     paint(0, kRed, 0);
     paint(0, kGreen, 1);
