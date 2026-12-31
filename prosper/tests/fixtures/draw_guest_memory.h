@@ -70,9 +70,7 @@ inline prosper::gpu::GuestMemoryWindow draw_guest_window(const RenderVkCtx& ctx,
         window = memory.window(address, bytes);
         entry->second.why = memory.last_refusal();
         // A compute result may still be kept elsewhere; the shader sees only the pages.
-        if (window)
-            prosper::host::bring_guest_bytes_home(address, bytes,
-                                                  prosper::host::GuestResultReader::Graphics);
+        if (window) draw_guest_homes().add(memory, address, bytes);
     }
     if (window)
         census.note_in_place(bytes);
@@ -142,6 +140,9 @@ bool plan_guest_stores(const RenderVkCtx& ctx, const BackendDraw& draw, const Re
             stores.why_copied = "a buffer that is written has to be a copy";
             return false;
         }
+        // The pass changes these bytes, so an older result must not arrive on top of them later.
+        prosper::host::bring_guest_bytes_home(r.direct_guest_buffer_addr, bytes,
+                                              prosper::host::GuestResultReader::Graphics);
         const std::pair range{r.direct_guest_buffer_addr, bytes};
         if (std::ranges::find(stores.ranges, range) == stores.ranges.end())
             stores.ranges.push_back(range);

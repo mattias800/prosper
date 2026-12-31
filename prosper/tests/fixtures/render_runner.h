@@ -13,6 +13,7 @@
 #include "shared/rtt/mrt_extent.hpp"
 #include <vulkan/vulkan.h>
 #include "gpu_detile_upload.h"
+#include "shared/live/gpu_home_copies.hpp"
 #include "mapped_staging.h"
 #include "render_descriptor_pool_cache.h"
 #include "buffer_range_plan.h"
@@ -47,6 +48,7 @@
 #include "render_reconvergence_shader.hpp"
 #include "gpu/recompiler/spirv_dual_source.hpp"
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
+#include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/resources/word_hash.hpp"
 #include "host/platform/shared_workers.hpp"
 #include "gpu/recompiler/raster_quad_collector.hpp"
@@ -2223,6 +2225,8 @@ inline void return_backend_timestamp_pool(VkDevice dev, VkQueryPool pool) {
     vkDestroyQueryPool(dev, pool, nullptr);
 }
 
+#include "fixtures/draw_guest_homes.h"   // IWYU pragma: export
+
 class BackendSubmissionBatch {
 public:
     BackendSubmissionBatch() = default;
@@ -2261,6 +2265,9 @@ public:
             backend_pending_submission_batches().fetch_add(1, std::memory_order_acq_rel);
         commands_.push_back(command);
     }
+
+    // What the GPU has to do ahead of everything recorded so far.
+    void enqueue_first(VkCommandBuffer command) { commands_.insert(commands_.begin(), command); }
 
     void note_draws(std::span<const BackendDraw> draws) { work_.add(draws); }
     void begin_gpu_timestamp(VkDevice dev, VkCommandBuffer command,
@@ -2330,6 +2337,7 @@ public:
             prosper::host::wait_for_submitted_gpu_work();   // its cleanups count on that
         if (!commands_.empty())
             backend_failed_publication_generation().fetch_add(1, std::memory_order_release);
+        draw_guest_homes().bring_home_by_cpu();   // later draws take it for done
         clear_commands();
         release_gpu_timestamp();
         finish_persistent_state(false);
@@ -2414,6 +2422,7 @@ private:
             return false;
         }
         if (commands_.empty()) return false;
+        draw_guest_homes().bring_home_by_cpu();   // those the GPU does not bring
 
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = static_cast<uint32_t>(commands_.size());
@@ -3845,6 +3854,21 @@ inline void make_room_for_backend_submission() {
         deferred_backend_submissions().numbered ? kMaxDeferredBackendSubmissions - 1 : 0);
 }
 
+// Records the copies that bring kept compute results to the guest pages the batch reads, as part of
+// `number`: whoever touches those pages waits for it from here on, so the submit follows at once.
+inline void record_draw_guest_homes(const RenderVkCtx& ctx, BackendSubmissionBatch& batch,
+                                    uint32_t number) {
+    if (draw_guest_homes().empty()) return;
+    const RenderCommandPoolLease lease = acquire_render_command_pool(ctx.dev, ctx.qfi);
+    if (!lease) return;   // the CPU does it ahead of the submit
+    auto owners = std::make_shared<std::vector<std::shared_ptr<void>>>();
+    batch.add_cleanup([dev = ctx.dev, qfi = ctx.qfi, lease, owners]() {
+        release_render_command_pool(dev, qfi, lease);
+    });
+    if (draw_guest_homes().record(lease.command, number, *owners))
+        batch.enqueue_first(lease.command);
+}
+
 // Submit `batch` and return without waiting for it. A trailing global memory barrier is appended
 // so every later command on the queue -- the dispatch that follows, a readback's copy -- is
 // ordered after, and sees the writes of, the whole batch: the dependency the CPU fence wait used
@@ -3891,11 +3915,19 @@ inline bool defer_backend_submission_batch(std::unique_ptr<BackendSubmissionBatc
         // A refused or failed submit finishes the batch here, and its failure cleanups touch the
         // persistent-resource domain. Same guard as retirement.
         const BackendPersistentResourceGuard guard;
+        if (number) record_draw_guest_homes(ctx, *batch, number);
         if (!batch->submit_deferred(ctx.dev, ctx.queue)) {
             batch.reset();   // completes (runs cleanups) inside the guard
-            if (number) numbers.failed(number);
+            if (number) {
+                // The CPU does what was promised, then says that the batch is over.
+                prosper::host::wait_for_gpu_completion(number - 1,
+                                                       prosper::host::GpuCompletionReader::Retire);
+                draw_guest_homes().submitted(false);
+                numbers.failed(number);
+            }
             return false;
         }
+        draw_guest_homes().submitted(true);
         if (number) prosper::host::note_gpu_work_submitted(number);
     }
     if (prosper::diagnostics::perf::enabled())
@@ -11580,7 +11612,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                            r.tex_rgba && !r.persistent_render_target_id &&
                                            !r.persistent_depth_target_id && !r.gpu_detile &&
                                            !r.has_uniform_color && r.uploaded_mip_levels > 1u;
-                    if (guest_mip_chain) {
+                    if (r.gpu_detile && r.gpu_detile->mip_levels() > 1u) {
+                        guest_mip_chain = true;
+                        tex_mip_levels = r.gpu_detile->mip_levels();
+                    } else if (guest_mip_chain) {
                         uint32_t full = 1;
                         for (uint32_t m = std::max({r.tw, r.th, r.td}); m > 1; m >>= 1) full++;
                         const uint32_t levels = std::min({r.uploaded_mip_levels, full, 16u});
@@ -11959,6 +11994,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             // (Evergate's title froze the publish rate — snapshot-gate catch).
                             if (r.gpu_detile) {
                                 upload.gpu_detile = r.gpu_detile;
+                                upload.guest_mip_levels = guest_mip_chain;
                                 // Borrow the upload owner's separate mapped result buffer. The
                                 // ordinary storage completion/writeback path below remains in charge.
                                 const auto& readback = r.gpu_detile->readback;
@@ -13449,8 +13485,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 const uint32_t ld = std::max(upload.key.depth >> level, 1u);
                 region.imageExtent = {lw, lh, ld};
                 offset += backend_texture_bytes(upload.key.format, lw, lh, ld, layers);
+                if (upload.gpu_detile) (void)upload.gpu_detile->copy_source(region, level);
             }
-            vkCmdCopyBufferToImage(cmd, upload.staging, upload.image,
+            vkCmdCopyBufferToImage(cmd,
+                                   upload.gpu_detile ? upload.gpu_detile->output : upload.staging,
+                                   upload.image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
         } else if (!upload.assembled_target_mips) {
             VkBufferImageCopy tc{};

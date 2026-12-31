@@ -390,7 +390,7 @@ struct GpuRetilePipeline {
                   VkDescriptorPool& pool, VkDescriptorSet& set,
                   VkImageView image_view = VK_NULL_HANDLE, VkBuffer baseline = VK_NULL_HANDLE,
                   VkBuffer flag = VK_NULL_HANDLE, VkDeviceSize flag_offset = 0,
-                  VkDeviceSize output_offset = 0) const {
+                  VkDeviceSize output_offset = 0, VkDeviceSize source_offset = 0) const {
         const bool from_image = image_source != prosper::gpu::RetileImageSource::LinearBuffer;
         if (from_image && (!image_view || p.kind != prosper::gpu::RetileShaderKind::Words2D || p.words[2]))
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -411,7 +411,7 @@ struct GpuRetilePipeline {
         ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &descriptors;
         result = vkAllocateDescriptorSets(device, &ai, &set);
         if (result != VK_SUCCESS) return result; // caller releases the partial binding
-        const VkDescriptorBufferInfo infos[]{{source, 0, p.linear_bytes},
+        const VkDescriptorBufferInfo infos[]{{source, source_offset, p.linear_bytes},
                                              {output, output_offset, p.tiled_bytes},
                                              {baseline, 0, p.linear_bytes},
                                              {flag, flag_offset, sizeof(uint32_t)}};

@@ -1,7 +1,7 @@
-// gpu_home_copies.hpp -- a dispatch that works on guest memory itself may need the bytes of earlier
-// results that are kept outside it (host/memory/deferred_guest_result.hpp). The GPU copies them
-// there right before the dispatch, so that the CPU neither waits for them nor copies. Only for a
-// dispatch that nobody waits for; ahead of any other one the CPU brings them home.
+// gpu_home_copies.hpp -- a dispatch or a batch of draws that works on guest memory itself may need the
+// bytes of earlier results that are kept outside it (host/memory/deferred_guest_result.hpp). The GPU
+// copies them there right before it, so that the CPU neither waits for them nor copies. Only for work
+// that nobody waits for; ahead of any other the CPU brings them home. "The dispatch" below is either.
 #pragma once
 #include "gpu/memory/guest_memory_import_vk.hpp"
 #include "host/memory/deferred_guest_result.hpp"
@@ -18,6 +18,9 @@ namespace prosper::frontend {
 
 class GuestPagesNeeded {
 public:
+    explicit GuestPagesNeeded(
+        host::GuestResultReader reader = host::GuestResultReader::Compute)
+        : reader_(reader) {}
     // Forgets the previous dispatch. Without `on_gpu` everything is brought home at once.
     void begin(bool on_gpu) {
         ranges_.clear();
@@ -34,11 +37,11 @@ public:
         if (window)
             ranges_.push_back({begin, end - begin, written, window});
         else
-            host::bring_guest_bytes_home(addr, bytes, host::GuestResultReader::Compute);
+            host::bring_guest_bytes_home(addr, bytes, reader_);
     }
     void bring_home_by_cpu() {
         for (const Range& range : ranges_)
-            host::bring_guest_bytes_home(range.addr, range.bytes, host::GuestResultReader::Compute);
+            host::bring_guest_bytes_home(range.addr, range.bytes, reader_);
         ranges_.clear();
     }
     bool empty() const { return ranges_.empty(); }
@@ -57,7 +60,10 @@ public:
             for (const host::GuestResultHomeCopy& copy : planned_) owners.push_back(copy.owner);
             // Last, and nothing that may take another thread's lock follows before the submit.
             // False: a guest thread read a page since, which brought it home.
-            if (host::promise_guest_results_home(pages, planned_, number)) return true;
+            if (host::promise_guest_results_home(pages, planned_, number)) {
+                ranges_.clear();
+                return true;
+            }
             owners.resize(before);
         }
         planned_.clear();
@@ -108,6 +114,7 @@ private:
     std::vector<Range> ranges_;
     std::vector<host::GuestResultHomeCopy> planned_;
     bool on_gpu_ = false;
+    host::GuestResultReader reader_;
 };
 
 }   // namespace prosper::frontend
