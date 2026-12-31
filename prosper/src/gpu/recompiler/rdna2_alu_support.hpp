@@ -878,10 +878,9 @@ inline uint32_t wave32_word_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
     if (word == rs.sreg.end() && input == rs.sreg_input.end()) return 0;
     const uint32_t bits = word != rs.sreg.end() ? word->second : input->second;
     const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(31));
-    return b.ucmp(
-        Op_INotEqual,
-        b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, bits, lane), b.uconst(1)),
-        b.uconst(0));
+    return b.ucmp(Op_INotEqual,
+                  b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, bits, lane), b.uconst(1)),
+                  b.uconst(0));
 }
 
 // The f16 bit pattern an inline float constant supplies in a 16-bit operand position (ISA Table 10
