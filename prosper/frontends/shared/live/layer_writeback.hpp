@@ -216,7 +216,9 @@ inline const char* write_back_layer(const RttCache& cache, uint64_t base, RttSur
     if (const char* why_not = guest_texels(base, surface, texels, batch)) return why_not;
     // Draws recorded before this may read the bytes in place.
     if (!complete_batch(batch)) return "the draws before it did not complete";
-    finish_submitted_drawing();   // no readback has waited for it when the CPU had the texels
+    // No readback has waited for the GPU when the CPU had the texels.
+    prosper::gpu::retire_work_that_uses(range.begin, range.bytes,
+                                        prosper::gpu::RetireReason::LayerWriteback);
     // After every wait for the GPU, in which the game may write.
     const std::vector<DrawnTarget*> clean = clean_watches_of_tail(cache, surface);
     // A watch keeps its pages read-only until a write is announced.
@@ -368,7 +370,8 @@ inline void forget_clear_of_drawn_layers(const RttCache& cache,
         return;
     }
     const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plane.data));
-    finish_submitted_drawing();
+    prosper::gpu::retire_work_that_uses(address, plane.bytes,
+                                        prosper::gpu::RetireReason::LayerWriteback);
     // Announced first: a watch keeps the pages read-only until then.
     prosper::host::guest_write_watch_notify_host_write(address, plane.bytes);
     if (!prosper::gpu::guest_writable(address, static_cast<uint32_t>(plane.bytes))) return;

@@ -185,6 +185,7 @@ PROSPER_COMPUTE_ZERO_BEFORE  unclassified
 PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS  diagnostic  # control arm: a compute result is copied to host memory even when the last one was unchanged, and only buffers from 8 MiB are compared on the GPU; guest-visible result identical
 PROSPER_CPU_RTT_PUBLICATION_CENSUS  unclassified
 PROSPER_CPU_RTT_SNAPSHOT_POOL_MB  unclassified
+PROSPER_CPU_STORES_WAIT_FOR_ALL  diagnostic  # control arm: a store by prosper into guest memory finishes all submitted GPU work, not only what uses that memory; guest-visible result identical
 PROSPER_CTXDUMP  unclassified
 PROSPER_DBBASETRACE  unclassified
 PROSPER_DBG  unclassified

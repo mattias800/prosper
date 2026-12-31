@@ -949,7 +949,10 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
             // realized>raw case; any larger excess is a real over-draw (the #1163 pool inflation was ~170x).
             std::snprintf(rawtag, sizeof rawtag, " raw=%u%s", d.raw_draw_count,
                           d.vertex_count > d.raw_draw_count + 1 ? " [INFLATED]"
-                          : d.vertex_count < d.raw_draw_count   ? " [DIVERGENT]" : "");
+                          : d.vertex_count < (d.rect_list_synthesis ? d.raw_draw_count / 3u * 3u
+                                                                    : d.raw_draw_count)
+                              ? " [DIVERGENT]"
+                              : "");
         }
         std::printf("draw[%llu] item=%zu target=%016llx extent=%ux%u fmt=%u cwm=%x "
                     "target1=%016llx extent1=%ux%u fmt1=%u cwm1=%x vcount=%u indices=%zu voffset=%d modifier=%016llx topo=%u%s "

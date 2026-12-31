@@ -183,9 +183,13 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   queued that can land now (`renderer_write_can_land`). One that shares its bytes with a queued label
   lands together with the label. Kena clears every label with a 4-byte fill right before the packet
   that sets it, about 50,000 times in 100 s, and used to finish all GPU work for each run of them.
-- **The CPU finishes all drawing before it stores into guest memory itself**
-  (`finish_submitted_drawing`, `publish_uncompressed_storage_dcc`), because draws read guest memory
-  in place.
+- **A store by the CPU into guest memory waits for the GPU work that uses the same memory in place, and
+  for nothing else** (`retire_work_that_uses`): a fill program that prosper runs itself, a
+  `WRITE_DATA` or `DMA_DATA` that lands, a layer that goes home. Every window onto guest memory is noted
+  by its physical pages (`src/gpu/memory/in_place_use.hpp`). The work that binds it has no number yet, so
+  the note gets one between two ordered operations (`settle_in_place_use`), where everything recorded is
+  submitted. A store that meets a use without a number finishes all work, as does one into memory that
+  is not direct memory.
 - **Known limit:** a shader of the next submit that reads a label itself, or bytes of a `WRITE_DATA`
   that overlaps one, can still see the old value, because the write lands when the GPU is done and not
   before the next submit starts. Label waits and DMA sources do see it. The submit thread waits for the
@@ -194,7 +198,8 @@ to wait for the GPU before it queued one. Now the write waits instead (#3948).
   (`gpu_work_never_ran`).
 - Control arms: `PROSPER_WAIT_AT_SUBMIT_END=1` (all of this off), `PROSPER_SMALL_TARGETS_BY_CPU=1`,
   `PROSPER_WAIT_AT_PARSER_STALLS=1` for the dispatches ahead of a parser stall, and
-  `PROSPER_WAIT_BEFORE_PRIVATE_WRITES=1` for writes that land together with a label.
+  `PROSPER_WAIT_BEFORE_PRIVATE_WRITES=1` for writes that land together with a label, and
+  `PROSPER_CPU_STORES_WAIT_FOR_ALL=1` for stores by the CPU.
 
 Measured on Windows (RTX 4090, `prosper-app`, `--present-mode immediate`), `PROSPER_WAIT_AT_SUBMIT_END`
 off against on, switched every 3 s within one run, flips per second new / old, median of the pairs:
@@ -205,8 +210,8 @@ off against on, switched every 3 s within one run, flips per second new / old, m
 | The same, prosper held to 8 of the 24 processor threads | 1.11, 1.04 | 6 of 6, 4 of 7 pairs |
 | Dragon Quest VII, gameplay | 1.00 | 10 of 21 pairs |
 
-Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The waits in
-`finish_submitted_drawing` came to less than 1 ms per run.
+Flips show as many pictures as before (0.99 to 1.00 per flip in both arms). The waits before
+layers went home came to less than 1 ms per run.
 
 `PROSPER_WAIT_BEFORE_PRIVATE_WRITES` off against on, measured the same way: Kena 1.11 and 1.03 (ahead in
 5 of 7 and 6 of 7 pairs), Dragon Quest VII 1.00 (6 of 16). Kena's submit thread waited 85 instead of

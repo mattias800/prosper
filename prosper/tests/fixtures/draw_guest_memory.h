@@ -44,6 +44,7 @@ struct DrawGuestWindows {
     struct Found {
         prosper::gpu::GuestMemoryWindow window;
         prosper::gpu::GuestMemoryImport::Refusal why{};   // when the window is empty
+        std::vector<prosper::host::DirectMemoryRun> runs;   // else its physical memory
     };
     std::unordered_map<std::pair<uint64_t, uint64_t>, Found, Hash> found;
 };
@@ -70,7 +71,12 @@ inline prosper::gpu::GuestMemoryWindow draw_guest_window(const RenderVkCtx& ctx,
         window = memory.window(address, bytes);
         entry->second.why = memory.last_refusal();
         // A compute result may still be kept elsewhere; the shader sees only the pages.
-        if (window) draw_guest_homes().add(memory, address, bytes);
+        if (window) {
+            entry->second.runs.assign(memory.last_runs().begin(), memory.last_runs().end());
+            draw_guest_homes().add(memory, address, bytes);
+        }
+    } else if (window) {
+        prosper::gpu::in_place_use().note(entry->second.runs);
     }
     if (window)
         census.note_in_place(bytes);

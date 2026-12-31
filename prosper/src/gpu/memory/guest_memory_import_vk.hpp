@@ -4,6 +4,7 @@
 #include "gpu/diagnostics/gpu_memory_budget_vk.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"
 #include "gpu/memory/guest_memory_mirror_vk.hpp"
+#include "gpu/memory/in_place_use.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 
@@ -85,6 +86,9 @@ public:
     GuestMemoryWindow window(uint64_t addr, uint64_t bytes);
     // The same for physical [phys, phys+bytes).
     GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
+    // The physical memory of the latest window, which is noted as in use (in_place_use.hpp). Whoever
+    // binds a window again without asking for it notes that itself.
+    std::span<const host::DirectMemoryRun> last_runs() const { return runs_; }
 
     enum class Refusal : uint8_t { None, NotDirect, TooLarge, NotImportable, Misaligned, Pieces };
     Refusal last_refusal() const { return refusal_; }   // why the latest window was empty
@@ -129,6 +133,7 @@ private:
     static constexpr size_t kMostRefusals = 32;   // then nothing more is asked for
     std::vector<Import> refused_;
     Refusal refusal_ = Refusal::None;
+    std::vector<host::DirectMemoryRun> runs_;
 };
 
 namespace guest_memory_import_detail {
@@ -349,6 +354,8 @@ inline GuestMemoryWindow GuestMemoryImport::mirrored_window(uint64_t addr, uint6
     const auto place = mirror_.place(addr, bytes, std::span(pieces).first(count),
                                      host::direct_memory_backing().serial, source);
     if (!place.buffer) return refuse(Refusal::Pieces);
+    runs_.assign(pieces.begin(), pieces.begin() + static_cast<ptrdiff_t>(count));
+    in_place_use().note(runs_);
     return {place.buffer, place.memory, place.offset};
 }
 
@@ -358,6 +365,8 @@ inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint6
     const Import* import = import_for(phys, bytes);
     if (!import) return refuse(Refusal::NotImportable);
     if ((phys - import->phys) % offset_alignment_) return refuse(Refusal::Misaligned);
+    runs_.assign(1, {.addr = 0, .bytes = bytes, .phys = phys});
+    in_place_use().note(runs_);
     return {import->buffer, import->memory, phys - import->phys};
 }
 

@@ -149,6 +149,48 @@ protected:
         return item;
     }
 
+    // Adds one to every texel of a flat image, one layer of an array view, over the volume's start.
+    ComputeItem count_up_flat_image() const {
+        const std::array<uint32_t, 9> code{0x7e080300u, 0x7e0a0301u,
+                                           0x7e0c0280u,   // v4..v6 = x, y, 0
+                                           0xf0000128u, 0x00020004u,   // image_load v0, 2D array
+                                           0x4a000081u,   // v0 = 1 + v0
+                                           0xf0200128u, 0x00020004u,   // image_store v0
+                                           0xbf810000u};
+        ShaderResource image{};
+        image.cls = ResourceClass::StorageImage;
+        image.img_dim = 5;
+        image.binding = 5;
+        image.sgpr_base = 8;
+        image.format = DataFormat::Uint16;
+        image.num_components = 1;
+        image.width = image.height = kOutSize;
+        image.depth = 1;
+        image.gpu_addr = guest;
+        image.linear_row_pitch_bytes = kOutSize * sizeof(uint16_t);
+        image.size = image.layer_stride_bytes = size_t{kOutSize} * kOutSize * sizeof(uint16_t);
+        ShaderResourceTable table;
+        table.resources = {image};
+        ComputeShaderConfig config;
+        config.user_sgprs.resize(24);
+        config.local_x = config.local_y = kOutSize;
+        config.tidig_comp_cnt = 1;
+        config.native_storage_format_support =
+            native_storage_format_support_bit(DataFormat::Uint16, 1);
+        ComputeItem item;
+        item.spirv = recompile_compute(code.data(), code.size(), &table, config);
+        EXPECT_FALSE(item.spirv.empty());
+        item.resources = std::make_shared<ShaderResourceTable>(table);
+        item.launch.threads_x = item.launch.threads_y = kOutSize;
+        item.launch.local_x = item.launch.local_y = kOutSize;
+        item.launch.threads_z = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        item.code_addr = 0x5905a6u;
+        item.dispatch_index = 2;
+        item.command_order = 30;
+        return item;
+    }
+
     void run() const {
         std::vector<DrawItem> draws;
         std::vector<SubmitOperation> order;
@@ -213,5 +255,17 @@ TEST_F(ComputeSamplesDrawnVolume, BytesWrittenOverItsStartAreNotTheRenderersAnyM
     EXPECT_FALSE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 0x1000));
     EXPECT_TRUE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 0x2000))
         << "a reader of more still gets the rest from the renderer";
+}
+
+// Beast of Reincarnation puts a flat image where a volume was. The volume went to guest memory for
+// it, and the dispatch was then refused because the renderer had owned the address before that.
+TEST_F(ComputeSamplesDrawnVolume, AFlatImageOverTheVolumeStartsFromItsBytes) {
+    run();
+    ASSERT_TRUE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 1));
+    EXPECT_TRUE(prosper::frontend::execute_live_compute_items({count_up_flat_image()}));
+    EXPECT_FALSE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 1));
+    uint16_t first = 0;
+    std::memcpy(&first, reinterpret_cast<const void*>(guest), sizeof first);
+    EXPECT_EQ(first, red_of(0) + 1);
 }
 }   // namespace

@@ -35,6 +35,10 @@ moves on.
 `memory_pool_recency` is what a full pool gives up: the size unused for longest. Turning the new
 size away instead kept a dead scene's sizes and re-allocated every live one per draw.
 
+`in_place_use` remembers which submitted work uses which guest memory in place, so that a CPU store
+waits for that work only. Every window of `guest_memory_import_vk` is noted there by itself; a cache of
+windows has to note each reuse.
+
 `guest_memory_import_vk` is the one file here that does call Vulkan (header-only, like the other
 `*_vk` headers, because the core library does not link it): the guest's direct memory as buffers the
 GPU works on in place, or on a discrete GPU copies from and to (ADR 0033; `copies_only`). It answers "can this range be bound as it is, and where"; the
