@@ -440,10 +440,14 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
         return live::live_compute_in_place_buffers() - before;
     };
     run({13, 14, 15, 16});   // across a bus the CPU looks at the first result
-    // Without room on the card nothing is bound in pieces, and the dispatch still runs.
+    const bool copies_only =
+        live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(to), sizeof(Words));
+    // Without room on the card nothing is bound in pieces, and the dispatch still runs. Only the first
+    // time in a process: the room stays.
+    static bool has_room = false;
     live::gpu_retile_device_output_failure_for_test().store(true);
     const uint64_t without_room = run({21, 22, 23, 24});
-    if (per_dispatch == 1) EXPECT_EQ(without_room, 0u);
+    if (copies_only && !std::exchange(has_room, true)) EXPECT_EQ(without_room, 0u);
     live::gpu_retile_device_output_failure_for_test().store(false);
     const uint64_t bound = run({1, 2, 3, 4});
     EXPECT_EQ(run({5, 6, 7, 8}), bound);
@@ -472,7 +476,7 @@ TEST_F(InPlaceGuestBuffers, MemoryMappedInPiecesIsBoundAsTheGuestSeesIt) {
         live::retire_chained_live_compute();
     }
     memory.unmap_pages(shuffled);
-    if (!bound && per_dispatch != 1) GTEST_SKIP() << "this device binds no sparse buffers";
+    if (!bound && !copies_only) GTEST_SKIP() << "this device binds no sparse buffers";
     EXPECT_EQ(bound, per_dispatch);
 }
 
@@ -486,7 +490,7 @@ TEST_F(InPlaceGuestBuffers, APageThatTheGuestSeesTwiceIsLeftToTheCpu) {
     const auto page = [&](uint64_t n) { return reinterpret_cast<uint64_t>(doubled) + n * kPage; };
     EXPECT_FALSE(live::gpu_copies_guest_memory_for_test(page(8), kPage + 64))
         << "8 and 9 are the same";
-    if (per_dispatch == 1)
+    if (live::gpu_copies_guest_memory_for_test(reinterpret_cast<uint64_t>(at(0)), 128))
         EXPECT_TRUE(live::gpu_copies_guest_memory_for_test(page(9), kPage + 64))
             << "9 and 10 differ, and lie apart";
     memory.unmap_pages(doubled);

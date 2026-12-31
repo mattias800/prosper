@@ -14140,7 +14140,8 @@ bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
 
 bool gpu_copies_guest_memory_for_test(uint64_t addr, uint64_t bytes) {
     auto* context = g_live_compute_context.load(std::memory_order_acquire);
-    return context && context->guest_memory.copy_window(addr, bytes);
+    return context && context->guest_memory.copies_only() &&
+           context->guest_memory.copy_window(addr, bytes);
 }
 
 uint32_t record_gpu_completion_number(VkCommandBuffer command) {

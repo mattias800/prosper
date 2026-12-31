@@ -118,8 +118,7 @@ TEST_F(DeferredGuestResultTest, AVolumeLosesThePagesOfAResultNobodyRead) {
     std::memset(view_[0], 0x11, kSize);
     prosper::gpu::VolumeGuestPages pages(address(view_[0]), kSize);
     pages.volume_is_newest(true);
-    mapping_.unmap(view_[1]);   // the watch cannot answer after that
-    view_[1] = nullptr;
+    mapping_.unmap_view(1);   // the watch cannot answer after that
     ASSERT_TRUE(defer(view_[0] + 16 * kPage, result(16 * kPage, 0x40)));
     const uint64_t base = address(view_[0]);
     EXPECT_EQ(

@@ -367,7 +367,8 @@ void live_compute_record_image_borrow_renderer_verdict(bool accepted);
 // Capture/replay tests use this to prove residency without relying on timing-sensitive assertions.
 uint64_t live_compute_sampled_image_upload_skips();
 bool gpu_reaches_guest_memory_for_test(uint64_t addr, uint64_t bytes);
-// The same for copies alone, which can go piece by piece. Between dispatches only.
+// Whether the GPU only copies guest memory and reaches this range, maybe piece by piece. Between
+// dispatches only.
 bool gpu_copies_guest_memory_for_test(uint64_t addr, uint64_t bytes);
 // What the compute backend's Vulkan device actually offers the recompiled storage-image path
 // (#3531), as acquired by its init: `adopted` distinguishes the renderer's shared device from this

@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace prosper::test {
@@ -98,6 +99,7 @@ public:
 
     bool ok() const { return ok_ && view_[0] && view_[1]; }
     uint8_t* view(int i) const { return view_[i]; }
+    void unmap_view(int i) { unmap(std::exchange(view_[i], nullptr)); }
     uint8_t* map() {
         return map([](uint64_t page) { return page; });
     }
@@ -184,6 +186,7 @@ private:
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -254,6 +257,7 @@ public:
 
     bool ok() const { return faults_.ok() && all_ && view_[0] && view_[1]; }
     uint8_t* view(int i) const { return view_[i]; }
+    void unmap_view(int i) { unmap(std::exchange(view_[i], nullptr)); }
     uint8_t* map() {
         // In two halves side by side, so that `replace` can change the second.
         for (int tries = 0; tries < 16; ++tries) {
