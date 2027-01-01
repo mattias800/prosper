@@ -6973,7 +6973,8 @@ struct DispatchOwned {
                                                                     images[i].mirror_destination);
                     rtt_destination_census().failed.add();
                 }
-                release_live_render_target_image(images[i].resource->gpu_addr);
+                release_live_render_target_image_destination(images[i].resource->gpu_addr,
+                                                             images[i].mirror_destination);
             }
             if (images[i].standalone_seed.valid())
                 release_live_render_target_image(images[i].resource->gpu_addr);
@@ -12380,7 +12381,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 destination.format != format || destination.native_format != expected ||
                 !destination.transfer_dst || destination.layout == VK_IMAGE_LAYOUT_UNDEFINED ||
                 destination.layout == VK_IMAGE_LAYOUT_PREINITIALIZED) {
-                release_live_render_target_image(r->gpu_addr);
+                release_live_render_target_image_destination(r->gpu_addr, destination);
                 continue;
             }
             bi.mirror_destination = destination;

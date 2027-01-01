@@ -971,7 +971,29 @@ static int run_destination_mirror_regression() {
               collision_destination) && collision_destination.valid() &&
               collision_destination.image == collision_image,
           "packed R11 collision destination itself remains borrowable");
-    release_live_render_target_image(collision_address);
+    release_live_render_target_image_destination(collision_address, collision_destination);
+    // The next surface at the address of an image that the dispatch reads: two images, two pins.
+    {
+        LiveTargetImageImport read, next;
+        const LiveTargetImageDestinationRequest next_request{
+            W, H, LiveTargetPixelFormat::Rgba16Float, true,
+            static_cast<void*>(prosper::test::render_vk_ctx().dev)};
+        CHECK(import_live_render_target_image(collision_address, source_request, read) &&
+                  read.image == collision_image,
+              "the image of the surface that is read");
+        CHECK(borrow_live_render_target_image_destination(collision_address, next_request, next) &&
+                  next.valid() && next.image != read.image,
+              "the next surface at that address gets an image of its own");
+        release_live_render_target_image_destination(collision_address, next);
+        release_live_render_target_image(collision_address);
+        collision_target = prosper::test::find_persistent_color_target(
+            collision_address, W, H, VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+        const auto* next_target = prosper::test::find_persistent_color_target(
+            collision_address, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, false);
+        CHECK(collision_target && collision_target->pin_count == collision_renderer_pins &&
+                  next_target && !next_target->pin_count,
+              "each release drops its own pin");
+    }
     ShaderResource collision_sampled = r11_output;
     collision_sampled.cls = ResourceClass::Texture;
     collision_sampled.binding = 4;
@@ -1492,7 +1514,8 @@ static int run_destination_mirror_regression() {
                   color_cache.size() == count_limit,
               "with no batch pending, a compute destination at the count bound evicts one "
               "least-recently-used entry instead of refusing");
-        if (count_created) release_live_render_target_image(count_address);
+        if (count_created)
+            release_live_render_target_image_destination(count_address, count_borrow);
         for (const auto& key : count_keys) color_cache.erase(key);
     }
 

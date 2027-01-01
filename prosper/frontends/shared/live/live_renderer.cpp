@@ -1283,15 +1283,6 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinRefused;
                 return false;
             }
-            PinnedImport& pin = pinned_imports[addr];
-            if (pin.count && (pin.width != request.width || pin.height != request.height ||
-                              pin.format != format)) {
-                prosper::test::unpin_persistent_color_target(addr, request.width,
-                                                               request.height, format);
-                destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinKeyMismatch;
-                return false;
-            }
-            pin = {request.width, request.height, format, pin.count + 1};
             destination.width = request.width;
             destination.height = request.height;
             destination.format = request.format;
@@ -1316,6 +1307,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 it->second.h == destination.height &&
                 prosper::test::backend_color_format(it->second.format) == format)
                 it->second.gpu_valid = false;
+        },
+        [](uint64_t addr, const prosper::gpu::LiveTargetImageImport& destination) {
+            prosper::test::unpin_persistent_color_target(
+                addr, destination.width, destination.height,
+                prosper::frontend::live_target_pixel_format_vk(destination.format));
         });
     prosper::gpu::set_live_target_image_written_notifier(
         prosper::perf::with_unchanged_publication_census(

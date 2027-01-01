@@ -12313,6 +12313,7 @@ static LiveTargetImageImportFn g_live_target_image_import;
 static LiveTargetImageReleaseFn g_live_target_image_release;
 static LiveTargetImageDestinationFn g_live_target_image_destination;
 static LiveTargetImageDestinationInvalidateFn g_live_target_image_destination_invalidate;
+static LiveTargetImageDestinationInvalidateFn g_live_target_image_destination_release;
 static LiveTargetImageWrittenFn g_live_target_image_written;
 void set_live_target_image_importer(LiveTargetImageImportFn import_fn,
                                     LiveTargetImageReleaseFn release_fn) {
@@ -12321,9 +12322,11 @@ void set_live_target_image_importer(LiveTargetImageImportFn import_fn,
 }
 void set_live_target_image_destination_borrower(
     LiveTargetImageDestinationFn destination_fn,
-    LiveTargetImageDestinationInvalidateFn invalidate_fn) {
+    LiveTargetImageDestinationInvalidateFn invalidate_fn,
+    LiveTargetImageDestinationInvalidateFn release_fn) {
     g_live_target_image_destination = std::move(destination_fn);
     g_live_target_image_destination_invalidate = std::move(invalidate_fn);
+    g_live_target_image_destination_release = std::move(release_fn);
 }
 void set_live_target_image_written_notifier(LiveTargetImageWrittenFn written_fn) {
     g_live_target_image_written = std::move(written_fn);
@@ -12380,7 +12383,7 @@ bool borrow_live_render_target_image_destination(
         return false;
     }
     if (!destination.valid()) {
-        release_live_render_target_image(gpu_addr);
+        release_live_render_target_image_destination(gpu_addr, destination);
         destination = LiveTargetImageImport{};
         destination.refusal = LiveTargetImageImport::Refusal::ImporterReturnedInvalid;
         return false;
@@ -12394,6 +12397,13 @@ void invalidate_live_render_target_image_destination(
 }
 void release_live_render_target_image(uint64_t gpu_addr) {
     if (g_live_target_image_release) g_live_target_image_release(gpu_addr);
+}
+void release_live_render_target_image_destination(uint64_t gpu_addr,
+                                                  const LiveTargetImageImport& destination) {
+    if (g_live_target_image_destination_release)
+        g_live_target_image_destination_release(gpu_addr, destination);
+    else
+        release_live_render_target_image(gpu_addr);
 }
 void notify_live_render_target_image_written(const LiveTargetImageWrite& write) {
     if (g_live_target_image_written && write.valid()) g_live_target_image_written(write);
