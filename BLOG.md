@@ -21,6 +21,14 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2027-01-01
 
+### Ninja Gaiden 4 shows its first fight
+
+The train, the tunnel and the fighters that were black this morning are all there now, though it still runs at a few frames per second ([tracker](https://github.com/mattias800/prosper/issues/3500)).
+
+![Ninja Gaiden 4, the fight on the train](assets/screenshots/ninja-gaiden-4-fight-20270101.webp)
+![Ninja Gaiden 4, an enemy close to the camera](assets/screenshots/ninja-gaiden-4-enemy-20270101.webp)
+![Ninja Gaiden 4, in the tunnel](assets/screenshots/ninja-gaiden-4-tunnel-20270101.webp)
+
 ### Ninja Gaiden 4 gets to its first fight
 
 *Ninja Gaiden 4* hung while starting; now its menus work and a new game runs into the first fight ([tracker](https://github.com/mattias800/prosper/issues/3500)).

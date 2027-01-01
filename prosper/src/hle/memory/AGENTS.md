@@ -26,6 +26,10 @@ happens without being tracked is a mapping the rest of prosper cannot see.
   feature-level guard before any system header.
 * `hle/kernel/` owns the event queues an APR completion is posted to.
 
+`memory_pool.hpp` is the physical memory of `sceKernelMemoryPool*`. A commit maps that memory and not
+ordinary pages, because the GPU uses in place only what is direct memory. The Windows arm still
+commits ordinary pages.
+
 `virtual_query.hpp` is what `sceKernelVirtualQuery` answers, once for both platform arms: the guest's own
 mappings first, then what the host mapped for it (module images, stacks), else the next mapping or EACCES.
 
