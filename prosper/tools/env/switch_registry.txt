@@ -747,6 +747,7 @@ PROSPER_NO_TEXTURE_DECODE_CACHE  unclassified
 PROSPER_NO_TEXTURE_PREFIX_INHERIT  unclassified
 PROSPER_NO_TEXTURE_PREPARATION_PRUNING  unclassified
 PROSPER_NO_TEXTURE_SOURCE_SNAPSHOT_MOVE  unclassified
+PROSPER_NO_TILED_STORE_IN_PLACE  diagnostic  # A/B: a tiled compute result gets a buffer of its own instead of being stored in guest memory by the GPU
 PROSPER_NO_TRACKED_BUFFER_GATE  unclassified
 PROSPER_NO_TRANSFER_PRESSURE  unclassified
 PROSPER_NO_UNNORMALIZED_COORD_NORMALIZE  unclassified

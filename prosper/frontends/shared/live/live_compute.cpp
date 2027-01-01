@@ -2990,6 +2990,22 @@ struct VulkanComputeContext : DispatchObjects {
             std::vector<uint8_t>().swap(cached.source_snapshot);
     }
 
+    // The GPU stores this result in guest memory itself, perhaps later, so there is no copy of its bytes
+    // to compare with. A watch on the pages, if the image has one, tells what the guest writes; without
+    // it the next use fills the image again, which the GPU does too.
+    void note_result_stored_in_place(const ComputeImageCacheKey& key) {
+        const auto found = image_cache.find(key);
+        if (found == image_cache.end()) return;
+        CachedComputeImage& cached = found->second;
+        cached.content_valid = true;
+        cached.content = {};
+        cached.content_version = 0;
+        cached.validation_snapshot = prosper::gpu::guest_gpu_write_snapshot();
+        cached.write_watch_stable_validations = 0;
+        std::vector<uint8_t>().swap(cached.source_snapshot);
+        if (cached.write_watch && !cached.write_watch.rearm()) cached.write_watch.reset();
+    }
+
     void validate_cached_image_source(
         const ComputeImageCacheKey& key, const uint8_t* current_source = nullptr,
         bool result_unchanged = false, bool source_snapshot_required = true,
@@ -6577,7 +6593,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             if (bi.post_writeback_promotion_candidate && final_dcc_cache_safe) {
                 const uint8_t* retained_source =
-                    bi.deferred_version ||
+                    bi.deferred_version || bi.tail_store ||
                             (adaptive_storage_result_validation_enabled() &&
                              cold_storage_result_snapshot_can_defer(
                                  r->host_data != nullptr, bi.storage_write_only, bi.guest_bytes,
@@ -6617,7 +6633,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             if (bi.forced_seed_allocation_reused && !final_dcc_cache_safe)
                 ctx.invalidate_cached_image_source(bi.cache_key);
             if (bi.cache_candidate && !bi.final_output_conflict) {
-                if (bi.persistent && !promoted_after_writeback) {
+                if (bi.persistent && !promoted_after_writeback && bi.tail_store) {
+                    ctx.note_result_stored_in_place(bi.cache_key);
+                } else if (bi.persistent && !promoted_after_writeback) {
                     // Successful writeback establishes the new packed-input authority. A missing
                     // optional source snapshot is safe: the next acquisition must either validate
                     // current bytes by journal/watch or upload them. It never implies full coverage.
@@ -6652,7 +6670,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 } else if (!bi.persistent && bi.image && bi.memory && bi.allocation_bytes &&
                            ctx.retain_image(
                                bi.cache_key, bi.image, bi.memory, bi.allocation_bytes,
-                               bi.deferred_version ||
+                               bi.deferred_version || bi.tail_store ||
                                        (adaptive_storage_result_validation_enabled() &&
                                         cold_storage_result_snapshot_can_defer(
                                             r->host_data != nullptr, bi.storage_write_only,
@@ -11461,7 +11479,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
-                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi)) continue;
+                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi,
+                                                                      compute_memory_is_discrete()))
+                    continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||
@@ -11533,6 +11553,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     decline(GpuRetileDecline::LayoutMismatch, r, bpe);
                     continue;
                 }
+                if (!trace && !linear &&
+                    prosper::frontend::prepare_tiled_store(
+                        ctx, bi, staging[i], compute_memory_is_discrete(), properties.limits))
+                    continue;
                 // Only typed integer reads prove exact bits here. Keep the linear output for
                 // current and future baseline consumers and all existing seed/padding gates.
                 const auto image_source = bi.materialized_format == VK_FORMAT_R8G8B8A8_UINT
