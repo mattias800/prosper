@@ -302,6 +302,8 @@ struct GpuState {
         // of draws that really happen (0 when the packet itself says).
         uint32_t series_index = 0;
         uint64_t series_count_addr = 0;
+        // No target, but the pixel program stores to memory (execute/storing_draws.hpp).
+        bool only_pixels_store = false;
     };
     std::vector<Draw> draws;                             // one per DrawIndexAuto / DrawIndex
     // Compute dispatch + register state AT the packet. Compute is not executed yet, but retaining

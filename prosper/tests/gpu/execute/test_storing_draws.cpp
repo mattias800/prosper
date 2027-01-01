@@ -52,19 +52,28 @@ alignas(256) constexpr uint32_t kLeaves[] = {
     0xbf810000u,
 };
 
+// Record 1 of s[0:3] gets 7. The program exports no colour.
+alignas(256) constexpr uint32_t kStoresInPixels[] = {
+    0xf8001890u, 0x00000000u,   // exp null off, off, off, off done vm
+    0x7e000281u,   // v_mov_b32 v0, 1
+    0x7e020287u,   // v_mov_b32 v1, 7
+    0xe0702000u, 0x80000100u,   // buffer_store_dword v1, v0, s[0:3], 0 idxen
+    0xbf810000u,
+};
+
 struct Blob {
     AgcShaderHeader header{};
     ShaderReg registers[2]{};
 };
-void create(const uint32_t* code, size_t bytes, Blob& blob) {
+void create(const uint32_t* code, size_t bytes, Blob& blob, bool pixels = false) {
     prosper::register_agc_hle();
     blob.header.file_header = 0x34333231u;
     blob.header.version = 0x18;
-    blob.header.type = 2;
+    blob.header.type = pixels ? 1 : 2;
     blob.header.num_sh_registers = 2;
     blob.header.shader_size = static_cast<uint32_t>(bytes);
-    blob.registers[0] = {P::SPI_SHADER_PGM_LO_ES, 0};
-    blob.registers[1] = {P::SPI_SHADER_PGM_HI_ES, 0};
+    blob.registers[0] = {pixels ? P::SPI_SHADER_PGM_LO_PS : P::SPI_SHADER_PGM_LO_ES, 0};
+    blob.registers[1] = {pixels ? P::SPI_SHADER_PGM_HI_PS : P::SPI_SHADER_PGM_HI_ES, 0};
     blob.header.sh_registers =
         reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(blob.registers) -
                                       reinterpret_cast<uintptr_t>(&blob.header.sh_registers));
@@ -78,7 +87,7 @@ void create(const uint32_t* code, size_t bytes, Blob& blob) {
 
 struct StoringDraws : testing::Test {
     static void SetUpTestSuite() {
-        static Blob blobs[4];
+        static Blob blobs[5];
         create(kStores, sizeof kStores, blobs[0]);
         create(kShows, sizeof kShows, blobs[1]);
         create(kLeaves, sizeof kLeaves, blobs[2]);
@@ -86,6 +95,7 @@ struct StoringDraws : testing::Test {
         specials.user_data_range_end = 4;
         blobs[3].header.specials = &specials;
         create(kNamesItsData, sizeof kNamesItsData, blobs[3]);
+        create(kStoresInPixels, sizeof kStoresInPixels, blobs[4], true);
     }
     static constexpr uint32_t kRecords = 512, kIndices = 70, kInstances = 2, kFirstVertex = 3;
     std::vector<std::array<uint32_t, 2>> records = std::vector<std::array<uint32_t, 2>>(kRecords);
@@ -108,6 +118,21 @@ struct StoringDraws : testing::Test {
         st.uc[P::GE_INDX_OFFSET] = kFirstVertex;
         st.index_type = 0;
         st.index_type_announced = true;
+        return st;
+    }
+    // `program` with a pixel program that stores, over a target that an earlier draw left behind.
+    GpuState pixels_store(const uint32_t* program, uint32_t width, uint32_t height) {
+        GpuState st = state(program);
+        const auto code = reinterpret_cast<uint64_t>(kStoresInPixels);
+        st.sh[P::SPI_SHADER_PGM_LO_PS] = static_cast<uint32_t>(code >> 8u);
+        st.sh[P::SPI_SHADER_PGM_HI_PS] = static_cast<uint32_t>(code >> 40u);
+        st.sh[P::SPI_SHADER_PGM_RSRC2_PS] = 4u << P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_SHIFT;
+        for (uint32_t i = 0; i < 4; ++i)
+            st.sh[P::SPI_SHADER_USER_DATA_PS_0 + i] =
+                st.sh.find(P::SPI_SHADER_USER_DATA_GS_0 + i)->second;
+        st.cx[P::CB_COLOR0_BASE] = 0x1000;
+        st.cx[P::PA_SC_GENERIC_SCISSOR_TL] = 0x80000000u;
+        st.cx[P::PA_SC_GENERIC_SCISSOR_BR] = height << 16u | width;
         return st;
     }
     void draw(const GpuState& st, bool indexed, uint32_t order) {
@@ -241,5 +266,38 @@ TEST_F(StoringDraws, WhatCannotBeConvertedIsCounted) {
     EXPECT_EQ(submit.draws.size(), 3u);
     EXPECT_TRUE(submit.dispatches.empty());
     EXPECT_EQ(lost_draw_programs().total(), before + 3);
+}
+
+TEST_F(StoringDraws, StoresOfPixelsAreDrawnWithoutATarget) {
+    const uint64_t before = lost_draw_programs().total();
+    const GpuState st = pixels_store(kShows, 96, 64);
+    draw(st, false, 1);
+    run_storing_draws_as_dispatches(submit);
+    EXPECT_TRUE(submit.dispatches.empty());
+    ASSERT_EQ(submit.draws.size(), 1u);
+    EXPECT_TRUE(submit.draws[0].only_pixels_store);
+    EXPECT_EQ(lost_draw_programs().total(), before);
+
+    DrawItem item;
+    ASSERT_TRUE(realize_draw_item(st, submit.draws.data(), kIndices, 64, false, item));
+    EXPECT_EQ(item.color0_base, 0u) << "the base register belongs to an earlier draw";
+    EXPECT_EQ(item.color0_width, 96u);
+    EXPECT_EQ(item.color0_height, 64u);
+
+    submit.draws[0].only_pixels_store = false;
+    DrawItem unmarked;
+    EXPECT_FALSE(realize_draw_item(st, submit.draws.data(), kIndices, 64, false, unmarked))
+        << "the control: a draw that shows nothing is left out";
+}
+
+TEST_F(StoringDraws, StoresOfPixelsWithoutAnAreaOrBesideStoresOfVerticesAreCounted) {
+    const uint64_t before = lost_draw_programs().total();
+    draw(pixels_store(kShows, 0, 0), false, 1);
+    draw(pixels_store(kShows, 5000, 64), false, 2);
+    draw(pixels_store(kStores, 96, 64), false, 3);
+    run_storing_draws_as_dispatches(submit);
+    EXPECT_EQ(lost_draw_programs().total(), before + 3);
+    ASSERT_EQ(submit.draws.size(), 2u);
+    for (const auto& one : submit.draws) EXPECT_FALSE(one.only_pixels_store);
 }
 }   // namespace

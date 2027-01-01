@@ -17,6 +17,7 @@
     // device's VkPhysicalDeviceLimits::maxComputeSharedMemorySize (e.g. llvmpipe = 32 KB), so we can't
     // just declare the full 64 KB unconditionally.
     uint32_t lds_dwords = 4096;
+    bool launch_reserves_lds = false;   // the launch names a size above zero
     // NGG is lowered through a portable one-live-lane-per-Vulkan-invocation vertex shell. Its LDS
     // allocation therefore becomes per-invocation Function memory. The exact allocation comes from
     // RSRC2_GS and remains disabled unless the caller supplied that hardware state.

@@ -17,6 +17,7 @@
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/execute/refused_shader_source.hpp"   // default original refused-shader evidence
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/execute/storing_draws.hpp"
 #include "gpu/state/pixel_shader_effect.hpp"
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
@@ -1959,6 +1960,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                   std::shared_ptr<const OrderedScalarBankReadPoint> scalar_read_point = {},
                   std::shared_ptr<const FragmentScalarBank> scalar_bank = {}) {
     RenderState rs = extract_render_state(ds);
+    const bool only_pixels_store = draw && draw->only_pixels_store && draw_without_targets(rs);
     out.original_vs_source = {};
     out.original_ps_source = {};
     out.native_vs_source.reset();
@@ -2108,6 +2110,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         resolved_pipeline.color_targets.begin(), resolved_pipeline.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
     if (!preexport_color_effect && !has_depth_stencil_side_effect(resolved_pipeline) &&
+        !only_pixels_store &&
         !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE") && !PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT")) {
         // PROSPER_DROPPED_DRAW_CENSUS=1 — which colour targets lose draws before they ever reach the
         // renderer, and why. A target census counts draws that ARRIVE; a surface whose draws are all
@@ -2377,7 +2380,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // freed one used to drop the draw, a stencil clear (#5609). The pinned path authenticates the
     // program the guest bound, so it keeps that program.
     const bool pixel_shader_unused =
-        !scalar_read_point && !helper_force_colorwrite &&
+        !scalar_read_point && !helper_force_colorwrite && !only_pixels_store &&
         pixel_shader_cannot_affect_draw(ds, helper_eliminate || helper_decompress);
     if (pixel_shader_unused) {
         report_unused_pixel_shader(rs.ps_addr, rs.es_addr, rs.db_shader_control);
@@ -3322,7 +3325,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool color_effect = std::any_of(
         ps.color_targets.begin(), ps.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
-    if (!color_effect && !ds_effect && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
+    if (!color_effect && !ds_effect && !only_pixels_store && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
         report_dropped_draw_target(rs.color0_base, "no-effect", rs.cb_target_mask,
                                    rs.cb_shader_mask);
         if (failure) failure->reason = RealizationFailureReason::NoEffect;

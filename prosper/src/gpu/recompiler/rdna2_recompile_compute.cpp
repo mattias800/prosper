@@ -1069,6 +1069,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     if (config.lds_bytes) {
         uint32_t dw = (config.lds_bytes + 3) / 4;
         b.lds_dwords = std::min(16384u, std::max(1u, dw));
+        b.launch_reserves_lds = true;
     }
     const bool has_partial_workgroup = config.threads_x % local_x != 0 ||
                                        config.threads_y % local_y != 0 ||
