@@ -6355,8 +6355,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             // A linear result that waits for its reader must not be read back from guest memory here.
             const bool linear_waits = bi.retile_buffer && bi.retile_parameters.linear_copy;
+            // What the GPU stored in place may have padded rows; these are tight.
             const uint8_t* layout_source =
-                tile_mapped_bytes || linear_waits ? native_texels : packed;
+                tile_mapped_bytes || linear_waits || bi.tail_store ? native_texels : packed;
             bool alias_writeback_used = false;
             if (deferred_bytes || bi.tail_store) {
             } else if (bi.retile_buffer) {
@@ -11963,7 +11964,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
         static const bool compare_always = PROSPER_ENV_ON("PROSPER_COMPARE_KEPT_RESULTS");
         if (!compare_always && !compute_memory_is_discrete() && compare_targets.empty() &&
-            !device_indirect && !trace && !device_buffers.has_results() &&
+            !device_indirect && !trace && !perf_capture_timing && !device_buffers.has_results() &&
             can_be_chained(ctx, item, *owned))
             for (BoundImage& image : images)
                 if (std::exchange(image.result_baseline, VK_NULL_HANDLE))

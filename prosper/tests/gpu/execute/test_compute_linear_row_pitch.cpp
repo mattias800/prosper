@@ -485,9 +485,9 @@ TEST(ComputeLinearRowPitch, SampledRendererTargetRegistersPlane) {
 
 namespace {
 
-// An RGBA8 storage image over `backing`, written with every channel = 1.0 (0xff) or 0.0 by one lane
+// An RGBA8 storage image at `data`, written with every channel = 1.0 (0xff) or 0.0 by one lane
 // per column.
-ComputeItem rgba8_fill(std::vector<uint8_t>& backing, bool ones, uint32_t index) {
+ComputeItem rgba8_fill(const uint8_t* data, bool ones, uint32_t index) {
     ShaderResource output{};
     output.cls = ResourceClass::StorageImage;
     output.binding = 5;
@@ -499,7 +499,7 @@ ComputeItem rgba8_fill(std::vector<uint8_t>& backing, bool ones, uint32_t index)
     output.height = H;
     output.depth = 1;
     output.declared_mip_levels = 1;
-    output.gpu_addr = reinterpret_cast<uint64_t>(backing.data());
+    output.gpu_addr = reinterpret_cast<uint64_t>(data);
     output.size = static_cast<uint32_t>(size_t(W) * H * 4u);
     for (uint32_t c = 0; c < 4; ++c) output.swizzle[c] = 4u + c;
     ShaderResourceTable table;
@@ -520,6 +520,12 @@ ComputeItem rgba8_fill(std::vector<uint8_t>& backing, bool ones, uint32_t index)
     // clang-format on
     return compile(code, table, index, native_storage_format_support_bit(DataFormat::Unorm8, 4));
 }
+
+ComputeItem rgba8_fill(const std::vector<uint8_t>& backing, bool ones, uint32_t index) {
+    return rgba8_fill(backing.data(), ones, index);
+}
+
+std::vector<uint8_t> g_published;   // what the renderer was handed last
 
 }   // namespace
 
@@ -567,6 +573,27 @@ TEST(ComputeLinearRowPitch, RendererTouchedAddressKeepsOneLayout) {
     ASSERT_FALSE(third.spirv.empty());
     ASSERT_TRUE(prosper::frontend::execute_live_compute_items({third}));
     expect_rows(seeded, 0xffu, "renderer-seeded target");
+}
+
+// The GPU stores the padded rows in guest memory itself, and the renderer still gets tight ones.
+TEST(ComputeLinearRowPitch, TheRendererGetsTightRowsOfAnImageStoredInPlace) {
+    namespace host = prosper::host;
+    if (!host::direct_memory_export_available()) GTEST_SKIP() << "no access to /dev/udmabuf";
+    constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
+    static prosper::test::DeferredResultMapping memory{8 * kPage};
+    ASSERT_TRUE(memory.ok());
+    std::memset(memory.view(0), Poison, 8 * kPage);
+    set_live_target_image_written_notifier([](const LiveTargetImageWrite& write) {
+        g_published = write.linear_pixels ? *write.linear_pixels : std::vector<uint8_t>{};
+    });
+    const ComputeItem item = rgba8_fill(memory.view(0) + 0x100, true, 93);
+    ASSERT_FALSE(item.spirv.empty());
+    const uint64_t before = prosper::frontend::linear_stores_in_place();
+    ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+    set_live_target_image_written_notifier(nullptr);
+    if (prosper::frontend::linear_stores_in_place() == before)
+        GTEST_SKIP() << "this device does not import guest memory";
+    EXPECT_EQ(g_published, std::vector<uint8_t>(size_t(W) * H * 4u, 0xff));
 }
 
 TEST(ComputeLinearRowPitch, StatedPitchOverridesTheRule) {
