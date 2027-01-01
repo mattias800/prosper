@@ -6,6 +6,7 @@
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/cond_indirect_buffer.hpp"
 #include "gpu/pm4/pm4_decode.hpp"
+#include "gpu/pm4/pm4_registers.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "host/memory/guest_memory_topology.hpp"
 
@@ -85,18 +86,21 @@ Buffer& jump_if(Buffer& from, const uint64_t* condition, const Buffer& target) {
     return from;
 }
 
-void submit_through_the_driver(const Buffer& buffer) {
+// To the graphics queue, or to the compute queue of that number.
+void submit_through_the_driver(const Buffer& buffer, uint64_t queue = 0) {
     prosper::register_builtin_hle();
+    const char* const nid = queue ? "gSRnr79F8tQ" : "UglJIZjGssM";   // sceAgcDriverSubmitAcb, Dcb
     const auto submit =
         reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(
-            prosper::Hle::lookup("UglJIZjGssM"));   // sceAgcDriverSubmitDcb
+            prosper::Hle::lookup(nid));
     ASSERT_NE(submit, nullptr);
     struct {
         const uint32_t* address;
         uint32_t dwords, pad;
     } const packet{buffer.words.data(), static_cast<uint32_t>(buffer.words.size()), 0};
-    submit(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0);
-    prosper::Hle::return_hook_of("UglJIZjGssM")();   // the import's return: its writes may come out
+    const auto at = reinterpret_cast<uintptr_t>(&packet);
+    submit(queue ? queue : at, queue ? at : 0, 0, 0, 0, 0);
+    prosper::Hle::return_hook_of(nid)();   // the import's return: its writes may come out
     prosper_gpu_drain_completion_writes();
 }
 
@@ -320,6 +324,92 @@ TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
     prosper_gpu_drain_completion_writes();
     EXPECT_EQ(to, 1u);
     EXPECT_EQ(after, 1u) << "the submission stood at a wait its own copy satisfies";
+}
+
+// The packets that dispatch one group of a program which ends at once.
+Words dispatch_packets() {
+    namespace P = prosper::agc::Pm4;
+    alignas(256) static const uint32_t code[] = {0xbf810000u};
+    static ShaderReg registers[] = {{P::COMPUTE_PGM_LO, 0}, {P::COMPUTE_PGM_HI, 0}};
+    static AgcShaderHeader shader{};
+    shader.file_header = 0x34333231u;
+    shader.version = 0x18;
+    shader.sh_registers = registers;
+    shader.shader_size = sizeof(code);
+    shader.num_sh_registers = 2;
+    void* registered = nullptr;
+    EXPECT_EQ(prosper::Hle::lookup("f3dg2CSgRKY")(reinterpret_cast<uint64_t>(&registered),
+                                                  reinterpret_cast<uint64_t>(&shader),
+                                                  reinterpret_cast<uint64_t>(code), 0, 0, 0),
+              0u);
+    return {0xc0020000u | IT_SET_SH_REG << 8u,
+            P::COMPUTE_PGM_LO,
+            registers[0].value,
+            registers[1].value,
+            0xc0030000u | IT_SET_SH_REG << 8u,
+            P::COMPUTE_NUM_THREAD_X,
+            1u,
+            1u,
+            1u,
+            0xc0030000u | IT_DISPATCH_DIRECT << 8u,
+            1u,
+            1u,
+            1u,
+            1u};
+}
+
+struct WatchedDispatches {
+    explicit WatchedDispatches(const uint64_t& word) {
+        set_submit_compute([&](const std::vector<ComputeItem>&) {
+            seen.push_back(word);
+            return true;
+        });
+        set_submit_renderer([](const std::vector<DrawItem>&, uint32_t, uint32_t) {
+            return std::vector<uint8_t>{};
+        });
+    }
+    WatchedDispatches(const WatchedDispatches&) = delete;
+    WatchedDispatches& operator=(const WatchedDispatches&) = delete;
+    ~WatchedDispatches() {
+        set_submit_compute({});
+        set_submit_renderer({});
+    }
+    std::vector<uint64_t> seen;
+};
+
+// One call runs a submission that waits on another queue together with the one that ends its wait. What
+// the first left behind its last operation is earlier work for the second, whatever its packets' numbers.
+TEST(SubmitSchedulerDriver, APieceOfAnotherQueueInTheSameCallFindsWhatTheFirstLeft) {
+    prosper::register_builtin_hle();
+    prosper_gpu_drain_completion_writes();
+    alignas(8) static uint64_t go, constants, other;
+    go = constants = other = 0;
+    auto waiting = Buffer{}.wait(&go, 1);
+    const Words dispatch = dispatch_packets();
+    waiting.words.insert(waiting.words.end(), dispatch.begin(), dispatch.end());
+    Buffer releasing;
+    for (int i = 0; i < 16; ++i) releasing.write_data(&other, {1});
+    releasing.write_data(&constants, {7}).write(&go, 1);
+    const WatchedDispatches watched(constants);
+    submit_through_the_driver(waiting, 1);
+    EXPECT_TRUE(watched.seen.empty());
+    submit_through_the_driver(releasing);
+    EXPECT_EQ(watched.seen, std::vector<uint64_t>{7u});
+}
+
+// Silent Hill 2 draws in the submit whose dispatches still use the memory that a later packet fills.
+TEST(SubmitSchedulerDriver, ASubmitThatAlsoDrawsKeepsAnUploadBehindItsDispatch) {
+    prosper::register_builtin_hle();
+    prosper_gpu_drain_completion_writes();
+    alignas(8) static uint64_t table;
+    table = 5;
+    Buffer stream{dispatch_packets()};
+    stream.words.insert(stream.words.end(), {0xc0010000u | IT_DRAW_INDEX_AUTO << 8u, 3u, 2u});
+    stream.write_data(&table, {9});
+    const WatchedDispatches watched(table);
+    submit_through_the_driver(stream);
+    EXPECT_EQ(watched.seen, std::vector<uint64_t>{5u});
+    EXPECT_EQ(table, 9u);
 }
 
 struct JumpConditionCase {

@@ -354,9 +354,9 @@ bool draw_without_targets(RenderState& render) {
     render.color0_format = render.color1_format = 0;
     render.color1_width = render.color1_height = 0;
     render.color0_has_clear = false;
-    render.cb_color_control =
-        (render.cb_color_control & ~(P::CB_COLOR_CONTROL_MODE_MASK << P::CB_COLOR_CONTROL_MODE_SHIFT)) |
-        P::CB_COLOR_CONTROL_MODE_NORMAL << P::CB_COLOR_CONTROL_MODE_SHIFT;
+    render.cb_color_control = (render.cb_color_control &
+                               ~(P::CB_COLOR_CONTROL_MODE_MASK << P::CB_COLOR_CONTROL_MODE_SHIFT)) |
+                              P::CB_COLOR_CONTROL_MODE_NORMAL << P::CB_COLOR_CONTROL_MODE_SHIFT;
     render.color0_width = static_cast<uint32_t>(render.scissor_right);
     render.color0_height = static_cast<uint32_t>(render.scissor_bottom);
     return true;

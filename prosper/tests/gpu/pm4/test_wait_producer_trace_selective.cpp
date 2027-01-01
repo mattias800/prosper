@@ -7,9 +7,8 @@ using namespace wait_producer_test;
 class WaitProducerTraceSelective : public Fixture {};
 TEST_F(WaitProducerTraceSelective, SelectiveRendererDrainKeepsOriginalIdentity) {
     const uint64_t target = address(&label);
-    acb(0x20, write(target, 7));
+    acb(0x20, write_and_wait(target, 7));
     acb(0x38, release(address(&other), 8));
-    acb(0x38, wait(target, 7));
     prosper_gpu_drain_renderer_writes();
     EXPECT_EQ(label, 7u);
     EXPECT_EQ(other, 0u);
@@ -20,7 +19,7 @@ TEST_F(WaitProducerTraceSelective, SelectiveRendererDrainKeepsOriginalIdentity) 
     ASSERT_FALSE(store.empty());
     EXPECT_EQ(store.at("producer-occurrence"), decision.at("producer-occurrence"));
     EXPECT_EQ(store.at("producer-queue"), "0x20");
-    EXPECT_NE(store.at("producer-submit"), decision.at("consumer-submit"));
+    EXPECT_EQ(store.at("producer-submit"), decision.at("producer-submit"));
     EXPECT_EQ(other, 8u);
 }
 } // namespace

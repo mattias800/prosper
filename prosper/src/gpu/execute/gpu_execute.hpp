@@ -2108,9 +2108,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool preexport_color_effect = std::any_of(
         resolved_pipeline.color_targets.begin(), resolved_pipeline.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
+    // NOLINTBEGIN(concurrency-mt-unsafe): read once, never set at run time
     if (!preexport_color_effect && !has_depth_stencil_side_effect(resolved_pipeline) &&
-        !only_pixels_store &&
-        !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE") && !PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT")) {
+        !only_pixels_store && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE") &&
+        !PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT")) {
+        // NOLINTEND(concurrency-mt-unsafe)
         // PROSPER_DROPPED_DRAW_CENSUS=1 — which colour targets lose draws before they ever reach the
         // renderer, and why. A target census counts draws that ARRIVE; a surface whose draws are all
         // discarded here reads as "written by nothing" in that census and in every write-path watch,
@@ -3324,7 +3326,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool color_effect = std::any_of(
         ps.color_targets.begin(), ps.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
-    if (!color_effect && !ds_effect && !only_pixels_store && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
+    // NOLINTBEGIN(concurrency-mt-unsafe): read once, never set at run time
+    if (!color_effect && !ds_effect && !only_pixels_store &&
+        !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
+        // NOLINTEND(concurrency-mt-unsafe)
         report_dropped_draw_target(rs.color0_base, "no-effect", rs.cb_target_mask,
                                    rs.cb_shader_mask);
         if (failure) failure->reason = RealizationFailureReason::NoEffect;

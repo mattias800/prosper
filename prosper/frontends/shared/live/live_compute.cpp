@@ -6997,8 +6997,7 @@ struct DispatchOwned {
                 release_live_render_target_image(images[i].resource->gpu_addr,
                                                  images[i].standalone_seed.image);
             if (images[i].imported || images[i].depth_bits_source || images[i].color_bits_source)
-                release_live_render_target_image(images[i].imported_addr,
-                                                 images[i].pinned_image());
+                release_live_render_target_image(images[i].imported_addr, images[i].pinned_image());
             prosper::frontend::release_renderer_levels(images[i].layer_seeds);
             if (images[i].alias_of != SIZE_MAX) continue;
             if (images[i].sampler) vkDestroySampler(ctx.device, images[i].sampler, nullptr);

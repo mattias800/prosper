@@ -210,7 +210,10 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
     // device instead of a CPU snapshot plus swap. Requires both the guest order AND that the
     // device path recorded the seed -- the CPU fallback would also produce guest order.
     // A view of two 16-bit channels has texels of the same size, and sees the same bytes.
-    struct View { DataFormat format; uint32_t components; };
+    struct View {
+        DataFormat format;
+        uint32_t components;
+    };
     for (const View view : {View{DataFormat::Unorm8, 4}, View{DataFormat::Unorm16, 2}}) {
         SCOPED_TRACE(view.components);
         produce();
@@ -226,7 +229,8 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
         for (ShaderResource* image : {&source, &destination}) {
             image->cls = ResourceClass::StorageImage;
             image->img_dim = 1; image->width = Width; image->height = image->depth = 1;
-            image->format = view.format; image->num_components = view.components;
+            image->format = view.format;
+            image->num_components = view.components;
             image->size = Width * 4;
             for (uint32_t c = 0; c < 4; ++c) image->swizzle[c] = 4 + c;
         }

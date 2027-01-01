@@ -2868,6 +2868,9 @@ static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
     // vertex user-data bindings before the next Dcb draw (Plucky's first gameplay scene).
     // Origin 3 (SubmitDcbFinal) is no longer produced: that fold was sceAgcCbBranch's (#4540).
     gpu::prosper_gpu_set_fold_origin(async_compute ? 2 : 1);
+    // What is queued now belongs to earlier work. One call can run pieces of several queues, whose
+    // packets are numbered apart, and the fold reads registers and jump targets from guest memory.
+    prosper_gpu_drain_renderer_writes();
     // #312: flush any earlier stream paused on a WAIT_REG_MEM — this submit may be its producer.
     gpu::flush_deferred_streams();
     state.begin_submit();

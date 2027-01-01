@@ -14,11 +14,11 @@ class WaitProducerTrace : public Fixture {};
 
 TEST_F(WaitProducerTrace, RealQueueAndRecycledPacketStayWithTheirOwnWriter) {
     const uint64_t target = address(&label);
-    auto producer = write(target, 0x63);
+    auto producer = release(target, 0x63);
     const uint64_t packet = address(producer.data());
     acb(0xdead000000000020ull, producer);
-    producer[5] = 0xbad;  // Recycle command storage after enqueue, before overlay/application.
-    const auto other_producer = write(address(&other), 0x38);
+    producer[4] = 0xbad;  // Recycle command storage after enqueue, before overlay/application.
+    const auto other_producer = release(address(&other), 0x38);
     acb(0x38, other_producer);
     const auto consumer = wait(target, 0x63);
     acb(0x38, consumer);
@@ -48,10 +48,10 @@ TEST_F(WaitProducerTrace, RealQueueAndRecycledPacketStayWithTheirOwnWriter) {
 
 TEST_F(WaitProducerTrace, SamePacketReusedByAnotherQueueGetsANewOccurrence) {
     const uint64_t target = address(&label);
-    auto packet = write(target, 1);
+    auto packet = release(target, 1);
     acb(0x20, packet);
     acb(0x20, wait(target, 1));
-    packet[5] = 2;
+    packet[4] = 2;
     acb(0x38, packet);
     acb(0x38, wait(target, 2));
     const auto output = finish();
@@ -82,7 +82,7 @@ TEST_F(WaitProducerTrace, DirectFoldDoesNotBorrowPreviousSubmitIdentity) {
 
 TEST_F(WaitProducerTrace, RawMatchAndOverlayMismatchRemainDifferent) {
     label = 0xf111ed;
-    dcb(write(address(&label), 0x63));
+    dcb(release(address(&label), 0x63));
     acb(0x20, wait(address(&label), 0xf111ed));
     const auto output = finish();
     const auto decision = at_address(records(output, "wait"), address(&label));
@@ -111,9 +111,8 @@ TEST_F(WaitProducerTrace, NoMatchingPendingWriteDoesNotInventAProducer) {
 
 TEST_F(WaitProducerTrace, RendererBatchCarriesIdentityAcrossQueueMoves) {
     const uint64_t target = address(&label);
-    acb(0x20, write(target, 5));
+    acb(0x20, write_and_wait(target, 5));
     acb(0x38, release(address(&other), 8));
-    acb(0x38, wait(target, 5));
     prosper_gpu_drain_renderer_writes();
     EXPECT_EQ(label, 5u);
     EXPECT_EQ(other, 0u) << "observing a renderer write must not release its completion neighbor";
@@ -137,8 +136,7 @@ TEST_F(WaitProducerTrace, UnmappedApplicationDoesNotReportAnActualStore) {
     ASSERT_NE(page, MAP_FAILED);
 #endif
     const uint64_t target = address(page);
-    acb(0x20, write(target, 6));
-    acb(0x38, wait(target, 6));
+    acb(0x20, write_and_wait(target, 6));
 #ifdef _WIN32
     ASSERT_TRUE(VirtualFree(page, 0, MEM_RELEASE));
 #else

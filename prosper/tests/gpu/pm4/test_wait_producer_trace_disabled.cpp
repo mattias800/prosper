@@ -7,8 +7,7 @@ using namespace wait_producer_test;
 class WaitProducerTraceDisabled : public Fixture {};
 TEST_F(WaitProducerTraceDisabled, RealQueueWorksWithoutTraceStateOrOutput) {
     ASSERT_FALSE(wait_producer_trace_enabled());
-    acb(0x20, write(address(&label), 4));
-    acb(0x38, wait(address(&label), 4));
+    acb(0x20, write_and_wait(address(&label), 4));
     EXPECT_EQ(label, 0u);
     const auto output = finish();
     EXPECT_EQ(label, 4u);
