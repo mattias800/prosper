@@ -64,6 +64,8 @@ TEST(MemoryPoolCalls, CommittedMemoryIsDirectMemory) {
     ASSERT_EQ(commit(0, kGranule), 0u);
     ASSERT_EQ(commit(kGranule, kGranule), 0u);
     EXPECT_EQ(physical(0, 2 * kGranule), expanded) << "two commits, one physical run";
+    const uint64_t mappings = host::direct_memory_mapping_serial();
+    const size_t runs = host::direct_memory_runs().size();
     word(base) = 0x11111111;
     word(base + kGranule) = 0x22222222;
 
@@ -71,6 +73,8 @@ TEST(MemoryPoolCalls, CommittedMemoryIsDirectMemory) {
     ASSERT_EQ(call("sceKernelMemoryPoolDecommit", base, kGranule), 0u);
     EXPECT_EQ(physical(0, kGranule), 0u);
     EXPECT_EQ(word(base + kGranule), 0x22222222u);
+    EXPECT_NE(host::direct_memory_mapping_serial(), mappings);
+    EXPECT_EQ(host::direct_memory_runs().size(), runs);
     ASSERT_EQ(commit(4 * kGranule, kGranule), 0u);
     EXPECT_EQ(physical(4 * kGranule, kGranule), expanded);
     EXPECT_EQ(word(base + 4 * kGranule), 0u);

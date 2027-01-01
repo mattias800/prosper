@@ -147,8 +147,12 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
     static std::mutex mutex;
     static std::vector<host::DirectMemoryRun> known;
     static std::shared_ptr<const GuestMemoryTable> table;
-    auto runs = host::direct_memory_runs();
+    static uint64_t seen = 0;
     const std::scoped_lock lock(mutex);
+    const uint64_t now = host::direct_memory_mapping_serial();
+    if (now == seen) return table;
+    seen = now;
+    auto runs = host::direct_memory_runs();
     if (runs != known) {
         table = build_guest_memory_table(runs, host::direct_memory_backing().bytes);
         if (!table) report_no_table(runs);
