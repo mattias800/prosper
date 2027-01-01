@@ -216,6 +216,21 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
 }
 
 std::optional<bool> Sop2Lowering::route_lshr_b64_exec_pack() {
+    // A compute wave has the lanes that the shift leaves.
+    if (b.is_compute && !b.ngg_workgroup_shell) {
+        if (in.opcode != 0x20 || in.dst.value != 126 || b.wave_size != 32) return std::nullopt;
+        const uint32_t amount = b.ibin(Op_BitwiseAnd, val(in.src[1]), b.uconst(31));
+        const uint32_t mask = b.ibin(Op_ShiftRightLogical, val(in.src[0]), amount);
+        const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(31));
+        rs.scc = b.ucmp(Op_INotEqual, mask, b.uconst(0));
+        rs.exec =
+            b.ucmp(Op_INotEqual,
+                   b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, mask, lane), b.uconst(1)),
+                   b.uconst(0));
+        rs.exec_narrowed = true;
+        rs.sreg.erase(126);
+        return true;
+    }
     // The NGG wave-packing s_lshr_b64 form (dst = EXEC) sets EXEC to the count of active
     // vertices/primitives in the wave. A per-invocation SPIR-V shader has no wave to pack,
     // so leave EXEC full. Handle that special form before the ordinary scalar-pair shift.

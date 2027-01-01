@@ -94,7 +94,7 @@ Last updated: 2026-12-29
 | *The Blood of Dawnwalker* | `PPSA28000` | Unreal Engine (inferred) | 🚧 Rung 2 — content warning, brightness setup, intro cinematic and the 3D title menu at 4K, which the owner checked by eye; about 8 fps, and compute dispatches are still being skipped | [#4792](https://github.com/mattias800/prosper/issues/4792) |
 | *Super Meat Boy 3D* | `PPSA31162` | Unreal Engine | 🚧 Rung 3 — **2026-12-30: the first level renders and plays** with `PROSPER_NULL_PAGE=1`, at about 5 fps ([picture](assets/screenshots/super-meat-boy-3d-level1-20261230.webp)) | [#4791](https://github.com/mattias800/prosper/issues/4791) |
 | *Uncharted: Legacy of Thieves Collection* | `PPSA05684` | Naughty Dog engine | 🚧 Rung 2 — **2026-12-30: the logos, the 3D key art, the first-run menus and the main menu render** on a default launch; neither of its two games has been started yet ([status](prosper/docs/games/UNCHARTED_STATUS.md)) | [#3616](https://github.com/mattias800/prosper/issues/3616) |
-| *Ninja Gaiden 4* | `PPSA25258` | Custom (PlatinumGames) | 🔬 Rung 1 — **2027-01-01: the logos, first-run settings and menus render, and a new game reaches the first fight** on a default launch; the effects, sky and controls draw there, but the ground, the characters and the train are black | [#3500](https://github.com/mattias800/prosper/issues/3500) |
+| *Ninja Gaiden 4* | `PPSA25258` | Custom (PlatinumGames) | 🚧 Rung 3 — **2027-01-01: a new game reaches the first fight, and the scene renders**: the train, the tunnel, both fighters and the effects, on a default launch, at about 2 to 4 frames per second | [#3500](https://github.com/mattias800/prosper/issues/3500) |
 | *Resident Evil Village* | `PPSA01557` | RE Engine | 🔬 Rung 1 — 2026-12-29: the first-launch menus and the opening cutscene render correctly, up to the house behind the gate; nothing past it has been tried | [#5029](https://github.com/mattias800/prosper/issues/5029) |
 | *Resident Evil 4* | `PPSA07412` | RE Engine | 🔬 Rung 0 — the `GameThread` faults on a null structure pointer (`eboot+0x4b41519`) 2 s into a default launch | [#5030](https://github.com/mattias800/prosper/issues/5030) |
 | *METAL GEAR SOLID Δ: SNAKE EATER* | `PPSA15304` | Unreal Engine (inferred) | 🔬 Rung 0 — the boot stalls about 8 s in, after the pak archives open, with nothing presented | [#5031](https://github.com/mattias800/prosper/issues/5031) |
@@ -944,7 +944,8 @@ An Unreal Engine 4 title. The title menu, the difficulty select and the opening 
 
 ## Ninja Gaiden 4 — `PPSA25258`
 
-<p align="center"><img src="assets/screenshots/ninja-gaiden-4-first-fight-20270101.webp" alt="Ninja Gaiden 4 — the first fight: sky, sword light and controls, with black ground and characters"></p>
+<p align="center"><img src="assets/screenshots/ninja-gaiden-4-fight-20270101.webp" alt="Ninja Gaiden 4 — the first fight on the train, prosper-app, route reach-first-level.pad"></p>
+<p align="center"><img src="assets/screenshots/ninja-gaiden-4-enemy-20270101.webp" alt="Ninja Gaiden 4 — an enemy close to the camera in the same fight"></p>
 <p align="center"><img src="assets/screenshots/ninja-gaiden-4-first-run-settings-20270101.webp" alt="Ninja Gaiden 4 — first-run settings"></p>
 
 The route [`reach-first-level.pad`](prosper/scripts/ninja-gaiden-4/reach-first-level.pad) starts a game from an empty save and reaches the first fight. See the

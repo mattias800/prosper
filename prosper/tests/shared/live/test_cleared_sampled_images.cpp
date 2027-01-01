@@ -310,4 +310,27 @@ TEST(ClearFromBase, RequiresTheCodeEverywhereAndOneValue) {
     EXPECT_FALSE(read(base.size())) << "a block with another code";
 }
 
+// Ninja Gaiden 4 samples 4096x4096 depth maps with single-sample HTILE, whose layout prosper does
+// not know. They are read as plain texels, so their pixels are kept until the base changes; each
+// draw made them anew before, 300 GB in seven minutes.
+TEST_F(ClearedSampledImages, AnImageWhoseMetadataNobodyReadsIsDecodedOnce) {
+    ShaderResource depth = cleared(DataFormat::Float32, 1);
+    depth.tile_mode = static_cast<uint32_t>(TileMode::Sw64KbZX);
+    const auto fill = [&](float value) {
+        for (size_t i = 0; i < kSurfaceBytes; i += sizeof value)
+            std::memcpy(&surface()[i], &value, sizeof value);
+    };
+    const auto decodes = [] { return prosper::frontend::texture_decode_scope_stats().decodes; };
+    fill(0.2f);
+    std::ranges::fill(plane(), uint8_t{0xee});
+    EXPECT_EQ(graphics_reads(depth), (Bytes{51, 0, 0, 255}));
+    const uint64_t before = decodes();
+    EXPECT_GT(before, 0u);
+    EXPECT_EQ(graphics_reads(depth), (Bytes{51, 0, 0, 255}));
+    EXPECT_EQ(decodes(), before) << "nothing changed";
+    fill(0.4f);
+    EXPECT_EQ(graphics_reads(depth), (Bytes{102, 0, 0, 255}));
+    EXPECT_EQ(decodes(), before + 1);
+}
+
 }   // namespace

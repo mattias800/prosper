@@ -26,6 +26,7 @@ struct GpuDetileCounters {
     std::atomic<uint64_t> copied{0};   // a copy of them
     std::atomic<uint64_t> changing_textures{0};   // of draws, in place, instead of kept texels
     std::atomic<uint64_t> volumes_lent{0};   // volumes a pass adds to, taken from a compute image
+    std::atomic<uint64_t> linear{0};   // linear images, copied from guest memory as they are
     uint64_t total() const { return kept + in_place + copied; }
 };
 inline GpuDetileCounters& gpu_detile_counters() {
@@ -82,12 +83,14 @@ struct HostImageCensus {
         std::fprintf(
             stderr,
             "[host-images] the GPU read %llu images out of guest tiling: %llu from earlier "
-            "results, %llu in place, %llu from a copy; %llu changing textures of draws in place; "
+            "results, %llu in place, %llu from a copy; %llu linear images; %llu changing textures "
+            "of draws in place; "
             "%llu volumes copied from compute images\n",
             static_cast<unsigned long long>(detiled.total()),
             static_cast<unsigned long long>(detiled.kept.load()),
             static_cast<unsigned long long>(detiled.in_place.load()),
             static_cast<unsigned long long>(detiled.copied.load()),
+            static_cast<unsigned long long>(detiled.linear.load()),
             static_cast<unsigned long long>(detiled.changing_textures.load()),
             static_cast<unsigned long long>(detiled.volumes_lent.load()));
         std::fprintf(stderr,

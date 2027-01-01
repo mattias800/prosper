@@ -58,6 +58,10 @@ enum class Transfer : unsigned char {
     // the guest's bytes fill (and uploaded unless they fill none). Per DRAW: MOUSE: P.I. For Hire's
     // menus staged 9.4 MiB for each of three vertex attributes of every draw and no site showed it.
     DrawBufferStage,
+    // The backend's copy of such a buffer, or of words prosper made, into memory the device reads.
+    // Ninja Gaiden 4 uploaded one table of 2.4 MiB for every draw, 672 GB in seven minutes, and no
+    // site showed it.
+    DrawBufferUpload,
     Count
 };
 

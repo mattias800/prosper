@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -122,6 +123,48 @@ TEST(KernelSemaWakeups, NothingIsLostUnderLoad) {
     stop = true;
     for (auto& t : threads) t.join();
     api().destroy(sema, 0, 0, 0, 0, 0);
+}
+
+// A one-shot wait: the thread that was waiting deletes the semaphore while the signal may still be on
+// its way out.
+TEST(KernelSemaWakeups, TheWaiterMayDeleteWhatItWaitedFor) {
+    std::atomic<uint64_t> posted{0};
+    std::atomic<int> failures{0};
+    constexpr int kRounds = 20000;
+    std::thread signaller([&] {
+        for (int i = 0; i < kRounds; ++i) {
+            uint64_t sema = 0;
+            while (!(sema = posted.exchange(0))) std::this_thread::yield();
+            if (api().signal(sema, 1, 0, 0, 0, 0) != 0) ++failures;
+        }
+    });
+    for (int i = 0; i < kRounds; ++i) {
+        const uint64_t sema = api().make(1);
+        posted = sema;
+        if (api().wait(sema, 1, 0, 0, 0, 0) != 0) ++failures;
+        if (api().destroy(sema, 0, 0, 0, 0, 0) != 0) ++failures;
+    }
+    signaller.join();
+    EXPECT_EQ(failures, 0);
+}
+
+TEST(KernelSemaWakeups, SemaphoresMadeAfterRacingDeletesAreSeparate) {
+    for (int round = 0; round < 400; ++round) {
+        const uint64_t sema = api().make(1);
+        std::vector<std::thread> waiters;
+        waiters.reserve(3);
+        for (int i = 0; i < 3; ++i) waiters.emplace_back([&] { api().wait(sema, 1, 0, 0, 0, 0); });
+        api().destroy(sema, 0, 0, 0, 0, 0);
+        for (auto& t : waiters) t.join();
+    }
+    std::vector<uint64_t> live;
+    for (int i = 0; i < 800; ++i) live.push_back(api().make(1));
+    std::ranges::sort(live);
+    EXPECT_EQ(std::ranges::adjacent_find(live), live.end());
+    for (const uint64_t sema : live) {
+        EXPECT_EQ(api().poll(sema, 1, 0, 0, 0, 0), hle::kSceKernelErrorEBUSY);
+        EXPECT_EQ(api().destroy(sema, 0, 0, 0, 0, 0), 0u);
+    }
 }
 
 TEST(KernelSemaWakeups, ADeletedHandleIsRefusedAfterThisThreadUsedIt) {

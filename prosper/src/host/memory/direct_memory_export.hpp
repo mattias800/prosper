@@ -17,6 +17,8 @@ namespace prosper::host {
 
 constexpr uint64_t kDirectMemoryExportStep = 64ull << 20;
 
+// `direct_memory_runs()` answers the same while this stands still. Read it before them.
+uint64_t direct_memory_mapping_serial();
 // Physical address of [addr, addr+bytes) when all of it is direct memory in one physical run.
 bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys);
 

@@ -69,14 +69,17 @@ bool run(const uint32_t* code, size_t words, std::vector<ShaderResource> resourc
 }
 
 // Copies the first texels of one row.
-bool copy_row(const uint8_t* from, const uint8_t* to, uint32_t row) {
+bool copy_row(const ShaderResource& from, const ShaderResource& to, uint32_t row) {
     const uint32_t code[] = {0x7e080300u,   // v4 = x
                              0x7e0a02ffu, row,   // v5 = row
                              0xf0000f08u, 0x00000004u,   // image_load v[0:3], v[4:5], s[0:7]
                              0xbf8c3f70u,   // s_waitcnt
                              0xf0200f08u, 0x00020004u,   // image_store v[0:3], v[4:5], s[8:15]
                              0xbf810000u};
-    return run(code, std::size(code), {image(4, from), image(5, to)});
+    return run(code, std::size(code), {from, to});
+}
+bool copy_row(const uint8_t* from, const uint8_t* to, uint32_t row) {
+    return copy_row(image(4, from), image(5, to), row);
 }
 
 std::vector<uint32_t> texels(uint32_t salt) {
@@ -176,6 +179,51 @@ TEST(GpuDetileSeed, ReadsTheGuestsPagesAndKeptResults) {
     ASSERT_TRUE(copy_row(b, c, 77));
     take_row(third, second, 77);
     EXPECT_EQ(detile(c), third);
+}
+
+// Ninja Gaiden 4 keeps its full-screen images linear, and the CPU carried each of them into every
+// dispatch. The second width leaves 64 bytes unused after each row.
+TEST(GpuDetileSeed, LinearImagesAreCopiedByTheGpu) {
+    if (!prosper::host::direct_memory_export_available())
+        GTEST_SKIP() << "no access to /dev/udmabuf";
+    prosper::test::DeferredResultMapping memory(2 * kSlot);
+    ASSERT_TRUE(memory.ok());
+    live::execute_live_compute_items({});
+    ASSERT_TRUE(live::live_compute_storage_image_device().initialized);
+    uint8_t *const a = memory.view(0), *const b = a + kSlot;
+    const auto& counters = live::gpu_detile_counters();
+    const uint64_t fewest = live::gpu_detile_fewest_bytes().exchange(0);
+    uint32_t salt = 10;
+    for (const uint32_t width : {kSize, kSize - 16}) {
+        SCOPED_TRACE(width);
+        const auto linear = [&](uint32_t binding, const uint8_t* guest) {
+            ShaderResource r = image(binding, guest);
+            r.tile_mode = 0;
+            r.width = width;
+            r.size = width * kSize * 4;
+            return r;
+        };
+        const auto first = texels(salt++);
+        auto second = texels(salt++);
+        const size_t bytes = first.size() * 4;
+        std::memcpy(a, first.data(), bytes);
+        std::memcpy(b, second.data(), bytes);
+        const uint64_t before = counters.linear;
+        ASSERT_TRUE(copy_row(linear(4, a), linear(5, b), 3));
+        if (counters.linear == before && width == kSize)
+            GTEST_SKIP() << "this device does not bind guest memory in place";
+        EXPECT_EQ(counters.linear, before + 2);
+        take_row(second, first, 3);
+        ASSERT_TRUE(copy_row(linear(4, a), linear(5, b), 200));
+        take_row(second, first, 200);
+        // The guest changes one texel, and the next dispatch has it and keeps the rest.
+        second[5] = 0xabcdef01u;
+        std::memcpy(b + 20, &second[5], 4);
+        ASSERT_TRUE(copy_row(linear(4, a), linear(5, b), 77));
+        take_row(second, first, 77);
+        EXPECT_EQ(std::memcmp(b, second.data(), bytes), 0);
+    }
+    live::gpu_detile_fewest_bytes() = fewest;
 }
 
 // The second dispatch works on the very pages whose bytes the first one still holds, and the third

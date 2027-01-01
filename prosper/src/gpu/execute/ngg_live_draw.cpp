@@ -3,6 +3,7 @@
 
 #include "diagnostics/exit_reports.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
+#include "gpu/execute/shader_variants.hpp"
 
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -64,9 +66,9 @@ uint64_t interpolation_hash(const FragmentInterpolationLayout& layout) {
 // (compute) and its program (the linked chain), so the two partitions cannot drift: every
 // data-dependent admission the emitter reads -- snapshot sizes and validity, scalar-buffer and
 // table contracts, null markers -- is in it, and no address or content byte is.
+// ShaderResourceTable::vertices_per_instance is not: a merged program gets its counts from the draw.
 struct ResourceKey {
     bool present = false;
-    uint32_t vertices_per_instance = 0;
     std::vector<std::pair<uint32_t, uint32_t>> owned_raw;
     std::vector<ShaderResourceCompileKey> resources;
     bool operator==(const ResourceKey&) const = default;
@@ -77,7 +79,6 @@ ResourceKey resource_key(const ShaderResourceTable* table,
     ResourceKey key;
     if (!table) return key;
     key.present = true;
-    key.vertices_per_instance = table->vertices_per_instance;
     key.owned_raw = table->owned_raw_snapshot_requirements;
     append_shader_resource_compile_keys(ShaderProgramStage::Compute, *table, program,
                                         key.resources);
@@ -111,6 +112,31 @@ struct StageKey {
     uint64_t interpolation_layout = 0;
     bool operator==(const StageKey&) const = default;
 };
+
+// The fields that differ, as one list. A field that no line names here is "other".
+std::string stage_key_differences(const StageKey& a, const StageKey& b) {
+    std::vector<std::string> names;
+    StageKey rest = a;
+    const auto field = [&](const char* name, auto member) {
+        if (!(a.*member == b.*member)) names.emplace_back(name);
+        rest.*member = b.*member;
+    };
+    field("code", &StageKey::program);
+    field("pixel_inputs", &StageKey::pixel_inputs);
+    field("user_sgprs", &StageKey::user_sgprs);
+    field("lds_granules", &StageKey::lds_granules);
+    field("topology", &StageKey::topology);
+    field("route", &StageKey::route);
+    field("user_data_address", &StageKey::user_data_address);
+    field("float_mode", &StageKey::float_mode);
+    if (a.resources.owned_raw != b.resources.owned_raw) names.emplace_back("owned_raw");
+    append_resource_key_differences(a.resources.resources, b.resources.resources, names);
+    rest.resources = b.resources;
+    if (!(rest == b) || a.resources.present != b.resources.present) names.emplace_back("other");
+    std::string list;
+    for (const std::string& name : names) list += (list.empty() ? "" : "+") + name;
+    return list.empty() ? "nothing (the module had left the cache)" : list;
+}
 
 struct StageKeyHash {
     size_t operator()(const StageKey& key) const {
@@ -158,12 +184,43 @@ struct Cache {
     uint64_t clock = 0;
     std::unordered_map<StageKey, std::shared_ptr<StageEntry>, StageKeyHash> stages;
     NggLiveDrawCacheStats stats;
-    std::set<uint64_t> modules;   // the hashes of all shells made
+    std::map<uint64_t, StageKey> modules;   // the last key that gave each shell, by its hash
+    std::map<std::string, uint64_t> repeat_fields;   // what differed when a shell was made again
+    uint64_t repeats = 0;
 };
 
+// The most frequent reasons first.
+std::string repeated_stage_fields(const Cache& c, size_t limit) {
+    std::vector<std::pair<std::string, uint64_t>> rows(c.repeat_fields.begin(),
+                                                       c.repeat_fields.end());
+    std::ranges::sort(rows, [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    std::string list;
+    for (size_t i = 0; i < rows.size() && i < limit; ++i)
+        list += (i ? ", " : "") + rows[i].first + ": " + std::to_string(rows[i].second);
+    return list;
+}
+
+// The caller holds the cache's mutex. Names the key's fields once they cost 64, 1024, ... translations.
+void note_made_stages(Cache& c, const StageKey& key, uint64_t shell_hash, double ms) {
+    const auto [had, first] = c.modules.try_emplace(shell_hash, key);
+    if (first) return;
+    const std::string fields = stage_key_differences(had->second, key);
+    had->second = key;
+    if (c.repeat_fields.size() < 256 || c.repeat_fields.contains(fields)) ++c.repeat_fields[fields];
+    if (++c.repeats < 64 || !std::has_single_bit(c.repeats) || std::countr_zero(c.repeats) % 4 != 2)
+        return;
+    std::fprintf(stderr,
+                 "[perf-alarm] rule=shader-variants stage=ngg variants=%llu of %zu modules "
+                 "last-compile-ms=%.1f changed=%s\n",
+                 static_cast<unsigned long long>(c.stats.stage_compiles), c.modules.size(), ms,
+                 repeated_stage_fields(c, 4).c_str());
+}
+
 Cache& cache() {
-    static Cache instance;
-    return instance;
+    static auto* const instance = new Cache;   // the exit report may come after static destruction
+    return *instance;
 }
 
 // This route is not in the [shader-compiles] summary. Many more translations than modules means that
@@ -178,6 +235,11 @@ void report_stage_cache() {
                  static_cast<unsigned long long>(stats.stage_compiles), stats.compile_ms,
                  static_cast<unsigned long long>(stats.stage_modules),
                  static_cast<unsigned long long>(stats.stage_evictions), kStageEntries);
+    const std::lock_guard lock(cache().mutex);
+    if (cache().repeats)
+        std::fprintf(stderr, "[ngg-stages]   %llu gave a module again; only changed: %s\n",
+                     static_cast<unsigned long long>(cache().repeats),
+                     repeated_stage_fields(cache(), 12).c_str());
 }
 
 uint64_t last_use_of(const std::shared_ptr<StageEntry>& entry) {
@@ -507,12 +569,14 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
             entry->stages[waves] =
                 compile_ngg_subgroup_stages(request, waves, &entry->refusal[waves]);
             entry->attempted[waves] = true;
+            const double ms =
+                std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             const std::lock_guard lock(c.mutex);
             ++c.stats.stage_compiles;
-            if (entry->stages[waves]) c.modules.insert(entry->stages[waves]->shell_hash);
+            c.stats.compile_ms += ms;
+            if (entry->stages[waves])
+                note_made_stages(c, key, entry->stages[waves]->shell_hash, ms);
             c.stats.stage_modules = c.modules.size();
-            c.stats.compile_ms +=
-                std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         } else {
             const std::lock_guard lock(c.mutex);
             ++c.stats.stage_hits;

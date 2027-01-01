@@ -1,4 +1,5 @@
-// Fills an image from the guest's tiled bytes on the GPU: gpu_retile.hpp run backwards.
+// Fills an image from the guest's bytes on the GPU: gpu_retile.hpp run backwards for tiled bytes, a
+// plain copy for linear ones.
 #pragma once
 #include "gpu/memory/guest_memory_import_vk.hpp"
 #include "host/memory/deferred_guest_result.hpp"
@@ -8,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <numeric>
 
 namespace prosper::frontend {
 
@@ -23,6 +25,7 @@ struct DetileRequest {
     const host::GuestResultView* kept = nullptr;
     uint64_t guest_bytes = 0, linear_bytes = 0;
     uint32_t bytes_per_texel = 0;
+    uint64_t row_pitch = 0;   // of linear guest bytes, 0 when the rows follow each other
     bool array = false, volume = false;
     bool discrete = false;
 };
@@ -40,8 +43,9 @@ struct GpuDetileSeed {
         // dispatch of any size.
         const bool gpu_is_writing = host::pending_gpu_write(r.gpu_addr, q.guest_bytes) != 0;
         if ((q.guest_bytes < gpu_detile_fewest_bytes() && !gpu_is_writing) || !staging ||
-            !r.tile_mode || r.layer_mip_offset_bytes || r.sample_count > 1)
+            r.layer_mip_offset_bytes || r.sample_count > 1)
             return false;
+        if (!r.tile_mode) return prepare_linear(ctx, q);
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(ctx.physical, &properties);
         if (!parameters_.initialize_tiled(r, q.bytes_per_texel, q.array, q.volume,
@@ -85,8 +89,17 @@ struct GpuDetileSeed {
         return true;
     }
 
+    // Where level 0 begins in `linear`, and how many texels apart its rows are (0: tight).
+    [[nodiscard]] VkDeviceSize offset() const { return pipeline_ ? 0 : tiled_offset_; }
+    [[nodiscard]] uint32_t row_texels() const { return row_texels_; }
+
     // Leaves `linear` ready to be copied from.
     void record(VkCommandBuffer command) const {
+        if (!pipeline_) {
+            record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                           VK_ACCESS_TRANSFER_READ_BIT);
+            return;
+        }
         if (device_input_.buffer) {
             record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                            VK_ACCESS_TRANSFER_READ_BIT |
@@ -131,6 +144,38 @@ struct GpuDetileSeed {
     VkBuffer linear = VK_NULL_HANDLE;
 
 private:
+    // `linear` becomes the guest's own pages or an earlier result. Nothing is held: the caller keeps
+    // the result alive, and a window lives as long as its memory is mapped.
+    template <class Context>
+    bool prepare_linear(Context& ctx, const DetileRequest& q) {
+        const auto& r = *q.resource;
+        const uint64_t texel = q.bytes_per_texel, row = r.width * texel;
+        if (q.array || !texel || !r.height) return false;
+        if (q.row_pitch ? q.volume || q.row_pitch < row || q.row_pitch % texel ||
+                              q.linear_bytes != row * r.height ||
+                              q.guest_bytes != q.row_pitch * (r.height - 1u) + row
+                        : q.guest_bytes != q.linear_bytes)
+            return false;
+        // vkCmdCopyBufferToImage wants whole texels, and whole dwords on some queues.
+        const uint64_t alignment = std::lcm(uint64_t{4}, texel);
+        if (q.kept && q.kept->gpu_handle) {
+            if (q.kept->gpu_offset % alignment) return false;
+            linear = reinterpret_cast<VkBuffer>(q.kept->gpu_handle);
+            tiled_offset_ = q.kept->gpu_offset;
+        } else {
+            if (r.host_data || (q.kept && q.kept->version)) return false;
+            const auto window = ctx.guest_memory.window(r.gpu_addr, q.guest_bytes);
+            if (!window || window.offset % alignment) return false;
+            ctx.guest_pages_needed.add(ctx.guest_memory, r.gpu_addr, q.guest_bytes, false);
+            linear = window.buffer;
+            tiled_offset_ = window.offset;
+        }
+        row_texels_ = static_cast<uint32_t>(q.row_pitch / texel);
+        ready = true;
+        gpu_detile_counters().linear.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
     template <class Context, class Copy>
     bool find_tiled_bytes(Context& ctx, const DetileRequest& q,
                           const VkPhysicalDeviceLimits& limits, Copy&& copy) {
@@ -182,6 +227,7 @@ private:
     VkBuffer tiled_ = VK_NULL_HANDLE;
     VkDeviceSize tiled_offset_ = 0;
     bool kept_ = false;
+    uint32_t row_texels_ = 0;
     VkBuffer copied_ = VK_NULL_HANDLE;
     VkDeviceMemory copied_memory_ = VK_NULL_HANDLE;
     RetileDeviceBuffer device_output_, device_input_;

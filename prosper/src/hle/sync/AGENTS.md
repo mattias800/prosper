@@ -30,3 +30,8 @@ Two boundaries worth stating because getting them wrong is easy:
 The Windows halves of these files carry more history than the POSIX ones and it is not decoration:
 each `#ifdef _WIN32` branch exists because a native primitive was measured misbehaving. Read the
 comment before replacing one with the obvious call.
+
+`guest_wait_report.*` is `PROSPER_GUEST_WAITS=1`: at the end of a run, which guest threads slept
+longest in these waits, in which guest code, and who woke them. Look there when prosper is idle and
+the frame rate is low. A game that submits from several threads shows each of them waiting for the
+others: prosper executes one submit at a time.

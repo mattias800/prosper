@@ -1135,6 +1135,9 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_portable_entry_exec.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_vertex_store_program
+    SOURCES tests/gpu/recompiler/test_vertex_store_program.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_dispatch_launch
     SOURCES tests/gpu/execute/test_compute_dispatch_launch.cpp
     INCLUDES tests
@@ -3403,6 +3406,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_ampr_tracks_offset
     SOURCES tests/hle/memory/test_ampr_tracks_offset.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_memory_pool
+    SOURCES tests/hle/memory/test_memory_pool.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_ampr_amm
     SOURCES tests/hle/memory/test_ampr_amm.cpp
     LIBRARIES prosper_core)
@@ -3977,6 +3984,9 @@ if(TARGET prosper_core)
     ENVIRONMENT "PROSPER_NO_SHADER_KEY_WORD_HASH=1;PROSPER_NO_SHADER_KEY_SCRATCH=1")
 
   # RDNA2 shader instruction-stream walker (first stage of the RDNA2->SPIR-V recompiler).
+  prosper_add_gtest(test_texture_heap_regions
+    SOURCES tests/gpu/resources/test_texture_heap_regions.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compressed_source_authority
     SOURCES tests/gpu/resources/test_compressed_source_authority.cpp
     LIBRARIES prosper_core)
@@ -5430,6 +5440,11 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_vcc_number_scc
     SOURCES tests/gpu/recompiler/dispatcher/test_vcc_number_scc.cpp
+    INCLUDES tests
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_two_mask_compare
+    SOURCES tests/gpu/recompiler/dispatcher/test_two_mask_compare.cpp
     INCLUDES tests
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
@@ -7156,6 +7171,11 @@ endif()
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_constant_qword_atomic
         SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_storing_draws
+        SOURCES tests/gpu/execute/test_storing_draws.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)

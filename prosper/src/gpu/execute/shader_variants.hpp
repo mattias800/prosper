@@ -18,6 +18,11 @@ namespace prosper::gpu {
 std::vector<std::string> shader_key_differences(const ShaderCompileKey& a,
                                                 const ShaderCompileKey& b);
 
+// The same for the resources alone: "resource.<name>" for each field, or "resource-count".
+void append_resource_key_differences(std::span<const ShaderResourceCompileKey> a,
+                                     std::span<const ShaderResourceCompileKey> b,
+                                     std::vector<std::string>& names);
+
 // One compiled variant of `program_address`. Announces a program at 16, 64, 256 and 1024 variants
 // ([perf-alarm] rule=shader-variants) with the fields that changed from one variant to the next.
 // `module` is what the compile gave (empty: refused). A module the program already had is a compile

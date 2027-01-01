@@ -21,8 +21,8 @@ struct AddressLoad {   // or a store
     std::set<uint32_t> through;
 };
 
-// FLAT and GLOBAL loads and stores, ray tests, and the scalar loads, buffer_load* and buffer_store_dword*
-// whose pointer or descriptor the program computed or loaded. Not the tables inside the program itself.
+// FLAT and GLOBAL loads and stores, ray tests, and the scalar loads, buffer_load*, buffer_store_dword* and
+// 32-bit buffer_atomic_* whose pointer or descriptor the program computed or loaded. Not the tables inside the program itself.
 std::vector<AddressLoad> address_loads(const std::vector<Rdna2Inst>& program);
 
 // Whether one of them has no buffer of its own in the table.

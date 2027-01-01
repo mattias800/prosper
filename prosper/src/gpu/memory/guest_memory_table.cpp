@@ -108,15 +108,56 @@ static void report_no_table(std::span<const host::DirectMemoryRun> runs) {
                  static_cast<unsigned long long>(shown.bytes));
 }
 
+namespace {
+// The directories that someone still holds.
+class KnownDirectories {
+public:
+    using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
+    void add(const Bytes& directory) {
+        const std::scoped_lock lock(mutex_);
+        std::erase_if(held_, [](const auto& each) { return each.expired(); });
+        held_.push_back(directory);
+    }
+    Bytes owner_of(const uint8_t* data) {
+        const std::scoped_lock lock(mutex_);
+        for (const auto& each : held_)
+            if (auto bytes = each.lock(); bytes && bytes->data() == data) return bytes;
+        return {};
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::weak_ptr<const std::vector<uint8_t>>> held_;
+};
+KnownDirectories& known_directories() {
+    static auto* const all = new KnownDirectories;
+    return *all;
+}
+}   // namespace
+
+std::shared_ptr<const std::vector<uint8_t>>
+guest_table_directory_owner(const ShaderResource& resource) {
+    if (resource.guest_table != static_cast<uint32_t>(GuestTableResource::Directory) + 1u ||
+        !resource.host_data)
+        return {};
+    return known_directories().owner_of(resource.host_data);
+}
+
 std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
     static std::mutex mutex;
     static std::vector<host::DirectMemoryRun> known;
     static std::shared_ptr<const GuestMemoryTable> table;
-    auto runs = host::direct_memory_runs();
+    static uint64_t seen = 0;
     const std::scoped_lock lock(mutex);
+    const uint64_t now = host::direct_memory_mapping_serial();
+    if (now == seen) return table;
+    seen = now;
+    auto runs = host::direct_memory_runs();
     if (runs != known) {
         table = build_guest_memory_table(runs, host::direct_memory_backing().bytes);
         if (!table) report_no_table(runs);
+        else
+            known_directories().add(table->directory);
         known = std::move(runs);
     }
     return table;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "diagnostics/exit_census.hpp"
+#include "diagnostics/transfer_pressure.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@ struct HostBufferCensus {
     std::array<std::atomic<uint64_t>, 6> no_window{};   // by GuestMemoryImport::Refusal
 
     void note(uint64_t address, uint64_t bytes) {
+        diagnostics::note_transfer(diagnostics::Transfer::DrawBufferUpload, bytes);
         const std::lock_guard<std::mutex> lock(mutex);
         Row* row = &rest;
         if (bytes >= kMinBytes) {

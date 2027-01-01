@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -101,6 +102,10 @@ std::atomic<uint64_t> g_view_serial{1};
 void views_changed() {
     g_view_serial.fetch_add(1, std::memory_order_release);
 }
+std::atomic<uint64_t> g_mapping_serial{1};
+void mappings_changed() {
+    g_mapping_serial.fetch_add(1, std::memory_order_release);
+}
 std::atomic<bool> g_stopped{false};
 std::atomic<uint64_t> g_eager_results{0}, g_eager_bytes{0};
 std::atomic<uint64_t> g_refused_calls{0};
@@ -125,6 +130,38 @@ struct Locked {
     }
     ~Locked() { unlock(); }
 };
+
+// The backing for readers without the lock, whose two system calls a frame asked for 100,000 times.
+// Writers hold the lock. An odd `turn_` is a change in progress.
+class PublishedBacking {
+public:
+    void store(const DirectMemoryBacking& now) {
+        turn_.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
+        fd_.store(now.fd, std::memory_order_relaxed);
+        bytes_.store(now.bytes, std::memory_order_relaxed);
+        serial_.store(now.serial, std::memory_order_relaxed);
+        first_.store(now.first, std::memory_order_relaxed);
+        turn_.fetch_add(1, std::memory_order_release);
+    }
+    DirectMemoryBacking load() const {
+        for (;;) {
+            const uint64_t turn = turn_.load(std::memory_order_acquire);
+            const DirectMemoryBacking seen{
+                fd_.load(std::memory_order_relaxed), bytes_.load(std::memory_order_relaxed),
+                serial_.load(std::memory_order_relaxed), first_.load(std::memory_order_relaxed)};
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (!(turn & 1) && turn_.load(std::memory_order_relaxed) == turn) return seen;
+            std::this_thread::yield();
+        }
+    }
+
+private:
+    std::atomic<uint64_t> turn_{0};
+    std::atomic<BackingHandle> fd_{kNoBacking};
+    std::atomic<uint64_t> bytes_{0}, serial_{0}, first_{0};
+};
+PublishedBacking g_published_backing;
 
 bool nothing_hidden() {
     return g_hidden_pages.load(std::memory_order_acquire) == 0;
@@ -331,6 +368,7 @@ void bring_range_home(State& s, uint64_t begin, uint64_t end, GuestResultReader 
 void insert_alias(State& s, const Alias& alias) {
     views_changed();
     if (s.alias_count == kMaxAliases) {
+        mappings_changed();
         s.aliases_complete = false;   // an unknown view cannot be hidden: stop deferring
         return;
     }
@@ -472,14 +510,14 @@ void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size, ui
     s.backing = usable ? backing : kNoBacking;
     ++s.backing_serial;
     views_changed();
+    mappings_changed();
     s.backing_bytes = usable ? pages * kPage : 0;
     s.backing_first = usable ? first : 0;
+    g_published_backing.store({s.backing, s.backing_bytes, s.backing_serial, s.backing_first});
 }
 
 DirectMemoryBacking direct_memory_backing() {
-    const Locked locked;
-    const State& s = state();
-    return {s.backing, s.backing_bytes, s.backing_serial, s.backing_first};
+    return g_published_backing.load();
 }
 
 bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys) {
@@ -589,7 +627,16 @@ void deferred_guest_results_map(uint64_t addr, uint64_t bytes, uint64_t phys, in
     // The new view shows the backing as it is, so what is deferred there goes home first.
     bring_home(s, page_down(phys), page_up(phys + bytes) - page_down(phys),
                GuestResultReader::Mapping);
-    insert_alias(s, {addr, bytes, phys, protection});
+    // A heap that grows page by page stays one entry where its physical memory allows it.
+    Alias* const below = alias_after(s, addr - 1);
+    if (below != s.aliases + s.alias_count && below->addr + below->bytes == addr &&
+        below->phys + below->bytes == phys && below->protection == protection) {
+        below->bytes += bytes;
+        views_changed();
+    } else {
+        insert_alias(s, {addr, bytes, phys, protection});
+    }
+    mappings_changed();
 }
 
 void deferred_guest_results_unmap(uint64_t addr, uint64_t bytes) {
@@ -598,7 +645,11 @@ void deferred_guest_results_unmap(uint64_t addr, uint64_t bytes) {
     State& s = state();
     // Open the pages even in the view that goes away: the caller may find that it cannot unmap.
     bring_range_home(s, addr, addr + bytes, GuestResultReader::Mapping);
+    if (alias_after(s, addr) == s.aliases + s.alias_count ||
+        alias_after(s, addr)->addr >= addr + bytes)
+        return;   // no direct memory: nobody's picture of it changes
     remove_aliases(s, addr, addr + bytes);
+    mappings_changed();
 }
 
 void deferred_guest_results_reprotect(uint64_t addr, uint64_t bytes, int protection) {
@@ -848,6 +899,10 @@ uint64_t defer_guest_result(const DeferredGuestResult& made) {
     }
     enforce_budget(version);
     return version;
+}
+
+uint64_t direct_memory_mapping_serial() {
+    return g_mapping_serial.load(std::memory_order_acquire);
 }
 
 uint64_t guest_view_serial() {

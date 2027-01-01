@@ -165,6 +165,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/compute_wave_admission.hpp"
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
+#include "shared/live/linear_store_in_place.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
@@ -207,8 +208,9 @@ LiveComputeBufferDescriptorPlan plan_live_compute_buffer_descriptors(
         if (descriptor.descriptor_count == kDescriptorArityUnknown ||
             (array && descriptor.descriptor_count != runtime_count) ||
             (!array && descriptor.descriptor_count != 1u) ||
-            (array && (!descriptor_indexing_support || descriptor.atomic_access ||
-                       (descriptor.writable && !resource->guest_table))))
+            (array &&
+             (!descriptor_indexing_support ||
+              ((descriptor.writable || descriptor.atomic_access) && !resource->guest_table))))
             return plan;
         if (total + runtime_count > UINT32_MAX) return plan;
 
@@ -6353,8 +6355,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             // A linear result that waits for its reader must not be read back from guest memory here.
             const bool linear_waits = bi.retile_buffer && bi.retile_parameters.linear_copy;
+            // What the GPU stored in place may have padded rows; these are tight.
             const uint8_t* layout_source =
-                tile_mapped_bytes || linear_waits ? native_texels : packed;
+                tile_mapped_bytes || linear_waits || bi.tail_store ? native_texels : packed;
             bool alias_writeback_used = false;
             if (deferred_bytes || bi.tail_store) {
             } else if (bi.retile_buffer) {
@@ -7102,28 +7105,16 @@ static bool may_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
     return item.may_be_chained &&
            (ctx.borrowed || g_chain_on_own_device_for_test.load(std::memory_order_relaxed));
 }
+static prosper::frontend::WhyWaited why_not_chained(const VulkanComputeContext& ctx,
+                                                    const prosper::gpu::ComputeItem& item,
+                                                    const DispatchOwned& owned) {
+    if (!may_be_chained(ctx, item)) return {.text = "its place in the submission"};
+    if (!ctx.completion_memory) return {.text = "no completion numbers"};
+    return prosper::frontend::why_results_need_a_wait(owned.buffers, owned.images);
+}
 static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
                            const DispatchOwned& owned) {
-    using namespace prosper::gpu;
-    if (!may_be_chained(ctx, item) || !ctx.completion_memory) return false;
-    for (const BoundBuffer& buffer : owned.buffers)
-        if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place) return false;
-    for (const BoundImage& image : owned.images) {
-        if (!image.storage_writeback || image.alias_of != SIZE_MAX || image.imported) continue;
-        const ShaderResource& r = *image.resource;
-        LiveTargetPixelFormat format{};
-        const bool renderer_takes_a_copy =
-            !image.mirror_destination_recorded && !image.mirror_result_to_imported &&
-            prosper::frontend::renderer_takes_cpu_snapshot(image, r, format);
-        const bool order_matters = image.tail_store
-                                       ? image.overlaps_other_output
-                                       : image.final_output_conflict || image.prior_output_conflict;
-        if (!(image.retile_buffer || image.tail_store) || image.storage_write_mask || r.host_data ||
-            !r.gpu_addr || order_matters || renderer_takes_a_copy ||
-            (r.gpu_addr | image.guest_bytes) & 0xfffu)
-            return false;
-    }
-    return true;
+    return !why_not_chained(ctx, item, owned);
 }
 
 bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
@@ -10351,6 +10342,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              .guest_bytes = guest_bytes,
                                              .linear_bytes = linear_guest_bytes,
                                              .bytes_per_texel = static_cast<uint32_t>(guest_texel),
+                                             .row_pitch = bi.guest_row_pitch,
                                              .array = dim_2d_array && r->depth > 1,
                                              .volume = dim_3d && r->depth > 1,
                                              .discrete = compute_memory_is_discrete()},
@@ -10850,8 +10842,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool on_gpu =
                         needs_sampled_upload && !sampled_dcc_fast_clear && !bpb && !trace &&
                         native_texels && bi.mip_levels == 1 && !dim_cube_stacked &&
-                        !native_cube_sampled && !cube_face_as_2d && !bi.guest_row_pitch &&
-                        !gpu_detile_disabled() &&
+                        !native_cube_sampled && !cube_face_as_2d && !gpu_detile_disabled() &&
                         bi.detile_seed.prepare(
                             ctx,
                             {.resource = r,
@@ -10860,6 +10851,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                              .guest_bytes = need,
                              .linear_bytes = static_cast<uint64_t>(volume_texels) * texel_bytes,
                              .bytes_per_texel = texel_bytes,
+                             .row_pitch = bi.guest_row_pitch,
                              .array = sampled_array,
                              .volume = !sampled_array &&
                                        prosper::gpu::volume_layout_applies(*r, texel_bytes),
@@ -11469,6 +11461,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
+                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi)) continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||
@@ -11963,6 +11956,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                            &buffer, nullptr});
             }
         }
+        // An unchanged image saves its writeback, but to know that the CPU waits for the dispatch. Next
+        // to the GPU there is no writeback when the result may stay where it is (Ninja Gaiden 4
+        // waited 7 ms per frame for such answers).
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+        static const bool compare_always = PROSPER_ENV_ON("PROSPER_COMPARE_KEPT_RESULTS");
+        if (!compare_always && !compute_memory_is_discrete() && compare_targets.empty() &&
+            !device_indirect && !trace && !perf_capture_timing && !device_buffers.has_results() &&
+            can_be_chained(ctx, item, *owned))
+            for (BoundImage& image : images)
+                if (std::exchange(image.result_baseline, VK_NULL_HANDLE))
+                    ctx.discard_cached_image_result(image.cache_key);
         for (size_t i = 0; i < images.size(); ++i) {
             BoundImage& image = images[i];
             if (image.storage_writeback && !image.tail_store && !image.prior_output_conflict &&
@@ -12804,6 +12808,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                           : VkExtent3D{r->width, bi.stacked_cube ? r->height * 6u : r->height,
                                        bi.array_layers > 1 ? 1u : bi.texel_depth};
             }
+            if (bi.detile_seed.ready) {
+                mip_regions[0].bufferOffset = bi.detile_seed.offset();
+                mip_regions[0].bufferRowLength = bi.detile_seed.row_texels();
+            }
             // No texels for a query-only binding -- see BoundImage::query_only_shape.
             if (const VkClearColorValue* cleared = bi.cleared_value()) {
                 vkCmdClearColorImage(command, bi.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -12964,6 +12972,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (bi.retile_parameters.linear_copy && bi.retile_buffer) {
                     prosper::frontend::record_linear_result(command, bi.image, bi.retile_buffer,
                                                             region);
+                } else if (bi.linear_store.imageExtent.width) {
+                    prosper::frontend::record_linear_store(command, bi);
                 } else if (bi.tail_store) {
                     ctx.retile_pipelines[size_t(bi.retile_parameters.kind)].record(
                         command, staging[i], bi.tail_store, bi.retile_set, bi.retile_parameters);
@@ -13339,7 +13349,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             prosper::frontend::note_compute_fence_wait(item, fence_waited, wait_result);
             prosper::frontend::compute_wait_census().add(
                 prosper::frontend::dispatch_result_kind(buffers, images, !compare_targets.empty()),
-                fence_waited, item.code_addr, buffers);
+                fence_waited, item.code_addr,
+                !compare_targets.empty() && can_be_chained(ctx, item, *owned)
+                    ? prosper::frontend::WhyWaited{.text = "only to see whether it changed"}
+                    : why_not_chained(ctx, item, *owned));
             if (!vk_ok(wait_result, "queue-wait")) {
                 // cleanup() releases resources referenced by the command buffer, including a borrowed
                 // renderer image's pin. With that image bound, in-flight work still references it and

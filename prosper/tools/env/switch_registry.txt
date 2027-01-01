@@ -124,6 +124,7 @@ PROSPER_CLOCKFENCE_LOG  unclassified
 PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB  unclassified
 PROSPER_COLORSTATETRACE  unclassified
 PROSPER_COMMAND_POOL_CACHE  unclassified
+PROSPER_COMPARE_KEPT_RESULTS  diagnostic  # A/B: wait for a compute result that could stay on the GPU, to see whether it changed
 PROSPER_COMPUTE  unclassified
 PROSPER_COMPUTELOG  unclassified
 PROSPER_COMPUTELOG_CHANGED  unclassified
@@ -427,6 +428,7 @@ PROSPER_GUEST_FS  unclassified
 PROSPER_GUEST_MEMORY_COPIES  host-capability  # a discrete GPU copies compute buffers from and to guest memory itself (on by default on Windows)
 PROSPER_GUEST_MEMORY_IMPORT  host-capability  # shaders bind guest memory although that was not measured on this kind of device
 PROSPER_GUEST_SLEEP_LEGACY  unclassified
+PROSPER_GUEST_WAITS  diagnostic  # at exit: which guest threads slept longest, where, and who woke them
 PROSPER_GUEST_WRITABLE_LOCAL_TEXT_CACHE  unclassified
 PROSPER_GUEST_WRITE_WATCH  unclassified
 PROSPER_HASH_STATS  unclassified
@@ -737,6 +739,7 @@ PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
 PROSPER_NO_SUBMIT_PARKING  selector  #5671  # fold past an unsatisfied WAIT_REG_MEM instead of letting the other queues run
 PROSPER_NO_SUBMIT_TEXTURE_DECODE_SCOPE  unclassified
 PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified
+PROSPER_NO_STORING_DRAWS  diagnostic  # =1 drops draws without a target although their vertex program stores to memory, as before, for comparisons
 PROSPER_NO_SUBMIT_THREAD  diagnostic  # =1 calls vkQueueSubmit on the thread that recorded the work, for comparisons
 PROSPER_NO_SWIZZLE  unclassified
 PROSPER_NO_TAIL_LEVEL_SAMPLING  diagnostic  # control arm: a draw reads a rendered mip-tail level through guest memory

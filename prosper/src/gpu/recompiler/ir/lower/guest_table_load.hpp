@@ -39,8 +39,13 @@ struct GuestTableReader {
     // Zero when not present. `coherent`: it must see what other workgroups stored.
     uint32_t load(const Place& place, uint32_t dword, bool coherent = false) const;
     // For the lanes in `when` that run. Tells the host which memory changed.
+    // Both need `written`.
     void store(const RegState& rs, const Place& place, uint32_t when, uint32_t value,
                bool coherent) const;
+    // A 32-bit atomic, as `store`. What memory held, or zero where nothing happened.
+    uint32_t atomic(const RegState& rs, const Place& place, uint32_t when, uint32_t op,
+                    uint32_t value, uint32_t compare) const;
+    uint32_t mark_written(const RegState& rs, const Place& place, uint32_t when) const;
     // Tells the host, for the lanes in `when` that run.
     void note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
               uint32_t pc) const;

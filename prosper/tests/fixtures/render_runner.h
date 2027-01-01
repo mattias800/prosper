@@ -11087,9 +11087,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 // upload path used to `break` the caller's resource loop and now returns false for the
                 // caller to do the same, and `r.set`/`r.binding`/`r.buffer_identity` became parameters
                 // so the body no longer reaches for the enclosing resource.
-                auto resolve_buffer_upload =
-                    [&](const uint32_t* words, size_t word_count, uint64_t identity,
-                        uint64_t direct_guest_addr, uint32_t set, uint32_t binding, size_t& buffer_index_out) -> bool {
+            auto resolve_buffer_upload =
+                [&](const uint32_t* words, size_t word_count, uint64_t identity,
+                    uint64_t direct_guest_addr, uint32_t set, uint32_t binding,
+                    size_t& buffer_index_out, const KeptUploads::Words& kept_words = {}) -> bool {
                 if (!words || !word_count) {
                     words = &zero_buffer_word;
                     word_count = 1;
@@ -11144,8 +11145,12 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         buffer_index = memo_found->second;
                         if (can_memo_slot) {
                             auto& slot = buffer_upload_slot_memo[set][binding];
-                            slot.pass_id1 = slot.pass_id0; slot.key1 = slot.key0; slot.index1 = slot.index0;
-                            slot.pass_id0 = current_pass_id; slot.key0 = memo_key; slot.index0 = buffer_index;
+                            slot.pass_id1 = slot.pass_id0;
+                            slot.key1 = slot.key0;
+                            slot.index1 = slot.index0;
+                            slot.pass_id0 = current_pass_id;
+                            slot.key0 = memo_key;
+                            slot.index0 = buffer_index;
                         }
                         ++resource_reuse_stats.buffer_ref_memo_hits;
                         ++backend_hash_stats_totals().memo_hits;
@@ -11154,291 +11159,321 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (buffer_index != SIZE_MAX) {
                     // repeat reference within this call — resolved without hashing (#1268)
                 } else {
-                // A unique-tag key can never match an existing entry (the tag differs from every
-                // other key and operator== checks all scalars before the memcmp), so its content
-                // hash contributes nothing to the lookup — skip it (#1268).
-                //
-                // Large buffers also take a unique tag: cross-pointer content dedup is kept for
-                // SMALL buffers only (<= kSharedBufferHashDedupMaxDwords). Measured live on Blue
-                // Prince's loading submits, the content-hash lookup had ZERO dedup hits across
-                // 556K hashed references while costing ~1.8 GiB/s of FNV over ~97 KiB average
-                // payloads — pure waste at exactly the draw volume where it hurts. Repeat
-                // references to a large range still resolve through the per-call memo above;
-                // what a large buffer loses is only the merge of two DIFFERENT-pointer,
-                // identical-content references within one call, which the live data shows never
-                // happens. Small buffers (per-draw UBO-sized, the tests' contract) keep the full
-                // hash + memcmp dedup exactly as before.
-                constexpr size_t kSharedBufferHashDedupMaxDwords = 1024;   // 4 KiB
-                // Asked first: what the GPU reads where it is has no upload to save by comparing bytes.
-                prosper::gpu::GuestMemoryWindow in_place;
-                if (shareable && direct_guest_addr && !buffer_verify_enabled)
-                    in_place = draw_guest_window(ctx, direct_guest_addr,
-                                                 static_cast<VkDeviceSize>(word_count) * 4,
-                                                 guest_stores().in_place);
-                const bool hash_dedup =
-                    shareable && !in_place && word_count <= kSharedBufferHashDedupMaxDwords;
-                uint64_t content_hash = 0;
-                if (hash_dedup) {
-                    const ResourcePhaseTimer phase_hash(timing_enabled, &res_buffer_hash_ms);
-                    content_hash = hash_buffer_words(words, word_count);
-                    ++resource_reuse_stats.buffer_hash_calls;
-                    resource_reuse_stats.buffer_hash_dwords += word_count;
-                    ++backend_hash_stats_totals().hash_calls;
-                    backend_hash_stats_totals().hash_dwords += word_count;
-                } else if (shareable) {
-                    ++resource_reuse_stats.buffer_hash_skipped_large;
-                    resource_reuse_stats.buffer_skipped_large_dwords += word_count;
-                    ++backend_hash_stats_totals().skipped_large;
-                } else {
-                    ++resource_reuse_stats.buffer_hash_skipped_unique;
-                    ++backend_hash_stats_totals().skipped_unique;
-                }
-                SharedBufferKey buffer_key{};
-                auto buffer_found = shared_buffer_indices.end();
-                if (hash_dedup) {
-                    buffer_key = SharedBufferKey{
-                        words, word_count, identity, content_hash, 0};
-                    const ResourcePhaseTimer phase_index(timing_enabled,
-                                                         &res_buffer_index_find_ms);
-                    if (!shared_buffer_indices.empty()) {
-                        buffer_found = shared_buffer_indices.find(buffer_key);
+                    // A unique-tag key can never match an existing entry (the tag differs from every
+                    // other key and operator== checks all scalars before the memcmp), so its content
+                    // hash contributes nothing to the lookup — skip it (#1268).
+                    //
+                    // Large buffers also take a unique tag: cross-pointer content dedup is kept for
+                    // SMALL buffers only (<= kSharedBufferHashDedupMaxDwords). Measured live on Blue
+                    // Prince's loading submits, the content-hash lookup had ZERO dedup hits across
+                    // 556K hashed references while costing ~1.8 GiB/s of FNV over ~97 KiB average
+                    // payloads — pure waste at exactly the draw volume where it hurts. Repeat
+                    // references to a large range still resolve through the per-call memo above;
+                    // what a large buffer loses is only the merge of two DIFFERENT-pointer,
+                    // identical-content references within one call, which the live data shows never
+                    // happens. Small buffers (per-draw UBO-sized, the tests' contract) keep the full
+                    // hash + memcmp dedup exactly as before.
+                    constexpr size_t kSharedBufferHashDedupMaxDwords = 1024;   // 4 KiB
+                    // Asked first: what the GPU reads where it is has no upload to save by comparing bytes.
+                    prosper::gpu::GuestMemoryWindow in_place;
+                    if (shareable && direct_guest_addr && !buffer_verify_enabled)
+                        in_place = draw_guest_window(ctx, direct_guest_addr,
+                                                     static_cast<VkDeviceSize>(word_count) * 4,
+                                                     guest_stores().in_place);
+                    const bool hash_dedup =
+                        shareable && !in_place && word_count <= kSharedBufferHashDedupMaxDwords;
+                    uint64_t content_hash = 0;
+                    if (hash_dedup) {
+                        const ResourcePhaseTimer phase_hash(timing_enabled, &res_buffer_hash_ms);
+                        content_hash = hash_buffer_words(words, word_count);
+                        ++resource_reuse_stats.buffer_hash_calls;
+                        resource_reuse_stats.buffer_hash_dwords += word_count;
+                        ++backend_hash_stats_totals().hash_calls;
+                        backend_hash_stats_totals().hash_dwords += word_count;
+                    } else if (shareable) {
+                        ++resource_reuse_stats.buffer_hash_skipped_large;
+                        resource_reuse_stats.buffer_skipped_large_dwords += word_count;
+                        ++backend_hash_stats_totals().skipped_large;
+                    } else {
+                        ++resource_reuse_stats.buffer_hash_skipped_unique;
+                        ++backend_hash_stats_totals().skipped_unique;
                     }
-                }
-                if (buffer_found != shared_buffer_indices.end()) {
-                    buffer_index = buffer_found->second;
-                } else {
-                    buffer_index = shared_buffers.size();
-                    SharedBufferUpload upload;
-                    const VkDeviceSize bytes = static_cast<VkDeviceSize>(word_count) * 4;
-                    if (in_place) {
-                        upload.in_place = true;
-                        upload.buffer = in_place.buffer;
-                        upload.offset = in_place.offset;
-                        upload.range = bytes;
-                    }
-                    // Small uniforms keep the existing arena/hash route. The exact current
-                    // materialized span is authoritative, including hosted sources and padded tails.
-                    // Prefer one complete retained range over separate retained children. The
-                    // planner has already proved complete read-only shaders and direct backing.
-                    // The existing watch delays arming until two equal byte comparisons have
-                    // established stable contents. GPU notifications also follow physical aliases;
-                    // when coverage is unknown, the cache falls back to exact comparison.
-                    const size_t group_index =
-                        !in_place && direct_guest_addr && identity == direct_guest_addr &&
-                                reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
-                                bytes >= 4096
-                            ? find_buffer_range(buffer_range_groups, direct_guest_addr, bytes,
-                                                storage_buffer_alignment)
-                            : buffer_range_groups.size();
-                    if (shareable && !in_place && bytes >= 4096 && !readonly_buffer_pass &&
-                        group_index == buffer_range_groups.size())
-                        resource_reuse_stats.buffer_resident_ineligible_bytes += bytes;
-                    bool range_shared = static_cast<bool>(in_place);   // nothing left to upload
-                    if (group_index != buffer_range_groups.size() && range_residency_limit &&
-                        buffer_range_groups[group_index].bytes >= resident_render_buffer_range_min_bytes()) {
-                        auto& owner = buffer_range_uploads[group_index];
-                        if (!owner.resident_attempted) {
-                            owner.resident_attempted = true;
-                            const auto& group = buffer_range_groups[group_index];
-                            const auto* source = reinterpret_cast<const void*>(
-                                static_cast<uintptr_t>(group.address));
-                            const ResidentRenderBufferKey key{group.address, group.bytes};
-                            resident_range_census().begin_candidate(key, set, binding);
-                            const ResourcePhaseTimer phase_resident(timing_enabled,
-                                                                    &res_buffer_resident_ms);
-                            auto& cache = resident_render_buffer_cache();
-                            const auto copied_before = resource_reuse_stats.buffer_upload_bytes;
-                            const uint64_t watched_addr = readonly_buffer_watch ? group.address : 0;
-                            owner.upload.resident = cache.find(ctx.dev, key, source,
-                                resource_reuse_stats, watched_addr,
-                                timing_enabled ? &res_buffer_watch_ms : nullptr, set, binding);
-                            if (!owner.upload.resident)
-                                owner.upload.resident = cache.admit(ctx, key, source,
-                                    range_residency_limit, resource_reuse_stats, watched_addr,
-                                    timing_enabled ? &res_buffer_watch_ms : nullptr, set, binding,
-                                    resident_render_buffer_range_reclaim_enabled());
-                            if (owner.upload.resident) {
-                                const auto& retained = owner.upload.resident->storage;
-                                owner.upload.buffer = retained.buffer;
-                                owner.upload.mapped = retained.mapped;
-                                owner.upload.range = group.bytes;
-                                if (resource_reuse_stats.buffer_upload_bytes != copied_before) {
-                                    ++resource_reuse_stats.buffer_range_uploads;
-                                    resource_reuse_stats.buffer_range_upload_bytes += group.bytes;
-                                }
-                            } else resource_reuse_stats.buffer_resident_declined_bytes += group.bytes;
-                        }
-                        if (owner.upload.resident) {
-                            const auto& group = buffer_range_groups[group_index];
-                            upload = owner.upload;
-                            upload.offset += direct_guest_addr - group.address;
-                            upload.range = bytes;
-                            range_shared = true;
-                            ++resource_reuse_stats.buffer_range_bindings;
-                            resource_reuse_stats.buffer_range_bound_bytes += bytes;
+                    SharedBufferKey buffer_key{};
+                    auto buffer_found = shared_buffer_indices.end();
+                    if (hash_dedup) {
+                        buffer_key = SharedBufferKey{words, word_count, identity, content_hash, 0};
+                        const ResourcePhaseTimer phase_index(timing_enabled,
+                                                             &res_buffer_index_find_ms);
+                        if (!shared_buffer_indices.empty()) {
+                            buffer_found = shared_buffer_indices.find(buffer_key);
                         }
                     }
-                    if (!range_shared && shareable && bytes >= 4096 && readonly_buffer_pass) {
-                        const ResourcePhaseTimer phase_resident(timing_enabled, &res_buffer_resident_ms);
-                        auto& cache = resident_render_buffer_cache();
-                        const ResidentRenderBufferKey key{identity, bytes};
-                        upload.resident = cache.find(ctx.dev, key, words, resource_reuse_stats,
-                            readonly_buffer_watch ? direct_guest_addr : 0,
-                            timing_enabled ? &res_buffer_watch_ms : nullptr);
-                        if (!upload.resident)
-                            upload.resident = cache.admit(ctx, key, words,
-                                resident_render_buffer_limit(), resource_reuse_stats,
-                                readonly_buffer_watch ? direct_guest_addr : 0,
-                                timing_enabled ? &res_buffer_watch_ms : nullptr);
-                        if (upload.resident) {
-                            const auto& retained = upload.resident->storage;
-                            upload.buffer = retained.buffer;
-                            upload.mapped = retained.mapped;
+                    if (buffer_found != shared_buffer_indices.end()) {
+                        buffer_index = buffer_found->second;
+                    } else {
+                        buffer_index = shared_buffers.size();
+                        SharedBufferUpload upload;
+                        const VkDeviceSize bytes = static_cast<VkDeviceSize>(word_count) * 4;
+                        if (in_place) {
+                            upload.in_place = true;
+                            upload.buffer = in_place.buffer;
+                            upload.offset = in_place.offset;
                             upload.range = bytes;
-                        } else resource_reuse_stats.buffer_resident_declined_bytes += bytes;
-                    }
-                    if (!upload.resident && !range_shared) {
-                        if (group_index != buffer_range_groups.size()) {
-                            const auto& group = buffer_range_groups[group_index];
-                            auto& owner = buffer_range_uploads[group_index];
-                            if (!owner.attempted) {
-                                owner.attempted = true;
-                                take_submit_copy(group.address, group.bytes, owner.upload);
-                                if (!owner.upload.resident) {
-                                    const ResourcePhaseTimer phase_acquire(timing_enabled,
-                                        &res_buffer_acquire_ms);
-                                    acquire_buffer_arena_slice(group.bytes, owner.upload);
-                                }
-                                if (owner.upload.arena) {
-                                    void* destination =
-                                        static_cast<uint8_t*>(owner.upload.mapped) + owner.upload.offset;
-                                    const void* source = reinterpret_cast<const void*>(
-                                        static_cast<uintptr_t>(group.address));
-                                    if (batch_buffer_range_copies) {
-                                        buffer_range_copy_jobs.push_back(
-                                            {destination, source, static_cast<size_t>(group.bytes)});
-                                    } else {
-                                        const ResourcePhaseTimer phase_copy(timing_enabled,
-                                            &res_buffer_copy_ms);
-                                        parallel_render_memcpy(destination, source,
-                                                               static_cast<size_t>(group.bytes));
-                                    }
-                                    prosper::frontend::host_buffer_census().note(group.address,
-                                                                                 group.bytes);
-                                    ++resource_reuse_stats.buffer_range_uploads;
-                                    resource_reuse_stats.buffer_range_upload_bytes += group.bytes;
-                                    resource_reuse_stats.buffer_upload_bytes += group.bytes;
-                                }
+                        }
+                        if (!in_place && kept_words) {
+                            upload.resident = kept_uploads().find_or_upload(ctx, kept_words);
+                            if (upload.resident) {
+                                upload.buffer = upload.resident->storage.buffer;
+                                upload.mapped = upload.resident->storage.mapped;
+                                upload.range = bytes;
                             }
-                            const VkDeviceSize delta = direct_guest_addr - group.address;
-                            if ((owner.upload.arena || owner.upload.resident) &&
-                                owner.upload.offset <= UINT64_MAX - delta) {
+                        }
+                        // Small uniforms keep the existing arena/hash route. The exact current
+                        // materialized span is authoritative, including hosted sources and padded tails.
+                        // Prefer one complete retained range over separate retained children. The
+                        // planner has already proved complete read-only shaders and direct backing.
+                        // The existing watch delays arming until two equal byte comparisons have
+                        // established stable contents. GPU notifications also follow physical aliases;
+                        // when coverage is unknown, the cache falls back to exact comparison.
+                        const size_t group_index =
+                            !in_place && direct_guest_addr && identity == direct_guest_addr &&
+                                    reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
+                                    bytes >= 4096
+                                ? find_buffer_range(buffer_range_groups, direct_guest_addr, bytes,
+                                                    storage_buffer_alignment)
+                                : buffer_range_groups.size();
+                        if (shareable && !in_place && bytes >= 4096 && !readonly_buffer_pass &&
+                            group_index == buffer_range_groups.size())
+                            resource_reuse_stats.buffer_resident_ineligible_bytes += bytes;
+                        bool range_shared = static_cast<bool>(in_place);   // nothing left to upload
+                        if (group_index != buffer_range_groups.size() && range_residency_limit &&
+                            buffer_range_groups[group_index].bytes >=
+                                resident_render_buffer_range_min_bytes()) {
+                            auto& owner = buffer_range_uploads[group_index];
+                            if (!owner.resident_attempted) {
+                                owner.resident_attempted = true;
+                                const auto& group = buffer_range_groups[group_index];
+                                const auto* source = reinterpret_cast<const void*>(
+                                    static_cast<uintptr_t>(group.address));
+                                const ResidentRenderBufferKey key{group.address, group.bytes};
+                                resident_range_census().begin_candidate(key, set, binding);
+                                const ResourcePhaseTimer phase_resident(timing_enabled,
+                                                                        &res_buffer_resident_ms);
+                                auto& cache = resident_render_buffer_cache();
+                                const auto copied_before = resource_reuse_stats.buffer_upload_bytes;
+                                const uint64_t watched_addr =
+                                    readonly_buffer_watch ? group.address : 0;
+                                owner.upload.resident = cache.find(
+                                    ctx.dev, key, source, resource_reuse_stats, watched_addr,
+                                    timing_enabled ? &res_buffer_watch_ms : nullptr, set, binding);
+                                if (!owner.upload.resident)
+                                    owner.upload.resident = cache.admit(
+                                        ctx, key, source, range_residency_limit,
+                                        resource_reuse_stats, watched_addr,
+                                        timing_enabled ? &res_buffer_watch_ms : nullptr, set,
+                                        binding, resident_render_buffer_range_reclaim_enabled());
+                                if (owner.upload.resident) {
+                                    const auto& retained = owner.upload.resident->storage;
+                                    owner.upload.buffer = retained.buffer;
+                                    owner.upload.mapped = retained.mapped;
+                                    owner.upload.range = group.bytes;
+                                    if (resource_reuse_stats.buffer_upload_bytes != copied_before) {
+                                        ++resource_reuse_stats.buffer_range_uploads;
+                                        resource_reuse_stats.buffer_range_upload_bytes +=
+                                            group.bytes;
+                                    }
+                                } else
+                                    resource_reuse_stats.buffer_resident_declined_bytes +=
+                                        group.bytes;
+                            }
+                            if (owner.upload.resident) {
+                                const auto& group = buffer_range_groups[group_index];
                                 upload = owner.upload;
-                                upload.offset += delta;
-                                upload.range = bytes; // Preserve descriptor bounds, including robust OOB.
+                                upload.offset += direct_guest_addr - group.address;
+                                upload.range = bytes;
                                 range_shared = true;
                                 ++resource_reuse_stats.buffer_range_bindings;
                                 resource_reuse_stats.buffer_range_bound_bytes += bytes;
                             }
                         }
-                    }
-                    if (!upload.resident && !range_shared && shareable && direct_guest_addr &&
-                        identity == direct_guest_addr &&
-                        reinterpret_cast<uintptr_t>(words) == direct_guest_addr)
-                        take_submit_copy(direct_guest_addr, bytes, upload);
-                    if (!upload.resident && !range_shared && use_buffer_arena) {
-                        const ResourcePhaseTimer phase_acquire(timing_enabled,
-                                                               &res_buffer_acquire_ms);
-                        acquire_buffer_arena_slice(bytes, upload);
-                    }
-                    const bool placed = upload.resident || upload.arena || upload.in_place;
-                    if (!placed && reuse_host_buffers) {
-                        const ResourcePhaseTimer phase_acquire(timing_enabled,
-                                                               &res_buffer_acquire_ms);
-                        RenderHostBuffer pooled = acquire_render_host_buffer(ctx, bytes);
-                        upload.buffer = pooled.buffer;
-                        upload.memory = pooled.memory;
-                        upload.mapped = pooled.mapped;
-                        upload.bytes = pooled.bytes;
-                        upload.allocation_bytes = pooled.allocation_bytes;
-                        upload.pooled = upload.buffer && upload.memory && upload.mapped;
-                    }
-                    if (!placed && !upload.pooled) {
-                        // create+allocate+map+copy, all of it. Neither `acquire` nor `copy` saw
-                        // this branch, so a payload that misses both the arena and the pool cost
-                        // a full Vulkan allocation that read as free.
-                        const ResourcePhaseTimer phase_create(timing_enabled,
-                                                              &res_buffer_create_ms);
-                        RenderBufferUploadFailureStep failure =
-                            create_transient_storage_buffer_upload(
-                                ctx, words, bytes, upload.buffer, upload.memory);
-                        if (failure != RenderBufferUploadFailureStep::None) {
-                            static std::atomic<uint32_t> failure_logs{0};
-                            if (failure_logs.fetch_add(1, std::memory_order_relaxed) < 32)
-                                std::fprintf(
-                                    stderr,
-                                    "[buffer-upload-failed] set=%u binding=%u requested=%llu "
-                                    "step=%s — substituting one zero word\n",
-                                    set, binding, (unsigned long long)bytes,
-                                    render_buffer_upload_failure_name(failure));
-                            upload = {};
-                            failure = create_transient_storage_buffer_upload(
-                                ctx, &zero_buffer_word, sizeof(zero_buffer_word),
-                                upload.buffer, upload.memory);
+                        if (!upload.resident && !range_shared && shareable && bytes >= 4096 &&
+                            readonly_buffer_pass) {
+                            const ResourcePhaseTimer phase_resident(timing_enabled,
+                                                                    &res_buffer_resident_ms);
+                            auto& cache = resident_render_buffer_cache();
+                            const ResidentRenderBufferKey key{identity, bytes};
+                            upload.resident =
+                                cache.find(ctx.dev, key, words, resource_reuse_stats,
+                                           readonly_buffer_watch ? direct_guest_addr : 0,
+                                           timing_enabled ? &res_buffer_watch_ms : nullptr);
+                            if (!upload.resident)
+                                upload.resident =
+                                    cache.admit(ctx, key, words, resident_render_buffer_limit(),
+                                                resource_reuse_stats,
+                                                readonly_buffer_watch ? direct_guest_addr : 0,
+                                                timing_enabled ? &res_buffer_watch_ms : nullptr);
+                            if (upload.resident) {
+                                const auto& retained = upload.resident->storage;
+                                upload.buffer = retained.buffer;
+                                upload.mapped = retained.mapped;
+                                upload.range = bytes;
+                            } else
+                                resource_reuse_stats.buffer_resident_declined_bytes += bytes;
+                        }
+                        if (!upload.resident && !range_shared) {
+                            if (group_index != buffer_range_groups.size()) {
+                                const auto& group = buffer_range_groups[group_index];
+                                auto& owner = buffer_range_uploads[group_index];
+                                if (!owner.attempted) {
+                                    owner.attempted = true;
+                                    take_submit_copy(group.address, group.bytes, owner.upload);
+                                    if (!owner.upload.resident) {
+                                        const ResourcePhaseTimer phase_acquire(
+                                            timing_enabled, &res_buffer_acquire_ms);
+                                        acquire_buffer_arena_slice(group.bytes, owner.upload);
+                                    }
+                                    if (owner.upload.arena) {
+                                        void* destination =
+                                            static_cast<uint8_t*>(owner.upload.mapped) +
+                                            owner.upload.offset;
+                                        const void* source = reinterpret_cast<const void*>(
+                                            static_cast<uintptr_t>(group.address));
+                                        if (batch_buffer_range_copies) {
+                                            buffer_range_copy_jobs.push_back(
+                                                {destination, source,
+                                                 static_cast<size_t>(group.bytes)});
+                                        } else {
+                                            const ResourcePhaseTimer phase_copy(
+                                                timing_enabled, &res_buffer_copy_ms);
+                                            parallel_render_memcpy(
+                                                destination, source,
+                                                static_cast<size_t>(group.bytes));
+                                        }
+                                        prosper::frontend::host_buffer_census().note(group.address,
+                                                                                     group.bytes);
+                                        ++resource_reuse_stats.buffer_range_uploads;
+                                        resource_reuse_stats.buffer_range_upload_bytes +=
+                                            group.bytes;
+                                        resource_reuse_stats.buffer_upload_bytes += group.bytes;
+                                    }
+                                }
+                                const VkDeviceSize delta = direct_guest_addr - group.address;
+                                if ((owner.upload.arena || owner.upload.resident) &&
+                                    owner.upload.offset <= UINT64_MAX - delta) {
+                                    upload = owner.upload;
+                                    upload.offset += delta;
+                                    upload.range =
+                                        bytes;   // Preserve descriptor bounds, including robust OOB.
+                                    range_shared = true;
+                                    ++resource_reuse_stats.buffer_range_bindings;
+                                    resource_reuse_stats.buffer_range_bound_bytes += bytes;
+                                }
+                            }
+                        }
+                        if (!upload.resident && !range_shared && shareable && direct_guest_addr &&
+                            identity == direct_guest_addr &&
+                            reinterpret_cast<uintptr_t>(words) == direct_guest_addr)
+                            take_submit_copy(direct_guest_addr, bytes, upload);
+                        if (!upload.resident && !range_shared && use_buffer_arena) {
+                            const ResourcePhaseTimer phase_acquire(timing_enabled,
+                                                                   &res_buffer_acquire_ms);
+                            acquire_buffer_arena_slice(bytes, upload);
+                        }
+                        const bool placed = upload.resident || upload.arena || upload.in_place;
+                        if (!placed && reuse_host_buffers) {
+                            const ResourcePhaseTimer phase_acquire(timing_enabled,
+                                                                   &res_buffer_acquire_ms);
+                            RenderHostBuffer pooled = acquire_render_host_buffer(ctx, bytes);
+                            upload.buffer = pooled.buffer;
+                            upload.memory = pooled.memory;
+                            upload.mapped = pooled.mapped;
+                            upload.bytes = pooled.bytes;
+                            upload.allocation_bytes = pooled.allocation_bytes;
+                            upload.pooled = upload.buffer && upload.memory && upload.mapped;
+                        }
+                        if (!placed && !upload.pooled) {
+                            // create+allocate+map+copy, all of it. Neither `acquire` nor `copy` saw
+                            // this branch, so a payload that misses both the arena and the pool cost
+                            // a full Vulkan allocation that read as free.
+                            const ResourcePhaseTimer phase_create(timing_enabled,
+                                                                  &res_buffer_create_ms);
+                            RenderBufferUploadFailureStep failure =
+                                create_transient_storage_buffer_upload(
+                                    ctx, words, bytes, upload.buffer, upload.memory);
                             if (failure != RenderBufferUploadFailureStep::None) {
+                                static std::atomic<uint32_t> failure_logs{0};
                                 if (failure_logs.fetch_add(1, std::memory_order_relaxed) < 32)
                                     std::fprintf(
                                         stderr,
-                                        "[buffer-upload-failed] set=%u binding=%u zero-word "
-                                        "fallback step=%s — skipping draw\n",
-                                        set, binding,
+                                        "[buffer-upload-failed] set=%u binding=%u requested=%llu "
+                                        "step=%s — substituting one zero word\n",
+                                        set, binding, (unsigned long long)bytes,
                                         render_buffer_upload_failure_name(failure));
-                                return false;   // caller breaks its loop; see the call site
+                                upload = {};
+                                failure = create_transient_storage_buffer_upload(
+                                    ctx, &zero_buffer_word, sizeof(zero_buffer_word), upload.buffer,
+                                    upload.memory);
+                                if (failure != RenderBufferUploadFailureStep::None) {
+                                    if (failure_logs.fetch_add(1, std::memory_order_relaxed) < 32)
+                                        std::fprintf(
+                                            stderr,
+                                            "[buffer-upload-failed] set=%u binding=%u zero-word "
+                                            "fallback step=%s — skipping draw\n",
+                                            set, binding,
+                                            render_buffer_upload_failure_name(failure));
+                                    return false;   // caller breaks its loop; see the call site
+                                }
+                                upload.range = sizeof(zero_buffer_word);
+                                resource_reuse_stats.buffer_upload_bytes +=
+                                    sizeof(zero_buffer_word);
+                                ++resource_reuse_stats.buffer_upload_fallbacks;
+                            } else {
+                                upload.range = bytes;
+                                resource_reuse_stats.buffer_upload_bytes += bytes;
                             }
-                            upload.range = sizeof(zero_buffer_word);
-                            resource_reuse_stats.buffer_upload_bytes += sizeof(zero_buffer_word);
-                            ++resource_reuse_stats.buffer_upload_fallbacks;
-                        } else {
+                        } else if (!upload.resident && !range_shared) {
+                            const ResourcePhaseTimer phase_copy(timing_enabled,
+                                                                &res_buffer_copy_ms);
+                            resource_reuse_stats.buffer_upload_bytes +=
+                                static_cast<uint64_t>(bytes);
+                            prosper::frontend::host_buffer_census().note(direct_guest_addr, bytes);
+                            parallel_render_memcpy(static_cast<uint8_t*>(upload.mapped) +
+                                                       upload.offset,
+                                                   words, static_cast<size_t>(bytes));
                             upload.range = bytes;
-                            resource_reuse_stats.buffer_upload_bytes += bytes;
                         }
-                    } else if (!upload.resident && !range_shared) {
-                        const ResourcePhaseTimer phase_copy(timing_enabled,
-                                                            &res_buffer_copy_ms);
-                        resource_reuse_stats.buffer_upload_bytes += static_cast<uint64_t>(bytes);
-                        prosper::frontend::host_buffer_census().note(direct_guest_addr, bytes);
-                        parallel_render_memcpy(static_cast<uint8_t*>(upload.mapped) + upload.offset,
-                                               words, static_cast<size_t>(bytes));
-                        upload.range = bytes;
+                        {
+                            const ResourcePhaseTimer phase_index(timing_enabled,
+                                                                 &res_buffer_index_insert_ms);
+                            shared_buffers.push_back(upload);
+                            if (hash_dedup) {
+                                shared_buffer_indices.emplace(buffer_key, buffer_index);
+                            }
+                            if (buffer_verify_enabled)
+                                buffer_verify_records.push_back(
+                                    {words, word_count, identity, set, binding, buffer_index});
+                        }
+                        ++resource_reuse_stats.unique_buffers;
+                        ++backend_hash_stats_totals().unique_buffers;
                     }
-                    {
+                    if (shareable) {
                         const ResourcePhaseTimer phase_index(timing_enabled,
-                                                             &res_buffer_index_insert_ms);
-                        shared_buffers.push_back(upload);
-                        if (hash_dedup) {
-                            shared_buffer_indices.emplace(buffer_key, buffer_index);
+                                                             &res_buffer_index_find_ms);
+                        buffer_ref_memo.emplace(memo_key, buffer_index);
+                        if (can_memo_slot) {
+                            auto& slot = buffer_upload_slot_memo[set][binding];
+                            slot.pass_id1 = slot.pass_id0;
+                            slot.key1 = slot.key0;
+                            slot.index1 = slot.index0;
+                            slot.pass_id0 = current_pass_id;
+                            slot.key0 = memo_key;
+                            slot.index0 = buffer_index;
                         }
-                        if (buffer_verify_enabled)
-                            buffer_verify_records.push_back(
-                                {words, word_count, identity, set, binding, buffer_index});
                     }
-                    ++resource_reuse_stats.unique_buffers;
-                    ++backend_hash_stats_totals().unique_buffers;
-                }
-                if (shareable) {
-                    const ResourcePhaseTimer phase_index(timing_enabled,
-                                                         &res_buffer_index_find_ms);
-                    buffer_ref_memo.emplace(memo_key, buffer_index);
-                    if (can_memo_slot) {
-                        auto& slot = buffer_upload_slot_memo[set][binding];
-                        slot.pass_id1 = slot.pass_id0; slot.key1 = slot.key0; slot.index1 = slot.index0;
-                        slot.pass_id0 = current_pass_id; slot.key0 = memo_key; slot.index0 = buffer_index;
-                    }
-                }
                 }
                 buffer_index_out = buffer_index;
                 return true;
-                };
+            };
 
             draw_dii.resize(R.size());
             draw_wr.resize(R.size());
@@ -12533,9 +12568,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         size_t entry_index = SIZE_MAX;
                         // False is the fatal upload path: the zero-word fallback itself failed, so this
                         // draw cannot be bound. Same effect as the `break` this replaced.
-                        if (!resolve_buffer_upload(entry_words, entry_count, entry_identity,
-                                                  direct_range_eligible(r) ? r.direct_guest_buffer_addr : 0,
-                                                  r.set, r.binding, entry_index)) {
+                        if (!resolve_buffer_upload(
+                                entry_words, entry_count, entry_identity,
+                                direct_range_eligible(r) ? r.direct_guest_buffer_addr : 0, r.set,
+                                r.binding, entry_index,
+                                r.table_entries.empty() ? r.kept_words : nullptr)) {
                             entries_ready = false;
                             break;
                         }

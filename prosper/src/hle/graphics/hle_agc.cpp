@@ -23,6 +23,7 @@
 #include "gpu/timeline/gpu_timeline.hpp"
 #include "gpu/present/videoout_present.hpp"
 #include "gpu/execute/mb3_freelist.hpp"   // #1226: per-submit POOLSHIFT window probe
+#include "gpu/execute/storing_draws.hpp"
 #include "hle/graphics/render_cadence.hpp"  // #2837: is a requested render cadence actually sparse?
 #include "diagnostics/env_numeric.hpp"   // #2847: a mistyped cadence must not become 0
 #include "diagnostics/perf/perf_ledger.hpp"   // SampledOutDrawSubmits
@@ -2344,6 +2345,7 @@ static void announce_render_sampling(unsigned cadence, bool skipped, uint64_t sa
 // end: the last one that a piece of it drew.
 static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned& draw_submits,
                                 gpu::SubmitStream& stream, bool pauses) {
+    gpu::run_storing_draws_as_dispatches(st);
     // Native-speed semantic capture happens before renderer sampling. PROSPER_RENDER_EVERY and
     // warmup may skip Vulkan work, but must not erase submit/present history from the timeline.
     gpu::record_gpu_timeline_submit(st, submit_no);

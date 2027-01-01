@@ -1,6 +1,7 @@
 // mask_compares.cpp -- SCC or VCC from comparing a whole wave mask.
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
-#include "gpu/recompiler/ir/lower/fragment_mask_compare.hpp"
+#include "gpu/recompiler/ir/lower/wave_mask_compare.hpp"
+#include "gpu/recompiler/ir/lower/vopc_mask_write.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
@@ -76,15 +77,21 @@ bool emit_vopc_mask_zero_compare(DispatchEmission& e, const WaveVoteService& vot
         return false;
     }
     const auto publish = [&](uint32_t condition) {
-        state.vcc = b.land(state.exec, condition);
-        state.sreg_bool[106] = state.vcc;
-        state.sreg_bool_narrowed[106] = true;
-        if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
-            b.store_function(saved_vcc->second, state.vcc);
+        const int to = in.dst.value;
+        const uint32_t lanes = b.land(state.exec, condition);
+        if (to == 106) {
+            state.vcc = lanes;
+            state.sreg_bool[106] = lanes;
+            state.sreg_bool_narrowed[106] = true;
+        } else {
+            ir::write_vopc_mask(b, state, in, condition, false);
+        }
+        if (const auto saved = e.vars.masks.find(to); saved != e.vars.masks.end())
+            b.store_function(saved->second, lanes);
         return true;
     };
     if (recognize.vopc_compares_two_masks(in)) {
-        const uint32_t different = ir::fragment_masks_differ(b, state, in);
+        const uint32_t different = ir::wave_masks_differ(b, state, in);
         if (!different) return reject_cfg(b, in.pc, "missing-vopc-mask-compare-source");
         return publish(in.opcode == 0xe2 ? b.logical_not(different) : different);
     }

@@ -89,12 +89,15 @@
 #include "gpu/recompiler/float32_rte_support.hpp"
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/execute/graphics_shader_compile.hpp"
+#include "gpu/execute/storing_draws.hpp"
 #include <chrono>
 #include <cerrno>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <bit>
+#include <cinttypes>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -1002,6 +1005,22 @@ std::shared_ptr<ShaderCodeAnalysis> make_shader_code_analysis(const uint32_t* co
     return result;
 }
 
+// The caller holds the cache's mutex. Many entries with one code mean a game that copies its programs
+// to new addresses.
+void report_analysis_eviction(const ShaderAnalysisCache& cache, uintptr_t address,
+                              const ShaderCodeAnalysis& analysis) {
+    std::unordered_map<uint64_t, size_t> by_code;
+    for (const auto& [at, entry] : cache.entries) ++by_code[entry.analysis->code_hash];
+    const auto same = by_code.find(analysis.code_hash);
+    std::fprintf(stderr,
+                 "[shader-analysis] eviction %" PRIu64 " for the program at 0x%" PRIx64
+                 " (%zu dwords, %zu cached copies of it): %zu entries hold %zu different programs, "
+                 "%" PRIu64 " KiB\n",
+                 cache.stats.evictions, static_cast<uint64_t>(address), analysis.code.size(),
+                 same == by_code.end() ? size_t{0} : same->second, cache.entries.size(),
+                 by_code.size(), cache.stats.bytes >> 10);
+}
+
 std::shared_ptr<const ShaderCodeAnalysis> analyze_shader_code_cached(const uint32_t* code,
                                                                       size_t dwords) {
     dwords = shader_source_dwords(uint64_t(uintptr_t(code)), dwords);
@@ -1079,6 +1098,8 @@ std::shared_ptr<const ShaderCodeAnalysis> analyze_shader_code_cached(const uint3
         ++cache.stats.evictions;
         prosper::diagnostics::perf::add(
             prosper::diagnostics::perf::Counter::ShaderAnalysisEvictions);
+        if (std::has_single_bit(cache.stats.evictions))
+            report_analysis_eviction(cache, address, *analysis);
     }
     if (!analysis->code.empty() && analysis->bytes <= limit && max_entries != 0) {
         cache.entries[address] = {analysis, ++cache.use_counter};
@@ -5897,7 +5918,20 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     bvh_count_carry_origin = 0;
                     break;
                 }
-                // s_cmpk_* / s_addk_i32 write SCC (only s_movk/s_version/s_cmovk/s_mulk don't); this
+                // s_cmpk_* only READS its SDST. Ninja Gaiden 4 checks a table index this way before it
+                // loads a descriptor with it.
+                if (in.opcode >= kSopkOpcodeCmpkFirst && in.opcode <= kSopkOpcodeCmpkLast) {
+                    uint32_t value = 0;
+                    const auto result = known(in.dst.value, value)
+                                            ? fold_s_cmpk(in.opcode, value, in.simm16)
+                                            : std::nullopt;
+                    scc = result ? static_cast<int>(*result) : -1;
+                    report_scc("sopk-cmpk");
+                    null_count_carry_origin = 0;
+                    bvh_count_carry_origin = 0;
+                    break;
+                }
+                // s_addk_i32 writes SCC (only s_movk/s_version/s_cmovk/s_mulk don't); this
                 // interpreter doesn't model the rest of SOPK, so they conservatively invalidate the
                 // tracked SCC — a stale SCC consumed by a later s_cselect would fabricate a
                 // confidently-wrong V# patch.
@@ -8386,6 +8420,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         };
         const auto* header = static_cast<const AgcShaderHeader*>(
             prosper_agc_shader_header_for_code(code_addr));
+        if (!header) header = storing_draw_header(code_addr);
         if (!header || !code_addr || !guest_readable(code_addr, sizeof(uint32_t))) {
             record_failure(RealizationFailureReason::MissingProgram, {}, {});
             skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip::MissingProgram, code_addr);

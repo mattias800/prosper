@@ -13,6 +13,7 @@
 #include "diagnostics/env_numeric.hpp"   // #3267: -1 here overflowed the MiB multiply
 #include "hle/memory/dmem_caller_chain.hpp"
 #include "hle/memory/ampr_amm_physical_pool.hpp"
+#include "hle/memory/memory_pool.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
 #include "hle/memory/guest_mapping_lifetime_mutex.hpp"
 #include "hle/memory/guest_mapping_queries.hpp"
@@ -1737,10 +1738,14 @@ HLE(k_avail_flexible) { if (!a0) return 0x80020016ull; *(uint64_t*)(uintptr_t)a0
 // recorded a5 holding a stack address two bytes below a4, i.e. pure garbage.
 //
 // CONFIDENCE: HIGH on the argument layout (live-captured on the failing title).
-// CONFIDENCE: MED on pool accounting: prosper does not model a pool distinct from the direct-memory
-// arena, so Expand draws from that arena and Commit backs the reserved VA with ordinary anonymous
-// memory. The guest observes the contract it depends on -- a reservation address it can commit and
-// then use -- but a title that reads back pool-specific accounting would not be served by this.
+// Expand draws from the direct-memory arena, and Commit maps that memory (MemoryPool), so the GPU
+// reaches it as it does any direct memory. A commit beyond what was expanded still gets ordinary
+// memory, where the console would refuse. CONFIDENCE: MED on that and on the contents of a page that
+// is committed again: it reads as zero here.
+static MemoryPool& memory_pool() {
+    static auto* const pool = new MemoryPool;   // used until the process ends
+    return *pool;
+}
 
 // sceKernelMemoryPoolExpand(off_t searchStart, off_t searchEnd, size_t len, size_t align,
 //                           off_t* physAddrOut)
@@ -1766,6 +1771,7 @@ HLE(k_pool_expand) {
         return 0x8002000cull;                                        // SCE_KERNEL_ERROR_ENOMEM
     }
     dmem_zero(off, a2);                       // fresh allocation -> zeroed pages (console semantics)
+    memory_pool().expand(off, a2);
     *(uint64_t*)(uintptr_t)a4 = off;
     MLOG("pool_expand range=[0x%llx,0x%llx) len=0x%llx align=0x%llx -> phys=0x%llx\n",
          (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2,
@@ -1799,13 +1805,48 @@ HLE(k_pool_reserve) {
 // sceKernelMemoryPoolCommit(void* addr, size_t len, int type, int prot, int flags)
 // Backs an address the guest has already reserved, so the mapping is FIXED regardless of the
 // caller's `flags` word -- that word carries pool flags, not the map flags k_map_flexible reads.
-// `type` (a2) is the direct-memory type; prosper does not model per-type pools, so it is logged and
-// otherwise unused. Passing a null name keeps track() from strncpy'ing a wild pointer.
+// `type` (a2) is the direct-memory type.
+// Returns how many bytes it mapped. The rest is for ordinary memory.
+constexpr uint64_t kGuestAddressEnd = uint64_t{1} << 47;
+static uint64_t commit_from_memory_pool(uint64_t addr, uint64_t len, int32_t type, uint64_t prot) {
+    GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
+    if ((addr | len) & (kGuestPageSize - 1) || !range_is_free_reservation(addr, len)) return 0;
+    const auto below = tracked_direct_views(addr - kGuestPageSize, kGuestPageSize);
+    std::vector<MemoryPool::Mapped> in_use;
+    if (memory_pool().owns_any())
+        for (const DirectView& view : tracked_direct_views(0, kGuestAddressEnd))
+            in_use.push_back({view.phys, view.size});
+    const auto pieces =
+        memory_pool().take(len, below.size() == 1 ? below[0].phys + kGuestPageSize : 0, in_use);
+    uint64_t mapped = 0;
+    for (const auto& [phys, bytes, used] : pieces) {
+        if (used) dmem_zero(phys, bytes);
+        if (!map_phys_at(addr + mapped, bytes, host_prot(prot), phys)) break;
+        dmem_retype(phys, bytes, type);
+        track(addr + mapped, bytes, host_prot(prot), static_cast<uint32_t>(prot), true, "pool",
+              kVirtualQueryDirect, phys, type);
+        mapped += bytes;
+    }
+    return mapped;
+}
 HLE(k_pool_commit) {
     if (!a0 || !a1) return 0x80020016ull;                            // SCE_KERNEL_ERROR_EINVAL
-    uint64_t addr = a0;
-    const uint64_t rc = k_map_flexible((uint64_t)(uintptr_t)&addr, a1, a3, 0x10 /*SCE_KERNEL_MAP_FIXED*/,
-                                       0, 0);
+    const uint64_t mapped = commit_from_memory_pool(a0, a1, static_cast<int32_t>(a2), a3);
+    if (mapped == a1) {
+        MLOG("pool_commit addr=0x%llx len=0x%llx type=0x%llx prot=0x%llx -> pool memory\n",
+             (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2,
+             (unsigned long long)a3);
+        return 0;
+    }
+    if (static std::atomic<int> noted{0}; noted.fetch_add(1) < 4)
+        fprintf(stderr,
+                "[memhle] sceKernelMemoryPoolCommit: 0x%llx of 0x%llx bytes are not in the "
+                "pool and get ordinary memory, which the GPU cannot use in place (first 4 "
+                "are printed)\n",
+                (unsigned long long)(a1 - mapped), (unsigned long long)a1);
+    uint64_t addr = a0 + mapped;
+    const uint64_t rc = k_map_flexible((uint64_t)(uintptr_t)&addr, a1 - mapped, a3,
+                                       0x10 /*SCE_KERNEL_MAP_FIXED*/, 0, 0);
     MLOG("pool_commit addr=0x%llx len=0x%llx type=0x%llx prot=0x%llx -> 0x%llx (mapped 0x%llx)\n",
          (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2,
          (unsigned long long)a3, (unsigned long long)rc, (unsigned long long)addr);
@@ -3403,6 +3444,7 @@ HLE(k_ampr_get_buffer_base) {
 HLE(k_release_dmem) {
     GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
     dmem_release(a0, a1);
+    memory_pool().release(a0, a1);
     MLOG("release_dmem [0x%llx,0x%llx)\n", (unsigned long long)a0, (unsigned long long)(a0 + a1));
     return 0;
 }

@@ -4,6 +4,8 @@
 #endif
 #include "hle/sync/sync_futex.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "hle/sync/guest_wait_report.hpp"
+#include "host/fault/guest_caller.hpp"
 #include "host/image/exec_image.hpp"      // guest_frames_on_stack, describe_code_address (sync-ring callers)
 #include "host/platform/precise_sleep.hpp"   // #3056: the ms conversion, and a relock that is not on the tick
 #include <atomic>
@@ -326,6 +328,8 @@ int interruptible_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex,
                             GuestWaitKind kind, uintptr_t source,
                             CondWaitMutexState* mutex_state,
                             const CondWaitMutexBookkeeping* bookkeeping) {
+    PROSPER_CAPTURE_RBP(entry_rbp);
+    const GuestWaitNote wait_note(cond, entry_rbp);
     if (mutex_state) *mutex_state = {};
 #ifdef _WIN32
     if (const int injected = consume_cond_wait_failure(
@@ -380,6 +384,8 @@ int interruptible_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
                                  const timespec* deadline, GuestWaitKind kind,
                                  uintptr_t source, CondWaitMutexState* mutex_state,
                                  const CondWaitMutexBookkeeping* bookkeeping) {
+    PROSPER_CAPTURE_RBP(entry_rbp);
+    const GuestWaitNote wait_note(cond, entry_rbp);
     if (mutex_state) *mutex_state = {};
 #ifdef _WIN32
     if (const int injected = consume_cond_wait_failure(
@@ -499,6 +505,8 @@ int interruptible_cond_timedwait_relative(pthread_cond_t* cond, pthread_mutex_t*
                                           const timespec* duration, GuestWaitKind kind,
                                           uintptr_t source, CondWaitMutexState* mutex_state,
                                           const CondWaitMutexBookkeeping* bookkeeping) {
+    PROSPER_CAPTURE_RBP(entry_rbp);
+    const GuestWaitNote wait_note(cond, entry_rbp);
     if (mutex_state) *mutex_state = {};
     if (!duration || duration->tv_sec < 0 || duration->tv_nsec < 0 ||
         duration->tv_nsec >= 1000000000L) return EINVAL;
@@ -575,6 +583,8 @@ int interruptible_cond_timedwait_relative(pthread_cond_t* cond, pthread_mutex_t*
 }
 
 int interruptible_cond_signal(pthread_cond_t* cond) {
+    PROSPER_CAPTURE_RBP(entry_rbp);
+    note_guest_wake(cond, entry_rbp);
 #ifdef _WIN32
     CondSlot* slot = cond_slot_for(cond);
     if (!slot) return ENOMEM;
@@ -588,6 +598,8 @@ int interruptible_cond_signal(pthread_cond_t* cond) {
 }
 
 int interruptible_cond_broadcast(pthread_cond_t* cond) {
+    PROSPER_CAPTURE_RBP(entry_rbp);
+    note_guest_wake(cond, entry_rbp);
 #ifdef _WIN32
     CondSlot* slot = cond_slot_for(cond);
     if (!slot) return ENOMEM;

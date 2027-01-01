@@ -721,6 +721,52 @@ TEST_F(GuestMemoryLoads, StoreThroughADescriptorThatTheProgramBuilt) {
     EXPECT_EQ(announced, expected);
 }
 
+// Ninja Gaiden 4 lets the first to come animate a vertex: it swaps a mark in such a buffer.
+TEST_F(GuestMemoryLoads, ChangeMemoryAtomicallyThroughADescriptorThatTheProgramBuilt) {
+    constexpr uint32_t kProgram[] = {
+        0xe0300000u, 0x80000400u,   // buffer_load_dword v4, off, s[0:3], 0
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0x4a080881u,   // v_add_nc_u32 v4, 1, v4
+        0xbe880404u,   // s_mov_b64 s[8:9], s[4:5]
+        0x7e140504u,   // v_readfirstlane_b32 s10, v4
+        0xbe8b0307u,   // s_mov_b32 s11, s7
+        0x7e0a0300u,   // v_mov_b32 v5, v0
+        0xe0c86000u, 0x80020500u,   // buffer_atomic_add v5, v0, s[8:11], 0 idxen glc
+        0xbf8c3f70u,   // s_waitcnt vmcnt(0)
+        0xe0702004u, 0x80020500u,   // buffer_store_dword v5, v0, s[8:11], 0 idxen offset:4
+        0x7e0c02ffu, 0x00000077u,   // v_mov_b32 v6, 0x77
+        0x360e00c2u,   // v_and_b32 v7, -2, v0
+        0x4a0e0effu, 0x00000064u,   // v_add_nc_u32 v7, 100, v7
+        0xe0c42000u, 0x80020600u,   // buffer_atomic_cmpswap v[6:7], v0, s[8:11], 0 idxen
+        0xe0702008u, 0x80020600u,   // buffer_store_dword v6, v0, s[8:11], 0 idxen offset:8
+        0xbf810000u,
+    };
+    constexpr uint64_t kTo = kPage * 3 - 64;
+    constexpr uint32_t kRecords = 40;
+    const uint32_t count = kRecords - 1;
+    std::memcpy(memory.view(0) + kPointers, &count, sizeof count);
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+        const std::array<uint32_t, 3> record{100, 0, 0};
+        std::memcpy(memory.view(0) + kTo + lane * 12ull, record.data(), 12);
+    }
+    std::vector<uint8_t> before(memory.view(0), memory.view(0) + kSize);
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(0, memory.view(0) + kPointers, 4)};
+    const uint64_t to = address(kTo);
+    std::vector<uint32_t> user(16);
+    user[4] = static_cast<uint32_t>(to);
+    user[5] = static_cast<uint32_t>(to >> 32u) | 12u << 16u;
+    user[7] = 0x16204u;
+    run(kProgram, table, user);
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    for (uint32_t lane = 0; lane < kRecords; ++lane) {
+        // Only an even lane compares with what it finds.
+        const std::array<uint32_t, 3> record{lane % 2 ? 100 + lane : 0x77, 100, 0x77};
+        std::memcpy(before.data() + kTo + lane * 12ull, record.data(), 12);
+    }
+    EXPECT_EQ(std::memcmp(memory.view(1), before.data(), kSize), 0);
+}
+
 TEST_F(GuestMemoryLoads, StoreWhereTheirPointersPoint) {
     constexpr uint32_t kProgram[] = {
         0xe0342000u, 0x80000200u,   // buffer_load_dwordx2 v[2:3], v0, s[0:3], 0 idxen

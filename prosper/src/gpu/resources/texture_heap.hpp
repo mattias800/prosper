@@ -40,7 +40,9 @@ struct TextureHeap {
     TextureHeapShape shape = TextureHeapShape::Plane;
     bool operator==(const TextureHeap&) const = default;
 };
-inline constexpr uint32_t kTextureHeapSlotEntries = 1u << 20;   // of the slot buffer, 4 MiB
+// Of the slot buffer, 16 MiB. A game may declare a million elements and read the list in every shape,
+// which takes a region for each (Ninja Gaiden 4).
+inline constexpr uint32_t kTextureHeapSlotEntries = 1u << 22;
 inline constexpr uint32_t kMaxTextureHeaps = 64;
 inline constexpr uint32_t kMaxTextureHeapLevels = 16;   // what a T# can declare
 

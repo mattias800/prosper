@@ -52,6 +52,8 @@ struct FrameBufferResource {
     // state any producer creates today -- means an ordinary single descriptor and every path below
     // behaves exactly as before.
     std::vector<std::vector<uint32_t>> table_entries;
+    // The owner of `dwords_view` where those words never change: uploaded once for all draws.
+    std::shared_ptr<const std::vector<uint8_t>> kept_words;
     // All of guest memory, for loads by address (ADR 0042): the physical blocks, each bound where it
     // is. Nothing is uploaded.
     struct GuestBlock {

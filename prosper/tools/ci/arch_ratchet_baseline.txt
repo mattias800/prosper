@@ -192,6 +192,7 @@ blocking-sync|prosper/frontends/prosper-app/main.cpp|vkWaitForFences 4
 blocking-sync|prosper/frontends/shared/live/borrowed_seed_copy.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # note: moved out of live_compute.cpp; the kept image may last have been read by any stage, and a renderer image copied into a mip chain goes back to a renderer that may use it in any stage. Pipeline barriers, no CPU wait
 blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # orders copies between dispatches on the queue; the CPU does not wait
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1
+blocking-sync|prosper/frontends/shared/live/linear_store_in_place.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # queue barriers around the copy of a linear result into guest memory, which the guest reads after its label; the CPU does not wait
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 14  # #3948 +2: queue barriers around the copy of a small drawn target into guest memory, which the guest reads after its label; the CPU does not wait; one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
 blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFences 1

@@ -115,6 +115,16 @@ TEST(LiveComputeDescriptorArray, Contract) {
     CHECK(!prosper::frontend::plan_live_compute_buffer_descriptors(
                writable, &resources, true).valid,
           "the same array rejects when its reflected access becomes writable");
+    writable[0].writable = false;
+    writable[0].atomic_access = true;
+    CHECK(
+        !prosper::frontend::plan_live_compute_buffer_descriptors(writable, &resources, true).valid,
+        "the same array rejects an atomic");
+    ShaderResourceTable guest_memory = resources;
+    guest_memory.resources[0].guest_table = true;
+    CHECK(prosper::frontend::plan_live_compute_buffer_descriptors(writable, &guest_memory, true)
+              .valid,
+          "the guest memory table takes one");
     ShaderResourceTable incomplete = resources;
     incomplete.resources[0].table_entries.pop_back();
     CHECK(!prosper::frontend::plan_live_compute_buffer_descriptors(

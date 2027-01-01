@@ -3591,66 +3591,41 @@ HLE(k_ef_poll)    { // (ef, pattern, waitMode, resultPat*)
         return 0;
     }
 HLE(k_sema_delete) {
-    auto* s = sema_take(a0);
-    if (!s) return prosper::hle::kSceKernelErrorESRCH;
+    if (!sema_delete(a0)) return prosper::hle::kSceKernelErrorESRCH;
     uint64_t focused = a0;
     g_sclog_focus_sema.compare_exchange_strong(focused, 0, std::memory_order_acq_rel,
                                                 std::memory_order_acquire);
-    interruptible_mutex_lock(&s->m);
-    s->deleted = true;
-    interruptible_cond_broadcast(&s->c);
-    bool has_waiters = s->waiters > 0;
-    pthread_mutex_unlock(&s->m);
-    if (!has_waiters) sema_destroy(s);
     return 0;
 }
 HLE(k_sema_wait)   { // (sema, need, SceKernelUseconds* timeout) — timeout honored like k_ef_wait
     auto* s = sema_find(a0);
     if (!s) return prosper::hle::kSceKernelErrorESRCH;
-    int64_t need = a1 ? (int64_t)a1 : 1;
+    const int64_t need = a1 ? (int64_t)a1 : 1;
     const bool log_wait = sclog_semaphore();
     if (log_wait && sclog_pthread_filter())
         g_sclog_focus_sema.store(a0, std::memory_order_release);
     if (log_wait) fprintf(stderr, "[sync2] T%" PRIu64 " SEMA.wait     sema=0x%llx need=%lld\n", sctid(), (unsigned long long)a0, (long long)need);
-    uint64_t ret = 0;
-    interruptible_mutex_lock(&s->m);
-    s->waiters++;
-    // Under the mutex, which each condition wait gives up only while this thread really sleeps.
-    const auto note_sleep = [&](int change) {
-        s->asleep += change;
-        if (need > 1) s->asleep_wide += change;
-    };
+    SemaWait result;
     if (a2) {
-        uint32_t usec = *(uint32_t*)(uintptr_t)a2;
+        const uint32_t usec = *(uint32_t*)(uintptr_t)a2;
         timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-        timespec dl = abs_deadline_us(usec);
-        int rc = 0;
-        while (s->count < need && rc != ETIMEDOUT && !s->deleted) {
-            note_sleep(1);
-            rc = interruptible_cond_timedwait(&s->c, &s->m, &dl,
-                                              GuestWaitKind::Semaphore, (uintptr_t)s);
-            note_sleep(-1);
-        }
+        const timespec dl = abs_deadline_us(usec);
+        result = sema_wait(*s, need, &dl);
         timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
-        int64_t spent_i = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000000
-                        + ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000;
-        uint64_t spent = spent_i < 0 ? 0u : (uint64_t)spent_i;
+        const int64_t spent =
+            std::max<int64_t>(0, (int64_t)(t1.tv_sec - t0.tv_sec) * 1000000 +
+                                     ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000);
         *(uint32_t*)(uintptr_t)a2 = spent >= usec ? 0u : (uint32_t)(usec - spent);
-        if (!s->deleted && s->count < need) ret = 0x8002003Cull;    // KERNEL_ERROR_ETIMEDOUT
     } else {
-        while (s->count < need && !s->deleted) {
-            note_sleep(1);
-            interruptible_cond_wait(&s->c, &s->m, GuestWaitKind::Semaphore, (uintptr_t)s);
-            note_sleep(-1);
-        }
+        result = sema_wait(*s, need, nullptr);
     }
-    bool deleted = s->deleted;                       // deleted under us -> EACCES
-    if (deleted) ret = 0x8002000Dull;
-    if (!ret) s->count -= need;
-    bool last = (--s->waiters == 0) && deleted;
-    pthread_mutex_unlock(&s->m);
-    if (last) sema_destroy(s);
-    return ret; }
+    switch (result) {
+        case SemaWait::Taken: return 0;
+        case SemaWait::TimedOut: return 0x8002003Cull;   // KERNEL_ERROR_ETIMEDOUT
+        case SemaWait::Deleted: break;   // deleted under us -> EACCES
+    }
+    return 0x8002000Dull;
+}
 HLE(k_sema_signal) {
     auto* s = sema_find(a0);
     if (!s) return prosper::hle::kSceKernelErrorESRCH;
@@ -3658,23 +3633,7 @@ HLE(k_sema_signal) {
     if (n < 1) return prosper::hle::kSceKernelErrorEINVAL;
     if (sclog_semaphore() || sclog_focused_semaphore(a0))
         fprintf(stderr, "[sync2] T%" PRIu64 " SEMA.signal   sema=0x%llx n=%lld\n", sctid(), (unsigned long long)a0, (long long)n);
-    interruptible_mutex_lock(&s->m);
-    if (s->count + n > s->max) {
-        pthread_mutex_unlock(&s->m);
-        return prosper::hle::kSceKernelErrorEINVAL;
-    }
-    s->count += n;
-    // One unit serves one waiter, so wake only as many as there are new units: waking everybody made a
-    // job system's idle workers fight for one unit at every signal. A waiter that needs several units
-    // may have to be passed over, so with one of those asleep everybody checks.
-    if (s->asleep_wide > 0 || (s->asleep > 1 && s->asleep <= n)) {
-        interruptible_cond_broadcast(&s->c);
-    } else {
-        const int64_t wake = std::min<int64_t>(n, s->asleep);
-        for (int64_t i = 0; i < wake; ++i) interruptible_cond_signal(&s->c);
-    }
-    pthread_mutex_unlock(&s->m);
-    return 0;
+    return sema_give(*s, n) ? 0 : prosper::hle::kSceKernelErrorEINVAL;
 }
 // #1640: an insufficient count reports EBUSY. Wolverine (PPSA03671) drains each semaphore
 // through PollSema at eboot+0x3cc9ccc, comparing eax with 0x80020010 at +0x3cc9cd1 and
@@ -3687,11 +3646,7 @@ HLE(k_sema_poll) {
     if (!s) return prosper::hle::kSceKernelErrorESRCH;
     const int64_t need = (int32_t)a1;
     if (need < 1 || need > s->max) return prosper::hle::kSceKernelErrorEINVAL;
-    interruptible_mutex_lock(&s->m);
-    bool ok = s->count >= need;
-    if (ok) s->count -= need;
-    pthread_mutex_unlock(&s->m);
-    return ok ? 0 : prosper::hle::kSceKernelErrorEBUSY;
+    return sema_try_take(*s, need) ? 0 : prosper::hle::kSceKernelErrorEBUSY;
 }
 
 // ---- C++ exception unwinding: sceKernelGetModuleInfoForUnwind (libkernel RpQJJVKTiFM) ----
