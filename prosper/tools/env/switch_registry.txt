@@ -125,6 +125,7 @@ PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB  unclassified
 PROSPER_COLORSTATETRACE  unclassified
 PROSPER_COMMAND_POOL_CACHE  unclassified
 PROSPER_COMPARE_KEPT_RESULTS  diagnostic  # A/B: wait for a compute result that could stay on the GPU, to see whether it changed
+PROSPER_COMPARE_REWRITTEN_IMAGES  diagnostic  # A/B: a kept image that prosper wrote again is compared with guest memory on the CPU before it is filled again
 PROSPER_COMPUTE  unclassified
 PROSPER_COMPUTELOG  unclassified
 PROSPER_COMPUTELOG_CHANGED  unclassified
@@ -648,6 +649,7 @@ PROSPER_NO_GPU_DETILE_2D  unclassified
 PROSPER_NO_GPU_DETILE_INPUT_REUSE  unclassified
 PROSPER_NO_GPU_INDIRECT_DISPATCH  unclassified
 PROSPER_NO_GPU_LINEAR_RESULT  host-capability  # linear compute results are written back on the CPU at once
+PROSPER_NO_KNOWN_FILLS  diagnostic  # A/B: compression metadata the GPU is clearing is waited for and read back
 PROSPER_NO_GPU_RETILE  unclassified
 PROSPER_NO_GPU_RETILE_PACKED_EXTENSION  unclassified
 PROSPER_NO_GPU_TIME_COMPENSATION  unclassified

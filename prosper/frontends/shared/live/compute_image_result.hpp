@@ -109,8 +109,7 @@ inline StorageClear record_storage_clear(BoundImage& bi, const prosper::gpu::Sha
     if (from_renderer || !bi.storage || bi.imported || !r.compression_enabled ||
         !(r.img_dim == 2u || ((r.img_dim == 1u || r.img_dim == 5u) && r.depth == 1u)) ||
         r.declared_mip_levels != 1u || r.in_mip_tail || r.layer_stride_bytes ||
-        r.layer_mip_offset_bytes ||
-        !storage_dcc_plane_is_zero_clear({bi.dcc_metadata, bi.dcc_metadata_bytes}) ||
+        r.layer_mip_offset_bytes || !storage_dcc_plane_is_zero_clear(bi.dcc) ||
         prosper::gpu::classify_compression_metadata_kind(prosper::gpu::MetadataKindRequest{
             r.metadata_addr, r.gpu_addr, r.format, r.num_components, r.img_dim}) ==
             prosper::gpu::CompressionMetadataKind::Htile)

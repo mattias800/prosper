@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "host/memory/guest_memory_copy.hpp"
+#include "host/memory/guest_memory_map.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,12 @@ size_t shader_source_dwords(uint64_t address, size_t maximum_dwords,
         return guest_readable(address, static_cast<uint32_t>(words * sizeof(uint32_t)));
     };
     if (readable(maximum_dwords)) return maximum_dwords;
+    // Mostly the mapping simply ends there. Asking about each half instead costs a system call a page.
+    host::GuestReadableRange mapping{};
+    if (host::guest_readable_mapping_containing(address, address + sizeof(uint32_t), mapping) &&
+        mapping.end - address < maximum_dwords * sizeof(uint32_t) &&
+        !guest_readable(mapping.end, 1))
+        return static_cast<size_t>((mapping.end - address) / sizeof(uint32_t));
     // Readability of [address,address+n) is monotonic in n. Search complete dwords, not END
     // instructions or a first-word heuristic; every later decoder receives this exact bound.
     size_t lower = 0, upper = maximum_dwords;

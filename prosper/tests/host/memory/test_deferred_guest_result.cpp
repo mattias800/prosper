@@ -2,6 +2,7 @@
 // case drives real page protection and the real fault path, and reads through guest addresses the
 // way guest code does.
 #include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "host/platform/hidden_pages.hpp"
@@ -141,6 +142,60 @@ TEST_F(DeferredGuestResultTest, EveryAliasSeesTheResult) {
     EXPECT_EQ(load(view_[1] + 9 * kPage), 10);
     EXPECT_EQ(load(view_[0] + 9 * kPage), 10);
     EXPECT_EQ(load(view_[1] + 50 * kPage), 51);
+}
+
+// With many mappings their views are looked up in an index by physical address. It has to follow every
+// change of the mappings, also right after one.
+TEST_F(DeferredGuestResultTest, AWriteIsPendingInEveryViewAmongManyMappings) {
+    constexpr uint64_t kMappings = 300, kFirst = 0x7100'0000'0000, kSecond = 0x7200'0000'0000,
+                       kStep = 4 * kPage, kNumber = 5;
+    constexpr int kProtRead = 1;
+    static std::atomic<uint32_t> done{0};
+    set_gpu_completion_word(&done);
+    const auto mirror = [](uint64_t i, uint64_t moved) {
+        return kSecond + ((i * 7 + moved) % kMappings) * kStep;
+    };
+    for (uint64_t i = 0; i < kMappings; ++i) {
+        deferred_guest_results_map(kFirst + i * kStep, 2 * kPage, i * 2 * kPage, kProtRead);
+        deferred_guest_results_map(mirror(i, 0), 2 * kPage, i * 2 * kPage, kProtRead);
+    }
+    const auto check = [&](uint64_t moved) {
+        for (uint64_t i = 0; i < kMappings; ++i) {
+            const uint64_t other = mirror(i, moved);
+            ASSERT_TRUE(add_pending_gpu_write_in_all_views(kFirst + i * kStep, kPage, kNumber));
+            ASSERT_EQ(pending_gpu_write(kFirst + i * kStep, kPage), kNumber) << i;
+            ASSERT_EQ(pending_gpu_write(other, kPage), kNumber) << i;
+            ASSERT_EQ(pending_gpu_write(other + kPage, kPage), 0u) << i;
+            ASSERT_EQ(pending_gpu_write(mirror(i + 1, moved), 2 * kPage), 0u) << i;
+            drop_pending_gpu_writes(kNumber);
+        }
+    };
+    check(0);
+    for (uint64_t i = 0; i < kMappings; ++i) deferred_guest_results_unmap(mirror(i, 0), 2 * kPage);
+    for (uint64_t i = 0; i < kMappings; ++i)
+        deferred_guest_results_map(mirror(i, 3), 2 * kPage, i * 2 * kPage, kProtRead);
+    check(3);
+    // One more view of a page whose views are already indexed.
+    deferred_guest_results_map(kSecond - kStep, kPage, uint64_t{10} * kPage, kProtRead);
+    ASSERT_TRUE(add_pending_gpu_write_in_all_views(kFirst + 5 * kStep, kPage, kNumber));
+    EXPECT_EQ(pending_gpu_write(kSecond - kStep, kPage), kNumber);
+    drop_pending_gpu_writes(kNumber);
+    deferred_guest_results_unmap(kSecond - kStep, kPage);
+    // A view that starts far below the page and reaches past it.
+    constexpr uint64_t kLong = 0x7300'0000'0000;
+    deferred_guest_results_map(kLong, 2 * kMappings * kPage, 0, kProtRead);
+    for (uint64_t i = 0; i < kMappings; ++i) {
+        ASSERT_TRUE(add_pending_gpu_write_in_all_views(kFirst + i * kStep, kPage, kNumber));
+        ASSERT_EQ(pending_gpu_write(kLong + i * 2 * kPage, kPage), kNumber) << i;
+        ASSERT_EQ(pending_gpu_write(mirror(i, 3), kPage), kNumber) << i;
+        drop_pending_gpu_writes(kNumber);
+    }
+    deferred_guest_results_unmap(kLong, 2 * kMappings * kPage);
+    for (uint64_t i = 0; i < kMappings; ++i) {
+        deferred_guest_results_unmap(kFirst + i * kStep, 2 * kPage);
+        deferred_guest_results_unmap(mirror(i, 3), 2 * kPage);
+    }
+    set_gpu_completion_word(nullptr);
 }
 
 TEST_F(DeferredGuestResultTest, AnOverwrittenResultIsNeverCopied) {

@@ -1,6 +1,7 @@
 // A cube rendered face by face and level by level, then read as one layered texture (#1890): a reader
 // of all faces, or of a level in the packed mip tail, must see what was drawn.
 #include "gpu/memory/in_place_use.hpp"
+#include "gpu/memory/known_fills.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
@@ -869,7 +870,8 @@ TEST_F(LayerWriteback, TheCpuDoesNotStoreUnderDrawingThatUsesTheMemory) {
 TEST_F(LayerWriteback, MetadataOfAnImageIsNotStoredUnderWorkThatStillRuns) {
     constexpr size_t kBytes = 0x100;
     auto* const memory = reinterpret_cast<uint8_t*>(guest_);
-    const prosper::frontend::StorageDccPlane plane{.data = memory, .bytes = kBytes};
+    const prosper::frontend::StorageDccPlane plane{
+        .data = memory, .bytes = kBytes, .in_guest_memory = true};
     ShaderResource image{};
     image.metadata_addr = guest_;
     const auto publish = [&] {
@@ -894,6 +896,30 @@ TEST_F(LayerWriteback, MetadataOfAnImageIsNotStoredUnderWorkThatStillRuns) {
     EXPECT_FALSE(too_early);
     EXPECT_EQ(memory[0], 0xff);
     EXPECT_EQ(memory[kBytes - 1], 0xff);
+}
+
+// The GPU is already storing what the CPU would write, behind work that still needs the old bytes.
+TEST_F(LayerWriteback, MetadataThatTheGpuIsWritingIsLeftToIt) {
+    constexpr size_t kBytes = 0x100;
+    auto* const memory = reinterpret_cast<uint8_t*>(guest_);
+    const prosper::frontend::StorageDccPlane plane{
+        .data = memory, .bytes = kBytes, .in_guest_memory = true};
+    ShaderResource image{};
+    image.metadata_addr = guest_;
+    std::memset(memory, 0, kBytes);
+    std::atomic<uint32_t> finished{0};   // stands for the GPU
+    prosper::host::set_gpu_completion_word(&finished);
+    prosper::host::note_gpu_work_submitted(1);
+    prosper::host::add_pending_gpu_write(guest_, kBytes, 1);
+    note_known_fill(guest_, kBytes, ~0u);
+    for (int stores = 0; stores < 2; ++stores) {
+        prosper::frontend::publish_uncompressed_storage_dcc(image, plane, ComputeItem{}, 0, false);
+        EXPECT_EQ(memory[0], 0);
+        EXPECT_EQ(known_fill(guest_, kBytes), ~0u) << "the next reader would wait";
+    }
+    finished = 1;
+    prosper::host::drop_pending_gpu_writes(1);
+    prosper::host::set_gpu_completion_word(nullptr);
 }
 
 // Once compute numbers its work, the GPU writes small targets, and nobody waits for that.

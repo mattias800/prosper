@@ -18,10 +18,15 @@
 #pragma once
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"
+#include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/host_read_barrier.hpp"
 #include <vulkan/vulkan.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <optional>
 
 namespace prosper::frontend {
 
@@ -167,5 +172,29 @@ struct IndirectDispatchValidator {
                              0, nullptr, 1, &validated, 0, nullptr);
     }
 };
+
+// The same dispatch with the counts that its argument memory holds now. Empty for zero groups, with
+// which the hardware launches nothing.
+inline std::optional<prosper::gpu::ComputeItem>
+launch_with_counts_in_memory(const prosper::gpu::ComputeItem& item) {
+    std::array<uint32_t, 3> counts;
+    std::memcpy(counts.data(),
+                reinterpret_cast<const void*>(static_cast<uintptr_t>(item.indirect_args_addr)),
+                sizeof counts);
+    if (!counts[0] || !counts[1] || !counts[2]) return std::nullopt;
+    prosper::gpu::ComputeItem resolved = item;
+    resolved.indirect_args_addr = 0;
+    auto& launch = resolved.launch;
+    const auto threads = [](uint32_t groups, uint32_t local) {
+        return static_cast<uint32_t>(std::min<uint64_t>(uint64_t{groups} * local, UINT32_MAX));
+    };
+    launch.groups_x = counts[0];
+    launch.groups_y = counts[1];
+    launch.groups_z = counts[2];
+    launch.threads_x = threads(counts[0], launch.local_x);
+    launch.threads_y = threads(counts[1], launch.local_y);
+    launch.threads_z = threads(counts[2], launch.local_z);
+    return resolved;
+}
 
 } // namespace prosper::frontend

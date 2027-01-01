@@ -67,6 +67,27 @@ inline prosper::gpu::LiveTargetByteReadResult read_drawn_bytes(std::vector<Drawn
     return missing ? Result::InvalidRange : Result::Success;
 }
 
+inline VkFormat kept_format(const RttSurf& surface) {
+    return prosper::test::backend_color_format(surface.format);
+}
+inline uint64_t flat_texel_bytes(VkFormat format) {
+    return prosper::test::backend_color_bytes_per_pixel(format);
+}
+
+// Whether this target may have newer bytes for that memory than guest memory has.
+inline bool may_hold_bytes(uint64_t base, const RttSurf& surface, uint64_t addr, uint32_t bytes) {
+    if (surface.volume_depth) return unpublished_volume_blocks_read(base, surface, addr, bytes);
+    if (surface.written_back) return false;
+    if (surface.drawn && surface.guest_layout.block) {
+        const LayerBytes range = layer_guest_bytes(surface.guest_layout);
+        return !surface.guest_memory_current &&
+               live_rtt_ranges_overlap(range.begin, range.bytes, addr, bytes);
+    }
+    return live_rtt_ranges_overlap(
+        base, uint64_t{surface.w} * surface.h * flat_texel_bytes(kept_format(surface)), addr,
+        bytes);
+}
+
 // `drain` applies the queued guest writes to the cache; writing a volume back queues one.
 // NotFound: guest memory is current. InvalidRange: it is not, and the renderer cannot give the bytes.
 template <typename Drain>
@@ -76,6 +97,13 @@ read_target_bytes(RttCache& cache, uint64_t addr, uint32_t bytes, std::vector<ui
     using Result = prosper::gpu::LiveTargetByteReadResult;
     drain();
     if (!addr || !bytes) return Result::InvalidRange;
+    // Copies of other memory do not wait for the drawing that was submitted.
+    if (std::ranges::any_of(cache, [&](const auto& target) {
+            return may_hold_bytes(target.first, target.second, addr, bytes);
+        })) {
+        prosper::gpu::retire_submitted_work(prosper::gpu::RetireReason::DmaCopy);
+        drain();
+    }
     // A 3D attachment is not in guest memory in the guest's tiled byte order, so a copy of bytes it
     // still owns would read stale ones: write it back first. Bytes that something else wrote later
     // are the copy's to read. Silent Hill 2 copies a list of streaming requests out of memory that
@@ -109,8 +137,8 @@ read_target_bytes(RttCache& cache, uint64_t addr, uint32_t bytes, std::vector<ui
             if (addr == base) return Result::InvalidRange;
             continue;
         }
-        const VkFormat format = prosper::test::backend_color_format(surface.format);
-        const uint64_t bpp = prosper::test::backend_color_bytes_per_pixel(format);
+        const VkFormat format = kept_format(surface);
+        const uint64_t bpp = flat_texel_bytes(format);
         const uint64_t pixels = static_cast<uint64_t>(surface.w) * surface.h;
         if (!bpp || pixels > UINT64_MAX / bpp) continue;
         const uint64_t target_bytes = pixels * bpp;

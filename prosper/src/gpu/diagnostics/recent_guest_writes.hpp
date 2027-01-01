@@ -12,8 +12,10 @@ namespace prosper::gpu {
 void note_recent_guest_write(uint64_t addr, uint64_t size, const char* origin, bool preserving);
 
 // The place in that order of the newest remembered write that touched [addr, addr + size) and came
-// after the place `after`; zero: none. Costs a look at each write since the one it finds.
-uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after = 0);
+// after the place `after`; zero: none. `changed`: leave out those that changed no byte. Costs a look
+// at each write since the one it finds.
+uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after = 0,
+                                   bool changed = false);
 // The place of the newest write there is.
 uint64_t latest_guest_write_serial();
 

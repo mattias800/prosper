@@ -69,7 +69,25 @@ TEST_F(TargetByteReader, AVolumeIsWrittenBackForACopyOfItsBytes) {
     publisher(true);
     EXPECT_EQ(read(kBuffer, kBufferBytes), LiveTargetByteReadResult::NotFound);
     EXPECT_EQ(publications_, 1);
-    EXPECT_EQ(drains_, 2) << "the write back is applied before the bytes are judged again";
+    EXPECT_EQ(drains_, 3) << "the write back is applied before the bytes are judged again";
+}
+
+TEST_F(TargetByteReader, OnlyACopyOfATargetWaitsForTheDrawing) {
+    static int finished;
+    finished = 0;
+    prosper::gpu::set_deferred_graphics_retirer([] { ++finished; });
+    publisher(true);
+    (void)read(kBuffer, kBufferBytes);   // writes the volume back
+    EXPECT_EQ(finished, 1) << "a volume's bytes";
+    constexpr uint64_t kFlat = 0x100000000ull, kFlatBytes = 64ull * 64 * 4;
+    RttSurf& flat = cache_[kFlat];
+    flat.w = flat.h = 64;
+    flat.format = VK_FORMAT_R8G8B8A8_UNORM;
+    EXPECT_EQ(read(kFlat + kFlatBytes, 256), LiveTargetByteReadResult::NotFound);
+    EXPECT_EQ(finished, 1) << "the bytes behind it";
+    (void)read(kFlat + kFlatBytes - 256, 256);
+    EXPECT_EQ(finished, 2) << "its last bytes";
+    prosper::gpu::set_deferred_graphics_retirer(nullptr);
 }
 
 TEST_F(TargetByteReader, ACopyOfBytesTheRendererCannotWriteBackIsRefused) {

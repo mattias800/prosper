@@ -6206,6 +6206,7 @@ endif()
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/renderer_cpu_copies.cpp
+                                               frontends/shared/live/image_compares.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
@@ -6654,6 +6655,7 @@ endif()
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/renderer_cpu_copies.cpp
+                                               frontends/shared/live/image_compares.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
@@ -7214,6 +7216,10 @@ endif()
         LIBRARIES prosper_core)
       prosper_add_gtest(test_work_that_uses_memory
         SOURCES tests/gpu/execute/test_work_that_uses_memory.cpp
+        INCLUDES src tests
+        LIBRARIES prosper_core)
+      prosper_add_gtest(test_constant_store
+        SOURCES tests/gpu/execute/test_constant_store.cpp
         INCLUDES src tests
         LIBRARIES prosper_core)
       prosper_add_gtest(test_queue_submitter
@@ -9457,6 +9463,10 @@ if(TARGET prosper_live_renderer AND TARGET prosper_core)
   # survive the write-back notifier. An unnamed format is reported as RGBA8, fails the mirror
   # identity check, and silently leaves the renderer's target invalidated (#773's family).
   # Spells a `shared/...` include, which resolves from `frontends`.
+  prosper_add_gtest(test_image_rewrites
+    SOURCES tests/shared/live/test_image_rewrites.cpp
+    INCLUDES frontends src tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_live_target_format
     SOURCES tests/shared/live/test_live_target_format.cpp
     INCLUDES frontends src tests

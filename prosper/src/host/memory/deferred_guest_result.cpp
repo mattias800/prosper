@@ -14,6 +14,7 @@
 #include "host/platform/hidden_pages.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <thread>
 #include <cerrno>
@@ -66,9 +67,18 @@ struct InKernel {
     uint64_t phys, bytes;
 };
 
+// An alias in the order of physical addresses.
+struct PhysicalOrder {
+    uint64_t phys, furthest_end;   // the largest physical end of this entry and all before it
+    uint32_t alias;
+};
+
 struct State {
     Alias aliases[kMaxAliases];   // sorted by addr, disjoint
     uint32_t alias_count = 0;
+    PhysicalOrder by_phys[kMaxAliases];   // of `aliases`, while by_phys_ready
+    bool by_phys_ready = false;
+    uint32_t scans_since_change = 0;
     bool aliases_complete = true;
     Slot slots[kSlots + 1];   // 0 is "no result"
     uint32_t free_slots[kSlots], free_count = 0;
@@ -219,14 +229,55 @@ void for_guest_range(State& s, uint64_t begin, uint64_t end, Fn&& fn) {
         if (lo < hi) fn(lo, hi - lo, a->phys + (lo - a->addr), *a);
     }
 }
-// fn(addr, bytes, phys, alias) for every guest view of physical [phys, phys+bytes).
+// Called with every change of `aliases`.
+void aliases_changed(State& s) {
+    s.by_phys_ready = false;
+    s.scans_since_change = 0;
+}
+void order_by_phys(State& s) {
+    for (uint32_t i = 0; i < s.alias_count; ++i) s.by_phys[i] = {s.aliases[i].phys, 0, i};
+    std::sort(s.by_phys, s.by_phys + s.alias_count,
+              [](const PhysicalOrder& a, const PhysicalOrder& b) { return a.phys < b.phys; });
+    uint64_t furthest = 0;
+    for (PhysicalOrder* at = s.by_phys; at != s.by_phys + s.alias_count; ++at)
+        at->furthest_end = furthest = std::max(furthest, at->phys + s.aliases[at->alias].bytes);
+    s.by_phys_ready = true;
+}
+// The aliases that hold some of [begin, end), in the order of their addresses, written to `out`.
+// Returns how many, or UINT32_MAX when only a scan can tell.
+template <size_t Most>
+uint32_t aliases_of_phys(State& s, uint64_t begin, uint64_t end, std::array<uint32_t, Most>& out) {
+    // Sorting costs about as much as this many scans, and a game that loads changes the list often.
+    constexpr uint32_t kScansBeforeSorting = 16;
+    if (!s.by_phys_ready && (s.alias_count <= Most || ++s.scans_since_change < kScansBeforeSorting))
+        return UINT32_MAX;
+    if (!s.by_phys_ready) order_by_phys(s);
+    uint32_t count = 0;
+    for (const PhysicalOrder* at =
+             std::partition_point(s.by_phys, s.by_phys + s.alias_count,
+                                  [&](const PhysicalOrder& entry) { return entry.phys < end; });
+         at != s.by_phys && (at - 1)->furthest_end > begin;) {
+        --at;
+        if (at->phys + s.aliases[at->alias].bytes <= begin) continue;
+        if (count == Most) return UINT32_MAX;
+        out[count++] = at->alias;
+    }
+    std::sort(out.begin(), out.begin() + count);
+    return count;
+}
+// fn(addr, bytes, phys, alias) for every guest view of physical [phys, phys+bytes), in address order.
 template <class Fn>
 void for_views(State& s, uint64_t phys, uint64_t bytes, Fn&& fn) {
-    for (Alias* a = s.aliases; a != s.aliases + s.alias_count; ++a) {
-        const uint64_t lo = std::max(phys, a->phys),
-                       hi = std::min(phys + bytes, a->phys + a->bytes);
-        if (lo < hi) fn(a->addr + (lo - a->phys), hi - lo, lo, *a);
-    }
+    const auto visit = [&](const Alias& a) {
+        const uint64_t lo = std::max(phys, a.phys), hi = std::min(phys + bytes, a.phys + a.bytes);
+        if (lo < hi) fn(a.addr + (lo - a.phys), hi - lo, lo, a);
+    };
+    std::array<uint32_t, 64> found;
+    const uint32_t count = aliases_of_phys(s, phys, phys + bytes, found);
+    if (count == UINT32_MAX)
+        for (uint32_t i = 0; i < s.alias_count; ++i) visit(s.aliases[i]);
+    else
+        for (uint32_t i = 0; i < count; ++i) visit(s.aliases[found[i]]);
 }
 Page* page_of(State& s, uint64_t phys) {
     return phys < s.backing_bytes ? &s.pages[phys / kPage] : nullptr;
@@ -376,6 +427,7 @@ void insert_alias(State& s, const Alias& alias) {
     std::memmove(at + 1, at, static_cast<size_t>(s.aliases + s.alias_count - at) * sizeof *at);
     *at = alias;
     ++s.alias_count;
+    aliases_changed(s);
 }
 // Make `addr` a border between two entries when it lies inside one.
 void split_alias(State& s, uint64_t addr) {
@@ -387,6 +439,7 @@ void split_alias(State& s, uint64_t addr) {
     const uint64_t lower = addr - a->addr;
     const Alias upper{addr, a->bytes - lower, a->phys + lower, a->protection};
     a->bytes = lower;
+    aliases_changed(s);
     insert_alias(s, upper);
 }
 void remove_aliases(State& s, uint64_t begin, uint64_t end) {
@@ -398,6 +451,7 @@ void remove_aliases(State& s, uint64_t begin, uint64_t end) {
     while (last != s.aliases + s.alias_count && last->addr < end) ++last;
     std::memmove(first, last, static_cast<size_t>(s.aliases + s.alias_count - last) * sizeof *last);
     s.alias_count -= static_cast<uint32_t>(last - first);
+    aliases_changed(s);
 }
 
 bool in_kernel_now(const State& s, const Span* spans, uint32_t count) {
@@ -632,6 +686,7 @@ void deferred_guest_results_map(uint64_t addr, uint64_t bytes, uint64_t phys, in
     if (below != s.aliases + s.alias_count && below->addr + below->bytes == addr &&
         below->phys + below->bytes == phys && below->protection == protection) {
         below->bytes += bytes;
+        aliases_changed(s);
         views_changed();
     } else {
         insert_alias(s, {addr, bytes, phys, protection});
