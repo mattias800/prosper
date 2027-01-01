@@ -3406,6 +3406,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_ampr_tracks_offset
     SOURCES tests/hle/memory/test_ampr_tracks_offset.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_memory_pool
+    SOURCES tests/hle/memory/test_memory_pool.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_ampr_amm
     SOURCES tests/hle/memory/test_ampr_amm.cpp
     LIBRARIES prosper_core)
