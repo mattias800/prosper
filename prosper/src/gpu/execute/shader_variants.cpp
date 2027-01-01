@@ -164,21 +164,30 @@ std::vector<std::string> shader_key_differences(const ShaderCompileKey& a,
 #undef PROSPER_COMPARE
     if (!same_words(a.code, b.code) || !same_words(a.chain_code, b.chain_code))
         names.emplace_back("code");
-    if (a.resources.size() != b.resources.size()) {
+    append_resource_key_differences(a.resources, b.resources, names);
+    if (names.empty() && !(a == b)) names.emplace_back("unlisted-field");
+    return names;
+}
+
+void append_resource_key_differences(std::span<const ShaderResourceCompileKey> a,
+                                     std::span<const ShaderResourceCompileKey> b,
+                                     std::vector<std::string>& names) {
+    if (a.size() != b.size()) {
         names.emplace_back("resource-count");
-        return names;
+        return;
     }
     const auto any = [&](auto differs) {
-        return !std::ranges::equal(a.resources, b.resources,
+        return !std::ranges::equal(a, b,
                                    [&](const auto& x, const auto& y) { return !differs(x, y); });
     };
+    const size_t before = names.size();
 #define PROSPER_COMPARE(field)                                                                     \
     if (any([](const auto& x, const auto& y) { return !(x.field == y.field); }))                   \
         names.emplace_back("resource." #field);
     PROSPER_SHADER_RESOURCE_KEY_FIELDS(PROSPER_COMPARE)
 #undef PROSPER_COMPARE
-    if (names.empty() && !(a == b)) names.emplace_back("unlisted-field");
-    return names;
+    if (names.size() == before && !std::ranges::equal(a, b))
+        names.emplace_back("resource.unlisted-field");
 }
 
 void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, double compile_ms,

@@ -661,8 +661,22 @@ TEST_F(NggLiveDraw, NothingCompilesOnceWarm) {
     EXPECT_EQ(after.stage_compiles, warm.stage_compiles);
     EXPECT_GE(after.stage_hits, warm.stage_hits + 1);
 
-    // A compile input that changes the module misses: here the slice count.
+    // Neither does another number of vertices in the resource table (Ninja Gaiden 4 translated 14
+    // programs 113,184 times for it), and the module made for it alone is the same one.
+    KenaProgram longer = kena_program();
+    longer.table.vertices_per_instance = 77;
     auto in = kena_input();
+    in.resources = &longer.table;
+    ASSERT_TRUE(realize_ngg_live_draw(in, radv()).draw);
+    EXPECT_EQ(ngg_live_draw_cache_stats().stage_compiles, warm.stage_compiles);
+    reset_ngg_live_draw_cache_for_test();
+    const auto alone = realize_ngg_live_draw(in, radv());
+    ASSERT_TRUE(alone.draw);
+    EXPECT_EQ(alone.draw->groups[0].stages->shell_hash, first.draw->groups[0].stages->shell_hash);
+    EXPECT_EQ(ngg_live_draw_cache_stats().stage_compiles, warm.stage_compiles);
+
+    // A compile input that changes the module misses: here the slice count.
+    in = kena_input();
     in.facts.target_slices = 16;
     ASSERT_TRUE(realize_ngg_live_draw(in, radv()).draw);
     EXPECT_EQ(ngg_live_draw_cache_stats().stage_compiles, warm.stage_compiles + 1);
