@@ -185,6 +185,10 @@ run may end without it. The `dropped-draws` alarm counts every recorded reason, 
 lost draws. `[draw-disposition] ... dropped=` starts at the renderer's pass loop; its
 `lost-before-renderer=` is the count of frontend drops before that point.
 
+`draw_constant_watch` (`PROSPER_WATCH_CONSTANTS`) logs chosen pixel shader constants each time they
+change. Reach for it when a picture is black, faded or blown out and every pass before the last one
+looks right: the game may be asking for exactly that.
+
 `vk_object_names.hpp` is the odd one out here and worth a line: it is not a census or a trace but a
 naming shim, giving guest shader modules a `vkSetDebugUtilsObjectNameEXT` name so an external tool —
 RenderDoc, RGP, the validation layer — identifies them by something a reader recognises instead of a

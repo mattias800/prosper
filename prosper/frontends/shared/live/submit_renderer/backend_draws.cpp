@@ -1,6 +1,7 @@
 // build_backend_draws, clear_for -- see backend_draws.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/backend_draws.hpp"
 #include "diagnostics/env_submit.hpp"
+#include "gpu/diagnostics/draw_constant_watch.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 
 namespace prosper::frontend::submit_renderer {
@@ -357,6 +358,7 @@ std::vector<prosper::test::BackendDraw> build_backend_draws(BackendDrawContext& 
                         bd.vcount, bd.index_count(), it.ps.topology,
                         (unsigned long long)it.color0_base);
         }
+        prosper::gpu::watch_draw_constants(it.fs_guest_addr, it.prt.get());
         // PROSPER_DRAW_LINKSCAN: census the LINKED LISTS this draw's scalar buffers
         // contain, taken from the exact bytes prosper is about to upload -- not from
         // guest memory, because the question is what the SHADER sees. Ordered with the

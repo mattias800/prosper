@@ -4010,6 +4010,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/diagnostics/test_draw_program_skip.cpp
     LIBRARIES prosper_core)
 
+  # PROSPER_WATCH_CONSTANTS: a pixel shader's constants over time.
+  prosper_add_gtest(test_draw_constant_watch
+    SOURCES tests/gpu/diagnostics/test_draw_constant_watch.cpp
+    LIBRARIES prosper_core)
+
   # PROSPER_DRAW_LINKSCAN: the CPU-side census of the linked lists a draw's scalar buffers contain
   # (the graphics counterpart of PROSPER_COMPUTE_PARENTSCAN). Pure analysis + selector -- no Vulkan.
   prosper_add_gtest(test_link_list_census
