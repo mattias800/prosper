@@ -723,8 +723,10 @@ TEST_F(LiveComputeUnwaited, OldBytesAreNotTakenForTheResultThatReplacedThem) {
     const auto old = tiled(7u << 20);
     for (uint32_t i = 1; i <= 6; ++i) {
         std::memcpy(mapping_.view(0), old.data(), kBytes);
-        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)), kBytes);
-        for (uint32_t n = 2; n < 14; ++n) {   // keeps the GPU busy while the next one is finished here
+        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)),
+                                                 kBytes);
+        for (uint32_t n = 2; n < 14;
+             ++n) {   // keeps the GPU busy while the next one is finished here
             ComputeItem ahead = writer(mapping_.view(0) + n * kBytes, n << 16);
             ahead.may_be_chained = true;
             run(ahead);
@@ -734,7 +736,8 @@ TEST_F(LiveComputeUnwaited, OldBytesAreNotTakenForTheResultThatReplacedThem) {
         run(item);
         prosper::frontend::retire_chained_live_compute();
         std::memcpy(mapping_.view(0), old.data(), kBytes);
-        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)), kBytes);
+        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)),
+                                                 kBytes);
         run(lower_writer(mapping_.view(0), i << 24));
         std::vector<uint32_t> linear(size_t{kSide} * kSide);
         detile_surface(reinterpret_cast<uint8_t*>(linear.data()), mapping_.view(1), kSide, kSide,

@@ -1,5 +1,5 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
 #include "gpu/recompiler/rdna2_decode.hpp"

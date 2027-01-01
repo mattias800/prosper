@@ -33,11 +33,12 @@ void print(Census& census) {
     }
     if (rows.empty()) return;
     std::ranges::sort(rows, std::ranges::greater{}, &Row::nanoseconds);
-    std::fprintf(stderr,
-                 "[renderer-cpu-copies] %llu renderer images came through the CPU: %.1f s, %llu MiB; "
-                 "costliest first:\n",
-                 static_cast<unsigned long long>(times), static_cast<double>(nanoseconds) / 1e9,
-                 static_cast<unsigned long long>(bytes >> 20));
+    std::fprintf(
+        stderr,
+        "[renderer-cpu-copies] %llu renderer images came through the CPU: %.1f s, %llu MiB; "
+        "costliest first:\n",
+        static_cast<unsigned long long>(times), static_cast<double>(nanoseconds) / 1e9,
+        static_cast<unsigned long long>(bytes >> 20));
     for (size_t i = 0; i < std::min<size_t>(rows.size(), 12); ++i)
         std::fprintf(stderr, "[renderer-cpu-copies]   %llu times, %.2f s, %llu MiB: %s\n",
                      static_cast<unsigned long long>(rows[i].times),
@@ -83,19 +84,18 @@ void note_renderer_image_cpu_copy(const prosper::gpu::ShaderResource& view,
                                   const prosper::gpu::LiveTargetSnapshot& held, uint64_t program,
                                   bool storage, const char* why_not_in_place,
                                   std::chrono::nanoseconds took) {
-    const std::string first = add(
-        program, view.gpu_addr, held.pixels ? held.pixels->size() : 0, took, [&] {
+    const std::string first =
+        add(program, view.gpu_addr, held.pixels ? held.pixels->size() : 0, took, [&] {
             char text[400];
-            std::snprintf(text, sizeof(text),
-                          "program 0x%llx %s image 0x%llx %ux%u fmt=%u x%u through a CPU copy of the "
-                          "renderer's %ux%u %s target (guest VkFormat %u): not bound on the GPU "
-                          "because %s",
-                          static_cast<unsigned long long>(program),
-                          storage ? "stores to" : "samples",
-                          static_cast<unsigned long long>(view.gpu_addr), view.width, view.height,
-                          static_cast<unsigned>(view.format), view.num_components, held.width,
-                          held.height, live_target_pixel_format_name(held.format),
-                          held.guest_format, why_not_in_place);
+            std::snprintf(
+                text, sizeof(text),
+                "program 0x%llx %s image 0x%llx %ux%u fmt=%u x%u through a CPU copy of the "
+                "renderer's %ux%u %s target (guest VkFormat %u): not bound on the GPU "
+                "because %s",
+                static_cast<unsigned long long>(program), storage ? "stores to" : "samples",
+                static_cast<unsigned long long>(view.gpu_addr), view.width, view.height,
+                static_cast<unsigned>(view.format), view.num_components, held.width, held.height,
+                live_target_pixel_format_name(held.format), held.guest_format, why_not_in_place);
             return std::string(text);
         });
     if (!first.empty()) std::fprintf(stderr, "[compute] %s\n", first.c_str());

@@ -1,6 +1,6 @@
 // cond_indirect_buffer.cpp -- see cond_indirect_buffer.hpp.
 #include "gpu/pm4/cond_indirect_buffer.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 
 #include <algorithm>
 #include <atomic>

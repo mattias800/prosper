@@ -1,6 +1,8 @@
 // A draw samples the fog volume a compute pass just stored (Little Nightmares II: 480x270x64, 80 MiB
 // a frame through guest memory). The volume has a compression plane; the store marks all of it
 // uncompressed, and that is what lets the draw take the image instead of the guest's bytes.
+#include "fixtures/deferred_result_mapping.hpp"
+#include "fixtures/filled_volume_image.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -163,4 +165,64 @@ TEST(CompressedVolumeProof, AVolumePassStartsFromTheStoredImageUntilMemoryIsWrit
     ASSERT_TRUE(stored);
     EXPECT_TRUE(lent.image.valid() && lent.texels.empty());
     EXPECT_FALSE(read.image.valid()) << "the image is older than memory";
+}
+
+// Kena's light volumes: each frame a dispatch stores one over the renderer's image of it, and a pass of
+// the next submission draws into it. Nobody watches the pages of such an image until a pass asked for
+// it in vain; from then on the image serves.
+TEST(CompressedVolumeProof, AnImageThatALaterSubmissionAskedForIsWatchedFromThenOn) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    prosper::test::DeferredResultMapping memory(1u << 20);
+    if (!memory.ok()) GTEST_SKIP() << "no shared memory mapping";
+    Volume volume;
+    std::copy(volume.texels.begin(), volume.texels.end(), memory.view(0));
+    volume.image.gpu_addr = reinterpret_cast<uint64_t>(memory.view(0));
+    const ComputeItem item = store(volume);
+    ASSERT_FALSE(item.spirv.empty());
+    const prosper::test::FilledVolumeImage drawn(
+        VK_FORMAT_R16G16B16A16_SFLOAT, kWidth, kHeight, kSlices,
+        std::vector<uint8_t>(size_t{kWidth} * kHeight * kSlices * 8));
+    ASSERT_TRUE(drawn.ok());
+    unsigned seeded = 0;
+    set_live_target_image_importer(
+        [&](uint64_t, const LiveTargetImageRequest& request, LiveTargetImageImport& out) {
+            if (request.volume_depth != kSlices) return false;
+            ++seeded;
+            out.width = kWidth;
+            out.height = kHeight;
+            out.format = LiveTargetPixelFormat::Rgba16Float;
+            out.native_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            out.image = drawn.image();
+            out.device = drawn.device();
+            out.layout = VK_IMAGE_LAYOUT_GENERAL;
+            out.transfer_src = true;
+            return true;
+        },
+        [](uint64_t) {});
+    bool renderers = false;
+    set_live_target_query(
+        [&](uint64_t addr) { return renderers && addr == volume.image.gpu_addr; });
+    std::vector<bool> taken;
+    bool ran = true;
+    for (uint32_t frame = 1; frame <= 3; ++frame) {
+        for (const bool stores : {true, false})
+            execute_ordered_items(
+                {{SubmitOperationKind::Dispatch, item.dispatch_index, item.command_order}}, {},
+                {item},
+                [](const std::vector<DrawItem>&, uint32_t, uint32_t) { return RenderedFrame{}; },
+                [&](const std::vector<ComputeItem>& batch) {
+                    renderers = stores;
+                    if (stores)
+                        ran = live::execute_live_compute_items(batch) && ran;
+                    else
+                        taken.push_back(volume.borrowed());
+                    return true;
+                },
+                1, 1);
+    }
+    set_live_target_query({});
+    set_live_target_image_importer({}, {});
+    ASSERT_TRUE(ran);
+    ASSERT_EQ(seeded, 3u) << "this is not about an image the renderer drew before";
+    EXPECT_EQ(taken, (std::vector<bool>{false, true, true}));
 }

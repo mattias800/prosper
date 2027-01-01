@@ -153,6 +153,20 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   block, so a kept result for one of them would cover the bytes of the others. The GPU writes the
   texels of the level into the guest's block and nothing else, and reads such a level from there too.
   Only where guest memory is imported; elsewhere the CPU stores it.
+- **On shared memory the GPU stores every whole result in place** (`prepare_tiled_store`,
+  `prepare_linear_store`; `PROSPER_NO_TILED_STORE_IN_PLACE=1` keeps results aside as before). There the
+  window onto guest memory is as fast as any other, so nothing is kept, hidden or copied home. A
+  discrete GPU keeps results aside: its window goes over the bus.
+  - No protected page shows who touches such a result. Inside prosper every reader therefore asks
+    `guest_readable` or calls `await_pending_gpu_writes`, and the guest waits for its label, as it does
+    on the console.
+  - No CPU copy of such a result is taken: the bytes may not be there yet, and the old ones would later
+    pass for the result.
+  - An image whose export rested on its hidden pages gets a write watch from its next store on, once a
+    draw of a later submission asked for it in vain (`wanted_by_later_submissions`).
+  - `[guest-reads]` at exit names the source lines that waited, longest first. A caller that only asks
+    whether memory is mapped belongs on `guest_mapped_readable`: one such question held up Kena's draw
+    workers for 3 ms per frame.
 - Buffers, images and kept results that a dispatch uses live until it is complete. At most 16 are
   outstanding.
 - A dispatch is waited for as before when the CPU has to read or compare its result, when it writes

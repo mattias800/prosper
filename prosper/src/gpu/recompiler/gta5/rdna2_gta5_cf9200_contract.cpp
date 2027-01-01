@@ -1,5 +1,5 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
 #include "gpu/recompiler/rdna2_decode.hpp"

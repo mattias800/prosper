@@ -1,6 +1,6 @@
 // agc_shader_layout.cpp — see agc_shader_layout.hpp. V# decode + the front-half resource-table build.
 #include "gpu/agc/agc_shader_layout.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "diagnostics/diag_clock.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/producer_taint.hpp"

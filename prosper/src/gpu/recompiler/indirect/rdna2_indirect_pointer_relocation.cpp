@@ -1,5 +1,5 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
 #include "gpu/resources/shader_resources.hpp"

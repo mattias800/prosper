@@ -1,5 +1,5 @@
 #include "gpu/execute/shader_source_window.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"

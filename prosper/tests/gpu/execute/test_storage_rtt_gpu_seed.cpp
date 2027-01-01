@@ -98,7 +98,8 @@ int main(int argc, char** argv) {
     set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& result, const LiveTargetWanted&) {
         if (addr != address) return false;
         ++reads;
-        result.width = width; result.height = height;
+        result.width = width;
+        result.height = height;
         result.format = LiveTargetPixelFormat::Rgba8Unorm;
         result.pixels = source;
         return true;

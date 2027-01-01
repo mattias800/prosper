@@ -50,21 +50,22 @@ void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
          Extent extent = {}, bool guest_memory_current = false) {
     const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
     set_live_target_query([address](uint64_t addr) { return addr == address; });
-    set_live_target_reader([address, format, guest_format, extent, guest_memory_current,
-                            held = std::make_shared<const std::vector<uint8_t>>(pixels)](
-                               uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted& wanted) {
-        if (addr != address) return false;
-        snapshot.width = extent.width;
-        snapshot.height = extent.height;
-        snapshot.guest_memory_current = guest_memory_current;
-        snapshot.format = format;
-        snapshot.guest_format = static_cast<uint32_t>(guest_format);
+    set_live_target_reader(
+        [address, format, guest_format, extent, guest_memory_current,
+         held = std::make_shared<const std::vector<uint8_t>>(pixels)](
+            uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted& wanted) {
+            if (addr != address) return false;
+            snapshot.width = extent.width;
+            snapshot.height = extent.height;
+            snapshot.guest_memory_current = guest_memory_current;
+            snapshot.format = format;
+            snapshot.guest_format = static_cast<uint32_t>(guest_format);
         // As the renderer does it: no readback of an image of another extent.
-        if (!wanted.width || (wanted.width == extent.width && wanted.height == extent.height))
-            snapshot.pixels = held;
-        pixels_handed_over = snapshot.pixels != nullptr;
-        return true;
-    });
+            if (!wanted.width || (wanted.width == extent.width && wanted.height == extent.height))
+                snapshot.pixels = held;
+            pixels_handed_over = snapshot.pixels != nullptr;
+            return true;
+        });
 }
 
 // The refusal line is printed once per image address, so each case below needs an address no other
@@ -415,7 +416,8 @@ TEST(IntegerLiveTargets, AFlatImageOnAVolumesMemoryReadsThePublishedBytes) {
     const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
     bool claimed = true;
     set_live_target_query([&](uint64_t addr) { return claimed && addr == address; });
-    set_live_target_reader([](uint64_t, LiveTargetSnapshot&, const LiveTargetWanted&) { return false; });
+    set_live_target_reader(
+        [](uint64_t, LiveTargetSnapshot&, const LiveTargetWanted&) { return false; });
     prosper::gpu::set_unpublished_volume_query([&](uint64_t addr, uint64_t size) {
         return claimed && addr < address + bytes && address < addr + size;
     });
@@ -735,7 +737,8 @@ TEST(IntegerLiveTargets, ASwappedTenBitTargetIsReadAndWrittenInTheGuestsOrder) {
     std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0), output(bytes, 0xee);
     const auto address = reinterpret_cast<uint64_t>(target.data());
     set_live_target_query([address](uint64_t addr) { return addr == address; });
-    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
+    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& snapshot,
+                               const LiveTargetWanted&) {
         if (addr != address) return false;
         snapshot.width = kWidth;
         snapshot.height = kHeight;

@@ -166,6 +166,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/linear_store_in_place.hpp"
+#include "shared/compute/compute_image_key_diff.hpp"
 #include "shared/live/renderer_cpu_copies.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
@@ -588,47 +589,6 @@ ComputeImageCacheKey storage_image_cache_key(const prosper::gpu::ShaderResource&
         resource.mip_tail_x, resource.mip_tail_y,
         static_cast<uint32_t>(native_format), true, resource.in_mip_tail,
         resource.srgb, resource.depth_compare, mip_levels, cube_compatible};
-}
-
-// Which fields two same-address cache keys disagree on, as a bitmask over ComputeImageKeyField.
-// #3307: a borrow that finds nothing under its key needs to say whether a producer is absent or
-// merely keyed differently, and only a field-by-field comparison can. Diagnostic only -- the key's
-// own `operator==` remains the identity used by the cache.
-//
-// `gpu_addr` is deliberately absent: it is the predicate that selects which entries are compared at
-// all, so it can never differ among them.
-uint32_t compute_image_key_field_diff_mask(const ComputeImageCacheKey& a,
-                                           const ComputeImageCacheKey& b) {
-    using Field = prosper::frontend::ComputeImageKeyField;
-    uint32_t mask = 0;
-    const auto note = [&](Field field, bool differs) {
-        if (differs) mask |= 1u << static_cast<uint32_t>(field);
-    };
-    note(Field::HostData, a.host_data != b.host_data);
-    note(Field::GuestBytes, a.guest_bytes != b.guest_bytes);
-    note(Field::ResourceBytes, a.resource_bytes != b.resource_bytes);
-    note(Field::Width, a.width != b.width);
-    note(Field::Height, a.height != b.height);
-    note(Field::Depth, a.depth != b.depth);
-    note(Field::Format, a.format != b.format);
-    note(Field::Components, a.components != b.components);
-    note(Field::TileMode, a.tile_mode != b.tile_mode);
-    note(Field::ImgDim, a.img_dim != b.img_dim);
-    note(Field::LinearRowPitch, a.linear_row_pitch != b.linear_row_pitch);
-    note(Field::LayerStride, a.layer_stride != b.layer_stride);
-    note(Field::LayerMipOffset, a.layer_mip_offset != b.layer_mip_offset);
-    note(Field::MipTailOffset, a.mip_tail_offset != b.mip_tail_offset);
-    note(Field::MipTailBytes, a.mip_tail_bytes != b.mip_tail_bytes);
-    note(Field::MipTailX, a.mip_tail_x != b.mip_tail_x);
-    note(Field::MipTailY, a.mip_tail_y != b.mip_tail_y);
-    note(Field::VkFormat, a.vk_format != b.vk_format);
-    note(Field::Storage, a.storage != b.storage);
-    note(Field::InMipTail, a.in_mip_tail != b.in_mip_tail);
-    note(Field::Srgb, a.srgb != b.srgb);
-    note(Field::DepthCompare, a.depth_compare != b.depth_compare);
-    note(Field::MipLevels, a.mip_levels != b.mip_levels);
-    note(Field::CubeCompatible, a.cube_compatible != b.cube_compatible);
-    return mask;
 }
 
 struct CachedComputeImage {
@@ -2729,7 +2689,8 @@ struct VulkanComputeContext : DispatchObjects {
         for (const auto& [candidate, cached] : image_cache) {
             (void)cached;
             if (candidate.gpu_addr != key.gpu_addr) continue;
-            const uint32_t mask = compute_image_key_field_diff_mask(key, candidate);
+            const uint32_t mask =
+                prosper::frontend::compute_image_key_field_diff_mask(key, candidate);
             const int bits = __builtin_popcount(mask);
             if (best_bits < 0 || bits < best_bits) { best_bits = bits; best_mask = mask; }
         }
@@ -8146,9 +8107,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !materialization.zero_padded_tail &&
                     materialization.logical_bytes == materialization.binding_bytes) {
                     const uint64_t window = resource->gpu_addr, span = buffers[i].bytes;
-                    const BufferArenaDecision plan =
-                        select_buffer_arena(ctx.buffer_arenas, window, span,
-                                            ctx.storage_buffer_offset_alignment, guest_bytes_readable);
+                    const BufferArenaDecision plan = select_buffer_arena(
+                        ctx.buffer_arenas, window, span, ctx.storage_buffer_offset_alignment,
+                        guest_bytes_readable);
                     if (plan.action != BufferArenaAction::Private) {
                         const ComputeBufferCacheKey window_key = buffers[i].cache_key;
                         for (const BufferArenaExtent& gone : plan.replaces)
@@ -8624,12 +8585,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                  prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
             const bool volume_bytes_needed =
                 !volume_seed && (dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned);
-            const char* const gap = volume_bytes_needed ? prosper::frontend::full_overwrite_gap(
-                                                              item, bi.storage, image_descriptors[i],
-                                                              r->binding)
-                                                        : nullptr;
-            const prosper::frontend::RendererCopyReader copy_reader(
-                item.code_addr, r->gpu_addr, gap ? gap : "");
+            const char* const gap = volume_bytes_needed
+                                        ? prosper::frontend::full_overwrite_gap(
+                                              item, bi.storage, image_descriptors[i], r->binding)
+                                        : nullptr;
+            const prosper::frontend::RendererCopyReader copy_reader(item.code_addr, r->gpu_addr,
+                                                                    gap ? gap : "");
             if (volume_bytes_needed && !gap &&
                 overlaps_unpublished_renderer_volume(r->gpu_addr, resource_bytes)) {
                 // Nobody sees these bytes of the volume again. Its other bytes stay the renderer's.
@@ -11503,8 +11464,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
-                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi,
-                                                                      compute_memory_is_discrete()))
+                if (!trace &&
+                    prosper::frontend::prepare_linear_store(ctx, bi, compute_memory_is_discrete()))
                     continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||

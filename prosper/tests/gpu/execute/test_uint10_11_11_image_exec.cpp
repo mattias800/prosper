@@ -76,16 +76,17 @@ struct HeldTarget {
                const std::vector<uint8_t>& pixels, VkFormat guest_format = VK_FORMAT_UNDEFINED) {
         const auto address = reinterpret_cast<uint64_t>(guest.data());
         set_live_target_query([address](uint64_t addr) { return addr == address; });
-        set_live_target_reader([=, held = std::make_shared<const std::vector<uint8_t>>(pixels)](
-                                   uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
-            if (addr != address) return false;
-            snapshot.width = kWidth;
-            snapshot.height = kHeight;
-            snapshot.format = format;
-            snapshot.guest_format = static_cast<uint32_t>(guest_format);
-            snapshot.pixels = held;
-            return true;
-        });
+        set_live_target_reader(
+            [=, held = std::make_shared<const std::vector<uint8_t>>(pixels)](
+                uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
+                if (addr != address) return false;
+                snapshot.width = kWidth;
+                snapshot.height = kHeight;
+                snapshot.format = format;
+                snapshot.guest_format = static_cast<uint32_t>(guest_format);
+                snapshot.pixels = held;
+                return true;
+            });
     }
     HeldTarget(const HeldTarget&) = delete;
     HeldTarget& operator=(const HeldTarget&) = delete;

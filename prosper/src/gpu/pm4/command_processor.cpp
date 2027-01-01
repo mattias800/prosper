@@ -1,6 +1,6 @@
 // command_processor.cpp — see command_processor.hpp.
 #include "gpu/diagnostics/wait_producer_trace.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/pm4/dma_data_report.hpp"
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/submit_scheduler.hpp"

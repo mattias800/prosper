@@ -8,7 +8,7 @@
 // device (the app/HLE, or tests via render_runner.h). agc_driver_submit_dcb calls this with the live
 // renderer once the device is wired; tests call it with the offscreen renderer to verify the spine.
 #pragma once
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/diagnostics/compute_binding_watch.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_width.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_source.hpp"   // IWYU pragma: export

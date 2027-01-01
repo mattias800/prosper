@@ -29,8 +29,8 @@ inline constexpr auto safe_equal = [](const uint8_t* expected, uint64_t a, size_
     // did not ask. Observations are never an equality authority, so the result is unchanged.
     GuestSourceComparisonObservation local_observation;
     GuestSourceComparisonObservation* const seen = observation ? observation : &local_observation;
-    const bool equal = equal_guest_source_prefix(
-        expected, a, n, compared, prosper::gpu::guest_bytes_readable, seen);
+    const bool equal = equal_guest_source_prefix(expected, a, n, compared,
+                                                 prosper::gpu::guest_bytes_readable, seen);
     note_validation_mapping(a, seen->memcmp_extent_bytes,
                             seen->outcome == GuestSourceComparisonOutcome::BytesDiffer);
     return equal;

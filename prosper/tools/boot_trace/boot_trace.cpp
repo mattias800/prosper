@@ -4,7 +4,7 @@
 // tool. Builds on Linux and Windows (the Windows path is narrower; --capture-first-frame needs a
 // Vulkan-enabled build). Usage: boot_trace <dump-root> [--capture-first-frame [output.bmp]]
 #include "diagnostics/exit_reports.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "loader/linker.hpp"
 #include "host/image/exec_image.hpp"
 #include "host/image/boot_program.hpp"          // shared guest-boot path (also used by prosper-app)

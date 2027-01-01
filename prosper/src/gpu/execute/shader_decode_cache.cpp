@@ -275,9 +275,9 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         const std::shared_lock lock(cache.mutex);
         if (const auto found = cache.entries.find(address); found != cache.entries.end()) {
             cached = found->second.shader;
-            found->second.last_use.store(
-                cache.use_counter.fetch_add(1, std::memory_order_relaxed) + 1,
-                std::memory_order_relaxed);
+            found->second.last_use.store(cache.use_counter.fetch_add(1, std::memory_order_relaxed) +
+                                             1,
+                                         std::memory_order_relaxed);
         }
     }
     {

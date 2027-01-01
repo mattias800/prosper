@@ -9,6 +9,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/tail_store_in_place.hpp"
 
 #include <gtest/gtest.h>
 
@@ -132,6 +133,7 @@ void take_row(std::vector<uint32_t>& to, const std::vector<uint32_t>& from, uint
 }   // namespace
 
 TEST(GpuDetileSeed, ReadsTheGuestsPagesAndKeptResults) {
+    live::results_stored_in_place() = false;   // nothing is kept otherwise
     if (!prosper::host::direct_memory_export_available())
         GTEST_SKIP() << "no access to /dev/udmabuf";
     prosper::test::DeferredResultMapping memory(3 * kSlot);

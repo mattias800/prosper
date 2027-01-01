@@ -9,7 +9,7 @@
 // load wrote, in the same lane, or the proof refuses. So the bytes any lane can ask for are
 // [pointer, pointer + the farthest constant offset) of some record of the buffer.
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 
 #include "gpu/recompiler/compiler_resource_access.hpp"
 #include "gpu/recompiler/ir/analysis/lane_sets.hpp"

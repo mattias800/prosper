@@ -4,7 +4,7 @@
 #include "diagnostics/exit_census.hpp"
 #include "diagnostics/perf/submit_stages.hpp"
 #include "gpu/execute/gpu_execute.hpp"
-#include "gpu/execute/guest_readable.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/memory/in_place_use.hpp"
 #include "host/memory/gpu_completion.hpp"
 
@@ -89,15 +89,15 @@ public:
         std::vector<std::pair<std::pair<std::string_view, uint32_t>, Row>> rows(rows_.begin(),
                                                                                 rows_.end());
         if (rows.empty()) return true;
-        std::ranges::sort(rows, [](const auto& a, const auto& b) {
-            return a.second.waited > b.second.waited;
-        });
+        std::ranges::sort(
+            rows, [](const auto& a, const auto& b) { return a.second.waited > b.second.waited; });
         std::chrono::nanoseconds all{};
         for (const auto& [at, row] : rows) all += row.waited;
-        std::fprintf(stderr,
-                     "[guest-reads] prosper waited %.2f s in total for the GPU before it read guest "
-                     "memory; longest first:\n",
-                     std::chrono::duration<double>(all).count());
+        std::fprintf(
+            stderr,
+            "[guest-reads] prosper waited %.2f s in total for the GPU before it read guest "
+            "memory; longest first:\n",
+            std::chrono::duration<double>(all).count());
         for (size_t i = 0; i < std::min<size_t>(rows.size(), 8); ++i) {
             const auto& [at, row] = rows[i];
             const std::string_view file = at.first.substr(at.first.rfind('/') + 1);
