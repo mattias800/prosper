@@ -16,4 +16,7 @@ struct FoldedScalar {
 // Nothing for an operation that is not 32-bit arithmetic, or that reads an SCC nobody knows.
 std::optional<FoldedScalar> fold_sop2_b32(uint32_t opcode, uint32_t a, uint32_t b, int scc);
 
+// What S_CMPK_* leaves in SCC. Nothing for another SOPK instruction.
+std::optional<bool> fold_s_cmpk(uint32_t opcode, uint32_t value, int32_t simm16);
+
 }   // namespace prosper::gpu

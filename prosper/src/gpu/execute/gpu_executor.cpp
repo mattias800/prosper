@@ -5898,7 +5898,20 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     bvh_count_carry_origin = 0;
                     break;
                 }
-                // s_cmpk_* / s_addk_i32 write SCC (only s_movk/s_version/s_cmovk/s_mulk don't); this
+                // s_cmpk_* only READS its SDST. Ninja Gaiden 4 checks a table index this way before it
+                // loads a descriptor with it.
+                if (in.opcode >= kSopkOpcodeCmpkFirst && in.opcode <= kSopkOpcodeCmpkLast) {
+                    uint32_t value = 0;
+                    const auto result = known(in.dst.value, value)
+                                            ? fold_s_cmpk(in.opcode, value, in.simm16)
+                                            : std::nullopt;
+                    scc = result ? static_cast<int>(*result) : -1;
+                    report_scc("sopk-cmpk");
+                    null_count_carry_origin = 0;
+                    bvh_count_carry_origin = 0;
+                    break;
+                }
+                // s_addk_i32 writes SCC (only s_movk/s_version/s_cmovk/s_mulk don't); this
                 // interpreter doesn't model the rest of SOPK, so they conservatively invalidate the
                 // tracked SCC — a stale SCC consumed by a later s_cselect would fabricate a
                 // confidently-wrong V# patch.

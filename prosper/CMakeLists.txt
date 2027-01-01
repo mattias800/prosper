@@ -1135,6 +1135,9 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_portable_entry_exec.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_vertex_store_program
+    SOURCES tests/gpu/recompiler/test_vertex_store_program.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_dispatch_launch
     SOURCES tests/gpu/execute/test_compute_dispatch_launch.cpp
     INCLUDES tests
@@ -5436,6 +5439,11 @@ endif()
     INCLUDES tests
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_two_mask_compare
+    SOURCES tests/gpu/recompiler/dispatcher/test_two_mask_compare.cpp
+    INCLUDES tests
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_mask_shift
     SOURCES tests/gpu/recompiler/dispatcher/test_mask_shift.cpp
     INCLUDES tests
@@ -7159,6 +7167,11 @@ endif()
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_constant_qword_atomic
         SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_storing_draws
+        SOURCES tests/gpu/execute/test_storing_draws.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)

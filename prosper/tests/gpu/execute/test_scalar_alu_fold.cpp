@@ -200,3 +200,22 @@ TEST(ConstantSampler, AnUnknownBorderColourCountsOnlyWhereABorderCanShow) {
 }
 
 }   // namespace
+
+TEST(ScalarAluFold, CompareWithAConstantReadsItsRegister) {
+    constexpr uint32_t kMinusOne = ~0u;
+    EXPECT_EQ(fold_s_cmpk(0x03, kMinusOne, -1), true);   // s_cmpk_eq_i32
+    EXPECT_EQ(fold_s_cmpk(0x04, kMinusOne, -1), false);   // lg_i32
+    EXPECT_EQ(fold_s_cmpk(0x05, 1, -1), true);   // gt_i32
+    EXPECT_EQ(fold_s_cmpk(0x06, kMinusOne, -1), true);   // ge_i32
+    EXPECT_EQ(fold_s_cmpk(0x07, kMinusOne, 0), true);   // lt_i32
+    EXPECT_EQ(fold_s_cmpk(0x08, 1, 0), false);   // le_i32
+    EXPECT_EQ(fold_s_cmpk(0x09, 0xffff, -1), true);   // eq_u32: the constant is not sign-extended
+    EXPECT_EQ(fold_s_cmpk(0x0a, kMinusOne, -1), true);   // lg_u32
+    EXPECT_EQ(fold_s_cmpk(0x0b, kMinusOne, 0), true);   // gt_u32
+    EXPECT_EQ(fold_s_cmpk(0x0c, 0x80, 0x80), true);   // ge_u32
+    EXPECT_EQ(fold_s_cmpk(0x0c, 0x7f, 0x80), false);
+    EXPECT_EQ(fold_s_cmpk(0x0d, kMinusOne, 0), false);   // lt_u32
+    EXPECT_EQ(fold_s_cmpk(0x0e, 0xffff, -1), true);   // le_u32
+    EXPECT_FALSE(fold_s_cmpk(0x0f, 1, 1).has_value());   // s_addk_i32
+    EXPECT_FALSE(fold_s_cmpk(0x02, 1, 1).has_value());   // s_cmovk_i32
+}

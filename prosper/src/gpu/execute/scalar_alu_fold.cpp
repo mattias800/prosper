@@ -97,4 +97,23 @@ std::optional<FoldedScalar> fold_sop2_b32(uint32_t opcode, uint32_t a, uint32_t 
     }
 }
 
+std::optional<bool> fold_s_cmpk(uint32_t opcode, uint32_t value, int32_t simm16) {
+    const auto compare = [](uint32_t which, auto a, auto b) -> std::optional<bool> {
+        switch (which) {
+            case 0: return a == b;
+            case 1: return a != b;
+            case 2: return a > b;
+            case 3: return a >= b;
+            case 4: return a < b;
+            case 5: return a <= b;
+            default: return std::nullopt;
+        }
+    };
+    constexpr uint32_t kFirstUnsigned = kSopkOpcodeCmpkFirst + 6;
+    if (opcode < kSopkOpcodeCmpkFirst || opcode > kSopkOpcodeCmpkLast) return std::nullopt;
+    if (opcode < kFirstUnsigned)
+        return compare(opcode - kSopkOpcodeCmpkFirst, static_cast<int32_t>(value), simm16);
+    return compare(opcode - kFirstUnsigned, value, static_cast<uint32_t>(simm16) & 0xffffu);
+}
+
 }   // namespace prosper::gpu

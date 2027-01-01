@@ -145,7 +145,7 @@ Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgr
     if (draw.indirect || draw.series_count_addr) return {{}, "stores-without-target:indirect"};
     DrawIndexSource indices;
     if (draw.indexed) {
-        indices = resolve_draw_index_source(state, draw, draw.index_count, UINT32_MAX);
+        indices = resolve_draw_index_source(state, draw, draw.index_count, 0);
         if (!indices.addr || !indices.element_bytes)
             return {{}, "stores-without-target:index-buffer"};
     }
