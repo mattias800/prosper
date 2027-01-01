@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -125,6 +126,39 @@ struct Locked {
     }
     ~Locked() { unlock(); }
 };
+
+// The backing for readers without the lock, whose two system calls a frame asked for 100,000 times.
+// Writers hold the lock. An odd `turn_` is a change in progress.
+class PublishedBacking {
+public:
+    void store(const DirectMemoryBacking& now) {
+        turn_.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
+        fd_.store(now.fd, std::memory_order_relaxed);
+        bytes_.store(now.bytes, std::memory_order_relaxed);
+        serial_.store(now.serial, std::memory_order_relaxed);
+        first_.store(now.first, std::memory_order_relaxed);
+        turn_.fetch_add(1, std::memory_order_release);
+    }
+    DirectMemoryBacking load() const {
+        for (;;) {
+            const uint64_t turn = turn_.load(std::memory_order_acquire);
+            const DirectMemoryBacking seen{fd_.load(std::memory_order_relaxed),
+                                           bytes_.load(std::memory_order_relaxed),
+                                           serial_.load(std::memory_order_relaxed),
+                                           first_.load(std::memory_order_relaxed)};
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (!(turn & 1) && turn_.load(std::memory_order_relaxed) == turn) return seen;
+            std::this_thread::yield();
+        }
+    }
+
+private:
+    std::atomic<uint64_t> turn_{0};
+    std::atomic<BackingHandle> fd_{kNoBacking};
+    std::atomic<uint64_t> bytes_{0}, serial_{0}, first_{0};
+};
+PublishedBacking g_published_backing;
 
 bool nothing_hidden() {
     return g_hidden_pages.load(std::memory_order_acquire) == 0;
@@ -474,12 +508,11 @@ void deferred_guest_results_set_backing(BackingHandle backing, uint64_t size, ui
     views_changed();
     s.backing_bytes = usable ? pages * kPage : 0;
     s.backing_first = usable ? first : 0;
+    g_published_backing.store({s.backing, s.backing_bytes, s.backing_serial, s.backing_first});
 }
 
 DirectMemoryBacking direct_memory_backing() {
-    const Locked locked;
-    const State& s = state();
-    return {s.backing, s.backing_bytes, s.backing_serial, s.backing_first};
+    return g_published_backing.load();
 }
 
 bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys) {

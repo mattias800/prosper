@@ -197,11 +197,7 @@ inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource&
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);
     if (!memory.ready()) return false;
     prosper::host::bring_all_guest_results_home();
-    for (size_t i = 0; i < resource.guest_blocks.size(); ++i) {
-        const auto& block = resource.guest_blocks[i];
-        const auto window = memory.physical_window(block.phys, block.bytes);
-        if (!window) return false;
-        infos[i] = {window.buffer, window.offset, block.bytes};
-    }
-    return true;
+    const auto windows = memory.block_windows(resource.guest_blocks);
+    std::ranges::copy(windows, infos);
+    return !windows.empty();
 }

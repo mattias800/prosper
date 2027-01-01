@@ -112,6 +112,10 @@ public:
     GuestMemoryWindow copy_window(uint64_t addr, uint64_t bytes);
     // The same for physical [phys, phys+bytes).
     GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
+    // The windows of many physical blocks, which is what a draw that loads by address binds. Those of
+    // the latest call are kept: every such draw names the same ones. Empty: some block has none.
+    template <typename Blocks>
+    std::span<const VkDescriptorBufferInfo> block_windows(const Blocks& blocks);
     // The physical memory of the latest window, which is noted as in use (in_place_use.hpp). Whoever
     // binds a window again without asking for it notes that itself.
     std::span<const host::DirectMemoryRun> last_runs() const { return runs_; }
@@ -172,6 +176,13 @@ private:
     std::vector<Import> refused_;
     Refusal refusal_ = Refusal::None;
     std::vector<host::DirectMemoryRun> runs_;
+    struct Blocks {
+        uint64_t serial = 0;
+        std::vector<std::pair<uint64_t, uint64_t>> asked;   // phys, bytes
+        std::vector<VkDescriptorBufferInfo> windows;
+        std::vector<host::DirectMemoryRun> runs;   // joined where they touch
+    };
+    Blocks blocks_;
 };
 
 namespace guest_memory_import_detail {
@@ -255,6 +266,7 @@ inline void GuestMemoryImport::release_imports() {
         if (import.memory) free_device_memory(device_, import.memory);
     }
     imports_.clear();
+    blocks_ = {};
     imported_bytes_ = 0;
 }
 
@@ -440,6 +452,35 @@ inline GuestMemoryWindow GuestMemoryImport::copy_window(uint64_t addr, uint64_t 
     runs_.assign(runs.begin(), runs.begin() + static_cast<ptrdiff_t>(count));
     in_place_use().note(runs_);
     return scattered;
+}
+
+template <typename Asked>
+std::span<const VkDescriptorBufferInfo> GuestMemoryImport::block_windows(const Asked& blocks) {
+    const uint64_t serial = host::direct_memory_backing().serial;
+    const auto same = [](const auto& block, const auto& kept) {
+        return block.phys == kept.first && block.bytes == kept.second;
+    };
+    if (!blocks_.windows.empty() && blocks_.serial == serial &&
+        std::ranges::equal(blocks, blocks_.asked, same)) {
+        in_place_use().note(blocks_.runs);
+        return blocks_.windows;
+    }
+    blocks_ = {.serial = serial, .asked = {}, .windows = {}, .runs = {}};
+    for (const auto& block : blocks) {
+        const GuestMemoryWindow window = physical_window(block.phys, block.bytes);
+        if (!window) {
+            blocks_ = {};
+            return {};
+        }
+        blocks_.asked.emplace_back(block.phys, block.bytes);
+        blocks_.windows.push_back({window.buffer, window.offset, block.bytes});
+        if (!blocks_.runs.empty() &&
+            blocks_.runs.back().phys + blocks_.runs.back().bytes == block.phys)
+            blocks_.runs.back().bytes += block.bytes;
+        else
+            blocks_.runs.push_back({.addr = 0, .bytes = block.bytes, .phys = block.phys});
+    }
+    return blocks_.windows;
 }
 
 inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint64_t bytes) {

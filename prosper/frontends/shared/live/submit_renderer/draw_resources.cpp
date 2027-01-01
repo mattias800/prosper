@@ -68,12 +68,18 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     auto& fr = buffer_resource;
     if (prosper::gpu::guest_table_element(r)) {
         fr.guest_blocks.reserve(r.table_entries.size());
+        prosper::gpu::ShaderResource element = r;
         for (const auto& entry : r.table_entries) {
-            prosper::gpu::ShaderResource element = r;
             element.gpu_addr = entry.gpu_addr;
             if (const auto at = prosper::gpu::guest_table_element(element))
                 fr.guest_blocks.push_back({*at, entry.size});
         }
+        return ResourceOutcome::Keep;
+    }
+    if (auto directory = prosper::gpu::guest_table_directory_owner(r)) {
+        fr.dwords_view = reinterpret_cast<const uint32_t*>(directory->data());
+        fr.dwords_view_count = directory->size() / sizeof(uint32_t);
+        fr.kept_words = std::move(directory);
         return ResourceOutcome::Keep;
     }
     fr.buffer_identity = r.gpu_addr;

@@ -295,6 +295,11 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
     directory.binding = 5;
     directory.dwords_view = reinterpret_cast<const uint32_t*>(all->directory->data());
     directory.dwords_view_count = all->directory->size() / 4;
+    // As the live renderer hands it over: every draw binds the one upload.
+    directory.kept_words = guest_table_directory_owner(table.resources[1]);
+    EXPECT_EQ(directory.kept_words, all->directory);
+    EXPECT_FALSE(guest_table_directory_owner(table.resources[2]));
+    const uint64_t uploads = kept_uploads().uploads();
     draw.R.push_back(directory);
     FrameResource memory;
     memory.set = 1;
@@ -318,6 +323,31 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
         ASSERT_EQ(image.size(), size_t{kSide} * kSide * 4);
         for (size_t c = 0; c < 4; ++c) EXPECT_EQ(image[c], colour.at(c) * 255.0f) << c;
     }
+    EXPECT_EQ(kept_uploads().uploads(), uploads + 1);
+    // The windows are kept for the next draw, and each call counts as a use of the memory.
+    GuestMemoryImport& import = draw_guest_memory(render_vk_ctx());
+    const auto windows = import.block_windows(memory.guest_blocks);
+    ASSERT_EQ(windows.size(), memory.guest_blocks.size());
+    const std::vector<VkDescriptorBufferInfo> first(windows.begin(), windows.end());
+    for (size_t i = 0; i < first.size(); ++i) {
+        const auto& block = memory.guest_blocks[i];
+        const auto one = import.physical_window(block.phys, block.bytes);
+        EXPECT_TRUE(first[i].buffer == one.buffer && first[i].offset == one.offset &&
+                    first[i].range == block.bytes)
+            << i;
+    }
+    const host::DirectMemoryRun used{
+        .addr = 0, .bytes = memory.guest_blocks[0].bytes, .phys = memory.guest_blocks[0].phys};
+    in_place_use().settle(1);
+    EXPECT_TRUE(in_place_use().newest(std::span(&used, 1)));
+    EXPECT_EQ(import.block_windows(memory.guest_blocks).data(), windows.data());
+    EXPECT_FALSE(in_place_use().newest(std::span(&used, 1))) << "an open use has no number yet";
+    in_place_use().settle(1);
+    auto half = memory.guest_blocks;
+    for (auto& block : half) block.bytes /= 2;
+    const auto halves = import.block_windows(half);
+    EXPECT_TRUE(!halves.empty() && halves[0].range == half[0].bytes);
+
     // Not beside a draw that stores into a copy, which this draw would not look at. A draw that
     // stores into guest memory is no obstacle.
     std::vector<uint32_t> elsewhere(kBytes / 4);

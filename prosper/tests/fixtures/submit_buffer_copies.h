@@ -65,6 +65,54 @@ inline bool draw_only_reads_guest_buffers(const BackendDraw& draw) {
            (draw.gs_words().empty() || module_only_reads_guest_buffers(draw.gs_words()));
 }
 
+// The uploads of words that never change (FrameBufferResource::kept_words), one for each owner. The
+// directory of guest memory is 2.4 MB, and every draw that loads by address binds it.
+class KeptUploads {
+public:
+    using Words = std::shared_ptr<const std::vector<uint8_t>>;
+    using Owner = std::shared_ptr<ResidentRenderBuffer>;
+
+    // Null: the caller copies for itself.
+    Owner find_or_upload(const RenderVkCtx& ctx, const Words& words) {
+        if (!words || words->empty()) return {};
+        std::erase_if(entries_, [&](const Entry& entry) {
+            return entry.words.expired() || entry.upload->device != ctx.dev;
+        });
+        for (const Entry& entry : entries_)
+            if (entry.words.lock() == words) return entry.upload;
+        if (entries_.size() >= kMaxEntries) return {};
+        RenderHostBuffer storage = acquire_render_host_buffer(ctx, words->size());
+        if (!storage.buffer || !storage.memory || !storage.mapped) {
+            destroy_render_host_buffer(ctx.dev, storage);
+            return {};
+        }
+        Owner owner(new ResidentRenderBuffer, [](ResidentRenderBuffer* done) {
+            release_render_host_buffer(done->device, std::exchange(done->storage, {}));
+            delete done;
+        });
+        owner->device = ctx.dev;
+        owner->storage = storage;
+        parallel_render_memcpy(storage.mapped, words->data(), words->size());
+        entries_.push_back({words, owner});
+        ++uploads_;
+        return owner;
+    }
+    uint64_t uploads() const { return uploads_; }
+
+private:
+    static constexpr size_t kMaxEntries = 16;
+    struct Entry {
+        std::weak_ptr<const std::vector<uint8_t>> words;
+        Owner upload;
+    };
+    std::vector<Entry> entries_;
+    uint64_t uploads_ = 0;
+};
+inline KeptUploads& kept_uploads() {
+    static auto* const uploads = new KeptUploads;   // as submit_buffer_copies()
+    return *uploads;
+}
+
 class SubmitBufferCopies {
 public:
     // Below this a copy is cheaper than the bookkeeping of keeping it.

@@ -220,8 +220,8 @@ void note_made_stages(Cache& c, const StageKey& key, uint64_t shell_hash, double
 }
 
 Cache& cache() {
-    static Cache instance;
-    return instance;
+    static auto* const instance = new Cache;   // the exit report may come after static destruction
+    return *instance;
 }
 
 // This route is not in the [shader-compiles] summary. Many more translations than modules means that

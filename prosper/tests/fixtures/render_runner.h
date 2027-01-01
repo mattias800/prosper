@@ -11089,7 +11089,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 // so the body no longer reaches for the enclosing resource.
                 auto resolve_buffer_upload =
                     [&](const uint32_t* words, size_t word_count, uint64_t identity,
-                        uint64_t direct_guest_addr, uint32_t set, uint32_t binding, size_t& buffer_index_out) -> bool {
+                        uint64_t direct_guest_addr, uint32_t set, uint32_t binding, size_t& buffer_index_out,
+                        const KeptUploads::Words& kept_words = {}) -> bool {
                 if (!words || !word_count) {
                     words = &zero_buffer_word;
                     word_count = 1;
@@ -11216,6 +11217,14 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         upload.offset = in_place.offset;
                         upload.range = bytes;
                     }
+                    if (!in_place && kept_words) {
+                        upload.resident = kept_uploads().find_or_upload(ctx, kept_words);
+                        if (upload.resident) {
+                            upload.buffer = upload.resident->storage.buffer;
+                            upload.mapped = upload.resident->storage.mapped;
+                            upload.range = bytes;
+                        }
+                    }
                     // Small uniforms keep the existing arena/hash route. The exact current
                     // materialized span is authoritative, including hosted sources and padded tails.
                     // Prefer one complete retained range over separate retained children. The
@@ -11278,7 +11287,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             resource_reuse_stats.buffer_range_bound_bytes += bytes;
                         }
                     }
-                    if (!range_shared && shareable && bytes >= 4096 && readonly_buffer_pass) {
+                    if (!upload.resident && !range_shared && shareable && bytes >= 4096 &&
+                        readonly_buffer_pass) {
                         const ResourcePhaseTimer phase_resident(timing_enabled, &res_buffer_resident_ms);
                         auto& cache = resident_render_buffer_cache();
                         const ResidentRenderBufferKey key{identity, bytes};
@@ -12535,7 +12545,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         // draw cannot be bound. Same effect as the `break` this replaced.
                         if (!resolve_buffer_upload(entry_words, entry_count, entry_identity,
                                                   direct_range_eligible(r) ? r.direct_guest_buffer_addr : 0,
-                                                  r.set, r.binding, entry_index)) {
+                                                  r.set, r.binding, entry_index,
+                                                  r.table_entries.empty() ? r.kept_words
+                                                                          : nullptr)) {
                             entries_ready = false;
                             break;
                         }

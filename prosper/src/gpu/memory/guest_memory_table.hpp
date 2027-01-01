@@ -44,6 +44,9 @@ build_guest_memory_table(std::span<const host::DirectMemoryRun> runs, uint64_t m
 // The physical address of an element that a resource stands for, when it is one. Its `gpu_addr` is no
 // address of the guest's.
 std::optional<uint64_t> guest_table_element(const ShaderResource& element);
+// The owner of the directory that `resource` names, whose bytes never change. Null for anything else.
+std::shared_ptr<const std::vector<uint8_t>>
+guest_table_directory_owner(const ShaderResource& resource);
 
 // What a module needs: the directory, the memory, where a miss is noted, and which memory a store
 // changed. A draw does without the last two, so it cannot store.
