@@ -30,6 +30,7 @@ uint32_t vector_provenance_source_span(const Rdna2Inst& in, uint32_t source) {
         case 0x78:
         case 0xfe:
         case 0xff: return source == 0 ? 1 : 0;
+        case kDsOpcodePermuteB32:
         case kDsOpcodeBpermuteB32:
         case 0x00:
         case 0x05:

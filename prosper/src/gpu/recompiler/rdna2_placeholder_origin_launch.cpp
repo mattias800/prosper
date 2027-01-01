@@ -69,6 +69,16 @@ void configure_pixel_placeholder_origins(RegState& rs, const std::vector<LaunchV
     rs.placeholder_origin_program = std::move(p);
 }
 
+// A merged wave has its system words in s0 to s7 and at most 32 user words after them. Nothing else
+// is loaded, VCC included.
+void configure_merged_ngg_placeholder_origins(RegState& rs) {
+    if (!rs.placeholder_origin_program) return;
+    auto p = std::make_shared<PlaceholderOriginProgram>(*rs.placeholder_origin_program);
+    constexpr int kSystemWords = 8, kMostUserWords = 32;
+    p->unloaded_scalars_from = kSystemWords + kMostUserWords;
+    rs.placeholder_origin_program = std::move(p);
+}
+
 std::string format_placeholder_origins(const PlaceholderRoots& roots) {
     static constexpr const char* names[] = {"unloaded",
                                             "launch-input",

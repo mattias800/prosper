@@ -194,7 +194,13 @@ bool analyze_wave32_dispatch_words(
                 // instruction whose ISA encoding requires a VCC mask must see one on all incoming
                 // paths. Explicit SGPR operands remain governed by the data/mask-domain checks below.
                 const int implicit_vcc = implicit_vcc_mask_source(in);
-                if (implicit_vcc >= 0 && !counts_word &&
+                // A vector instruction takes a number in VCC as one bit per lane (wave32_word_lane_bit).
+                const bool lane_bits_of_word =
+                    implicit_vcc >= 0 && track_words && b.is_compute &&
+                    (in.fmt == Rdna2Format::VOP2 ||
+                     (in.fmt == Rdna2Format::VOP3 && in.opcode < 0x130)) &&
+                    is_data(implicit_vcc) && guest->defined(in, implicit_vcc);
+                if (implicit_vcc >= 0 && !counts_word && !lane_bits_of_word &&
                     (!masks.contains(implicit_vcc) || ambiguous.contains(implicit_vcc))) {
                     return dispatcher::reject_cfg(b, in.pc, "missing-wave32-vcc-mask");
                 }

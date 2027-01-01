@@ -90,6 +90,7 @@ void configure_compute_placeholder_origins(RegState&, const ComputeShaderConfig&
 void configure_pixel_placeholder_origins(RegState&, const std::vector<LaunchVgpr>&,
                                          bool profile_known,
                                          const PixelParameterLaunch* parameter_launch = nullptr);
+void configure_merged_ngg_placeholder_origins(RegState&);
 void note_placeholder_resources(const SpirvCompute&, const RegState&, const Rdna2Inst&);
 void note_placeholder_native_input(const SpirvCompute&, const RegState&, const Rdna2Inst&);
 void note_placeholder_image_addresses(const RegState&, const Rdna2Inst&);

@@ -65,6 +65,7 @@ int constant_lane(const Rdna2Inst& in, bool wave32) {
 
 struct State {
     std::bitset<128> sdef;   // scalar registers written on EVERY path (launch values included)
+    std::bitset<128> swritten;   // MAY: scalar registers written on some path
     bool s3_overwritten = false;   // s3 no longer holds the launch value on every path
     bool s2_overwritten = false;   // the same for s2
     bool exec_full = false;   // EXEC is all-ones on every path
@@ -99,6 +100,7 @@ struct State {
     }
     void meet(const State& o) {
         sdef &= o.sdef;
+        swritten |= o.swritten;
         scc = scc && o.scc;
         s3_overwritten = s3_overwritten && o.s3_overwritten;
         s2_overwritten = s2_overwritten && o.s2_overwritten;
@@ -123,7 +125,7 @@ struct State {
         }
     }
     bool operator==(const State& o) const {
-        return sdef == o.sdef && s3_overwritten == o.s3_overwritten &&
+        return sdef == o.sdef && swritten == o.swritten && s3_overwritten == o.s3_overwritten &&
                s2_overwritten == o.s2_overwritten && exec_full == o.exec_full && vall == o.vall &&
                vcur == o.vcur && written == o.written && lane_slots == o.lane_slots &&
                named_lifetime == o.named_lifetime && scc == o.scc && saved == o.saved;
@@ -414,7 +416,10 @@ bool writes_scc(const Rdna2Inst& in) {
 
 Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
     Reads reads;
-    reads.exec = vector_format(in.fmt);
+    // V_READLANE and V_WRITELANE name their lane and ignore EXEC. Nanite's primitive shader reads the
+    // vertex number out of lane 0 before it turns on the lanes that export.
+    reads.exec = vector_format(in.fmt) &&
+                 !(in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x360 || in.opcode == 0x361));
     reads.scc = reads_scc(in);
     switch (in.fmt) {
         case Rdna2Format::SOP1:
@@ -458,7 +463,8 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
                     ? std::min<uint32_t>(in.n_src, rdna2_valu_source_count(in.fmt, in.opcode))
                     : in.n_src;
             for (uint32_t k = 0; k < sources; ++k) {
-                const uint32_t words = scalar_alu_source_words(in, k);
+                // A lane mask of a Wave32 wave is one word, and that word may be VCC_HI.
+                const uint32_t words = scalar_alu_source_words(in, k, wave32 ? 32u : 64u);
                 if (words != UINT32_MAX) add_scalar(reads, in, in.src[k], words ? words : 2u, k);
                 if (in.src[k].kind != OperandKind::VGPR) continue;
                 const uint32_t span = vgpr_source_span(in, k);
@@ -469,7 +475,7 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
             // SDWA, DPP), and v_div_fmas_f32/f64 (the effects table's implicit reads).
             if (rdna2_instruction_effects(in).implicit_reads & kRdna2ImplicitVcc) {
                 reads.scalar.push_back({kVcc, 0xffffffffu});
-                reads.scalar.push_back({kVcc + 1, 0xffffffffu});
+                if (!wave32) reads.scalar.push_back({kVcc + 1, 0xffffffffu});
             }
             // Named WRITELANE replaces one scalar slot without reading the preserved peers.
             // Other RMW forms, including dynamic or noncanonical lane writes, keep their charge.
@@ -652,6 +658,12 @@ void transfer(State& s, const Rdna2Inst& in, bool wave32) {
         s.vcur = s.vall | restore->vcur;
         restore->exec_equal = true;
     }
+    s.swritten |= s.sdef;
+}
+
+// The launch loads neither VCC nor an SGPR past the system and user ones.
+bool launch_leaves_open(int reg) {
+    return (reg >= 8 && reg <= 105) || reg == kVcc || reg == kVcc + 1;
 }
 
 const char* sgpr_reason(int reg) {
@@ -901,6 +913,14 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
                 return facts;
             }
             if (!s.sdef.test(static_cast<size_t>(read.reg))) {
+                // One path wrote it and another came past the write. The hardware leaves these registers
+                // unloaded, so any word is a possible one there: Nanite's primitive shader computes
+                // with VCC_HI after the branch that loads it, and drops the result.
+                if (s.swritten.test(static_cast<size_t>(read.reg)) && launch_leaves_open(read.reg)) {
+                    facts.unproven_reads.push_back(
+                        {in.pc, PlaceholderFile::Scalar, read.reg, MissingReadCause::NeverLoaded});
+                    continue;
+                }
                 refuse(facts, sgpr_reason(read.reg), in.pc, "s%d", read.reg);
                 facts.refused_sgpr = read.reg;
                 return facts;

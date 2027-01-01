@@ -869,10 +869,14 @@ inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2I
     return lane_bit_of_words(b, lo, hi);
 }
 
-// The same for the mask of a Wave32 compute program, which is one word.
+// The same for the mask of a Wave32 compute program, which is one word. VCC_LO and VCC_HI are such words
+// too, while no mask of this compile lives in them.
 inline uint32_t wave32_word_lane_bit(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                                      const Operand& o) {
-    if (b.wave_size != 32 || !b.is_compute || o.kind != OperandKind::SGPR ||
+    const bool vcc_word = o.value == 106 || o.value == 107;
+    if (b.wave_size != 32 || !b.is_compute ||
+        (o.kind != OperandKind::SGPR && !(o.kind == OperandKind::Special && vcc_word)) ||
+        (o.value == 106 && rs.vcc) || (vcc_word && rs.sreg_bool_b32.contains(o.value)) ||
         (!scalar_words_projectable(b, rs, o.value, 1) &&
          !admit_arbitrary_scalar_mask(b, rs, in, 1)))
         return 0;

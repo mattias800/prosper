@@ -1,4 +1,4 @@
-// lane_shuffles.cpp -- DS_SWIZZLE_B32 and DS_BPERMUTE_B32 as synchronized events.
+// lane_shuffles.cpp -- DS_SWIZZLE_B32, DS_BPERMUTE_B32 and DS_PERMUTE_B32 as synchronized events.
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -69,10 +69,12 @@ void BpermuteService::declare(DispatchEmission& e) {
     offset_var = e.word_var();
     event_var = e.word_var();
     dst_var = e.word_var();
+    if (e.plan.services.scatters_lanes && e.plan.services.gathers_lanes) scatter_var = e.bool_var();
 }
 
 void BpermuteService::initialize(const DispatchEmission& e) const {
     if (!present) return;
+    if (scatter_var) e.b.store_function(scatter_var, e.no);
     e.b.store_function(address_var, e.zero);
     e.b.store_function(source_var, e.zero);
     e.b.store_function(offset_var, e.zero);
@@ -101,6 +103,8 @@ bool BpermuteService::publish(DispatchEmission& e, RegState& state, const Rdna2I
     b.store_function(address_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[1].value));
     b.store_function(offset_var, b.uconst(in.literal));
+    if (scatter_var)
+        b.store_function(scatter_var, in.opcode == kDsOpcodePermuteB32 ? e.yes : e.no);
     b.store_function(event_var, b.uconst(event->second));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     return true;
@@ -118,8 +122,8 @@ void BpermuteService::emit_phase(DispatchEmission& e) const {
     const uint32_t pending = b.load_function(b.t_bool, pending_var);
     const uint32_t active = b.load_function(b.t_bool, active_var);
     const uint32_t event = b.load_function(b.t_u32, event_var);
-    const uint32_t result =
-        services.has_portable_compute_bpermute
+    const auto gathered = [&] {
+        return services.has_portable_compute_bpermute
             ? b.portable_ds_bpermute_b32(
                   b.load_function(b.t_u32, address_var), b.load_function(b.t_u32, source_var),
                   b.land(pending, active), b.load_function(b.t_u32, offset_var), event,
@@ -127,6 +131,17 @@ void BpermuteService::emit_phase(DispatchEmission& e) const {
             : b.ds_bpermute_b32(b.load_function(b.t_u32, address_var),
                                 b.load_function(b.t_u32, source_var), b.land(pending, active),
                                 b.load_function(b.t_u32, offset_var), event);
+    };
+    const auto scattered = [&] {
+        return b.ds_permute_b32(b.load_function(b.t_u32, address_var),
+                                b.load_function(b.t_u32, source_var), b.land(pending, active),
+                                b.load_function(b.t_u32, offset_var), event);
+    };
+    uint32_t result = 0;
+    if (scatter_var)
+        result = b.sel(b.load_function(b.t_bool, scatter_var), scattered(), gathered());
+    else
+        result = services.scatters_lanes ? scattered() : gathered();
     const uint32_t dst = b.load_function(b.t_u32, dst_var);
     const uint32_t write = b.land(pending, active);
     store_vector_result(e, pending, write, dst, result);

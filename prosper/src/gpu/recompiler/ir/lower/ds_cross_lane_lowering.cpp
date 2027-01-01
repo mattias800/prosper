@@ -24,7 +24,7 @@ struct DsCrossLaneLowering {
 };
 
 std::optional<bool> DsCrossLaneLowering::route_bpermute() {
-    if (in.opcode == kDsOpcodeBpermuteB32) {
+    if (ds_opcode_is_lane_permute(in.opcode)) {
         // A native subgroup exactly matching the guest wave gives each architectural
         // 32-lane half a valid shuffle domain. Portable compute is routed through the
         // CFG common event; never put its workgroup rendezvous in this arbitrary ALU arm.
@@ -42,9 +42,12 @@ std::optional<bool> DsCrossLaneLowering::route_bpermute() {
             if (!rs.vreg.contains(operand.value))
                 note_missing_register_read(b, in, PlaceholderFile::Vector, operand.value);
         const uint32_t old = vreg_old(b, rs, in.dst.value);
-        rs.vreg[in.dst.value] = emit_ds_bpermute_b32(
-            b, address == rs.vreg.end() ? b.uconst(0) : address->second,
-            source == rs.vreg.end() ? b.uconst(0) : source->second, rs.exec, b.uconst(in.literal));
+        const uint32_t to = address == rs.vreg.end() ? b.uconst(0) : address->second;
+        const uint32_t word = source == rs.vreg.end() ? b.uconst(0) : source->second;
+        rs.vreg[in.dst.value] =
+            in.opcode == kDsOpcodePermuteB32
+                ? b.ds_permute_b32(to, word, rs.exec, b.uconst(in.literal))
+                : emit_ds_bpermute_b32(b, to, word, rs.exec, b.uconst(in.literal));
         predicate_write(b, rs, in.dst.value, old);
         return true;
     }

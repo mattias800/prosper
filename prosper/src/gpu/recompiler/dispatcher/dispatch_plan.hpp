@@ -79,7 +79,8 @@ struct ServicePlan {
     EventForPc mbcnt_event_for_pc, append_event_for_pc;   // 0-based, unlike the others
     bool has_gds_append = false, has_lds_append = false;
     std::unordered_set<uint32_t> swizzle_pcs;
-    EventForPc bpermute_event_for_pc;
+    EventForPc bpermute_event_for_pc;   // DS_PERMUTE_B32 as well
+    bool scatters_lanes = false, gathers_lanes = false;   // which of the two there are
     std::unordered_set<uint32_t> fragment_dpp_min_row_shr_pcs;
     EventForPc fragment_dpp_min_event_for_pc;
     std::set<int> fragment_dpp_min_row_shr_dsts;

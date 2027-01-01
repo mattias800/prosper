@@ -169,6 +169,46 @@ TEST(NggSubgroupAbi, AWave32ExecIsDefinedByItsLowHalf) {
     EXPECT_EQ(analyze(code).reason, "ngg-abi-exec-read-before-write");
 }
 
+// Nanite's primitive shader opens with v_readlane_b32 s0, v5, 0, which ignores EXEC.
+TEST(NggSubgroupAbi, ALaneReadByItsNumberNeedsNoExec) {
+    std::vector<uint32_t> code = {0xd7600014u, 0x00010105u,   // v_readlane_b32 s20, v5, 0
+                                  0xbefe04c1u,                // s_mov_b64 exec, -1
+                                  0xb07c3005u, 0xbf900009u};
+    code.insert(code.end(), kExports.begin(), kExports.end());
+    code.push_back(kEnd);
+    EXPECT_EQ(analyze(code).refusal, "");
+    std::swap(code[0], code[1]);
+    code[0] = 0x7e280505u;   // v_readfirstlane_b32 s20, v5 asks EXEC for its lane
+    code[1] = 0xbf800000u;
+    EXPECT_EQ(analyze(code).reason, "ngg-abi-exec-read-before-write");
+}
+
+// A register the launch never loads may be read where only one path wrote it.
+TEST(NggSubgroupAbi, AScalarWrittenOnOnePathIsAdmittedAndReported) {
+    constexpr uint32_t kCompare = 0xbf068080u, kSkipOne = 0xbf840001u, kNop = 0xbf800000u;
+    constexpr uint32_t kWriteVccHi = 0xbeeb0380u, kReadVccHi = 0xbe94036bu;
+    const auto facts = analyze(program({kCompare, kSkipOne, kWriteVccHi, kReadVccHi}));
+    EXPECT_EQ(facts.refusal, "");
+    ASSERT_EQ(facts.unproven_reads.size(), 1u);
+    EXPECT_EQ(facts.unproven_reads[0].reg, 107);
+    EXPECT_EQ(facts.unproven_reads[0].cause, MissingReadCause::NeverLoaded);
+
+    EXPECT_TRUE(analyze(program({kWriteVccHi, kReadVccHi})).unproven_reads.empty());
+    EXPECT_EQ(analyze(program({kCompare, kSkipOne, kNop, kReadVccHi})).reason,
+              "ngg-abi-read-undefined-vcc");
+    // The launch does load s5, and the shell cannot supply it.
+    EXPECT_EQ(analyze(program({kCompare, kSkipOne, 0xbe850380u, 0xbe940305u})).reason,
+              "ngg-abi-read-s4-s5");
+}
+
+// v_add_co_ci_u32_e64 v9, vcc_lo, 0, v9, vcc_hi: the carry of a Wave32 wave is one word.
+TEST(NggSubgroupAbi, AWave32LaneMaskInVccHiIsOneWord) {
+    const auto code =
+        program({0x7e120280u, 0xbeeb0380u, 0xd5286a09u, 107u << 18 | 0x109u << 9 | 0x80u});
+    EXPECT_EQ(analyze(code, 0, false, true).refusal, "");
+    EXPECT_EQ(analyze(code).reason, "ngg-abi-read-ttmp");
+}
+
 TEST(NggSubgroupAbi, UserSgprsAboveTheSuppliedRangeAreRefused) {
     const auto code = program({0xbe940309u});   // s_mov_b32 s20, s9
     EXPECT_EQ(analyze(code, 1).reason, "ngg-abi-read-undefined-sgpr");

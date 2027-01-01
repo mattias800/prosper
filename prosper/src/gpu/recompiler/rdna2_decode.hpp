@@ -263,7 +263,12 @@ inline constexpr uint32_t kVop3OpcodeBfmB32 = 0x363;
 // literals.
 inline constexpr uint32_t kDsOpcodeWriteAddtidB32 = 0xb0;
 inline constexpr uint32_t kDsOpcodeReadAddtidB32 = 0xb1;
+inline constexpr uint32_t kDsOpcodePermuteB32 = 0xb2;
 inline constexpr uint32_t kDsOpcodeBpermuteB32 = 0xb3;
+// The two that move a dword between the lanes of a wave by an address in a VGPR: to it, and from it.
+inline constexpr bool ds_opcode_is_lane_permute(uint32_t opcode) {
+    return opcode == kDsOpcodePermuteB32 || opcode == kDsOpcodeBpermuteB32;
+}
 inline constexpr uint32_t kDsOpcodeSwizzleB32 = 0x35;
 inline constexpr uint32_t kDsOpcodeMinF32 = 0x12;
 inline constexpr uint32_t kDsOpcodeMaxF32 = 0x13;

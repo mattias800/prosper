@@ -108,7 +108,7 @@ DispatcherServices find_dispatcher_services(const SpirvCompute& b,
                           });
     found.bpermute = b.is_compute && !b.native_subgroup_size &&
                      std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-                         return in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32;
+                         return in.fmt == Rdna2Format::DS && ds_opcode_is_lane_permute(in.opcode);
                      });
     found.row_fadd =
         b.is_compute && needs_compute_dpp_row_fadd_dispatcher(ins, b.native_subgroup_size);

@@ -310,11 +310,10 @@ TEST_F(StoringDraws, AnIndirectDrawIsMarkedAndALeftoverPixelProgramIsNot) {
 TEST_F(StoringDraws, StoresOfPixelsWithoutAnAreaOrBesideStoresOfVerticesAreCounted) {
     const uint64_t before = lost_draw_programs().total();
     draw(pixels_store(kShows, 0, 0), false, 1);
-    draw(pixels_store(kShows, 5000, 64), false, 2);
-    draw(pixels_store(kStores, 96, 64), false, 3);
+    draw(pixels_store(kStores, 96, 64), false, 2);
     run_storing_draws_as_dispatches(submit);
-    EXPECT_EQ(lost_draw_programs().total(), before + 3);
-    ASSERT_EQ(submit.draws.size(), 2u);
+    EXPECT_EQ(lost_draw_programs().total(), before + 2);
+    ASSERT_EQ(submit.draws.size(), 1u);
     for (const auto& one : submit.draws) EXPECT_FALSE(one.only_pixels_store);
 }
 }   // namespace

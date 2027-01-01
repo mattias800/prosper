@@ -1090,7 +1090,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         (wave_size == 64 || (wave_size == 32 && attempt.portable_wave32_readfirstlane)) &&
         reads_the_waves_first_lane(ins);
     const bool has_bpermute = std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-        return in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32;
+        return in.fmt == Rdna2Format::DS && ds_opcode_is_lane_permute(in.opcode);
     });
     const bool exact_partial_dispatcher =
         config.exact_thread_extent && has_partial_workgroup &&

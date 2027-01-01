@@ -34,6 +34,9 @@ std::optional<bool> Vop3MaskLowering::route_carry_in_out() {
         auto it = rs.sreg_bool.find(s2.value);
         if (it != rs.sreg_bool.end()) cin_mask = it->second;
     }
+    // A number carries in the lane's bit: Nanite's primitive shader sums the vertices before each lane
+    // from a bit set that it read out of LDS.
+    if (!cin_mask) cin_mask = wave32_word_lane_bit(b, rs, in, s2);
     if (!cin_mask)
         ok = false;
     else {

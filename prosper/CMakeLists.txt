@@ -4309,6 +4309,7 @@ if(TARGET prosper_core)
           ir_smem_index_values
           ir_lower_smem_index
           ir_ds_shuffle_execution
+          lane_permute_execution
           ir_buffer_address
           ir_buffer_address_execution
           ir_lower_buffer_address
