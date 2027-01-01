@@ -15,6 +15,12 @@ public:
         const std::scoped_lock lock(mutex_);
         needed_.add(memory, address, bytes, false);
     }
+    // A draw that loads by address may read any of guest memory.
+    void add_all(prosper::gpu::GuestMemoryImport& memory) {
+        if (!prosper::host::guest_results_may_be_hidden()) return;
+        const std::scoped_lock lock(mutex_);
+        needed_.add_all(memory);
+    }
     bool empty() {
         const std::scoped_lock lock(mutex_);
         return needed_.empty();

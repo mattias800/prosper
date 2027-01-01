@@ -196,7 +196,7 @@ inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource&
     }
     prosper::gpu::GuestMemoryImport& memory = draw_guest_memory(ctx);
     if (!memory.ready()) return false;
-    prosper::host::bring_all_guest_results_home();
+    draw_guest_homes().add_all(memory);
     const auto windows = memory.block_windows(resource.guest_blocks);
     std::ranges::copy(windows, infos);
     return windows.size() == resource.guest_blocks.size();

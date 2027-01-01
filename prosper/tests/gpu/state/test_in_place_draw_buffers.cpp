@@ -109,6 +109,32 @@ protected:
         return !image.empty() && image[1] > 247 && image[2] < 8;
     }
 
+    // `data` is what a dispatch made for guest `offset`, in 16 pages of its own that the GPU can copy.
+    void keep_with_gpu(uint64_t offset, const void* data, size_t size) const {
+        const RenderVkCtx& ctx = render_vk_ctx();
+        constexpr VkDeviceSize kResult = VkDeviceSize{16} * 4096;
+        const auto block = std::make_shared<MappedStagingBlock>(acquire_mapped_staging(
+            ctx.dev, kResult, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint32_t bits) {
+                VkPhysicalDeviceMemoryProperties memory{};
+                vkGetPhysicalDeviceMemoryProperties(ctx.phys, &memory);
+                constexpr VkMemoryPropertyFlags kWanted =
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+                for (uint32_t type = 0; type < memory.memoryTypeCount; ++type)
+                    if ((bits & (1u << type)) &&
+                        (memory.memoryTypes[type].propertyFlags & kWanted) == kWanted)
+                        return type;
+                return UINT32_MAX;
+            }));
+        ASSERT_NE(block->mapped, nullptr);
+        auto* const bytes = static_cast<uint8_t*>(block->mapped);
+        std::memset(bytes, 0, kResult);
+        std::memcpy(bytes + offset % 4096, data, size);
+        const uint64_t page = reinterpret_cast<uint64_t>(at(offset)) & ~uint64_t{4095};
+        ASSERT_NE(host::defer_guest_result({page, kResult, bytes, block, kResult,
+                                            reinterpret_cast<uint64_t>(block->buffer)}),
+                  0u);
+    }
+
     DeferredResultMapping memory_{kLarge + kLargeBytes};
     std::vector<uint32_t> vs_, fs_, storing_fs_;
     ResolvedPipelineState state_;
@@ -143,28 +169,7 @@ TEST_F(InPlaceDrawBuffers, ANumberedBatchBringsAKeptResultHomeItself) {
     backend_completion_numbers() = {+[](VkCommandBuffer) { return ++number; }, +[](uint32_t) {}};
     put(kOutside);
     EXPECT_FALSE(green());
-    const RenderVkCtx& ctx = render_vk_ctx();
-    constexpr VkDeviceSize kResult = VkDeviceSize{16} * 4096;
-    const auto block = std::make_shared<MappedStagingBlock>(acquire_mapped_staging(
-        ctx.dev, kResult, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint32_t bits) {
-            VkPhysicalDeviceMemoryProperties memory{};
-            vkGetPhysicalDeviceMemoryProperties(ctx.phys, &memory);
-            constexpr VkMemoryPropertyFlags kWanted =
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            for (uint32_t type = 0; type < memory.memoryTypeCount; ++type)
-                if ((bits & (1u << type)) &&
-                    (memory.memoryTypes[type].propertyFlags & kWanted) == kWanted)
-                    return type;
-            return UINT32_MAX;
-        }));
-    ASSERT_NE(block->mapped, nullptr);
-    auto* const bytes = static_cast<uint8_t*>(block->mapped);
-    std::memset(bytes, 0, kResult);
-    std::memcpy(bytes + kVertices % 4096, kCovers.data(), sizeof kCovers);
-    const uint64_t page = reinterpret_cast<uint64_t>(at(kVertices)) & ~uint64_t{4095};
-    ASSERT_NE(host::defer_guest_result({page, kResult, bytes, block, kResult,
-                                        reinterpret_cast<uint64_t>(block->buffer)}),
-              0u);
+    keep_with_gpu(kVertices, kCovers.data(), sizeof kCovers);
     const auto before = host::deferred_guest_result_stats();
 
     BackendDraw draw;
@@ -262,7 +267,7 @@ TEST_F(InPlaceDrawBuffers, ALargeBufferHasNoCeiling) {
 
 // The colour's address is data: the pixel program loads it from a buffer (ADR 0042).
 TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
-    constexpr uint64_t kColour = 0x20010, kPointer = 0x24000;
+    constexpr uint64_t kColour = 0x40010, kPointer = 0x24000;
     // v_mov_b32 v5, 0; buffer_load_dwordx2 v[6:7], v5, s[8:11], 0 idxen;
     // global_load_dwordx4 v[0:3], v[6:7]; exp mrt0 v0, v1, v2, v3
     const uint32_t code[]{0x7e0a0280u, 0xe0342000u, 0x80020605u, 0xbf8c3f70u, 0xdc388000u,
@@ -324,6 +329,34 @@ TEST_F(InPlaceDrawBuffers, APixelProgramLoadsFromAnAddressItReads) {
         for (size_t c = 0; c < 4; ++c) EXPECT_EQ(image[c], colour.at(c) * 255.0f) << c;
     }
     EXPECT_EQ(kept_uploads().uploads(), uploads + 1);
+
+    // The colour comes from a dispatch whose result is still kept: the GPU takes it home, for a draw
+    // that could have read any of guest memory.
+    static uint32_t number;
+    number = 0;
+    backend_completion_numbers() = {+[](VkCommandBuffer) { return ++number; }, +[](uint32_t) {}};
+    const float yellow[4]{1, 1, 0, 1};
+    keep_with_gpu(kColour, yellow, sizeof yellow);
+    const auto before = host::deferred_guest_result_stats();
+    const BackendColorTarget target{78, false, false};
+    auto batch = std::make_unique<BackendSubmissionBatch>();
+    (void)render_draws_rgba({draw}, kSide, kSide, nullptr, nullptr, false, &target, nullptr,
+                            nullptr, nullptr, batch.get(), false);
+    EXPECT_EQ(host::deferred_guest_result_stats().home_bytes, before.home_bytes);
+    ASSERT_TRUE(defer_backend_submission_batch(std::move(batch)));
+    std::vector<uint8_t> pixels;
+    std::string error;
+    EXPECT_TRUE(
+        readback_persistent_color_target(78, kSide, kSide, VK_FORMAT_R8G8B8A8_UNORM, pixels, error))
+        << error;
+    retire_deferred_backend_submission();
+    invalidate_persistent_color_target(78);
+    backend_completion_numbers() = {};
+    ASSERT_GE(pixels.size(), 4u);
+    EXPECT_EQ((std::array{pixels[0], pixels[1], pixels[2]}), (std::array<uint8_t, 3>{255, 255, 0}));
+    EXPECT_EQ(host::deferred_guest_result_stats().home_bytes, before.home_bytes)
+        << "the CPU copied it";
+
     // The windows are kept for the next draw, and each call counts as a use of the memory.
     GuestMemoryImport& import = draw_guest_memory(render_vk_ctx());
     const auto windows = import.block_windows(memory.guest_blocks);
