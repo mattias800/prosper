@@ -193,8 +193,9 @@ blocking-sync|prosper/frontends/shared/live/borrowed_seed_copy.hpp|VK_PIPELINE_S
 blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # orders copies between dispatches on the queue; the CPU does not wait
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1
 blocking-sync|prosper/frontends/shared/live/linear_store_in_place.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # queue barriers around the copy of a linear result into guest memory, which the guest reads after its label; the CPU does not wait
-blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 14  # #3948 +2: queue barriers around the copy of a small drawn target into guest memory, which the guest reads after its label; the CPU does not wait; one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
+blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 12  # #3948 +2: queue barriers around the copy of a small drawn target into guest memory, which the guest reads after its label; the CPU does not wait; one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
+blocking-sync|prosper/frontends/shared/live/volume_store_in_place.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 3  # two moved from live_compute.cpp; +1: a queue barrier behind a drawn volume that the GPU writes to guest memory for its next reader; it replaces a CPU wait and readback
 blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkDeviceWaitIdle 1
@@ -282,7 +283,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/texture_heap_binding.cpp 
 test-dep|prosper/frontends/shared/live/submit_renderer/timing_report.cpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/volume_target_contents.cpp 6  # new file: asks the shared backend whether it holds the slices (its target cache and formats still live in prosper::test); 6: the device the borrowed compute image must belong to
 test-dep|prosper/frontends/shared/live/target_byte_reader.hpp 3  # moved from live_renderer.cpp, net zero
-test-dep|prosper/frontends/shared/live/volume_publisher.hpp 5  # one moved from live_renderer.cpp; +4: completing the open batch moved here from image_resources.cpp
+test-dep|prosper/frontends/shared/live/volume_publisher.hpp 7  # one moved from live_renderer.cpp; +4: completing the open batch moved here from image_resources.cpp; +2: finding the retained image, so that the GPU writes it to guest memory instead of a readback
 test-dep|prosper/frontends/shared/present/compute_scanout.cpp 6
 test-dep|prosper/frontends/shared/present/present_blit.cpp 2
 test-dep|prosper/frontends/video_mf/test_videodec2_mf.cpp 1

@@ -14156,8 +14156,7 @@ void gpu_completion_number_failed(uint32_t number) {
     prosper::host::gpu_work_never_ran(*context->completion_word, number);
 }
 
-// `record` fills a command buffer that writes guest memory [addr, addr+bytes) with what `owned` holds.
-// It is submitted behind everything else, and who reads the bytes waits for it.
+// Submits what `record` records: a write to guest memory with what `owned` holds. Readers wait for it.
 template <class Record>
 static bool submit_guest_store(VulkanComputeContext& ctx, uint64_t addr, uint64_t bytes,
                                const std::shared_ptr<DispatchOwned>& owned, const Record& record) {
