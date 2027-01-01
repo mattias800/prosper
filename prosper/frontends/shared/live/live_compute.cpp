@@ -10352,6 +10352,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              .guest_bytes = guest_bytes,
                                              .linear_bytes = linear_guest_bytes,
                                              .bytes_per_texel = static_cast<uint32_t>(guest_texel),
+                                             .row_pitch = bi.guest_row_pitch,
                                              .array = dim_2d_array && r->depth > 1,
                                              .volume = dim_3d && r->depth > 1,
                                              .discrete = compute_memory_is_discrete()},
@@ -10851,7 +10852,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool on_gpu =
                         needs_sampled_upload && !sampled_dcc_fast_clear && !bpb && !trace &&
                         native_texels && bi.mip_levels == 1 && !dim_cube_stacked &&
-                        !native_cube_sampled && !cube_face_as_2d && !bi.guest_row_pitch &&
+                        !native_cube_sampled && !cube_face_as_2d &&
                         !gpu_detile_disabled() &&
                         bi.detile_seed.prepare(
                             ctx,
@@ -10861,6 +10862,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                              .guest_bytes = need,
                              .linear_bytes = static_cast<uint64_t>(volume_texels) * texel_bytes,
                              .bytes_per_texel = texel_bytes,
+                             .row_pitch = bi.guest_row_pitch,
                              .array = sampled_array,
                              .volume = !sampled_array &&
                                        prosper::gpu::volume_layout_applies(*r, texel_bytes),
@@ -12804,6 +12806,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                        r->height >> level ? r->height >> level : 1u, copy_depth}
                           : VkExtent3D{r->width, bi.stacked_cube ? r->height * 6u : r->height,
                                        bi.array_layers > 1 ? 1u : bi.texel_depth};
+            }
+            if (bi.detile_seed.ready) {
+                mip_regions[0].bufferOffset = bi.detile_seed.offset();
+                mip_regions[0].bufferRowLength = bi.detile_seed.row_texels();
             }
             // No texels for a query-only binding -- see BoundImage::query_only_shape.
             if (const VkClearColorValue* cleared = bi.cleared_value()) {
