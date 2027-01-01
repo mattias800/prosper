@@ -1805,8 +1805,7 @@ HLE(k_pool_reserve) {
 // sceKernelMemoryPoolCommit(void* addr, size_t len, int type, int prot, int flags)
 // Backs an address the guest has already reserved, so the mapping is FIXED regardless of the
 // caller's `flags` word -- that word carries pool flags, not the map flags k_map_flexible reads.
-// `type` (a2) is the direct-memory type. Passing a null name keeps track() from strncpy'ing a wild
-// pointer.
+// `type` (a2) is the direct-memory type.
 // Returns how many bytes it mapped. The rest is for ordinary memory.
 constexpr uint64_t kGuestAddressEnd = uint64_t{1} << 47;
 static uint64_t commit_from_memory_pool(uint64_t addr, uint64_t len, int32_t type, uint64_t prot) {
@@ -1839,8 +1838,7 @@ HLE(k_pool_commit) {
              (unsigned long long)a3);
         return 0;
     }
-    static std::atomic<int> noted{0};
-    if (noted.fetch_add(1) < 4)
+    if (static std::atomic<int> noted{0}; noted.fetch_add(1) < 4)
         fprintf(stderr,
                 "[memhle] sceKernelMemoryPoolCommit: 0x%llx of 0x%llx bytes are not in the "
                 "pool and get ordinary memory, which the GPU cannot use in place (first 4 "

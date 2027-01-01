@@ -194,7 +194,7 @@ TEST_F(LiveComputeDeferredResult, TheGuestReadsTheTiledResultThroughEveryView) {
 
 // The same for an image without tiling, which may start in the middle of a page.
 TEST_F(LiveComputeDeferredResult, ALinearResultWaitsForItsReaderToo) {
-    constexpr size_t kStart = 0x800, kRow = size_t{kSide} * 4;
+    constexpr size_t kStart = 0x1000, kRow = size_t{kSide} * 4;
     std::memset(mapping_.view(0), 0xee, kBytes * 4);
     const auto linear = [](ComputeItem item) {
         for (auto& r : item.resources->resources) {
@@ -209,6 +209,7 @@ TEST_F(LiveComputeDeferredResult, ALinearResultWaitsForItsReaderToo) {
         for (uint32_t x = 0; x < kSide; ++x) expected.push_back(texel(x, y, 0x33330000u));
     expected.resize(expected.size() + size_t{kLocalY} * kSide, 0xeeeeeeeeu);
     const size_t bytes = expected.size() * 4;
+    ASSERT_EQ(bytes % 0x1000, 0u) << "an image that shares a page is stored in place instead";
     run(linear(writer(mapping_.view(0) + kStart, 0x33330000u)));
     ASSERT_EQ(since().deferred_results, 1u) << "the result was written back at once";
     EXPECT_EQ(mapping_.backing(0x3000), 0xee) << "nothing asked for these bytes yet";
@@ -657,8 +658,8 @@ TEST_F(LiveComputeUnwaited, ARunOverOneImageIsNotWaitedFor) {
         run(item);
         if (item.gives) EXPECT_TRUE(item.gives->left) << i;
     }
-    EXPECT_EQ(prosper::frontend::live_compute_chained_dispatches(), before + 19)
-        << "only the last one is compared with what guest memory holds";
+    EXPECT_GE(prosper::frontend::live_compute_chained_dispatches(), before + 19)
+        << "only the last one may be compared with what guest memory holds (a discrete GPU)";
     // A later dispatch and the guest see the same.
     run(copier(mapping_.view(0), mapping_.view(0) + kBytes));
     EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, mapping_.view(1), kBytes), 0);

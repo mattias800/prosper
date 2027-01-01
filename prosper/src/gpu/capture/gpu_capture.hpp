@@ -569,6 +569,11 @@ uint64_t gpu_capture_resource_footprint(const ShaderResource& resource);
 // Exact supported GFX10 DCC control-surface span for one descriptor, or zero when the descriptor is
 // uncompressed or outside the currently validated SW_64KB_R_X single-sample/base-level contract.
 uint64_t gpu_capture_dcc_metadata_footprint(const ShaderResource& resource);
+// Metadata whose layout nobody knows (single-sample HTILE): such an image is decoded as plain texels,
+// so its base bytes decide every pixel.
+inline bool metadata_is_not_read(const ShaderResource& resource) {
+    return resource.compression_enabled && !gpu_capture_dcc_metadata_footprint(resource);
+}
 
 // The Vulkan frontend owns the RTT and persistent DS caches and registers these hooks when its renderer
 // is installed. Normal capture queries only RTT addresses referenced by the selected submit; final bundle

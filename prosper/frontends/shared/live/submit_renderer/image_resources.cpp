@@ -1376,10 +1376,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool sampled_source_f16 =
                   r.format == prosper::gpu::DataFormat::Float16 &&
                   (sampled_source_bpt == 2 || sampled_source_bpt == 4 || sampled_source_bpt == 8);
-              // Metadata whose layout nobody knows (single-sample HTILE) is not read at all: such an
-              // image is decoded as plain texels, so its base bytes decide every pixel.
-              const bool unread_metadata =
-                  r.compression_enabled && !prosper::gpu::gpu_capture_dcc_metadata_footprint(r);
+              const bool unread_metadata = prosper::gpu::metadata_is_not_read(r);
               const bool sampled_source_f32 =
                   r.cls == RC::Texture && r.img_dim != 3u &&
                   (!r.compression_enabled || unread_metadata) &&
