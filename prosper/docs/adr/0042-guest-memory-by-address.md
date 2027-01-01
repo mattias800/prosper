@@ -49,7 +49,7 @@ A module may declare the *guest memory table*: read access to all guest direct m
   bound in place too; when one works on a copy, the dispatch is declined. Storage images are not
   checked: they reach guest memory only after the dispatch.
 - **Stale inputs.** For the tracking of failed producers such a program has read everything.
-- **Loads only**, until 2026-12-31: see "Stores by address" below. Atomics by address stay refused.
+- **Loads only**, until 2026-12-31: see "Stores by address" below; 32-bit atomics since 2027-01-01.
 - **Devices.** The table needs memory import (ADR 0033). A device without it keeps refusing the program,
   with that reason.
 
@@ -94,7 +94,9 @@ or address only the GPU knows. Such dispatches were dropped.
 
 - **Which stores.** `buffer_store_dword*` through a descriptor that is a number of the program's own, and
   32-bit flat and global stores. The bound of the descriptor holds, inactive lanes store nothing, and an
-  address without memory is noted like a missed load. Narrower stores and atomics stay refused.
+  address without memory is noted like a missed load. Narrower stores stay refused. 32-bit integer
+  buffer atomics through such a descriptor work the same way since 2027-01-01 (*Ninja Gaiden 4* counts
+  its visible clusters so); 64-bit, float and conditional ones, and flat atomics, stay refused.
 - **What was written.** A dispatch's table has a fourth buffer with a bit for each 4 KiB of the blocks.
   A store sets the bit of its page. When the dispatch has completed, the host announces the marked pages
   under every guest address that shows them (`take_guest_table_writes`), as for any other GPU write.
