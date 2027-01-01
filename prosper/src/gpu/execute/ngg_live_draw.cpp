@@ -209,8 +209,7 @@ void note_made_stages(Cache& c, const StageKey& key, uint64_t shell_hash, double
     const std::string fields = stage_key_differences(had->second, key);
     had->second = key;
     if (c.repeat_fields.size() < 256 || c.repeat_fields.contains(fields)) ++c.repeat_fields[fields];
-    if (++c.repeats < 64 || !std::has_single_bit(c.repeats) ||
-        std::countr_zero(c.repeats) % 4 != 2)
+    if (++c.repeats < 64 || !std::has_single_bit(c.repeats) || std::countr_zero(c.repeats) % 4 != 2)
         return;
     std::fprintf(stderr,
                  "[perf-alarm] rule=shader-variants stage=ngg variants=%llu of %zu modules "

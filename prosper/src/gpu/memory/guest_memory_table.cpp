@@ -152,7 +152,8 @@ std::shared_ptr<const GuestMemoryTable> current_guest_memory_table() {
     if (runs != known) {
         table = build_guest_memory_table(runs, host::direct_memory_backing().bytes);
         if (!table) report_no_table(runs);
-        else known_directories().add(table->directory);
+        else
+            known_directories().add(table->directory);
         known = std::move(runs);
     }
     return table;

@@ -199,5 +199,5 @@ inline bool bind_guest_blocks(const RenderVkCtx& ctx, const FrameBufferResource&
     prosper::host::bring_all_guest_results_home();
     const auto windows = memory.block_windows(resource.guest_blocks);
     std::ranges::copy(windows, infos);
-    return !windows.empty();
+    return windows.size() == resource.guest_blocks.size();
 }

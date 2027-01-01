@@ -67,6 +67,15 @@ TEST_P(TwoMasks, AgreeWithTheWave) {
     EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
 }
 
+// A wave that the launch does not fill is not all ones, and its missing lanes cannot say so.
+TEST(TwoMasksInCompute, DoNotAnswerForAConstantOfOnes) {
+    std::string error;
+    const auto body =
+        parse(std::string(kStart) + "v_cmp_eq_u64_e64 s[18:19], exec, -1\n" + kUse, error);
+    if (!body) FAIL() << error;
+    EXPECT_EQ(name(Harness{}.run(*body, Target::Compute64).verdict), name(Verdict::Refused));
+}
+
 INSTANTIATE_TEST_SUITE_P(Programs, TwoMasks,
                          testing::Combine(testing::Bool(), testing::ValuesIn(kCases)),
                          [](const auto& test) {

@@ -62,12 +62,15 @@ std::vector<Rdna2Inst> with_exits(std::span<const uint32_t> code, std::vector<Rd
 
 // The stages in which a compare of lane masks is a vote (wave_masks_differ).
 bool votes_on_masks(const SpirvCompute& b) {
-    return fragment_copy_domain(b) ||
-           (b.is_compute && !b.ngg_workgroup_shell && b.wave_size == 64);
+    return fragment_copy_domain(b) || (b.is_compute && !b.ngg_workgroup_shell && b.wave_size == 64);
 }
 
-// V_CMP_EQ_U64 and V_CMP_NE_U64, plain.
-bool compares_equality_of_u64(const Rdna2Inst& in) {
+// V_CMP_EQ_U64 and V_CMP_NE_U64, plain. In compute not with a constant that has ones, which
+// wave_masks_differ cannot answer.
+bool compares_equality_of_u64(const SpirvCompute& b, const Rdna2Inst& in) {
+    for (uint32_t source = 0; source < in.n_src; ++source)
+        if (b.is_compute && in.src[source].kind == OperandKind::InlineInt && in.src[source].value)
+            return false;
     return in.fmt == Rdna2Format::VOPC && (in.opcode == 0xe2 || in.opcode == 0xe5) &&
            !in.has_sdwa && !in.has_dpp && !in.clamp && !in.omod && !in.src_abs[0] &&
            !in.src_abs[1] && !in.src_neg[0] && !in.src_neg[1];
@@ -323,7 +326,7 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                                   (in.opcode == kSopcOpcodeCmpEqU64 || in.opcode == 0x13) &&
                                   source_mask && mask_source(masks_before[i], in.src[1], in);
         // V_CMP_{EQ,NE}_U64 of two masks asks the same question for every active lane.
-        const bool lane_mask_compare = votes_on_masks(b) && compares_equality_of_u64(in) &&
+        const bool lane_mask_compare = votes_on_masks(b) && compares_equality_of_u64(b, in) &&
                                        source_mask && mask_source(masks_before[i], in.src[1], in);
         // A pair that is not a mask on every path is two words to the logical, whatever becomes of
         // its result. A lane that holds half of a mask would otherwise not learn of this reader.
@@ -565,7 +568,7 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             }
         }
         if (reachable[i] && votes_on_masks(b) &&
-            (compares_equality_of_u64(in) || vopc_mask_zero_compare_source(in) >= 0) &&
+            (compares_equality_of_u64(b, in) || vopc_mask_zero_compare_source(in) >= 0) &&
             mask_source(masks_before[i], in.src[0], in) &&
             mask_source(masks_before[i], in.src[1], in))
             result.mask_compares.insert(in.pc);

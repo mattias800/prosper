@@ -143,10 +143,9 @@ public:
     DirectMemoryBacking load() const {
         for (;;) {
             const uint64_t turn = turn_.load(std::memory_order_acquire);
-            const DirectMemoryBacking seen{fd_.load(std::memory_order_relaxed),
-                                           bytes_.load(std::memory_order_relaxed),
-                                           serial_.load(std::memory_order_relaxed),
-                                           first_.load(std::memory_order_relaxed)};
+            const DirectMemoryBacking seen{
+                fd_.load(std::memory_order_relaxed), bytes_.load(std::memory_order_relaxed),
+                serial_.load(std::memory_order_relaxed), first_.load(std::memory_order_relaxed)};
             std::atomic_thread_fence(std::memory_order_acquire);
             if (!(turn & 1) && turn_.load(std::memory_order_relaxed) == turn) return seen;
             std::this_thread::yield();

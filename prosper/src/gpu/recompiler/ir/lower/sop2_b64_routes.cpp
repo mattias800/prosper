@@ -223,10 +223,10 @@ std::optional<bool> Sop2Lowering::route_lshr_b64_exec_pack() {
         const uint32_t mask = b.ibin(Op_ShiftRightLogical, val(in.src[0]), amount);
         const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(31));
         rs.scc = b.ucmp(Op_INotEqual, mask, b.uconst(0));
-        rs.exec = b.ucmp(Op_INotEqual,
-                         b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, mask, lane),
-                                b.uconst(1)),
-                         b.uconst(0));
+        rs.exec =
+            b.ucmp(Op_INotEqual,
+                   b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, mask, lane), b.uconst(1)),
+                   b.uconst(0));
         rs.exec_narrowed = true;
         rs.sreg.erase(126);
         return true;

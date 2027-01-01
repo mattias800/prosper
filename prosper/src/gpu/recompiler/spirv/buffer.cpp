@@ -76,17 +76,17 @@ uint32_t SpirvCompute::cbuf_load_impl(uint32_t idx, uint32_t binding, bool coher
         });
     }
 
-uint32_t SpirvCompute::cbuf_atomic_in_element(uint32_t op, uint32_t element, uint32_t idx,
-                                              uint32_t value, uint32_t compare, uint32_t binding,
-                                              uint32_t pred) {
-    stored_cbuf_array = binding;
-    return where_active(true, pred, uconst(0), [&] {
-        choose_table_element(binding, element);
-        return op == Op_AtomicCompareExchange
-                   ? cbuf_atomic_compare_swap_rtn(idx, value, compare, binding, false, 0, 0)
-                   : cbuf_atomic_rtn(op, idx, value, binding, false, 0, 0);
-    });
-}
+    uint32_t SpirvCompute::cbuf_atomic_in_element(uint32_t op, uint32_t element, uint32_t idx,
+                                                  uint32_t value, uint32_t compare,
+                                                  uint32_t binding, uint32_t pred) {
+        stored_cbuf_array = binding;
+        return where_active(true, pred, uconst(0), [&] {
+            choose_table_element(binding, element);
+            return op == Op_AtomicCompareExchange
+                       ? cbuf_atomic_compare_swap_rtn(idx, value, compare, binding, false, 0, 0)
+                       : cbuf_atomic_rtn(op, idx, value, binding, false, 0, 0);
+        });
+    }
 
 uint32_t SpirvCompute::cbuf_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value, uint32_t binding,
                              bool predicated, uint32_t pred, uint32_t fallback) {

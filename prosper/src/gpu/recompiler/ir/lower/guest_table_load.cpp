@@ -296,8 +296,8 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
 // Through a descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) nothing is
 // stored and a load gives zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
-    if (is_atomic_x2 || is_atomic_fminmax || (is_format && (is_store || in.fmt != Rdna2Format::MUBUF)) ||
-        (is_store && raw_subword))
+    if (is_atomic_x2 || is_atomic_fminmax ||
+        (is_format && (is_store || in.fmt != Rdna2Format::MUBUF)) || (is_store && raw_subword))
         return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
     if (!buffer || ((is_store || is_atomic) && !buffer->table.written)) return false;

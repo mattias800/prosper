@@ -36,6 +36,17 @@ TEST(VertexStoreProgram, KnowsWhichProgramsStore) {
     EXPECT_TRUE(stores({0xbf850001u, kEnd, 0xe0702000u, 0x80020500u}));
 }
 
+TEST(VertexStoreProgram, KnowsWhoReadsTheAddressOfTheUserData) {
+    const auto reads = [](Words code) {
+        code.push_back(kEnd);
+        return program_reads_user_data_address(code);
+    };
+    EXPECT_TRUE(reads({0x7e040200u}));   // v_mov_b32 v2, s0
+    EXPECT_TRUE(reads({0xf4000200u, 0xfa000000u}));   // s_load_dword s8, s[0:1], 0
+    EXPECT_FALSE(reads({0xbe800308u, 0x7e040200u}));   // s_mov_b32 s0, s8 first
+    EXPECT_FALSE(reads({0x7e040208u}));   // v_mov_b32 v2, s8
+}
+
 TEST(VertexStoreProgram, KeepsTheProgramAndDropsItsExports) {
     const Words code{0xbf900009u,   // s_sendmsg gs_alloc_req
                      0xf8000941u, 0x00000000u,   // exp prim v0 done
@@ -45,15 +56,17 @@ TEST(VertexStoreProgram, KeepsTheProgramAndDropsItsExports) {
     const Words kept{kNop, kNop, kNop, 0xe0702000u, 0x80020500u, kNop, kNop, kEnd};
     for (const bool indexed : {false, true})
         for (const bool wave32 : {false, true}) {
-            const VertexStoreLaunch launch{.guest_user_registers = 16, .indexed = indexed,
-                                           .wave32 = wave32};
+            const VertexStoreLaunch launch{
+                .guest_user_registers = 16, .indexed = indexed, .wave32 = wave32};
             const auto made = vertex_program_as_dispatch(code, launch);
             ASSERT_FALSE(made.refusal) << made.refusal;
             ASSERT_GT(made.words.size(), kept.size());
             EXPECT_TRUE(std::equal(kept.rbegin(), kept.rend(), made.words.rbegin()));
             // The group numbers follow the user registers: s_lshl_b32 s5, s24, 6 or 5.
             EXPECT_EQ(made.words[0], wave32 ? 0x8f058518u : 0x8f058618u);
-            const auto holds = [&](uint32_t word) { return std::ranges::find(made.words, word) != made.words.end(); };
+            const auto holds = [&](uint32_t word) {
+                return std::ranges::find(made.words, word) != made.words.end();
+            };
             EXPECT_TRUE(holds(0x7e100219u));   // v_mov_b32 v8, s25
             EXPECT_EQ(holds(0xe0002000u), indexed);
             EXPECT_EQ(holds(0x83850005u | (wave32 ? 0xa0u : 0xc0u) << 8u), true);
@@ -65,8 +78,10 @@ TEST(VertexStoreProgram, KeepsTheProgramAndDropsItsExports) {
 TEST(VertexStoreProgram, RefusesWhatADispatchCannotDo) {
     EXPECT_EQ(refusal({kEnd}), "");
     EXPECT_EQ(refusal({kNop}), "stores-without-target:no-end");
-    EXPECT_EQ(refusal({0xbe801f00u, kEnd}), "stores-without-target:program-counter");   // s_getpc_b64
-    EXPECT_EQ(refusal({0xbe80200au, kEnd}), "stores-without-target:program-counter");   // s_setpc_b64
+    EXPECT_EQ(refusal({0xbe801f00u, kEnd}),
+              "stores-without-target:program-counter");   // s_getpc_b64
+    EXPECT_EQ(refusal({0xbe80200au, kEnd}),
+              "stores-without-target:program-counter");   // s_setpc_b64
     EXPECT_EQ(refusal({0xd8340000u, 0x00000100u, kEnd}), "stores-without-target:group-memory");
     EXPECT_EQ(refusal({0xbf900002u, kEnd}), "stores-without-target:message");
     EXPECT_EQ(refusal({kEnd}, {.guest_user_registers = 23}), "");

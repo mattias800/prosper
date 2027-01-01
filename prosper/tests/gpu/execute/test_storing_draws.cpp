@@ -33,12 +33,21 @@ alignas(256) constexpr uint32_t kStores[] = {
     0xbf810000u,
 };
 alignas(256) constexpr uint32_t kShows[] = {
-    0xf80008cfu, 0x03020100u,   // exp pos0 v0, v1, v2, v3 done
+    0xf80008cfu,
+    0x03020100u,   // exp pos0 v0, v1, v2, v3 done
+    0xbf810000u,
+};
+// Record v5 of s[8:11] gets what the program finds in s0 and s1.
+alignas(256) constexpr uint32_t kNamesItsData[] = {
+    0x7e040200u,   // v_mov_b32 v2, s0
+    0x7e060201u,   // v_mov_b32 v3, s1
+    0xe0742000u, 0x80020205u,   // buffer_store_dwordx2 v[2:3], v5, s[8:11], 0 idxen
     0xbf810000u,
 };
 // Jumps to where s[10:11] point.
 alignas(256) constexpr uint32_t kLeaves[] = {
-    0xe0702000u, 0x80020500u,   // buffer_store_dword v5, v0, s[8:11], 0 idxen
+    0xe0702000u,
+    0x80020500u,   // buffer_store_dword v5, v0, s[8:11], 0 idxen
     0xbe80200au,   // s_setpc_b64 s[10:11]
     0xbf810000u,
 };
@@ -69,14 +78,17 @@ void create(const uint32_t* code, size_t bytes, Blob& blob) {
 
 struct StoringDraws : testing::Test {
     static void SetUpTestSuite() {
-        static Blob blobs[3];
+        static Blob blobs[4];
         create(kStores, sizeof kStores, blobs[0]);
         create(kShows, sizeof kShows, blobs[1]);
         create(kLeaves, sizeof kLeaves, blobs[2]);
+        static AgcShaderSpecials specials{};
+        specials.user_data_range_end = 4;
+        blobs[3].header.specials = &specials;
+        create(kNamesItsData, sizeof kNamesItsData, blobs[3]);
     }
     static constexpr uint32_t kRecords = 512, kIndices = 70, kInstances = 2, kFirstVertex = 3;
-    std::vector<std::array<uint32_t, 2>> records =
-        std::vector<std::array<uint32_t, 2>>(kRecords);
+    std::vector<std::array<uint32_t, 2>> records = std::vector<std::array<uint32_t, 2>>(kRecords);
     std::vector<uint16_t> indices;
     GpuState submit;
 
@@ -92,8 +104,7 @@ struct StoringDraws : testing::Test {
         const std::array<uint32_t, 4> descriptor{static_cast<uint32_t>(to),
                                                  static_cast<uint32_t>(to >> 32u) | 8u << 16u,
                                                  kRecords, 0x00014facu};
-        for (uint32_t i = 0; i < 4; ++i)
-            st.sh[P::SPI_SHADER_USER_DATA_GS_0 + i] = descriptor[i];
+        for (uint32_t i = 0; i < 4; ++i) st.sh[P::SPI_SHADER_USER_DATA_GS_0 + i] = descriptor[i];
         st.uc[P::GE_INDX_OFFSET] = kFirstVertex;
         st.index_type = 0;
         st.index_type_announced = true;
@@ -141,6 +152,59 @@ TEST_F(StoringDraws, EveryVertexOfEveryInstanceRuns) {
                 }
             EXPECT_EQ(records, expected) << "wave32=" << wave32 << " indexed=" << indexed;
         }
+}
+
+// Its RSRC2 counts no user registers, as AGC leaves it at times; its header has their range.
+TEST_F(StoringDraws, TheAddressOfTheUserDataIsInTheFirstTwoRegisters) {
+    for (const bool indexed : {false, true}) {
+        records.assign(kRecords, {});
+        submit = {};
+        GpuState st = state(kNamesItsData);
+        st.sh[P::SPI_SHADER_PGM_RSRC2_GS] = 0;
+        draw(st, indexed, 1);
+        run_storing_draws_as_dispatches(submit);
+        EXPECT_EQ(submit.draws.size(), 1u) << "the address is not known";
+        submit = {};
+        st.sh[P::SPI_SHADER_USER_DATA_ADDR_LO_GS] = 0x12345678;
+        st.sh[P::SPI_SHADER_USER_DATA_ADDR_HI_GS] = 0x9a;
+        st.uc[P::VGT_PRIMITIVE_TYPE] = 4;   // triangles: 69 of the 70 vertices
+        draw(st, indexed, 1);
+        run_storing_draws_as_dispatches(submit);
+        const auto items = realize_compute_dispatches(submit, 1);
+        ASSERT_EQ(items.size(), 1u);
+        ASSERT_TRUE(prosper::frontend::execute_live_compute_items(items));
+        std::vector<std::array<uint32_t, 2>> expected(kRecords);
+        for (uint32_t i = 0; i < 69; ++i)
+            expected[(indexed ? 2 * i : i) + kFirstVertex] = {0x12345678, 0x9a};
+        EXPECT_EQ(records, expected) << "indexed=" << indexed;
+    }
+}
+
+TEST_F(StoringDraws, AnIndexThatCutsAStripIsNoVertex) {
+    GpuState st = state(kStores);
+    st.uc[P::GE_MULTI_PRIM_IB_RESET_EN] = 1;
+    draw(st, true, 1);
+    run_storing_draws_as_dispatches(submit);
+    EXPECT_TRUE(submit.draws.empty()) << "no index has the value";
+    indices[9] = 0xffff;
+    draw(st, true, 2);
+    run_storing_draws_as_dispatches(submit);
+    EXPECT_EQ(submit.draws.size(), 1u);
+}
+
+// A game that copies a program to a new address gets the dispatch program it has.
+TEST_F(StoringDraws, OneProgramForEachText) {
+    alignas(256) static uint32_t copy[std::size(kStores)];
+    std::ranges::copy(kStores, copy);
+    static Blob blob;
+    create(copy, sizeof copy, blob);
+    draw(state(kStores), false, 1);
+    draw(state(copy), false, 2);
+    run_storing_draws_as_dispatches(submit);
+    ASSERT_EQ(submit.dispatches.size(), 2u);
+    for (const uint32_t half : {P::COMPUTE_PGM_LO, P::COMPUTE_PGM_HI})
+        EXPECT_EQ(submit.dispatches[0].state->sh.find(half)->second,
+                  submit.dispatches[1].state->sh.find(half)->second);
 }
 
 TEST_F(StoringDraws, OnlyDrawsThatShowNothingAreTaken) {

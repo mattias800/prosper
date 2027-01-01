@@ -460,7 +460,7 @@ std::span<const VkDescriptorBufferInfo> GuestMemoryImport::block_windows(const A
     const auto same = [](const auto& block, const auto& kept) {
         return block.phys == kept.first && block.bytes == kept.second;
     };
-    if (!blocks_.windows.empty() && blocks_.serial == serial &&
+    if (blocks_.windows.size() == blocks_.asked.size() && blocks_.serial == serial &&
         std::ranges::equal(blocks, blocks_.asked, same)) {
         in_place_use().note(blocks_.runs);
         return blocks_.windows;

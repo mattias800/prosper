@@ -52,7 +52,10 @@ uint32_t wave_masks_differ(SpirvCompute& b, const RegState& rs, const Rdna2Inst&
             auto it = rs.sreg_bool.find(o.value);
             if (it != rs.sreg_bool.end()) return it->second;
         }
-        if (o.kind == OperandKind::InlineInt) return inline_int_mask_bit(b, o.value);
+        // A compute wave may have lanes without an invocation, and those cannot say that they differ
+        // from a constant's ones.
+        if (o.kind == OperandKind::InlineInt)
+            return b.is_compute && o.value != 0 ? 0u : inline_int_mask_bit(b, o.value);
         return 0;
     };
     const uint32_t m0 = mask(in.src[0]), m1 = mask(in.src[1]);
