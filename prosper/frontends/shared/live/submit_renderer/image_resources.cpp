@@ -597,21 +597,29 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
-              // A newer 2D target at the volume's own address is in no guest bytes either.
-              const bool only_volume_at_address =
-                  sampled_retained_volume && live_rtt->second.volume_depth != 0u;
+              const bool memory_can_serve =
+                  sampled_retained_volume &&
+                  prosper::frontend::published_volume_serves_address(live_rtt->second);
+              const uint64_t claimed_bytes =
+                  sampled_retained_volume ? live_rtt->second.volume_guest_bytes : 0u;
               if (live_rtt != g_rtt.end() && !image_serves(live_image_addr, live_rtt->second))
                   live_rtt = g_rtt.end();
               if (sampled_retained_volume && live_rtt == g_rtt.end() &&
-                  !(only_volume_at_address &&
+                  !(memory_can_serve &&
                     prosper::frontend::publish_volumes_for_draw(
                         g_rtt, invalidate_ds, sampled_source_addr,
                         std::max<uint64_t>(1u, prosper::gpu::gpu_capture_resource_footprint(r)), {},
                         producer_batch))) {
                   // A shape mismatch cannot turn a renderer-only volume into valid guest bytes. The
                   // retained producer stays authoritative when this descriptor cannot use its image.
-                  report_volume_sample_drop("shape-mismatch", sampled_source_addr,
-                                            0);
+                  report_volume_sample_drop(
+                      "shape-mismatch", sampled_source_addr, claimed_bytes, sampled_source_addr,
+                      [&] {
+                          return " view=" + std::to_string(tw) + "x" + std::to_string(th) +
+                                 "/format" + std::to_string(static_cast<int>(r.format)) +
+                                 prosper::frontend::describe_renderer_images_at(
+                                     g_rtt, sampled_source_addr, 0);
+                      });
                   return {ImageDisposition::Reject, DropReason::VolumeShapeMismatch};
               }
               // A single retained color image proves only one layer. Never reinterpret its
