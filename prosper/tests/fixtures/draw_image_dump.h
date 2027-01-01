@@ -22,8 +22,9 @@ inline std::optional<DrawImageDumpSelector> parse_draw_image_dump(const char* te
     DrawImageDumpSelector out;
     unsigned long long from = 0;
     char rest = 0;
-    // NOLINTNEXTLINE(cert-err34-c): a malformed switch turns the diagnostic off
-    if (std::sscanf(text, "%ux%ux%u:%llu%c", &out.width, &out.height, &out.depth, &from, &rest) != 4 ||
+    // NOLINTNEXTLINE(bugprone-unchecked-string-to-number-conversion): the count is checked
+    if (std::sscanf(text, "%ux%ux%u:%llu%c", &out.width, &out.height, &out.depth, &from, &rest) !=
+            4 ||
         !out.width || !out.height || !out.depth)
         return std::nullopt;
     out.from_ms = from;
@@ -40,7 +41,7 @@ public:
         VkExtent3D extent{};
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         const char* source = "";   // who owns the image: an upload, a target, a compute result
-        uint64_t address = 0;      // the renderer's identity where it has one
+        uint64_t address = 0;   // the renderer's identity where it has one
     };
 
     DrawImageDump()
@@ -55,19 +56,21 @@ public:
     }
 
     bool armed(const BackendColorTarget* target) const {
-        return selector_ && (follows(target) ||
-                             (matches_ < kDraws &&
-                              elapsed_ms() >= selector_->from_ms + matches_ * kApartMs));
+        return selector_ &&
+               (follows(target) ||
+                (matches_ < kDraws && elapsed_ms() >= selector_->from_ms + matches_ * kApartMs));
     }
 
     // The images to write for this pass: of the first draw that samples the chosen extent, or of every
     // draw when the pass comes after such a draw.
-    std::vector<Image> choose(std::span<const Image> sampled, const BackendColorTarget* target) const {
+    std::vector<Image> choose(std::span<const Image> sampled,
+                              const BackendColorTarget* target) const {
         if (follows(target))
-            return {sampled.begin(), sampled.begin() + static_cast<std::ptrdiff_t>(std::min(
-                                                           sampled.size(), kMostImages))};
+            return {sampled.begin(), sampled.begin() + static_cast<std::ptrdiff_t>(
+                                                           std::min(sampled.size(), kMostImages))};
         const auto hit = std::ranges::find_if(sampled, [&](const Image& image) {
-            return image.extent.width == selector_->width && image.extent.height == selector_->height &&
+            return image.extent.width == selector_->width &&
+                   image.extent.height == selector_->height &&
                    image.extent.depth == selector_->depth;
         });
         std::vector<Image> out;
@@ -78,16 +81,17 @@ public:
     }
 
     // Before the pass that samples them, in the layout the descriptors declare.
-    void record(const RenderVkCtx& ctx, VkCommandBuffer command, std::vector<Image> images) {
+    void record(const RenderVkCtx& ctx, VkCommandBuffer command, const std::vector<Image>& images) {
         for (const Image& image : images) {
             Copy copy{image};
             copy.bytes = static_cast<VkDeviceSize>(image.extent.width) * image.extent.height *
                          image.extent.depth * backend_color_bytes_per_pixel(image.format);
             std::string error;
-            if (!copy.bytes || !persistent_ds_transfer_buffer(ctx, copy.bytes,
-                                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                                              copy.buffer, copy.memory, error)) {
-                std::fprintf(stderr, "[draw-images] set=%u binding=%u %ux%ux%u format %d: no copy %s\n",
+            if (!copy.bytes ||
+                !persistent_ds_transfer_buffer(ctx, copy.bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                               copy.buffer, copy.memory, error)) {
+                std::fprintf(stderr,
+                             "[draw-images] set=%u binding=%u %ux%ux%u format %d: no copy %s\n",
                              image.set, image.binding, image.extent.width, image.extent.height,
                              image.extent.depth, static_cast<int>(image.format), error.c_str());
                 continue;
@@ -115,14 +119,17 @@ public:
             const auto note = [&](const FrameBufferResource& resource) {
                 if (!resource.buffer_words_data() || !resource.buffer_word_count()) return;
                 char name[64];
-                std::snprintf(name, sizeof name, "d%zu_s%u_b%u_buffer", i, resource.set, resource.binding);
-                save(name, resource.buffer_words_data(), resource.buffer_word_count() * sizeof(uint32_t));
+                std::snprintf(name, sizeof name, "d%zu_s%u_b%u_buffer", i, resource.set,
+                              resource.binding);
+                save(name, resource.buffer_words_data(),
+                     resource.buffer_word_count() * sizeof(uint32_t));
             };
             for (const FrameBufferResource& resource : draw.B) note(resource);
             for (const FrameResource& resource : draw.R) note(resource);
             const auto* const state = draw.ps;
             std::fprintf(stderr,
-                         "[draw-images] draw%u: item %zu order %llu program 0x%llx vertices %u indices %zu blend %d "
+                         "[draw-images] draw%u: item %zu order %llu program 0x%llx vertices %u "
+                         "indices %zu blend %d "
                          "(%d %d %d) write mask %x; CB_COLOR_CONTROL %08x DB_RENDER_CONTROL %08x "
                          "topology %u\n",
                          taken_, i, static_cast<unsigned long long>(draw.command_order),
@@ -153,23 +160,23 @@ public:
                 const auto zeros = std::count(bytes, bytes + copy.bytes, uint8_t{0});
                 const Image& image = copy.image;
                 char name[64];
-                std::snprintf(name, sizeof name, "d%zu_s%u_b%u_%ux%ux%u_f%d", image.draw, image.set, image.binding,
-                              image.extent.width, image.extent.height, image.extent.depth,
-                              static_cast<int>(image.format));
-                std::fprintf(stderr,
-                             "[draw-images] +%.1fs draw=%zu set=%u binding=%u %ux%ux%u format %d from %s "
-                             "0x%llx: %lld of %llu bytes are zero\n",
-                             static_cast<double>(elapsed_ms()) / 1000.0, image.draw, image.set,
-                             image.binding, image.extent.width, image.extent.height,
-                             image.extent.depth, static_cast<int>(image.format), image.source,
-                             static_cast<unsigned long long>(image.address),
-                             static_cast<long long>(zeros),
-                             static_cast<unsigned long long>(copy.bytes));
+                std::snprintf(name, sizeof name, "d%zu_s%u_b%u_%ux%ux%u_f%d", image.draw, image.set,
+                              image.binding, image.extent.width, image.extent.height,
+                              image.extent.depth, static_cast<int>(image.format));
+                std::fprintf(
+                    stderr,
+                    "[draw-images] +%.1fs draw=%zu set=%u binding=%u %ux%ux%u format %d from %s "
+                    "0x%llx: %lld of %llu bytes are zero\n",
+                    static_cast<double>(elapsed_ms()) / 1000.0, image.draw, image.set,
+                    image.binding, image.extent.width, image.extent.height, image.extent.depth,
+                    static_cast<int>(image.format), image.source,
+                    static_cast<unsigned long long>(image.address), static_cast<long long>(zeros),
+                    static_cast<unsigned long long>(copy.bytes));
                 save(name, bytes, copy.bytes);
                 vkUnmapMemory(ctx.dev, copy.memory);
             }
             vkDestroyBuffer(ctx.dev, copy.buffer, nullptr);
-            vkFreeMemory(ctx.dev, copy.memory, nullptr);
+            prosper::gpu::free_device_memory(ctx.dev, copy.memory);
         }
         copies_.clear();
         std::vector<uint8_t> texels;
@@ -182,14 +189,14 @@ public:
                           static_cast<int>(target_.format));
             save(name, texels.data(), texels.size());
         }
-        std::fprintf(stderr,
-                     "[draw-images] draw%u: target 0x%llx %ux%u: %lld of %zu bytes are zero after the "
-                     "pass %s\n",
-                     taken_,
-                     static_cast<unsigned long long>(target_.persistent_id), extent_.width,
-                     extent_.height,
-                     static_cast<long long>(std::count(texels.begin(), texels.end(), uint8_t{0})),
-                     texels.size(), error.c_str());
+        std::fprintf(
+            stderr,
+            "[draw-images] draw%u: target 0x%llx %ux%u: %lld of %zu bytes are zero after the "
+            "pass %s\n",
+            taken_, static_cast<unsigned long long>(target_.persistent_id), extent_.width,
+            extent_.height,
+            static_cast<long long>(std::count(texels.begin(), texels.end(), uint8_t{0})),
+            texels.size(), error.c_str());
         if (!following_) {
             ++matches_;
             follow_target_ = target_.persistent_id;
@@ -216,8 +223,8 @@ private:
     };
 
     void save(const char* name, const void* bytes, size_t size) const {
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): process-lifetime read of a diagnostic switch
-        const char* const dir = PROSPER_ENV_VALUE("PROSPER_FRAME_DIR");
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): a diagnostic, read once per written file
+        const char* const dir = std::getenv("PROSPER_FRAME_DIR");
         const std::string path =
             std::string(dir ? dir : ".") + "/draw" + std::to_string(taken_) + "_" + name + ".raw";
         if (FILE* const file = std::fopen(path.c_str(), "wb")) {

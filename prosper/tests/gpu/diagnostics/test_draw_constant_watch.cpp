@@ -11,7 +11,7 @@ using namespace prosper::gpu;
 
 TEST(DrawConstantWatch, OnlyWholeWordsInsideTheBufferAreWatched) {
     const auto selector = DrawConstantWatch::parse("736:0x290:4");
-    ASSERT_TRUE(selector);
+    if (!selector.has_value()) GTEST_FAIL() << "the documented form is refused";
     EXPECT_EQ(selector->buffer_bytes, 736u);
     EXPECT_EQ(selector->offset, 656u);
     EXPECT_EQ(selector->words, 4u);

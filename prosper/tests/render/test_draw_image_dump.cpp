@@ -42,7 +42,7 @@ std::vector<uint8_t> contents(const std::string& path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
-}  // namespace
+}   // namespace
 
 TEST(DrawImageDump, TheSwitchNamesAnExtentAndATime) {
     const auto good = parse_draw_image_dump("32x16x4:240000");
@@ -54,15 +54,17 @@ TEST(DrawImageDump, TheSwitchNamesAnExtentAndATime) {
 }
 
 TEST(DrawImageDump, WritesEveryImageOfTheFirstDrawThatSamplesTheExtent) {
-    std::vector<uint8_t> other(8 * 8 * 4, 0x11), chosen(2 * 2 * 4), beside(4 * 4 * 4);
+    std::vector<uint8_t> other(256, 0x11), chosen(16), beside(64);
     for (size_t i = 0; i < chosen.size(); ++i) chosen[i] = static_cast<uint8_t>(i + 1);
     for (size_t i = 0; i < beside.size(); ++i) beside[i] = static_cast<uint8_t>(200 - i);
-    const std::vector<BackendDraw> draws{draw_with({image_at(4, other, 8)}),
-                                         draw_with({image_at(4, chosen, 2), image_at(5, beside, 4)})};
+    const std::vector<BackendDraw> draws{
+        draw_with({image_at(4, other, 8)}),
+        draw_with({image_at(4, chosen, 2), image_at(5, beside, 4)})};
     const auto picture = prosper::test::render_draws_rgba(draws, 32, 32);
     ASSERT_EQ(picture.size(), 32u * 32u * 4u) << "the pass itself still renders";
 
-    const std::string dir = PROSPER_ENV_VALUE("PROSPER_FRAME_DIR");
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment here
+    const std::string dir = std::getenv("PROSPER_FRAME_DIR");
     EXPECT_EQ(contents(dir + "/draw0_d1_s1_b4_2x2x1_f37.raw"), chosen);
     EXPECT_EQ(contents(dir + "/draw0_d1_s1_b5_4x4x1_f37.raw"), beside);
     EXPECT_TRUE(contents(dir + "/draw0_d0_s1_b4_8x8x1_f37.raw").empty()) << "another draw's image";

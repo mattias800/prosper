@@ -58,11 +58,13 @@ std::vector<uint32_t> DrawConstantWatch::changed(const ShaderResourceTable& reso
 
 void watch_draw_constants(uint64_t program, const ShaderResourceTable* resources) {
     static DrawConstantWatch* const watch = [] {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): process-lifetime read of a diagnostic switch
         const char* const text = PROSPER_ENV_VALUE("PROSPER_WATCH_CONSTANTS");
         if (!text) return static_cast<DrawConstantWatch*>(nullptr);
         const auto selector = DrawConstantWatch::parse(text);
         std::fprintf(stderr, "[constants] %s: %s\n", text,
-                     selector ? "watched" : "NOT watched, expected <buffer bytes>:<offset>:<words>");
+                     selector ? "watched"
+                              : "NOT watched, expected <buffer bytes>:<offset>:<words>");
         return selector ? new DrawConstantWatch(*selector) : nullptr;
     }();
     if (!watch || !resources) return;

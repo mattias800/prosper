@@ -641,7 +641,7 @@ TEST(VolumeChainUpload, ADeepVolumeWhoseLevelZeroIsInTheTailHasATailPerSlab) {
     EXPECT_EQ(plan.allocation_bytes, 4u * 65536u);
 
     // Each slab in a colour of its own (equal BC1 endpoints): slice z of a level is that of slab z/16.
-    std::vector<uint8_t> guest(4u * 65536u);
+    std::vector<uint8_t> guest(262144u);
     for (size_t at = 0; at < guest.size(); at += 8) guest[at] = guest[at + 2] = at / 65536u + 1u;
     for (uint32_t level = 0; level < 3; ++level) {
         const size_t extent = size_t{64} >> level, slice = extent * extent * 4u;

@@ -1028,14 +1028,14 @@ enum class RealizationFailureReason : uint8_t {
     // Unknown because "nothing was attempted, and here is why" is the answer an investigation needs
     // (#1636) — collapsing them to Unknown is indistinguishable from the reason being lost.
     RetainedDrawNotSelected,   // the submission has no draw with this index
-    IndirectArguments,         // indirect DRAW or DISPATCH arguments could not be resolved --
-                               // a null, misaligned or unreadable argument address
-    IndirectDependencies,      // an indirect operation's producer had not landed for this submit
-    ComputeBackendUnavailable, // the dispatch was ready, but no live compute backend is installed
-    SuspiciousDispatchSkipped, // the parent-walk diagnostic deliberately skipped this dispatch
-    ComputeExecutionDeclined,  // realized and submitted, but the live compute backend declined it
-                               // (an unsupported format, an unresolved binding, a skipped image);
-                               // the backend's own reason is on its `[compute] skip` line
+    IndirectArguments,   // indirect DRAW or DISPATCH arguments could not be resolved --
+    // a null, misaligned or unreadable argument address
+    IndirectDependencies,   // an indirect operation's producer had not landed for this submit
+    ComputeBackendUnavailable,   // the dispatch was ready, but no live compute backend is installed
+    SuspiciousDispatchSkipped,   // the parent-walk diagnostic deliberately skipped this dispatch
+    ComputeExecutionDeclined,   // realized and submitted, but the live compute backend declined it
+    // (an unsupported format, an unresolved binding, a skipped image);
+    // the backend's own reason is on its `[compute] skip` line
 };
 inline constexpr RealizationFailureReason kMaxRealizationFailureReason =
     RealizationFailureReason::ComputeExecutionDeclined;
@@ -3857,18 +3857,15 @@ inline std::vector<DrawItem> realize_gpustate_draws(const GpuState& st,
     // count its drops again (#3951). The worker pool would count them on other threads, so a
     // suppressed realization runs serially on the thread that holds the guard. Captures are
     // rare, so the lost parallelism is irrelevant.
-    if (allow_parallel && !failures &&
-        !prosper::diagnostics::perf::thread_draw_drop_suppression())
-        items = realize_gpustate_draws_parallel(
-            st, max_shader_dwords, log, retain_shared_shader_words,
-            &parallel_attempted);
+    if (allow_parallel && !failures && !prosper::diagnostics::perf::thread_draw_drop_suppression())
+        items = realize_gpustate_draws_parallel(st, max_shader_dwords, log,
+                                                retain_shared_shader_words, &parallel_attempted);
     if (!parallel_attempted) {
         for (size_t i = 0; i < st.draws.size(); i++) {
             DrawItem it;
             OperationRealizationFailure failure;
             if (realize_draw_item(st.state_at_draw(i), &st.draws[i], st.draws[i].index_count,
-                                  max_shader_dwords, log, it,
-                                  failures ? &failure : nullptr,
+                                  max_shader_dwords, log, it, failures ? &failure : nullptr,
                                   retain_shared_shader_words)) {
                 it.draw_index = i;
                 it.command_order = st.draws[i].command_order;
@@ -3880,14 +3877,18 @@ inline std::vector<DrawItem> realize_gpustate_draws(const GpuState& st,
             }
         }
     }
-    if (PROSPER_ENV_ON("PROSPER_DRAWLOG")) { fprintf(stderr, "[exec] draws=%zu -> %zu item(s): raw index_counts=[",
-        st.draws.size(), items.size());
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): process-lifetime read of a diagnostic switch
+    if (PROSPER_ENV_ON("PROSPER_DRAWLOG")) {
+        fprintf(stderr, "[exec] draws=%zu -> %zu item(s): raw index_counts=[", st.draws.size(),
+                items.size());
         for (size_t i = 0; i < st.draws.size(); i++) fprintf(stderr, "%s%u%s", i?",":"", st.draws[i].index_count,
                                                              st.draws[i].indexed ? "i" : "");
         fprintf(stderr, "] items:");
         for (auto& it : items) fprintf(stderr, " (vcount=%u nidx=%zu topo=%u mask=0x%x)",
                                        it.vertex_count, it.indices.size(), it.ps.topology, it.ps.color_write_mask);
-        fprintf(stderr, "\n"); fflush(stderr); }
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
     if (items.empty()) return {};
     // Scale each item's guest viewport and scissor to the actual (possibly reduced-resolution)
     // framebuffer. State that was never programmed keeps the backend's full-target defaults.

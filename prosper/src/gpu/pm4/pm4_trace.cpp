@@ -124,8 +124,8 @@ void trace_pm4_command(const Pm4Command& command, int depth) {
     if (!range.word.empty()) {
         static const auto start = std::chrono::steady_clock::now();
         if (command.stream_order >= range.after &&
-            (!range.after_ms || std::chrono::steady_clock::now() - start >=
-                                    std::chrono::milliseconds(range.after_ms)))
+            (!range.after_ms ||
+             std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(range.after_ms)))
             trace_around_word(range.word, text_of(command, depth));
         return;
     }

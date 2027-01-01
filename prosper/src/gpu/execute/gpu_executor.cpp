@@ -10339,8 +10339,7 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         failure->reason = reason;
         return false;
     };
-    if (index >= st.draws.size())
-        return note(RealizationFailureReason::RetainedDrawNotSelected);
+    if (index >= st.draws.size()) return note(RealizationFailureReason::RetainedDrawNotSelected);
     const GpuState& draw_state = st.state_at_draw(index);
     GpuState::Draw draw;
     const IndirectDrawResult arguments =
