@@ -165,6 +165,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/compute_wave_admission.hpp"
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
+#include "shared/live/linear_store_in_place.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
@@ -7121,7 +7122,7 @@ static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
                                        : image.final_output_conflict || image.prior_output_conflict;
         if (!(image.retile_buffer || image.tail_store) || image.storage_write_mask || r.host_data ||
             !r.gpu_addr || order_matters || renderer_takes_a_copy ||
-            (r.gpu_addr | image.guest_bytes) & 0xfffu)
+            (image.retile_buffer && (r.gpu_addr | image.guest_bytes) & 0xfffu))
             return false;
     }
     return true;
@@ -11472,6 +11473,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
+                if (!trace && (bi.guest_row_pitch || bi.guest_bytes < 17 * 4096) &&
+                    prosper::frontend::prepare_linear_store(ctx, bi))
+                    continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||
@@ -12971,6 +12975,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (bi.retile_parameters.linear_copy && bi.retile_buffer) {
                     prosper::frontend::record_linear_result(command, bi.image, bi.retile_buffer,
                                                             region);
+                } else if (bi.linear_store.imageExtent.width) {
+                    prosper::frontend::record_linear_store(command, bi);
                 } else if (bi.tail_store) {
                     ctx.retile_pipelines[size_t(bi.retile_parameters.kind)].record(
                         command, staging[i], bi.tail_store, bi.retile_set, bi.retile_parameters);

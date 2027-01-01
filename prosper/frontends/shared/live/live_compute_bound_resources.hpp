@@ -118,6 +118,7 @@ struct BoundImage {
     bool prior_output_conflict = false; // earlier writeback can invalidate setup-time equality
     bool overlaps_other_output = false;   // one of the two, and not just as levels of one mip tail
     VkBuffer tail_store = VK_NULL_HANDLE;   // guest memory the GPU stores this level to itself
+    VkBufferImageCopy linear_store{};   // ... by copying these texels, when it has an extent
     bool final_output_conflict = false; // later writeback or self metadata changes final interpretation
     bool native_float_storage = false;  // Vulkan performs exact UNORM/float conversion at native width
     bool native_uint_storage = false;   // exact guest-width integer texels
