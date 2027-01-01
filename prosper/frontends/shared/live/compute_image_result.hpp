@@ -10,6 +10,7 @@
 #include "gpu/capture/color_target_formats.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/storage_dcc_plane.hpp"
@@ -70,6 +71,21 @@ inline bool copies_renderer_texels(const BoundImage& bi, VkFormat storage,
     if (bi.packed_r11_storage) return target == prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
     return (bi.native_float_storage || bi.native_uint_storage) && storage != VK_FORMAT_UNDEFINED &&
            live_target_pixel_format_vk(target) == storage;
+}
+
+// A raw copy of the renderer's image gives `bi` the texels that guest memory would: the formats may
+// differ where a texel has the same size. The guest puts another surface where an older target was.
+inline bool seeds_from_renderer_texels(const BoundImage& bi, VkFormat storage,
+                                       const prosper::gpu::LiveTargetImageImport& source) {
+    if (copies_renderer_texels(bi, storage, source.format)) return true;
+    const auto guest = static_cast<VkFormat>(source.guest_format);
+    const auto* held = prosper::gpu::color_target_format(source.format);
+    return held && (bi.native_float_storage || bi.native_uint_storage) &&
+           live_target_holds_guest_bits(guest, live_target_pixel_format_vk(source.format)) &&
+           !guest_format_is_bgra_integer(guest) &&
+           std::ranges::any_of(prosper::gpu::kColorTargetFormats, [&](const auto& row) {
+               return live_target_pixel_format_vk(row.live) == storage && row.bytes == held->bytes;
+           });
 }
 
 // The format of the renderer image that can take the result of `r` on the GPU. False: none can, or

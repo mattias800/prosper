@@ -97,6 +97,7 @@ struct StoringDraws : testing::Test {
         create(kNamesItsData, sizeof kNamesItsData, blobs[3]);
         create(kStoresInPixels, sizeof kStoresInPixels, blobs[4], true);
     }
+    static constexpr uint32_t kRunsForItsStores = 1u << 10u;   // EXEC_ON_NOOP
     static constexpr uint32_t kRecords = 512, kIndices = 70, kInstances = 2, kFirstVertex = 3;
     std::vector<std::array<uint32_t, 2>> records = std::vector<std::array<uint32_t, 2>>(kRecords);
     std::vector<uint16_t> indices;
@@ -130,6 +131,7 @@ struct StoringDraws : testing::Test {
         for (uint32_t i = 0; i < 4; ++i)
             st.sh[P::SPI_SHADER_USER_DATA_PS_0 + i] =
                 st.sh.find(P::SPI_SHADER_USER_DATA_GS_0 + i)->second;
+        st.cx[P::DB_SHADER_CONTROL] = kRunsForItsStores;
         st.cx[P::CB_COLOR0_BASE] = 0x1000;
         st.cx[P::PA_SC_GENERIC_SCISSOR_TL] = 0x80000000u;
         st.cx[P::PA_SC_GENERIC_SCISSOR_BR] = height << 16u | width;
@@ -270,7 +272,8 @@ TEST_F(StoringDraws, WhatCannotBeConvertedIsCounted) {
 
 TEST_F(StoringDraws, StoresOfPixelsAreDrawnWithoutATarget) {
     const uint64_t before = lost_draw_programs().total();
-    const GpuState st = pixels_store(kShows, 96, 64);
+    GpuState st = pixels_store(kShows, 96, 64);
+    st.cx[P::CB_COLOR_CONTROL] = 3u << P::CB_COLOR_CONTROL_MODE_SHIFT;   // the resolve before it
     draw(st, false, 1);
     run_storing_draws_as_dispatches(submit);
     EXPECT_TRUE(submit.dispatches.empty());
@@ -283,11 +286,25 @@ TEST_F(StoringDraws, StoresOfPixelsAreDrawnWithoutATarget) {
     EXPECT_EQ(item.color0_base, 0u) << "the base register belongs to an earlier draw";
     EXPECT_EQ(item.color0_width, 96u);
     EXPECT_EQ(item.color0_height, 64u);
+    EXPECT_FALSE(item.ps.cb_resolve);
 
     submit.draws[0].only_pixels_store = false;
     DrawItem unmarked;
     EXPECT_FALSE(realize_draw_item(st, submit.draws.data(), kIndices, 64, false, unmarked))
         << "the control: a draw that shows nothing is left out";
+}
+
+TEST_F(StoringDraws, AnIndirectDrawIsMarkedAndALeftoverPixelProgramIsNot) {
+    draw(pixels_store(kShows, 96, 64), false, 1);
+    submit.draws.back().indirect = true;
+    submit.draws.back().index_count = submit.draws.back().instance_count = 0;
+    GpuState leftover = pixels_store(kShows, 96, 64);
+    leftover.cx[P::DB_SHADER_CONTROL] = 1u << 12u;   // DEPTH_BEFORE_SHADER
+    draw(leftover, false, 2);
+    run_storing_draws_as_dispatches(submit);
+    ASSERT_EQ(submit.draws.size(), 2u);
+    EXPECT_TRUE(submit.draws[0].only_pixels_store);
+    EXPECT_FALSE(submit.draws[1].only_pixels_store);
 }
 
 TEST_F(StoringDraws, StoresOfPixelsWithoutAnAreaOrBesideStoresOfVerticesAreCounted) {

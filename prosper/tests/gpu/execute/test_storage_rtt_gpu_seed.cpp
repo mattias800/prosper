@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
             result.transfer_dst = false; // Neither companion arm may mirror writes into the source.
             return true;
         },
-        [&](uint64_t addr) {
+        [&](uint64_t addr, void*) {
             check(addr == address, "release identifies the real pinned renderer image");
             ++releases;
             prosper::test::BackendPersistentResourceGuard guard;

@@ -209,7 +209,10 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
     // storage view cannot be swizzled, so the seed goes through the BGRA blit scratch on the
     // device instead of a CPU snapshot plus swap. Requires both the guest order AND that the
     // device path recorded the seed -- the CPU fallback would also produce guest order.
-    {
+    // A view of two 16-bit channels has texels of the same size, and sees the same bytes.
+    struct View { DataFormat format; uint32_t components; };
+    for (const View view : {View{DataFormat::Unorm8, 4}, View{DataFormat::Unorm16, 2}}) {
+        SCOPED_TRACE(view.components);
         produce();
         ShaderResourceTable table;
         ShaderResource buffer{};
@@ -223,7 +226,7 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
         for (ShaderResource* image : {&source, &destination}) {
             image->cls = ResourceClass::StorageImage;
             image->img_dim = 1; image->width = Width; image->height = image->depth = 1;
-            image->format = DataFormat::Unorm8; image->num_components = 4;
+            image->format = view.format; image->num_components = view.components;
             image->size = Width * 4;
             for (uint32_t c = 0; c < 4; ++c) image->swizzle[c] = 4 + c;
         }
@@ -241,7 +244,7 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
         native.user_sgprs.resize(24);
         native.local_x = Width; native.local_y = native.local_z = 1;
         native.native_storage_format_support =
-            native_storage_format_support_bit(DataFormat::Unorm8, 4);
+            native_storage_format_support_bit(view.format, view.components);
         ComputeItem reader;
         reader.spirv = recompile_compute(copy_words, std::size(copy_words), &table, native);
         ASSERT_FALSE(reader.spirv.empty());

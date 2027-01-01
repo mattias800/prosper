@@ -107,6 +107,16 @@ struct GuestStores {
     const char* why_copied = "";   // where they are not bound in place
 };
 
+// Draws that store into buffers run, and the guest gets nothing of it.
+inline void announce_copied_stores(const char* why) {
+    static std::atomic<int> reports{0};
+    if (reports.fetch_add(1) < 8)
+        std::fprintf(stderr,
+                     "[guest-stores] a pass stores into copies of its buffers (%s): the guest does "
+                     "not get it\n",
+                     why);
+}
+
 // Adds what one draw writes. False: it writes a buffer that has to be copied. A read of the same
 // memory must then see that copy, so the whole pass works on copies, and the guest gets no store.
 template <typename Resources>

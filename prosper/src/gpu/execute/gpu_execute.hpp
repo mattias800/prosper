@@ -1455,7 +1455,6 @@ struct LiveTargetImageImport {
         NoRenderContext,
         NoPersistentImage, // no retained GPU allocation for this target, or an undefined layout
         PinRefused,        // the persistent-target cache would not pin it
-        PinKeyMismatch,
         ImporterReturnedInvalid,
         // Destination-borrow only. The borrow never reads the old image, so it has no authority
         // requirement -- these are the shape checks that stand between a compute result and the
@@ -1508,7 +1507,6 @@ constexpr const char* live_target_import_refusal_name(LiveTargetImageImport::Ref
         case LiveTargetImageImport::Refusal::NoRenderContext: return "no-render-context";
         case LiveTargetImageImport::Refusal::NoPersistentImage: return "no-persistent-image";
         case LiveTargetImageImport::Refusal::PinRefused: return "pin-refused";
-        case LiveTargetImageImport::Refusal::PinKeyMismatch: return "pin-key-mismatch";
         case LiveTargetImageImport::Refusal::ImporterReturnedInvalid: return "importer-invalid";
         case LiveTargetImageImport::Refusal::ExtentMismatch: return "extent-mismatch";
         case LiveTargetImageImport::Refusal::FormatMismatch: return "format-mismatch";
@@ -1561,7 +1559,7 @@ using LiveTargetImageDestinationFn = std::function<bool(
     LiveTargetImageImport& destination)>;
 using LiveTargetImageDestinationInvalidateFn = std::function<void(
     uint64_t gpu_addr, const LiveTargetImageImport& destination)>;
-using LiveTargetImageReleaseFn = std::function<void(uint64_t gpu_addr)>;
+using LiveTargetImageReleaseFn = std::function<void(uint64_t gpu_addr, void* image)>;
 struct LiveTargetImageWrite {
     uint64_t gpu_addr = 0;
     uint32_t width = 0, height = 0;
@@ -1592,7 +1590,8 @@ bool borrow_live_render_target_image_destination(
     LiveTargetImageImport& destination);
 void invalidate_live_render_target_image_destination(
     uint64_t gpu_addr, const LiveTargetImageImport& destination);
-void release_live_render_target_image(uint64_t gpu_addr);
+// `image` is LiveTargetImageImport::image: one address can hold pins of several surfaces at once.
+void release_live_render_target_image(uint64_t gpu_addr, void* image);
 // Drops the pin of a borrowed destination. The address does not name it: a dispatch may read one image
 // of a surface there while it writes another, of the next surface. Without a function of its own, a
 // destination is released like an import.

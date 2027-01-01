@@ -64,7 +64,7 @@ TEST(RendererUintCopy, Contract) {
             result.guest_format = guest_format;
             return true;
         },
-        [&](uint64_t addr) {
+        [&](uint64_t addr, void*) {
             CHECK(addr == address, "release names the pinned renderer target");
             ++releases;
             prosper::test::BackendPersistentResourceGuard guard;

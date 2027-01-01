@@ -12360,7 +12360,7 @@ bool import_live_render_target_image(uint64_t gpu_addr, const LiveTargetImageReq
     if (!import.valid()) {
         // The importer pinned the entry before returning true; drop that pin rather than leaking a
         // permanently un-evictable cache entry if a future importer breaks the contract.
-        release_live_render_target_image(gpu_addr);
+        release_live_render_target_image(gpu_addr, import.image);
         import = LiveTargetImageImport{};
         import.refusal = LiveTargetImageImport::Refusal::ImporterReturnedInvalid;
         return false;
@@ -12395,15 +12395,15 @@ void invalidate_live_render_target_image_destination(
     if (g_live_target_image_destination_invalidate && destination.valid())
         g_live_target_image_destination_invalidate(gpu_addr, destination);
 }
-void release_live_render_target_image(uint64_t gpu_addr) {
-    if (g_live_target_image_release) g_live_target_image_release(gpu_addr);
+void release_live_render_target_image(uint64_t gpu_addr, void* image) {
+    if (g_live_target_image_release) g_live_target_image_release(gpu_addr, image);
 }
 void release_live_render_target_image_destination(uint64_t gpu_addr,
                                                   const LiveTargetImageImport& destination) {
     if (g_live_target_image_destination_release)
         g_live_target_image_destination_release(gpu_addr, destination);
     else
-        release_live_render_target_image(gpu_addr);
+        release_live_render_target_image(gpu_addr, destination.image);
 }
 void notify_live_render_target_image_written(const LiveTargetImageWrite& write) {
     if (g_live_target_image_written && write.valid()) g_live_target_image_written(write);

@@ -277,6 +277,9 @@ struct BoundImage {
     const std::vector<uint32_t>* storage_write_mask = nullptr;
     std::vector<uint8_t> untouched_seed; // exact linear guest bytes for non-injective raw conversions
     uint64_t imported_addr = 0;
+    VkImage pinned_image() const {
+        return color_bits_source ? color_bits_image : depth_bits_source ? depth_bits_image : image;
+    }
     uint32_t imported_width = 0, imported_height = 0; // actual renderer VkImage extent
     uint32_t imported_saved_layout = 0;      // VkImageLayout the renderer left the image in
     // Several bindings can borrow the SAME renderer image without being folded together, because

@@ -151,7 +151,7 @@ static int run_destination_mirror_regression() {
           "destination mirror records its device copy and publishes only after writeback");
     CHECK(import_live_render_target_image(address, source_request, source_import) && source_import.valid(),
           "completed destination mirror restores the exact renderer image as a readable source");
-    release_live_render_target_image(address);
+    release_live_render_target_image(address, source_import.image);
 
     auto consumer_table = std::make_shared<ShaderResourceTable>(*producer_table);
     ShaderResource& sampled = consumer_table->resources[0];
@@ -177,7 +177,7 @@ static int run_destination_mirror_regression() {
               warm_after.published == warm_before.published + 1 &&
               import_live_render_target_image(address, source_request, source_import),
           "unchanged result records and publishes after identical CPU-newer invalidation");
-    release_live_render_target_image(address);
+    release_live_render_target_image(address, source_import.image);
     // Compare the device-mirror sample with the ordinary CPU publication of exactly its guest
     // bytes. This proves the first copy's pixels, without assuming a particular shader packing.
     auto cpu_result = std::make_shared<std::vector<uint8_t>>(destination);
@@ -214,7 +214,7 @@ static int run_destination_mirror_regression() {
     CHECK(import_live_render_target_image(address, source_request, source_import) &&
               source_import.valid(),
           "completed partial write leaves its exact renderer image readable");
-    release_live_render_target_image(address);
+    release_live_render_target_image(address, source_import.image);
     std::vector<uint8_t> mirrored_partial_pixels;
     std::string mirror_error;
     CHECK(prosper::test::readback_persistent_color_target(
@@ -360,7 +360,7 @@ static int run_destination_mirror_regression() {
                   rgba16_source.format == LiveTargetPixelFormat::Rgba16Float &&
                   rgba16_source.native_format == VK_FORMAT_R16G16B16A16_SFLOAT,
               "completed RGBA16F write publishes the exact renderer image");
-        release_live_render_target_image(rgba16_address);
+        release_live_render_target_image(rgba16_address, rgba16_source.image);
         std::vector<uint8_t> rgba16_full_pixels;
         std::string rgba16_readback_error;
         CHECK(prosper::test::readback_persistent_color_target(
@@ -745,7 +745,7 @@ static int run_destination_mirror_regression() {
               import_live_render_target_image(first_compute_address, source_request,
                                               first_compute_borrow),
           "completed first producer publishes a readable packed renderer image");
-    if (first_compute_borrow.valid()) release_live_render_target_image(first_compute_address);
+    if (first_compute_borrow.valid()) release_live_render_target_image(first_compute_address, first_compute_borrow.image);
     std::vector<uint8_t> first_compute_pixels;
     std::string first_compute_error;
     CHECK(prosper::test::readback_persistent_color_target(
@@ -761,7 +761,7 @@ static int run_destination_mirror_regression() {
     CHECK(std::any_of(first_r11.begin(), first_r11.end(), [](uint32_t word) { return word != 0; }) &&
               import_live_render_target_image(r11_address, source_request, r11_source),
           "first packed R11 mirror publishes an exact readable renderer result");
-    release_live_render_target_image(r11_address);
+    release_live_render_target_image(r11_address, r11_source.image);
     CHECK(!render(r11_producer).empty(),
           "packed R11 renderer repaints its target before the partial dispatch");
     std::vector<uint8_t> r11_seed_pixels;
@@ -810,7 +810,7 @@ static int run_destination_mirror_regression() {
     CHECK(import_live_render_target_image(r11_address, source_request, r11_source) &&
               r11_source.valid(),
           "packed R11 partial result remains a strict renderer source");
-    release_live_render_target_image(r11_address);
+    release_live_render_target_image(r11_address, r11_source.image);
     std::vector<uint8_t> r11_mirrored_pixels;
     CHECK(prosper::test::readback_persistent_color_target(
               r11_address, W, H, VK_FORMAT_B10G11R11_UFLOAT_PACK32,
@@ -985,7 +985,7 @@ static int run_destination_mirror_regression() {
                   next.valid() && next.image != read.image,
               "the next surface at that address gets an image of its own");
         release_live_render_target_image_destination(collision_address, next);
-        release_live_render_target_image(collision_address);
+        release_live_render_target_image(collision_address, read.image);
         collision_target = prosper::test::find_persistent_color_target(
             collision_address, W, H, VK_FORMAT_B10G11R11_UFLOAT_PACK32);
         const auto* next_target = prosper::test::find_persistent_color_target(
@@ -993,6 +993,33 @@ static int run_destination_mirror_regression() {
         CHECK(collision_target && collision_target->pin_count == collision_renderer_pins &&
                   next_target && !next_target->pin_count,
               "each release drops its own pin");
+    }
+    // A dispatch in flight still reads the old surface when the renderer draws the next one there.
+    {
+        std::vector<uint32_t> reused_words(W * H);
+        const uint64_t reused_address = reinterpret_cast<uint64_t>(reused_words.data());
+        const auto pins = [&](uint32_t height) {
+            const auto* target = prosper::test::find_persistent_color_target(
+                reused_address, W, height, VK_FORMAT_B10G11R11_UFLOAT_PACK32, false);
+            return target ? target->pin_count : UINT32_MAX;
+        };
+        DrawItem drawn = r11_producer;
+        drawn.color0_base = drawn.color_targets[0].base = reused_address;
+        LiveTargetImageImport old_surface, new_surface;
+        CHECK(!render(drawn).empty() &&
+                  import_live_render_target_image(reused_address, source_request, old_surface),
+              "the old surface is read on the GPU");
+        drawn.color0_height = drawn.color_targets[0].height = H / 2;
+        auto new_request = source_request;
+        new_request.height = H / 2;
+        CHECK(!render(drawn).empty() &&
+                  import_live_render_target_image(reused_address, new_request, new_surface) &&
+                  new_surface.image != old_surface.image && new_surface.height == H / 2,
+              "the new surface at that address is read on the GPU as well");
+        release_live_render_target_image(reused_address, old_surface.image);
+        CHECK(pins(H) == 0 && pins(H / 2) == 1, "the release drops the pin of the old surface");
+        release_live_render_target_image(reused_address, new_surface.image);
+        CHECK(pins(H / 2) == 0, "the release drops the pin of the new surface");
     }
     ShaderResource collision_sampled = r11_output;
     collision_sampled.cls = ResourceClass::Texture;
@@ -1042,7 +1069,7 @@ static int run_destination_mirror_regression() {
         collision_address, source_request, r11_source);
     CHECK(collision_importable == !read_alias_disabled,
           "successful R11 alias publication restores strict renderer authority");
-    if (collision_importable) release_live_render_target_image(collision_address);
+    if (collision_importable) release_live_render_target_image(collision_address, r11_source.image);
     if (!read_alias_disabled) {
         std::vector<uint8_t> mirrored;
         CHECK(prosper::test::readback_persistent_color_target(
@@ -1197,7 +1224,7 @@ static int run_destination_mirror_regression() {
             alias16_address, source_request, alias16_import);
         CHECK(alias16_gpu_valid == !read_alias_disabled,
               "RGBA16F read alias publishes strict GPU authority only when enabled");
-        if (alias16_gpu_valid) release_live_render_target_image(alias16_address);
+        if (alias16_gpu_valid) release_live_render_target_image(alias16_address, alias16_import.image);
         if (!read_alias_disabled) {
             std::vector<uint8_t> mirrored;
             CHECK(prosper::test::readback_persistent_color_target(
@@ -1282,7 +1309,7 @@ static int run_destination_mirror_regression() {
             alias16_address, source_request, folded_import);
         CHECK(folded_gpu_valid == !folded_read_alias_disabled,
               "folded sampled aliases retain strict GPU authority only when enabled");
-        if (folded_gpu_valid) release_live_render_target_image(alias16_address);
+        if (folded_gpu_valid) release_live_render_target_image(alias16_address, folded_import.image);
         if (!folded_read_alias_disabled) {
             std::vector<uint8_t> folded_pixels;
             CHECK(prosper::test::readback_persistent_color_target(
@@ -1367,7 +1394,7 @@ static int run_destination_mirror_regression() {
               !cold_target->pin_count &&
               import_live_render_target_image(cold_address, source_request, source_import),
           "completed first overwrite publishes the exact device image and releases its lease");
-    if (source_import.valid()) release_live_render_target_image(cold_address);
+    if (source_import.valid()) release_live_render_target_image(cold_address, source_import.image);
     std::vector<uint8_t> cold_pixels;
     std::string cold_error;
     CHECK(prosper::test::readback_persistent_color_target(
@@ -1551,7 +1578,7 @@ static int run_destination_mirror_regression() {
                   cold16_target->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
                   import_live_render_target_image(cold16_address, source_request, rgba16_source),
               "cold RGBA16F result becomes a readable exact renderer image");
-        if (rgba16_source.valid()) release_live_render_target_image(cold16_address);
+        if (rgba16_source.valid()) release_live_render_target_image(cold16_address, rgba16_source.image);
         std::vector<uint16_t> cold16_expected(W * H * 4);
         for (size_t pixel = 0; pixel < W * H; ++pixel) {
             cold16_expected[pixel * 4] = 0x3c00u; // red=1 from the complete first dispatch
@@ -1748,7 +1775,7 @@ static int run_destination_mirror_regression() {
         CHECK(read_live_render_target(p10_address, p10_snapshot) &&
                   p10_snapshot.guest_memory_current,
               "after the store guest memory holds the exact words");
-        release_live_render_target_image(p10_address);
+        release_live_render_target_image(p10_address, p10_import.image);
         std::vector<uint8_t> p10_pixels;
         std::string p10_error;
         CHECK(prosper::test::readback_persistent_color_target(
@@ -1855,7 +1882,7 @@ static int run_destination_mirror_regression() {
                   r8_import.format == LiveTargetPixelFormat::R8Unorm &&
                   r8_import.native_format == VK_FORMAT_R8_UNORM,
               "completed R8 mirror leaves a readable R8_UNORM renderer image");
-        release_live_render_target_image(r8_address);
+        release_live_render_target_image(r8_address, r8_import.image);
         std::vector<uint8_t> r8_pixels;
         std::string r8_error;
         CHECK(prosper::test::readback_persistent_color_target(
@@ -2002,7 +2029,7 @@ static int run_destination_mirror_regression() {
         CHECK(import_live_render_target_image(p_address, p_request, p_import) && p_import.valid() &&
                   p_import.format == LiveTargetPixelFormat::R8Unorm,
               "padded R8 mirror leaves a readable R8_UNORM renderer image");
-        release_live_render_target_image(p_address);
+        release_live_render_target_image(p_address, p_import.image);
         std::vector<uint8_t> p_pixels;
         std::string p_error;
         CHECK(prosper::test::readback_persistent_color_target(
