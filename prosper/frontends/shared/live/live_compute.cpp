@@ -14166,9 +14166,8 @@ static bool submit_guest_store(VulkanComputeContext& ctx, uint64_t addr, uint64_
     if (vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return false;
     record(command);
     const uint32_t number = ctx.record_completion_number(command);
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &command;
+    const VkSubmitInfo submit{
+        VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &command};
     prosper::GpuSubmitRegion submit_gate;
     bool submitted = vkEndCommandBuffer(command) == VK_SUCCESS && submit_gate.admitted();
     if (submitted) {
@@ -14204,7 +14203,8 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
 
 bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
                                   const prosper::gpu::VolumeGuestLayout& volume, uint64_t addr,
-                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts) {
+                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts,
+                                  const std::function<void()>& open_pages) {
     auto* ctx = numbering_context();
     if (!ctx || !results_stored_in_place() || !ctx->prepare_dispatch_commands()) return false;
     const auto owned = std::make_shared<DispatchOwned>(*ctx, nullptr);
@@ -14214,7 +14214,7 @@ bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
     VolumeStore store{owned->images[0]};
     const bool stored = store.prepare(*ctx, volume, addr, bytes, parts) &&
                         submit_guest_store(*ctx, addr, bytes, owned, [&](VkCommandBuffer command) {
-                            store.record(command, image, layout, volume);
+                            store.record(command, image, layout, volume, open_pages);
                         });
     if (!stored) owned->release(true);
     return stored;

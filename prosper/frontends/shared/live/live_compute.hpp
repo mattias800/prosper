@@ -34,9 +34,11 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
                                  std::span<const VkBufferImageCopy> texels);
 
 // The same for a whole volume, tiled the way the guest keeps it. Only `parts` of its bytes are written.
+// `open_pages` is called once nothing but the submission itself can fail.
 bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
                                   const prosper::gpu::VolumeGuestLayout& volume, uint64_t addr,
-                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts);
+                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts,
+                                  const std::function<void()>& open_pages);
 
 enum class ComputeImageCacheClass : uint8_t { sampled, storage };
 

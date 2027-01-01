@@ -55,15 +55,19 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
     for (const auto& [address, bytes] : parts) volume.published_bytes += bytes;
     const auto started = std::chrono::steady_clock::now();
     bool by_gpu = false;
-    const auto store_on_gpu = [&](const prosper::gpu::VolumeParts& wanted) {
+    const auto store_on_gpu = [&](const prosper::gpu::VolumeParts& wanted,
+                                  const std::function<void()>& open_pages) {
         auto* const target = prosper::test::find_persistent_color_target(
             base, image.w, image.h, static_cast<VkFormat>(image.format), /*require_valid=*/current,
             image.depth);
         if (!target || !target->image || target->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+            color_texel_bytes(static_cast<VkFormat>(image.format)) !=
+                volume.source.layout.bytes_per_texel ||
             !prosper::gpu::numbered_graphics_may_run_on() || !complete_batch(batch))
             return false;
-        by_gpu = store_volume_in_guest_memory(target->image, target->layout, volume.source.layout,
-                                              base, volume.source.claimed_bytes, wanted);
+        by_gpu =
+            store_volume_in_guest_memory(target->image, target->layout, volume.source.layout, base,
+                                         volume.source.claimed_bytes, wanted, open_pages);
         if (by_gpu) target->last_use = ++prosper::test::persistent_color_target_generation();
         return by_gpu;
     };

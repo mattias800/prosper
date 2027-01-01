@@ -674,6 +674,13 @@ TEST(RendererVolumePublication, PublicationAnnouncesItsHostWriteToTheWriteWatch)
     source.image_height = kH;
     source.image_depth = kD;
     source.layout = {kW, kH, kD, kMode, kBpe};
+    // A publication that fails on the GPU and on the CPU leaves the pages the volume's.
+    EXPECT_EQ(publish_volume_to_guest(
+                  source, [](std::vector<uint8_t>&) { return false; },
+                  reinterpret_cast<uint8_t*>(guest_address), nullptr,
+                  [](const VolumeParts&, const std::function<void()>&) { return false; }),
+              VolumePublication::ReadbackFailed);
+    EXPECT_EQ(watch.query(), prosper::host::GuestWriteWatchQuery::Unchanged);
     const auto faults_before = g_watch_faults;
     ASSERT_EQ(publish_volume_to_guest(
                   source,

@@ -961,14 +961,17 @@ TEST_F(LayerWriteback, TheGpuWritesADrawnVolumeHome) {
         ASSERT_EQ(publish_volume_to_guest(
                       source, [&](std::vector<uint8_t>&) { return !(read_back = true); },
                       reinterpret_cast<uint8_t*>(guest_), &parts,
-                      [&](const VolumeParts& wanted) {
+                      [&](const VolumeParts& wanted, const std::function<void()>& open_pages) {
                           return stored = prosper::frontend::store_volume_in_guest_memory(
                                      image.image(), VK_IMAGE_LAYOUT_GENERAL, volume, guest_, bytes,
-                                     wanted);
+                                     wanted, open_pages);
                       }) == VolumePublication::Published,
                   stored);
         if (!stored) {
-            ASSERT_FALSE(prosper::frontend::gpu_reaches_guest_memory_for_test(guest_, bytes));
+            VkPhysicalDeviceMemoryProperties memory{};
+            vkGetPhysicalDeviceMemoryProperties(prosper::test::render_vk_ctx().phys, &memory);
+            ASSERT_FALSE(prosper::frontend::gpu_reaches_guest_memory_for_test(guest_, bytes) &&
+                         prosper::frontend::retile_output_memory_type(memory, ~0u) != UINT32_MAX);
             GTEST_SKIP() << "the GPU cannot write guest memory here";
         }
         EXPECT_FALSE(read_back);

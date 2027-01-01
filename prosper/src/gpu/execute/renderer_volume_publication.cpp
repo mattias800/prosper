@@ -208,17 +208,19 @@ namespace {
 // afterwards every cache hears of it.
 bool stored_by_gpu(const VolumeParts& parts, const VolumeGpuStoreFn& gpu_store) {
     if (parts.empty()) return true;   // all of it was replaced
-    for (const auto& [address, bytes] : parts)
-        host::guest_write_watch_notify_host_overwrite(address, bytes);
-    const bool stored = gpu_store(parts);
+    const bool stored = gpu_store(parts, [&] {
+        for (const auto& [address, bytes] : parts) {
+            host::guest_write_watch_notify_host_overwrite(address, bytes);
+            host::guest_write_watch_notify_host_write_done(address, bytes);
+        }
+    });
+    if (!stored) return false;
     for (const auto& [address, bytes] : parts) {
-        host::guest_write_watch_notify_host_write_done(address, bytes);
-        if (!stored) continue;
         set_guest_gpu_write_origin("renderer-volume-publication");
         notify_guest_gpu_write(address, bytes);
         set_guest_gpu_write_origin(nullptr);
     }
-    return stored;
+    return true;
 }
 }   // namespace
 

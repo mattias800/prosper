@@ -11,6 +11,7 @@
 #include <vulkan/vulkan.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -67,7 +68,9 @@ struct VolumeStore {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(ctx.physical, &properties);
         const auto window = ctx.guest_memory.window(addr, bytes);
-        if (!window ||
+        // Without memory of its own kind (see retile_output_memory_type) there is no place for texels.
+        if (!window || retile_output_memory_type(ctx.memory, ~0u) == UINT32_MAX ||
+
             !parameters.initialize_volume(volume.width, volume.height, volume.depth,
                                           volume.bytes_per_texel, volume.tile_mode,
                                           properties.limits) ||
@@ -100,7 +103,9 @@ struct VolumeStore {
     }
 
     void record(VkCommandBuffer command, VkImage image, VkImageLayout layout,
-                const prosper::gpu::VolumeGuestLayout& volume) const {
+                const prosper::gpu::VolumeGuestLayout& volume,
+                const std::function<void()>& open_pages) const {
+        open_pages();
         VkBufferImageCopy texels{};
         texels.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         texels.imageExtent = {volume.width, volume.height, volume.depth};

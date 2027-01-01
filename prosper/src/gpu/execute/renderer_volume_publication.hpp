@@ -115,8 +115,11 @@ VolumePublication plan_volume_publication(const VolumePublicationSource& source)
 
 // Fills `linear` with the retained image, slice by slice (x fastest, then y, then z).
 using VolumeReadbackFn = std::function<bool(std::vector<uint8_t>& linear)>;
-// Has the GPU write these parts of the footprint. False: nothing was done.
-using VolumeGpuStoreFn = std::function<bool(const VolumeParts& parts)>;
+// Has the GPU write these parts of the footprint, and calls `open_pages` right before it submits that.
+// False: nothing was done. Opened pages count as written, so a store that is refused must not open any:
+// the volume would no longer be taken for the owner of its bytes.
+using VolumeGpuStoreFn =
+    std::function<bool(const VolumeParts& parts, const std::function<void()>& open_pages)>;
 
 // Plans, reads back, tiles into `guest` (the footprint's host view, `claimed_bytes` long) and
 // notifies the write as a GPU write so guest-memory caches, watches and renderer aliases all see it.
