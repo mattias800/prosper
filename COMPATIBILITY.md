@@ -86,7 +86,7 @@ Last updated: 2026-12-29
 | *007 First Light* | `PPSA11386` | — | 🔬 Rung 0 — main guest thread faults at a null address during startup, before the first frame | [#4021](https://github.com/mattias800/prosper/issues/4021) |
 | *Onimusha: Way of the Sword* | `PPSA27836` | — | 🚧 Rung 2 — **2026-12-29: the title screen renders completely** after the first-launch menus (`scripts/onimusha/reach-title-menu.pad`), at about 5 fps; some 50 programs of the scenes behind it are still refused | [#4022](https://github.com/mattias800/prosper/issues/4022) |
 | *Hades II* | `PPSA36082` | — | 🔬 Rung 0 — startup requests an approximately 32 GiB guest allocation, which is rejected; the main guest thread then faults at a null address, before any frame | [#4023](https://github.com/mattias800/prosper/issues/4023) |
-| *SILENT HILL 2* | `PPSA08709` | Unreal Engine | 🚧 Rung 2 — the owner previously selected New Game. A fresh normal rerun renders first-boot setup through settings-saved Continue, then retains that image while host presents advance; correct title-background rendering remains unverified. The earlier later-sequence GPU timeout is separate ([#4025](https://github.com/mattias800/prosper/issues/4025)) | [#4024](https://github.com/mattias800/prosper/issues/4024) |
+| *SILENT HILL 2* | `PPSA08709` | Unreal Engine | 🚧 Rung 2 — setup and the main menu render, and New Game plays its opening cutscene with subtitles. The GPU timeout that used to end the run there is fixed ([#4025](https://github.com/mattias800/prosper/issues/4025)). Most of the cutscene's world is still missing: its Nanite geometry needs draws that prosper refuses. Route: `scripts/silent-hill-2-PPSA08709/start-new-game.pad` | [#4024](https://github.com/mattias800/prosper/issues/4024) |
 | *Hollow Knight: Silksong* | `PPSA12544` | Unity 6 | 🚧 Opening Moss Grotto gameplay, played and confirmed by eye by the owner; every menu and in-game string renders since #4120 | [#4121](https://github.com/mattias800/prosper/issues/4121) |
 | *Rayman 30th Anniversary Edition* | `PPSA33016` | Custom (libretro front end) | 🚧 The first level of *Rayman* (1995) in play at 60 fps on the title's very first launch: health warning, game carousel, save-slot menu, level intro and Pink Plant Woods with its HUD. Reached by hand from a controller; no input route and no guard yet | [#4552](https://github.com/mattias800/prosper/issues/4552) |
 | *MOUSE: P.I. For Hire* | `PPSA26578` | Unity / IL2CPP | 🚧 Rung 3 — a scripted route reaches first-person gameplay and the room renders under the HUD: walls, doors, furniture and lamps. The world was black until the decal buffer began each frame from its real clear colour ([#4621](https://github.com/mattias800/prosper/pull/4621)). It runs at under 10 fps, and the picture has not been compared with a PS5 | [#4556](https://github.com/mattias800/prosper/issues/4556) |
@@ -879,6 +879,13 @@ gameplay evidence. After settings-saved Continue, four client captures are pixel
 host presents continue. No correct title screen was verified, and this bounded run did not reproduce
 the earlier device loss. Input, binary identity, shader inventory and the failed F9 attempt are
 recorded in the [tracker update](https://github.com/mattias800/prosper/issues/4024#issuecomment-5939095958).
+
+#### The opening cutscene (2027-01-01)
+
+New Game no longer ends in a GPU timeout. Two `WRITE_DATA` packets between compute dispatches were
+applied before the dispatches ahead of them, so a ray-tracing structure was rebuilt from a counter of
+the wrong pass and the GPU walked it forever. Ray stacks in shared memory also keep what they push now.
+A 420-second run reaches the cutscene and its subtitles; the world around them is mostly absent.
 
 <p align="center"><img src="assets/screenshots/silent-hill-2-setup-seizure-warning-2026-10-01.webp" alt="Silent Hill 2 — fresh-save seizure warning in Linux prosper-app"></p>
 <p align="center"><img src="assets/screenshots/silent-hill-2-setup-content-warning-2026-10-01.webp" alt="Silent Hill 2 — content warning and continue prompt"></p>
