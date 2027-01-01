@@ -1,6 +1,7 @@
 #include "gpu/recompiler/vertex_store_program.hpp"
 
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,20 +103,22 @@ bool program_stores_to_memory(std::span<const uint32_t> code) {
     return std::ranges::any_of(program, stores);
 }
 
-bool program_reads_user_data_address(std::span<const uint32_t> code) {
+std::optional<uint32_t> program_reads_user_data_address(std::span<const uint32_t> code) {
     std::vector<Rdna2Inst> program;
     rdna2_walk(code.data(), code.size(), program);
-    const auto names = [](const Operand& operand, int reg) {
-        return operand.kind == OperandKind::SGPR && operand.value == reg;
-    };
     bool written[2] = {};
-    for (const Rdna2Inst& in : program)
-        for (int reg = 0; reg < 2; ++reg) {
-            for (uint32_t source = 0; source < in.n_src; ++source)
-                if (names(in.src[source], reg) && !written[reg]) return true;
-            if (names(in.dst, reg)) written[reg] = true;
+    for (const Rdna2Inst& in : program) {
+        for (uint32_t source = 0; source < in.n_src; ++source) {
+            const Operand& read = in.src[source];
+            if (read.kind == OperandKind::SGPR && read.value < 2 && !written[read.value])
+                return in.pc;
         }
-    return false;
+        for_each_scalar_write(in, [&](int first, uint32_t width) {
+            for (int reg = first; reg < 2 && reg < first + static_cast<int>(width); ++reg)
+                if (reg >= 0) written[reg] = true;
+        });
+    }
+    return std::nullopt;
 }
 
 VertexStoreProgram vertex_program_as_dispatch(std::span<const uint32_t> code,

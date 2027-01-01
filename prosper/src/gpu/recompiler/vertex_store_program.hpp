@@ -5,6 +5,7 @@
 // address), a draw here has not.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -13,9 +14,9 @@ namespace prosper::gpu {
 // Whether a program of any stage stores to guest memory.
 bool program_stores_to_memory(std::span<const uint32_t> code);
 
-// Whether the text reads s0 or s1 before it writes them: an NGG program finds the address of its user
-// data there.
-bool program_reads_user_data_address(std::span<const uint32_t> code);
+// Where the text reads s0 or s1 before it writes them: an NGG program finds the address of its user
+// data there. Nothing when it does not.
+std::optional<uint32_t> program_reads_user_data_address(std::span<const uint32_t> code);
 
 // What the dispatch must bring. s0..s7 of an NGG vertex program are the hardware's, so they carry:
 struct VertexStoreRegisters {
