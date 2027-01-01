@@ -69,6 +69,9 @@ public:
     // Whether renderer_writes() would return anything. A write whose bytes a queued completion
     // writes as well, before or after it, stays in the queue and is not looked at again.
     bool renderer_write_can_land(const GuestMappingLease& lease, PendingMemoryPlace place);
+    // The place in the stream of the first write that renderer_writes() would return: zero for one
+    // of another submit, which stands before all of `submit`. UINT64_MAX: there is none.
+    uint64_t next_renderer_write(const GuestMappingLease& lease, uint64_t submit);
     // What renderer_writes() may write, and maybe more.
     std::vector<PendingMemorySpan> renderer_write_spans(PendingMemoryPlace place) const;
     std::vector<PendingMemoryRange> private_ranges(const GuestMappingLease& lease,

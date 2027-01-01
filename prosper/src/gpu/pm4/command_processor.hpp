@@ -632,6 +632,9 @@ bool udprov_enabled();
 void publish_resource_writes_before(uint64_t command_order);
 // Whether that call would land anything, or wait for another thread that does.
 bool resource_writes_queued_before(uint64_t command_order);
+// The place of the first queued upload that call can land: zero when it stands before this submit,
+// UINT64_MAX when there is none. An upload that stays behind a completion does not count.
+uint64_t next_resource_write();
 
 } // namespace prosper::gpu
 

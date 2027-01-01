@@ -679,6 +679,8 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
             it->second.gpu_valid = false;
+            // A 2D target drawn in the volume's place: without a claim the entry would be gone here.
+            if (!it->second.volume_depth) it->second.written_back = true;
             it->second.dcc_metadata_written &= it->second.dcc_metadata_dirty;
             it->second.dcc_metadata_dirty = true;
             it->second.dcc_uniform_write_byte.reset();
