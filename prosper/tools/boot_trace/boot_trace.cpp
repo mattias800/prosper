@@ -4,6 +4,7 @@
 // tool. Builds on Linux and Windows (the Windows path is narrower; --capture-first-frame needs a
 // Vulkan-enabled build). Usage: boot_trace <dump-root> [--capture-first-frame [output.bmp]]
 #include "diagnostics/exit_reports.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "loader/linker.hpp"
 #include "host/image/exec_image.hpp"
 #include "host/image/boot_program.hpp"          // shared guest-boot path (also used by prosper-app)
@@ -71,7 +72,6 @@ extern "C" int prosper_reserved_range_state(uint64_t);   // memory-HLE mapping c
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
-namespace prosper::gpu { bool guest_readable(uint64_t addr, uint32_t bytes); }
 // Lazy-commit reserved-range probe: 0 = not in any guest mapping (a memcpy would SIGSEGV), 1 = reserved
 // (the fault handler will commit it on touch), 2 = already committed. Used to bound texture/buffer copies
 // to their real backing — a resource's declared size can run past what the game actually mapped.

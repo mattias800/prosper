@@ -13,6 +13,7 @@
 #include "host/memory/guest_memory_copy.hpp"
 #include "shared/live/guest_source_read.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/tail_store_in_place.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -23,6 +24,7 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -109,6 +111,14 @@ ComputeItem top_writer(uint8_t* to, uint32_t key) {
     return dispatch(code, {image(to, 5, 8)}, 0x5eed4001u + key);
 }
 
+// The same rows further down: 64 to 64 + kLocalY.
+ComputeItem lower_writer(uint8_t* to, uint32_t key) {
+    const std::vector<uint32_t> code{0x7e080300u, 0x4a0a02c0u,   // v4 = x, v5 = y + 64
+                                     0x34040a88u, 0x38040902u, 0x3a0404ffu, key,
+                                     0xf0200108u, 0x00020204u, 0xbf810000u};
+    return dispatch(code, {image(to, 5, 8)}, 0x5eed6001u + key);
+}
+
 ComputeItem copier(uint8_t* from, uint8_t* to) {
     std::vector<uint32_t> code;
     for_rows(code, {0xf0000108u, 0x00020804u, 0xbf8c3f70u,   // image_load v8, s[8:15]; s_waitcnt
@@ -157,6 +167,15 @@ void run(const ComputeItem& item) {
     ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
 }
 
+// Results wait beside guest memory, as on a discrete GPU.
+struct KeptAside {
+    bool before = std::exchange(prosper::frontend::results_stored_in_place(), false);
+    KeptAside() = default;
+    KeptAside(const KeptAside&) = delete;
+    KeptAside& operator=(const KeptAside&) = delete;
+    ~KeptAside() { prosper::frontend::results_stored_in_place() = before; }
+};
+
 class LiveComputeDeferredResult : public ::testing::Test {
 protected:
     explicit LiveComputeDeferredResult(size_t images = 4) : mapping_(kBytes * images) {}
@@ -183,6 +202,7 @@ protected:
 };
 
 TEST_F(LiveComputeDeferredResult, TheGuestReadsTheTiledResultThroughEveryView) {
+    const KeptAside kept_aside;
     std::memset(mapping_.view(0), 0xee, kBytes);
     run(writer(mapping_.view(0), 0x11110000u));
     ASSERT_EQ(since().deferred_results, 1u) << "the result was written back at once";
@@ -194,6 +214,7 @@ TEST_F(LiveComputeDeferredResult, TheGuestReadsTheTiledResultThroughEveryView) {
 
 // The same for an image without tiling, which may start in the middle of a page.
 TEST_F(LiveComputeDeferredResult, ALinearResultWaitsForItsReaderToo) {
+    const KeptAside kept_aside;
     constexpr size_t kStart = 0x1000, kRow = size_t{kSide} * 4;
     std::memset(mapping_.view(0), 0xee, kBytes * 4);
     const auto linear = [](ComputeItem item) {
@@ -290,6 +311,7 @@ bool says_uncompressed(const std::vector<uint8_t>& metadata) {
 
 // Compression metadata does not send a small-texel result to guest memory at once.
 TEST_F(LiveComputeDeferredResult, ASmallTexelResultWithMetadataWaitsForItsReader) {
+    const KeptAside kept_aside;
     uint32_t key = 0x21;
     for (const uint8_t code : {uint8_t{0x00}, uint8_t{0xff}}) {
         SCOPED_TRACE(int{code});
@@ -305,6 +327,7 @@ TEST_F(LiveComputeDeferredResult, ASmallTexelResultWithMetadataWaitsForItsReader
 }
 
 TEST_F(LiveComputeDeferredResult, AReplacedResultIsNeverCopied) {
+    const KeptAside kept_aside;
     for (uint32_t frame = 1; frame <= 6; ++frame) run(writer(mapping_.view(0), frame << 16));
     EXPECT_EQ(since().unread_bytes, 5u * kBytes);
     const auto expected = tiled(6u << 16);
@@ -312,6 +335,7 @@ TEST_F(LiveComputeDeferredResult, AReplacedResultIsNeverCopied) {
 }
 
 TEST_F(LiveComputeDeferredResult, ALaterDispatchReadsTheResult) {
+    const KeptAside kept_aside;
     for (uint32_t frame = 1; frame <= 4; ++frame) {
         run(writer(mapping_.view(0), frame << 20));
         const uint64_t before = since().home();
@@ -323,6 +347,24 @@ TEST_F(LiveComputeDeferredResult, ALaterDispatchReadsTheResult) {
         ASSERT_EQ(std::memcmp(mapping_.view(1) + kBytes, expected.data(), kBytes), 0)
             << "frame " << frame;
     }
+}
+
+// Where the GPU writes guest memory, it stores a whole result there: nothing is kept and no page hidden.
+TEST_F(LiveComputeDeferredResult, TheGpuStoresATiledResultInPlace) {
+    if (!prosper::frontend::results_stored_in_place()) GTEST_SKIP() << "switched off";
+    std::memset(mapping_.view(0), 0xee, kBytes * 2);
+    for (uint32_t frame = 1; frame <= 3; ++frame) {
+        run(writer(mapping_.view(0), frame << 16));
+        if (since().deferred_results) GTEST_SKIP() << "this device does not import guest memory";
+        const auto expected = tiled(frame << 16);
+        EXPECT_EQ(std::memcmp(mapping_.view(1), expected.data(), kBytes), 0);
+        EXPECT_EQ(std::memcmp(mapping_.view(0), expected.data(), kBytes), 0);
+        EXPECT_EQ(mapping_.view(0)[kBytes], 0xee) << "the bytes after the image";
+        run(copier(mapping_.view(0), mapping_.view(0) + kBytes * 2));
+        EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes * 2, expected.data(), kBytes), 0);
+    }
+    EXPECT_EQ(since().home(), 0u);
+    EXPECT_EQ(since().eager_results, 0u) << "the CPU wrote a result";
 }
 
 // A run of dispatches that write one image, as the executor hands it from one to the next (#5775).
@@ -485,6 +527,7 @@ protected:
         guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(words.data()), 4);
     }
     void check_images() const {
+        prosper::frontend::retire_chained_live_compute();   // the guest would wait for a label
         for (size_t i = 0; i < keys_.size(); ++i)
             EXPECT_EQ(std::memcmp(mapping_.view(1) + i * kBytes, tiled(keys_[i]).data(), kBytes), 0)
                 << "image " << i;
@@ -580,6 +623,7 @@ protected:
 // ahead of it: Metal Gear Solid Delta spent 40 % of its time on copies by the CPU. What the program
 // stores lands in pages that are still closed.
 TEST_F(LiveComputeByAddress, FindsEveryKeptResult) {
+    const KeptAside kept_aside;
     const ComputeItem item = reader();
     if (item.spirv.empty()) GTEST_SKIP() << "guest memory cannot be exported here";
     const auto before = deferred_guest_result_stats();
@@ -614,6 +658,7 @@ TEST_F(LiveComputeByAddress, FindsEveryKeptResult) {
 // The copies were promised to whoever touches the pages. When their submit fails, the CPU has to do them,
 // and nobody may wait for a number that no GPU will write.
 TEST_F(LiveComputeByAddress, AFailedSubmitStillBringsTheResultsHome) {
+    const KeptAside kept_aside;
     const ComputeItem item = reader();
     if (item.spirv.empty()) GTEST_SKIP() << "guest memory cannot be exported here";
     prosper::frontend::live_compute_force_next_queue_submit_result_for_test(
@@ -637,6 +682,7 @@ TEST_F(LiveComputeUnwaited, SmallTexelsWithMetadataAreRightForTheirReader) {
             << "image " << i << " was waited for";
         EXPECT_TRUE(says_uncompressed(metadata[i]));
     }
+    prosper::frontend::retire_chained_live_compute();
     for (uint32_t i = 0; i < metadata.size(); ++i)
         expect_small_texels(mapping_.view(1) + i * kBytes, i * 29 + 1);
 }
@@ -662,12 +708,43 @@ TEST_F(LiveComputeUnwaited, ARunOverOneImageIsNotWaitedFor) {
         << "only the last one may be compared with what guest memory holds (a discrete GPU)";
     // A later dispatch and the guest see the same.
     run(copier(mapping_.view(0), mapping_.view(0) + kBytes));
+    prosper::frontend::retire_chained_live_compute();
     EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes, mapping_.view(1), kBytes), 0);
     std::vector<uint32_t> linear(size_t{kSide} * kSide);
     detile_surface(reinterpret_cast<uint8_t*>(linear.data()), mapping_.view(1), kSide, kSide,
                    static_cast<uint32_t>(TileMode::Sw64KbRX), 0, 4);
     EXPECT_EQ(linear[5], texel(5, 0, 20u << 20)) << "the last dispatch's row";
     EXPECT_EQ(linear[kSide * 100 + 5], texel(5, 100, 1u << 20)) << "the first dispatch's row";
+}
+
+// The guest brings back the bytes from before a dispatch that stored a part of the image: what the
+// dispatch left in the image is not what these bytes show.
+TEST_F(LiveComputeUnwaited, OldBytesAreNotTakenForTheResultThatReplacedThem) {
+    const auto old = tiled(7u << 20);
+    for (uint32_t i = 1; i <= 6; ++i) {
+        std::memcpy(mapping_.view(0), old.data(), kBytes);
+        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)),
+                                                 kBytes);
+        for (uint32_t n = 2; n < 14;
+             ++n) {   // keeps the GPU busy while the next one is finished here
+            ComputeItem ahead = writer(mapping_.view(0) + n * kBytes, n << 16);
+            ahead.may_be_chained = true;
+            run(ahead);
+        }
+        ComputeItem item = top_writer(mapping_.view(0), i << 16);
+        item.may_be_chained = true;
+        run(item);
+        prosper::frontend::retire_chained_live_compute();
+        std::memcpy(mapping_.view(0), old.data(), kBytes);
+        guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(mapping_.view(0)),
+                                                 kBytes);
+        run(lower_writer(mapping_.view(0), i << 24));
+        std::vector<uint32_t> linear(size_t{kSide} * kSide);
+        detile_surface(reinterpret_cast<uint8_t*>(linear.data()), mapping_.view(1), kSide, kSide,
+                       static_cast<uint32_t>(TileMode::Sw64KbRX), 0, 4);
+        ASSERT_EQ(linear[5], texel(5, 0, 7u << 20)) << "the first dispatch's row came back, " << i;
+        ASSERT_EQ(linear[kSide * 64 + 5], texel(5, 64, i << 24)) << i;
+    }
 }
 
 // An input that is used again unchanged gets a lasting copy on a discrete GPU. It changes while
@@ -761,6 +838,7 @@ TEST_F(LiveComputeDeferredResult, AGuestStoreBetweenTwoDispatchesWins) {
 
 // The texture path's guest reads (guest_source_read.hpp) take a kept result where it lies.
 TEST_F(LiveComputeDeferredResult, ATextureReadCopiesNothingHome) {
+    const KeptAside kept_aside;
     run(writer(mapping_.view(0), 9u << 20));
     const auto expected = tiled(9u << 20);
     const auto address = reinterpret_cast<uint64_t>(mapping_.view(1));
@@ -782,6 +860,7 @@ TEST_F(LiveComputeDeferredResult, ATextureReadCopiesNothingHome) {
 
 // A frame bundle (F9) stores what guest memory holds, also while that is a kept result.
 TEST_F(LiveComputeDeferredResult, AFrameBundleHoldsTheKeptBytes) {
+    const KeptAside kept_aside;
     run(writer(mapping_.view(0), 4u << 20));
     ASSERT_EQ(since().deferred_results, 1u);
     std::vector<ComputeItem> items{copier(mapping_.view(1), mapping_.view(1) + kBytes)};
@@ -812,6 +891,7 @@ TEST_F(LiveComputeDeferredResult, AFrameBundleHoldsTheKeptBytes) {
 
 // The failing dispatch has its own buffer, so the older result is what the guest still sees.
 TEST_F(LiveComputeDeferredResult, AFailedDispatchLeavesTheOlderResult) {
+    const KeptAside kept_aside;
     run(writer(mapping_.view(0), 1u << 20));
     ASSERT_EQ(since().deferred_results, 1u);
     prosper::frontend::live_compute_fail_next_storage_readback_for_test();

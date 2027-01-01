@@ -975,7 +975,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             prosper::frontend::write_back_layers(g_rtt, texture);
         });
     prosper::gpu::set_live_target_reader(
-        [invalidate_ds](uint64_t addr, prosper::gpu::LiveTargetSnapshot& snapshot) {
+        [invalidate_ds](uint64_t addr, prosper::gpu::LiveTargetSnapshot& snapshot,
+                        const prosper::gpu::LiveTargetWanted& wanted) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             auto it = g_rtt.find(addr);
             if (it == g_rtt.end() || !it->second.w || !it->second.h) return false;
@@ -987,6 +988,13 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 announce_unreadable_target_format(addr, surface, format);
                 return false;
             }
+            snapshot.width = surface.w;
+            snapshot.height = surface.h;
+            snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
+            if (wanted.width &&
+                !prosper::frontend::rtt_extent_serves(wanted.width, wanted.height, surface.w,
+                                                      surface.h, wanted.render_scale))
+                return true;
             const uint32_t bytes_per_pixel = prosper::test::backend_color_bytes_per_pixel(format);
             const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
             if (!bytes_per_pixel || texels > UINT64_MAX / bytes_per_pixel) return false;
@@ -1032,12 +1040,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 }
             }
             if (!surface.rgba || expected != surface.rgba->size()) return false;
-            snapshot.width = surface.w;
-            snapshot.height = surface.h;
             snapshot.pixels = surface.rgba;
             snapshot.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
-            snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
             snapshot.guest_memory_current = surface.guest_memory_current;
             return true;
         });
@@ -1206,9 +1211,13 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         });
     prosper::gpu::set_live_target_image_destination_borrower(
         [invalidate_ds, direct_bind](uint64_t addr,
-                        const prosper::gpu::LiveTargetImageDestinationRequest& request,
-                        prosper::gpu::LiveTargetImageImport& destination) {
-            if (!direct_bind) { destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
+                                     const prosper::gpu::LiveTargetImageDestinationRequest& request,
+                                     prosper::gpu::LiveTargetImageImport& destination) {
+            if (!direct_bind) {
+                destination.refusal =
+                    prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled;
+                return false;
+            }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             auto it = g_rtt.find(addr);
             const VkFormat format = prosper::frontend::live_target_pixel_format_vk(request.format);
@@ -1248,7 +1257,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
-            if (!ctx.ok) { destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext; return false; }
+            if (!ctx.ok) {
+                destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext;
+                return false;
+            }
             if (request.allow_create && request.device != static_cast<void*>(ctx.dev)) {
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DeviceMismatch;
                 return false;
@@ -1278,15 +1290,6 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinRefused;
                 return false;
             }
-            PinnedImport& pin = pinned_imports[addr];
-            if (pin.count && (pin.width != request.width || pin.height != request.height ||
-                              pin.format != format)) {
-                prosper::test::unpin_persistent_color_target(addr, request.width,
-                                                               request.height, format);
-                destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinKeyMismatch;
-                return false;
-            }
-            pin = {request.width, request.height, format, pin.count + 1};
             destination.width = request.width;
             destination.height = request.height;
             destination.format = request.format;
@@ -1311,6 +1314,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 it->second.h == destination.height &&
                 prosper::test::backend_color_format(it->second.format) == format)
                 it->second.gpu_valid = false;
+        },
+        [](uint64_t addr, const prosper::gpu::LiveTargetImageImport& destination) {
+            prosper::test::unpin_persistent_color_target(
+                addr, destination.width, destination.height,
+                prosper::frontend::live_target_pixel_format_vk(destination.format));
         });
     prosper::gpu::set_live_target_image_written_notifier(
         prosper::perf::with_unchanged_publication_census(

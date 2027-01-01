@@ -4,14 +4,20 @@
 #include "diagnostics/exit_census.hpp"
 #include "diagnostics/perf/submit_stages.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/memory/in_place_use.hpp"
 #include "host/memory/gpu_completion.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -62,6 +68,59 @@ struct RetireCensus {
 RetireCensus& retire_census() {
     static RetireCensus* const census = [] {
         auto* made = new RetireCensus;   // read by an exit report, so never destroyed
+        diagnostics::register_census(nullptr, [made] { return made->print(); });
+        return made;
+    }();
+    return *census;
+}
+
+// Which reads of guest memory waited for the GPU to write it.
+class ReaderCensus {
+public:
+    void add(const std::source_location& reader, std::chrono::nanoseconds waited) {
+        const std::scoped_lock lock(mutex_);
+        Row& row = rows_[{reader.file_name(), reader.line()}];
+        row.function = reader.function_name();
+        ++row.times;
+        row.waited += waited;
+    }
+    bool print() {
+        const std::scoped_lock lock(mutex_);
+        std::vector<std::pair<std::pair<std::string_view, uint32_t>, Row>> rows(rows_.begin(),
+                                                                                rows_.end());
+        if (rows.empty()) return true;
+        std::ranges::sort(
+            rows, [](const auto& a, const auto& b) { return a.second.waited > b.second.waited; });
+        std::chrono::nanoseconds all{};
+        for (const auto& [at, row] : rows) all += row.waited;
+        std::fprintf(
+            stderr,
+            "[guest-reads] prosper waited %.2f s in total for the GPU before it read guest "
+            "memory; longest first:\n",
+            std::chrono::duration<double>(all).count());
+        for (size_t i = 0; i < std::min<size_t>(rows.size(), 8); ++i) {
+            const auto& [at, row] = rows[i];
+            const std::string_view file = at.first.substr(at.first.rfind('/') + 1);
+            std::fprintf(stderr, "[guest-reads]   %.2f s, %llu times: %.*s:%u in %.120s\n",
+                         std::chrono::duration<double>(row.waited).count(),
+                         static_cast<unsigned long long>(row.times), static_cast<int>(file.size()),
+                         file.data(), at.second, row.function);
+        }
+        return true;
+    }
+
+private:
+    struct Row {
+        const char* function = "";
+        uint64_t times = 0;
+        std::chrono::nanoseconds waited{};
+    };
+    std::mutex mutex_;
+    std::map<std::pair<std::string_view, uint32_t>, Row> rows_;
+};
+ReaderCensus& reader_census() {
+    static ReaderCensus* const census = [] {
+        auto* made = new ReaderCensus;   // read by an exit report, so never destroyed
         diagnostics::register_census(nullptr, [made] { return made->print(); });
         return made;
     }();
@@ -137,8 +196,13 @@ bool compute_chaining_enabled() {
     return !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_COMPUTE_CHAINING");
 }
 
-bool guest_readable(uint64_t address, uint32_t bytes) {
-    host::await_pending_gpu_writes(address, bytes);
+bool guest_readable(uint64_t address, uint32_t bytes, std::source_location reader) {
+    if (host::g_pending_gpu_writes.load(std::memory_order_acquire) &&
+        host::pending_gpu_write(address, bytes)) {
+        const auto began = std::chrono::steady_clock::now();
+        host::await_pending_gpu_writes(address, bytes);
+        reader_census().add(reader, std::chrono::steady_clock::now() - began);
+    }
     return guest_mapped_readable(address, bytes);
 }
 

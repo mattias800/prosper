@@ -4,9 +4,12 @@
 
 #include "host/memory/gpu_completion.hpp"
 #include "shared/live/claimed_volume_image.hpp"
+#include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer_internal.hpp"
+#include "shared/live/renderer_cpu_copies.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -50,6 +53,24 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
     if (surface.volume_guest_pages) parts = surface.volume_guest_pages->still_the_volumes(parts);
     volume.published_bytes = 0;
     for (const auto& [address, bytes] : parts) volume.published_bytes += bytes;
+    const auto started = std::chrono::steady_clock::now();
+    bool by_gpu = false;
+    const auto store_on_gpu = [&](const prosper::gpu::VolumeParts& wanted,
+                                  const std::function<void()>& open_pages) {
+        auto* const target = prosper::test::find_persistent_color_target(
+            base, image.w, image.h, static_cast<VkFormat>(image.format), /*require_valid=*/current,
+            image.depth);
+        if (!target || !target->image || target->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+            color_texel_bytes(static_cast<VkFormat>(image.format)) !=
+                volume.source.layout.bytes_per_texel ||
+            !prosper::gpu::numbered_graphics_may_run_on() || !complete_batch(batch))
+            return false;
+        by_gpu =
+            store_volume_in_guest_memory(target->image, target->layout, volume.source.layout, base,
+                                         volume.source.claimed_bytes, wanted, open_pages);
+        if (by_gpu) target->last_use = ++prosper::test::persistent_color_target_generation();
+        return by_gpu;
+    };
     const auto result = prosper::gpu::publish_volume_to_guest(
         volume.source,
         [&](std::vector<uint8_t>& linear) {
@@ -59,10 +80,15 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
                        base, image.w, image.h, static_cast<VkFormat>(image.format), linear, error,
                        image.depth, nullptr, /*require_valid=*/current);
         },
-        reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(base)), &parts);
+        reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(base)), &parts, store_on_gpu);
     // Guest memory now holds every slice. The queued notification erases this entry and invalidates
     // the retained image at the next drain.
-    if (result == prosper::gpu::VolumePublication::Published) release_volume_claim(surface);
+    if (result == prosper::gpu::VolumePublication::Published) {
+        release_volume_claim(surface);
+        if (!by_gpu)
+            note_volume_cpu_copy(base, image.w, image.h, image.depth, volume.published_bytes,
+                                 std::chrono::steady_clock::now() - started);
+    }
     return result;
 }
 

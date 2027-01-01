@@ -6205,6 +6205,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/renderer_cpu_copies.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
@@ -6652,6 +6653,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/renderer_cpu_copies.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
@@ -8700,6 +8702,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
       SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
       INCLUDES tests frontends src
       LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+    # Once more with every result kept beside guest memory, as on a discrete GPU.
+    add_test(NAME live_compute_results_kept_aside COMMAND ${CMAKE_COMMAND} -E env
+             PROSPER_NO_TILED_STORE_IN_PLACE=1 $<TARGET_FILE:test_live_compute_deferred_result>)
+    set_tests_properties(live_compute_results_kept_aside PROPERTIES TIMEOUT 120)
   endif()
 
   # A depth/stencil copy in compute (GTA V) reads the renderer's planes, and a compressed source

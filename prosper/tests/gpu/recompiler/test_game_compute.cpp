@@ -4840,11 +4840,10 @@ int main() {
         bool layered_reader_called = false;
         set_live_target_query(
             [volume_dst_addr](uint64_t addr) { return addr == volume_dst_addr; });
-        set_live_target_reader(
-            [&](uint64_t, LiveTargetSnapshot&) {
-                layered_reader_called = true;
-                return false;
-            });
+        set_live_target_reader([&](uint64_t, LiveTargetSnapshot&, const LiveTargetWanted&) {
+            layered_reader_called = true;
+            return false;
+        });
         CHECK(prosper::frontend::execute_live_compute_items({volume_item}),
               "layered resource executes when its base aliases a cached 2D render target");
         std::fill(volume_result.begin(), volume_result.end(), 0);
@@ -5253,15 +5252,15 @@ int main() {
     }
     const uint64_t live_addr = reinterpret_cast<uint64_t>(stale_rtt.data());
     set_live_target_query([live_addr](uint64_t addr) { return addr == live_addr; });
-    set_live_target_reader(
-        [live_addr, live_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
-            if (addr != live_addr) return false;
-            snapshot.width = W;
-            snapshot.height = 1;
-            snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
-            snapshot.pixels = live_rtt;
-            return true;
-        });
+    set_live_target_reader([live_addr, live_rtt](uint64_t addr, LiveTargetSnapshot& snapshot,
+                                                 const LiveTargetWanted&) {
+        if (addr != live_addr) return false;
+        snapshot.width = W;
+        snapshot.height = 1;
+        snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
+        snapshot.pixels = live_rtt;
+        return true;
+    });
     std::vector<uint32_t> live_spirv = recompile_valu(
         image_copy_2d, sizeof(image_copy_2d) / sizeof(image_copy_2d[0]), 1, 0,
         &live_rt);
@@ -5325,15 +5324,16 @@ int main() {
         }
         const uint64_t address = reinterpret_cast<uint64_t>(stale.data());
         set_live_target_query([address](uint64_t candidate) { return candidate == address; });
-        set_live_target_reader(
-            [address, live, pixel_format, W](uint64_t candidate, LiveTargetSnapshot& snapshot) {
-                if (candidate != address) return false;
-                snapshot.width = W;
-                snapshot.height = 1;
-                snapshot.format = pixel_format;
-                snapshot.pixels = live;
-                return true;
-            });
+        set_live_target_reader([address, live, pixel_format, W](uint64_t candidate,
+                                                                LiveTargetSnapshot& snapshot,
+                                                                const LiveTargetWanted&) {
+            if (candidate != address) return false;
+            snapshot.width = W;
+            snapshot.height = 1;
+            snapshot.format = pixel_format;
+            snapshot.pixels = live;
+            return true;
+        });
         const std::vector<uint32_t> spirv = recompile_valu(
             image_copy_2d, std::size(image_copy_2d), 1, 0, &table);
         CHECK(!spirv.empty(), components == 1
@@ -5386,15 +5386,16 @@ int main() {
     }
     const uint64_t writable_addr = reinterpret_cast<uint64_t>(writable_rtt_guest.data());
     set_live_target_query([writable_addr](uint64_t addr) { return addr == writable_addr; });
-    set_live_target_reader(
-        [writable_addr, writable_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
-            if (addr != writable_addr) return false;
-            snapshot.width = W;
-            snapshot.height = TILED_H;
-            snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
-            snapshot.pixels = writable_rtt;
-            return true;
-        });
+    set_live_target_reader([writable_addr, writable_rtt](uint64_t addr,
+                                                         LiveTargetSnapshot& snapshot,
+                                                         const LiveTargetWanted&) {
+        if (addr != writable_addr) return false;
+        snapshot.width = W;
+        snapshot.height = TILED_H;
+        snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
+        snapshot.pixels = writable_rtt;
+        return true;
+    });
     bool writable_rtt_published = false;
     set_guest_gpu_write_observer([&](uint64_t addr, uint64_t size, const char*) {
         writable_rtt_published |= addr == writable_addr && size == writable_rtt_guest.size();
@@ -5509,16 +5510,17 @@ int main() {
             ++queries;
             return true;
         });
-        set_live_target_reader([&](uint64_t candidate, LiveTargetSnapshot& snapshot) {
-            if (candidate != address) return false;
-            ++reads;
-            if (fail_reader) return false;
-            snapshot.width = W;
-            snapshot.height = height;
-            snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
-            snapshot.pixels = snapshot_bytes;
-            return true;
-        });
+        set_live_target_reader(
+            [&](uint64_t candidate, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
+                if (candidate != address) return false;
+                ++reads;
+                if (fail_reader) return false;
+                snapshot.width = W;
+                snapshot.height = height;
+                snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
+                snapshot.pixels = snapshot_bytes;
+                return true;
+            });
         set_guest_gpu_write_observer([&](uint64_t written_addr, uint64_t bytes, const char*) {
             if (written_addr == address && bytes == destination.size()) ++notifications;
         });
@@ -5835,15 +5837,16 @@ int main() {
         reinterpret_cast<uint64_t>(packed_rtt_guest.data());
     set_live_target_query(
         [packed_writable_addr](uint64_t addr) { return addr == packed_writable_addr; });
-    set_live_target_reader(
-        [packed_writable_addr, packed_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
-            if (addr != packed_writable_addr) return false;
-            snapshot.width = W;
-            snapshot.height = TILED_H;
-            snapshot.format = LiveTargetPixelFormat::R11G11B10Float;
-            snapshot.pixels = packed_rtt;
-            return true;
-        });
+    set_live_target_reader([packed_writable_addr, packed_rtt](uint64_t addr,
+                                                              LiveTargetSnapshot& snapshot,
+                                                              const LiveTargetWanted&) {
+        if (addr != packed_writable_addr) return false;
+        snapshot.width = W;
+        snapshot.height = TILED_H;
+        snapshot.format = LiveTargetPixelFormat::R11G11B10Float;
+        snapshot.pixels = packed_rtt;
+        return true;
+    });
     const std::vector<uint32_t> packed_writable_spirv = recompile_valu(
         image_copy_2d, std::size(image_copy_2d), 1, 0, &packed_writable_rt);
     CHECK(!packed_writable_spirv.empty(),

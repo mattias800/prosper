@@ -166,7 +166,10 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/linear_store_in_place.hpp"
+#include "shared/compute/compute_image_key_diff.hpp"
+#include "shared/live/renderer_cpu_copies.hpp"
 #include "shared/live/tail_store_in_place.hpp"
+#include "shared/live/volume_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
 namespace prosper::frontend {
@@ -587,47 +590,6 @@ ComputeImageCacheKey storage_image_cache_key(const prosper::gpu::ShaderResource&
         resource.mip_tail_x, resource.mip_tail_y,
         static_cast<uint32_t>(native_format), true, resource.in_mip_tail,
         resource.srgb, resource.depth_compare, mip_levels, cube_compatible};
-}
-
-// Which fields two same-address cache keys disagree on, as a bitmask over ComputeImageKeyField.
-// #3307: a borrow that finds nothing under its key needs to say whether a producer is absent or
-// merely keyed differently, and only a field-by-field comparison can. Diagnostic only -- the key's
-// own `operator==` remains the identity used by the cache.
-//
-// `gpu_addr` is deliberately absent: it is the predicate that selects which entries are compared at
-// all, so it can never differ among them.
-uint32_t compute_image_key_field_diff_mask(const ComputeImageCacheKey& a,
-                                           const ComputeImageCacheKey& b) {
-    using Field = prosper::frontend::ComputeImageKeyField;
-    uint32_t mask = 0;
-    const auto note = [&](Field field, bool differs) {
-        if (differs) mask |= 1u << static_cast<uint32_t>(field);
-    };
-    note(Field::HostData, a.host_data != b.host_data);
-    note(Field::GuestBytes, a.guest_bytes != b.guest_bytes);
-    note(Field::ResourceBytes, a.resource_bytes != b.resource_bytes);
-    note(Field::Width, a.width != b.width);
-    note(Field::Height, a.height != b.height);
-    note(Field::Depth, a.depth != b.depth);
-    note(Field::Format, a.format != b.format);
-    note(Field::Components, a.components != b.components);
-    note(Field::TileMode, a.tile_mode != b.tile_mode);
-    note(Field::ImgDim, a.img_dim != b.img_dim);
-    note(Field::LinearRowPitch, a.linear_row_pitch != b.linear_row_pitch);
-    note(Field::LayerStride, a.layer_stride != b.layer_stride);
-    note(Field::LayerMipOffset, a.layer_mip_offset != b.layer_mip_offset);
-    note(Field::MipTailOffset, a.mip_tail_offset != b.mip_tail_offset);
-    note(Field::MipTailBytes, a.mip_tail_bytes != b.mip_tail_bytes);
-    note(Field::MipTailX, a.mip_tail_x != b.mip_tail_x);
-    note(Field::MipTailY, a.mip_tail_y != b.mip_tail_y);
-    note(Field::VkFormat, a.vk_format != b.vk_format);
-    note(Field::Storage, a.storage != b.storage);
-    note(Field::InMipTail, a.in_mip_tail != b.in_mip_tail);
-    note(Field::Srgb, a.srgb != b.srgb);
-    note(Field::DepthCompare, a.depth_compare != b.depth_compare);
-    note(Field::MipLevels, a.mip_levels != b.mip_levels);
-    note(Field::CubeCompatible, a.cube_compatible != b.cube_compatible);
-    return mask;
 }
 
 struct CachedComputeImage {
@@ -2401,6 +2363,9 @@ struct VulkanComputeContext : DispatchObjects {
         return true;
     }
 
+    // Images that had no watch on their pages when a draw of a later submission asked for them.
+    std::unordered_set<uint64_t> wanted_by_later_submissions;
+
     void invalidate_cached_image_export(const ComputeImageCacheKey& key) {
         const auto found = image_cache.find(key);
         if (found == image_cache.end()) return;
@@ -2435,7 +2400,8 @@ struct VulkanComputeContext : DispatchObjects {
         found->second.graphics_export_command_order = producer_command_order;
         found->second.graphics_export_valid = true;
         if (holds_result) return true;
-        if (within_submission) {   // the ordered journal answers until this submission ends
+        // The ordered journal answers until this submission ends.
+        if (within_submission && !wanted_by_later_submissions.contains(key.gpu_addr)) {
             found->second.write_watch.reset();
             return true;
         }
@@ -2671,6 +2637,9 @@ struct VulkanComputeContext : DispatchObjects {
                                      cached_image_exact_guest_mirror_unchanged(key, cached);
         if (!submit_unchanged && !version_unchanged && !watch_unchanged && !exact_unchanged) {
             set_outcome(Outcome::AuthorityChanged);
+            // From its next result on, this image has a watch.
+            if (!version && !cached.write_watch && wanted_by_later_submissions.size() < 1024)
+                wanted_by_later_submissions.insert(key.gpu_addr);
             if (observation) {
                 observation->journal_armed = prosper::gpu::guest_gpu_write_tracking_active();
                 observation->submit_query = static_cast<uint8_t>(submit_query);
@@ -2721,7 +2690,8 @@ struct VulkanComputeContext : DispatchObjects {
         for (const auto& [candidate, cached] : image_cache) {
             (void)cached;
             if (candidate.gpu_addr != key.gpu_addr) continue;
-            const uint32_t mask = compute_image_key_field_diff_mask(key, candidate);
+            const uint32_t mask =
+                prosper::frontend::compute_image_key_field_diff_mask(key, candidate);
             const int bits = __builtin_popcount(mask);
             if (best_bits < 0 || bits < best_bits) { best_bits = bits; best_mask = mask; }
         }
@@ -2988,6 +2958,22 @@ struct VulkanComputeContext : DispatchObjects {
         cached.write_watch.reset();
         if (!cached.source_snapshot.empty())
             std::vector<uint8_t>().swap(cached.source_snapshot);
+    }
+
+    // The GPU stores this result in guest memory itself, perhaps later, so there is no copy of its bytes
+    // to compare with. A watch on the pages, if the image has one, tells what the guest writes; without
+    // it the next use fills the image again, which the GPU does too.
+    void note_result_stored_in_place(const ComputeImageCacheKey& key) {
+        const auto found = image_cache.find(key);
+        if (found == image_cache.end()) return;
+        CachedComputeImage& cached = found->second;
+        cached.content_valid = true;
+        cached.content = {};
+        cached.content_version = 0;
+        cached.validation_snapshot = prosper::gpu::guest_gpu_write_snapshot();
+        cached.write_watch_stable_validations = 0;
+        std::vector<uint8_t>().swap(cached.source_snapshot);
+        if (cached.write_watch && !cached.write_watch.rearm()) cached.write_watch.reset();
     }
 
     void validate_cached_image_source(
@@ -6577,7 +6563,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             }
             if (bi.post_writeback_promotion_candidate && final_dcc_cache_safe) {
                 const uint8_t* retained_source =
-                    bi.deferred_version ||
+                    bi.deferred_version || bi.tail_store ||
                             (adaptive_storage_result_validation_enabled() &&
                              cold_storage_result_snapshot_can_defer(
                                  r->host_data != nullptr, bi.storage_write_only, bi.guest_bytes,
@@ -6617,7 +6603,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             if (bi.forced_seed_allocation_reused && !final_dcc_cache_safe)
                 ctx.invalidate_cached_image_source(bi.cache_key);
             if (bi.cache_candidate && !bi.final_output_conflict) {
-                if (bi.persistent && !promoted_after_writeback) {
+                if (bi.persistent && !promoted_after_writeback && bi.tail_store) {
+                    ctx.note_result_stored_in_place(bi.cache_key);
+                } else if (bi.persistent && !promoted_after_writeback) {
                     // Successful writeback establishes the new packed-input authority. A missing
                     // optional source snapshot is safe: the next acquisition must either validate
                     // current bytes by journal/watch or upload them. It never implies full coverage.
@@ -6652,7 +6640,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 } else if (!bi.persistent && bi.image && bi.memory && bi.allocation_bytes &&
                            ctx.retain_image(
                                bi.cache_key, bi.image, bi.memory, bi.allocation_bytes,
-                               bi.deferred_version ||
+                               bi.deferred_version || bi.tail_store ||
                                        (adaptive_storage_result_validation_enabled() &&
                                         cold_storage_result_snapshot_can_defer(
                                             r->host_data != nullptr, bi.storage_write_only,
@@ -6797,7 +6785,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // more than the conversion it avoided. So they have none: draws of the same submission
             // may borrow them on the journal's word (Kena's fog volumes: cleared by a dispatch,
             // then drawn into), and a borrower without current authority falls back to ordinary
-            // guest preparation.
+            // guest preparation. An image that draws of later submissions ask for gets its watch then
+            // (Kena's light volumes, whose result no hidden page stands for when the GPU stores it).
             const auto export_start = image_timing ? ComputeClock::now() : ComputeClock::time_point{};
             double export_watch_ms = 0.0;
             bool export_watch_had = false;
@@ -6985,7 +6974,8 @@ struct DispatchOwned {
                                                                     images[i].mirror_destination);
                     rtt_destination_census().failed.add();
                 }
-                release_live_render_target_image(images[i].resource->gpu_addr);
+                release_live_render_target_image_destination(images[i].resource->gpu_addr,
+                                                             images[i].mirror_destination);
             }
             if (images[i].standalone_seed.valid())
                 release_live_render_target_image(images[i].resource->gpu_addr);
@@ -8119,9 +8109,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !materialization.zero_padded_tail &&
                     materialization.logical_bytes == materialization.binding_bytes) {
                     const uint64_t window = resource->gpu_addr, span = buffers[i].bytes;
-                    const BufferArenaDecision plan =
-                        select_buffer_arena(ctx.buffer_arenas, window, span,
-                                            ctx.storage_buffer_offset_alignment, guest_readable);
+                    const BufferArenaDecision plan = select_buffer_arena(
+                        ctx.buffer_arenas, window, span, ctx.storage_buffer_offset_alignment,
+                        guest_bytes_readable);
                     if (plan.action != BufferArenaAction::Private) {
                         const ComputeBufferCacheKey window_key = buffers[i].cache_key;
                         for (const BufferArenaExtent& gone : plan.replaces)
@@ -8597,13 +8587,20 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                  prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
             const bool volume_bytes_needed =
                 !volume_seed && (dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned);
-            if (const char* why = compute_renderer_volume_refusal(r->gpu_addr, resource_bytes,
-                                                                  volume_bytes_needed)) {
-                if (const char* gap = prosper::frontend::full_overwrite_gap(
-                        item, bi.storage, image_descriptors[i], r->binding)) {
-                    skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
-                    break;
-                }
+            const char* const gap = volume_bytes_needed
+                                        ? prosper::frontend::full_overwrite_gap(
+                                              item, bi.storage, image_descriptors[i], r->binding)
+                                        : nullptr;
+            const prosper::frontend::RendererCopyReader copy_reader(item.code_addr, r->gpu_addr,
+                                                                    gap ? gap : "");
+            if (volume_bytes_needed && !gap &&
+                overlaps_unpublished_renderer_volume(r->gpu_addr, resource_bytes)) {
+                // Nobody sees these bytes of the volume again. Its other bytes stay the renderer's.
+                renderer_owned = false;
+            } else if (const char* why = compute_renderer_volume_refusal(
+                           r->gpu_addr, resource_bytes, volume_bytes_needed)) {
+                skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
+                break;
             } else if (renderer_owned && volume_bytes_needed) {
                 // A volume there may just have gone to guest memory, which owns the bytes from then
                 // on. Beast of Reincarnation reuses its memory for a flat image.
@@ -8990,11 +8987,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.binding, (unsigned long long)r->gpu_addr, r->width, r->height,
                         bi.standalone_seed_decision);
             }
+            const auto cpu_copy_start = ComputeClock::now();
             if (renderer_owned && !bi.imported && !bi.color_bits_source &&
                 !bi.has_renderer_seed()) {
                 const bool flat = !dim_3d && r->depth == 1;
+                const bool held =
+                    flat && read_live_render_target(r->gpu_addr, live_target,
+                                                    {r->width, r->height, render_scale});
+                // Without pixels it has another extent, and guest memory is read below.
                 const bool snapshot =
-                    flat && read_live_render_target(r->gpu_addr, live_target) && live_target.pixels;
+                    held && (live_target.pixels || live_target.width != r->width ||
+                             live_target.height != r->height);
                 // The renderer can hold a volume here whose memory this flat image reuses. The bytes
                 // are then in guest memory, once the volume is published.
                 const bool volume_here =
@@ -9008,16 +9011,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             if (renderer_owned && !bi.imported && !bi.color_bits_source &&
                 !bi.has_renderer_seed()) {
-                prosper::frontend::report_renderer_image_cpu_copy(
-                    *r, live_target, item.code_addr, bi.storage,
-                    bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision);
+                if (live_target.pixels)
+                    prosper::frontend::note_renderer_image_cpu_copy(
+                        *r, live_target, item.code_addr, bi.storage,
+                        bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision,
+                        ComputeClock::now() - cpu_copy_start);
                 // #4291: the snapshot is canonical; compute decodes it as guest (BGRA) memory.
                 prosper::frontend::restore_guest_component_order(live_target);
                 // A target of another extent is not this view's: the check below skips it.
                 bool restored_bits = false;
-                if ((live_target.width == r->width && live_target.height == r->height) ||
-                    prosper::frontend::rtt_scaled_extent_compatible(
-                        r->width, r->height, live_target.width, live_target.height, render_scale)) {
+                if (prosper::frontend::rtt_extent_serves(r->width, r->height, live_target.width,
+                                                         live_target.height, render_scale)) {
                     using prosper::frontend::FoldedTarget;
                     const auto folded = prosper::frontend::restore_folded_target_bits(
                         live_target, r->format, r->num_components, bi.storage);
@@ -11461,7 +11465,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
-                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi)) continue;
+                if (!trace &&
+                    prosper::frontend::prepare_linear_store(ctx, bi, compute_memory_is_discrete()))
+                    continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||
@@ -11533,6 +11539,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     decline(GpuRetileDecline::LayoutMismatch, r, bpe);
                     continue;
                 }
+                if (!trace && !linear &&
+                    prosper::frontend::prepare_tiled_store(
+                        ctx, bi, staging[i], compute_memory_is_discrete(), properties.limits))
+                    continue;
                 // Only typed integer reads prove exact bits here. Keep the linear output for
                 // current and future baseline consumers and all existing seed/padding gates.
                 const auto image_source = bi.materialized_format == VK_FORMAT_R8G8B8A8_UINT
@@ -12372,7 +12382,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 destination.format != format || destination.native_format != expected ||
                 !destination.transfer_dst || destination.layout == VK_IMAGE_LAYOUT_UNDEFINED ||
                 destination.layout == VK_IMAGE_LAYOUT_PREINITIALIZED) {
-                release_live_render_target_image(r->gpu_addr);
+                release_live_render_target_image_destination(r->gpu_addr, destination);
                 continue;
             }
             bi.mirror_destination = destination;
@@ -14146,47 +14156,18 @@ void gpu_completion_number_failed(uint32_t number) {
     prosper::host::gpu_work_never_ran(*context->completion_word, number);
 }
 
-bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
-                                 std::span<const VkBufferImageCopy> texels) {
-    auto* context = numbering_context();
-    if (!context || texels.empty() || !context->prepare_dispatch_commands()) return false;
-    VulkanComputeContext& ctx = *context;
-    const auto window = ctx.guest_memory.window(addr, bytes);
-    if (!window) return false;
-    std::vector<VkBufferImageCopy> copies(texels.begin(), texels.end());
-    for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
-
+// Submits what `record` records: a write to guest memory with what `owned` holds. Readers wait for it.
+template <class Record>
+static bool submit_guest_store(VulkanComputeContext& ctx, uint64_t addr, uint64_t bytes,
+                               const std::shared_ptr<DispatchOwned>& owned, const Record& record) {
     const VkCommandBuffer command = ctx.command_buffer;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return false;
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    barrier.oldLayout = layout;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    // An earlier store into the same guest memory comes first, too.
-    VkMemoryBarrier stores{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    stores.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    stores.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &stores, 0, nullptr, 1, &barrier);
-    vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, window.buffer,
-                           static_cast<uint32_t>(copies.size()), copies.data());
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    barrier.newLayout = layout;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &barrier);
+    record(command);
     const uint32_t number = ctx.record_completion_number(command);
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &command;
+    const VkSubmitInfo submit{
+        VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &command};
     prosper::GpuSubmitRegion submit_gate;
     bool submitted = vkEndCommandBuffer(command) == VK_SUCCESS && submit_gate.admitted();
     if (submitted) {
@@ -14200,10 +14181,43 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
     }
     const bool readers_wait =
         prosper::host::add_pending_gpu_write_in_all_views(addr, bytes, number);
-    ctx.chained.push_back({ctx.hand_over_objects(), std::make_shared<DispatchOwned>(ctx, nullptr),
-                           number, false, 0, 0, 0});
+    ctx.chained.push_back({ctx.hand_over_objects(), owned, number, false, 0, 0, 0});
     if (!readers_wait) ctx.retire_chained(true);
     return true;
+}
+
+bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
+                                 std::span<const VkBufferImageCopy> texels) {
+    auto* ctx = numbering_context();
+    if (!ctx || texels.empty() || !ctx->prepare_dispatch_commands()) return false;
+    const auto window = ctx->guest_memory.window(addr, bytes);
+    if (!window) return false;
+    std::vector<VkBufferImageCopy> copies(texels.begin(), texels.end());
+    for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
+    return submit_guest_store(*ctx, addr, bytes, std::make_shared<DispatchOwned>(*ctx, nullptr),
+                              [&](VkCommandBuffer command) {
+                                  record_image_texels(command, image, layout, window.buffer,
+                                                      copies);
+                              });
+}
+
+bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
+                                  const prosper::gpu::VolumeGuestLayout& volume, uint64_t addr,
+                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts,
+                                  const std::function<void()>& open_pages) {
+    auto* ctx = numbering_context();
+    if (!ctx || !results_stored_in_place() || !ctx->prepare_dispatch_commands()) return false;
+    const auto owned = std::make_shared<DispatchOwned>(*ctx, nullptr);
+    owned->images.resize(1);
+    owned->staging.resize(1);
+    owned->staging_memory.resize(1);
+    VolumeStore store{owned->images[0]};
+    const bool stored = store.prepare(*ctx, volume, addr, bytes, parts) &&
+                        submit_guest_store(*ctx, addr, bytes, owned, [&](VkCommandBuffer command) {
+                            store.record(command, image, layout, volume, open_pages);
+                        });
+    if (!stored) owned->release(true);
+    return stored;
 }
 
 void retire_chained_live_compute() {

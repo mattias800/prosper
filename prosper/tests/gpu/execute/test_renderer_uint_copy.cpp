@@ -35,15 +35,17 @@ TEST(RendererUintCopy, Contract) {
     bool transfer_source = true, matching_extent = true;
     uint32_t guest_format = VK_FORMAT_UNDEFINED;
     set_live_target_query([&](uint64_t addr) { return addr == address; });
-    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& snapshot) {
-        if (addr != address) return false;
-        ++reads;
-        snapshot.width = width; snapshot.height = 1;
-        snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
-        snapshot.pixels = expected;
-        snapshot.guest_format = guest_format;
-        return true;
-    });
+    set_live_target_reader(
+        [&](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
+            if (addr != address) return false;
+            ++reads;
+            snapshot.width = width;
+            snapshot.height = 1;
+            snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
+            snapshot.pixels = expected;
+            snapshot.guest_format = guest_format;
+            return true;
+        });
     set_live_target_image_importer(
         [&](uint64_t addr, const LiveTargetImageRequest&, LiveTargetImageImport& result) {
             if (addr != address) return false;

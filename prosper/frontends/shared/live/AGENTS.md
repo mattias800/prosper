@@ -84,7 +84,11 @@ found Vulkan.
   padded, when it is small, or when it shares a page with something else.
 - `compute_wait_census.hpp`: why the CPU waited for a dispatch, per program (`[compute-waits]`). Read it
   before changing what a dispatch does with its results.
-- `tail_store_in_place.hpp`: the GPU stores a small mip level into the block it shares with other levels.
+- `tail_store_in_place.hpp`: the GPU stores a small mip level into the block it shares with other levels,
+  and on shared memory every whole tiled image into the guest's pages.
+- `volume_store_in_place.hpp`: the GPU writes a drawn volume to guest memory for a reader of its bytes.
+- `renderer_cpu_copies.hpp`: which renderer images and drawn volumes came through the CPU, for which
+  program, why, and what it cost (`[renderer-cpu-copies]`).
 - `unorm10_to_rgba8.hpp` — the eight-bit picture of a 10:10:10:2 target, for screenshots and the CPU
   present path only. The renderer and compute keep such a target at ten bits.
 - `bgra_seed_scratch.hpp` — device seed of a storage binding from a BGRA render target the renderer

@@ -725,7 +725,7 @@ bool graphics_program_requires_owned_waves(const DecodedShader& program, LaunchW
 
 struct DecodedShaderEntry {
     std::shared_ptr<const DecodedShader> shader;
-    uint64_t last_use = 0;
+    std::atomic<uint64_t> last_use{0};   // set by readers that share the lock
 };
 
 // Internal cold decoder entry only; cache storage stays private in its companion.

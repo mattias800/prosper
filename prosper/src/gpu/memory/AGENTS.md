@@ -10,6 +10,10 @@ Boundary: *counting* what prosper holds is `../diagnostics/gpu_memory_budget` (o
 default, changes no pixel); *deciding* what a cache may hold is here, and it does change behaviour.
 Keep the two apart so the instrument stays a pure observer.
 
+`guest_readable` is the odd one out: the question every layer asks before it reads guest memory, and
+the place where such a read waits for the GPU. It is a declaration only, here because the recompiler and
+the packet reader ask it too; `../execute/submitted_work.cpp` answers.
+
 `texture_cache_budget` is the persistent texture-image cache's budget (#3873). Its header states the
 whole formula and why unified-memory devices are capped at the pre-#3873 rule; read it before
 changing a constant, and change the unit test's hand-computed expectations with it.

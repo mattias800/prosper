@@ -1,5 +1,6 @@
 // command_processor.cpp — see command_processor.hpp.
 #include "gpu/diagnostics/wait_producer_trace.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/pm4/dma_data_report.hpp"
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/submit_scheduler.hpp"
@@ -98,7 +99,6 @@ bool udprov_collection_enabled() {
 } // namespace
 
 // Page-granular checks (gpu_execute.hpp); the Jump fold below never walks an unmapped segment.
-bool guest_readable(uint64_t addr, uint32_t bytes);
 bool guest_store_allowed(uint64_t addr, uint32_t bytes);
 bool open_for_guest_store(uint64_t addr, uint32_t bytes);
 // Guest GPU writes invalidate renderer-owned copies of overlapping resources.
@@ -2816,7 +2816,7 @@ static void honor_write_data(const Pm4Command& c, std::span<const PendingMemoryR
     const bool masked = !ranges.empty();
     if (!masked) ranges = {&whole, 1};
     const bool destinations_readable =
-        pending_memory_ranges_accepted({c.wd_addr, wbytes}, ranges, guest_readable);
+        pending_memory_ranges_accepted({c.wd_addr, wbytes}, ranges, guest_bytes_readable);
     if (!destinations_readable || (!masked && wbytes < 8 && !guest_readable(c.wd_addr, 8))) {
         static std::atomic<int> n{0};
         if (n.fetch_add(1) < 24)

@@ -1,4 +1,5 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -12,7 +13,6 @@
 
 namespace prosper::gpu {
 
-bool guest_readable(uint64_t address, uint32_t bytes);
 bool guest_store_allowed(uint64_t address, uint32_t bytes);
 
 namespace {

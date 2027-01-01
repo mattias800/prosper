@@ -9,6 +9,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/tail_store_in_place.hpp"
 
 #include <gtest/gtest.h>
 
@@ -129,9 +130,14 @@ bool invert_words(const uint8_t* at) {
 void take_row(std::vector<uint32_t>& to, const std::vector<uint32_t>& from, uint32_t row) {
     std::memcpy(&to[size_t{row} * kSize], &from[size_t{row} * kSize], size_t{kLanes} * 4);
 }
+struct KeptAside {
+    KeptAside() { live::results_stored_in_place() = false; }
+    ~KeptAside() { live::results_stored_in_place() = true; }
+};
 }   // namespace
 
 TEST(GpuDetileSeed, ReadsTheGuestsPagesAndKeptResults) {
+    const KeptAside kept_aside;
     if (!prosper::host::direct_memory_export_available())
         GTEST_SKIP() << "no access to /dev/udmabuf";
     prosper::test::DeferredResultMapping memory(3 * kSlot);
@@ -229,6 +235,7 @@ TEST(GpuDetileSeed, LinearImagesAreCopiedByTheGpu) {
 // The second dispatch works on the very pages whose bytes the first one still holds, and the third
 // reads the image again. The GPU carries the bytes over; the CPU neither copies nor waits.
 TEST(GpuDetileSeed, AKeptResultReachesThePagesWithoutTheCpu) {
+    const KeptAside kept_aside;
     if (!prosper::host::direct_memory_export_available())
         GTEST_SKIP() << "no access to /dev/udmabuf";
     prosper::test::DeferredResultMapping memory(3 * kSlot);

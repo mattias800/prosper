@@ -244,16 +244,17 @@ struct Renderer {
 
     Renderer() {
         set_live_target_query([this](uint64_t address) { return targets.contains(address); });
-        set_live_target_reader([this](uint64_t address, LiveTargetSnapshot& snapshot) {
-            const auto it = targets.find(address);
-            if (it == targets.end()) return false;
-            ++reads;
-            snapshot.width = snapshot.height = it->second.width;
-            snapshot.format = it->second.format;
-            snapshot.pixels = it->second.pixels;
-            snapshot.guest_format = static_cast<uint32_t>(it->second.guest_format);
-            return true;
-        });
+        set_live_target_reader(
+            [this](uint64_t address, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
+                const auto it = targets.find(address);
+                if (it == targets.end()) return false;
+                ++reads;
+                snapshot.width = snapshot.height = it->second.width;
+                snapshot.format = it->second.format;
+                snapshot.pixels = it->second.pixels;
+                snapshot.guest_format = static_cast<uint32_t>(it->second.guest_format);
+                return true;
+            });
         set_live_target_image_importer(
             [this](uint64_t, const LiveTargetImageRequest&, LiveTargetImageImport&) {
                 ++imports;

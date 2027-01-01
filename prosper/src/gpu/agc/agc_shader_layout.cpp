@@ -1,5 +1,6 @@
 // agc_shader_layout.cpp — see agc_shader_layout.hpp. V# decode + the front-half resource-table build.
 #include "gpu/agc/agc_shader_layout.hpp"
+#include "gpu/memory/guest_readable.hpp"
 #include "diagnostics/diag_clock.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/producer_taint.hpp"
@@ -26,7 +27,6 @@ namespace prosper::gpu {
 
 // Guest-memory readability probe (defined in gpu_executor.cpp, same lib) — used by the gated
 // PROSPER_DUMP_TILERAW diagnostic to avoid a SIGSEGV on a mis-decoded texture base.
-bool guest_readable(uint64_t addr, uint32_t bytes);
 
 // PROSPER_SHARPLOG residue classification (#1590).
 //

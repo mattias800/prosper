@@ -20,6 +20,7 @@
 #include "gpu/texture/tile.hpp"             // de-swizzle a TILE-mode scanout into a linear image
 #include "gpu/texture/guest_texture_layout.hpp"   // state each display buffer's linear row pitch
 #include "gpu/resources/linear_row_pitch.hpp"   // copy_linear_rows
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_memory_map.hpp" // guest_readable_mapping_containing (real over-read proof)
 #include "host/platform/precise_sleep.hpp"   // #1765: a vblank wait whose resolution is not the Win32 tick
 #include "hle/graphics/display_mode.hpp"      // #3017: the one derived answer for "which display is this?"
@@ -734,6 +735,8 @@ void videoout_reset_front() {
 }
 
 bool videoout_copy_buffer(const VideoOutBufferSnapshot& expected, std::vector<uint8_t>& out) {
+    if (size_t pending = 0; videoout_buffer_bytes(expected, pending))
+        host::await_pending_gpu_writes(expected.address, pending);   // not under the lock
     std::lock_guard<std::mutex> lk(g_display_mx);
     VideoOutBufferSnapshot current;
     if (!videoout_buffer_snapshot_locked(expected.buffer_index, current) ||
@@ -847,6 +850,7 @@ bool videoout_read_front_linear(VideoOutLinearRead& out) {
     std::vector<uint8_t> raw(footprint, 0);
 
     size_t read_bytes = linear_bytes;
+    host::await_pending_gpu_writes(meta.address, footprint);   // not under the lock: flips take it
     {
         std::lock_guard<std::mutex> lk(g_display_mx);
         VideoOutBufferSnapshot current;

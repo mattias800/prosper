@@ -1,11 +1,12 @@
 // linear_store_in_place.hpp -- the GPU stores a linear image where the guest keeps it: one copy of its
 // texels, which leaves the padding of the rows alone. Nobody waits for the dispatch, as with the levels
-// of a mip tail (tail_store_in_place.hpp). Only a large image of whole pages with tight rows keeps a
-// buffer of its own, whose pages can wait for a reader (gpu_retile.hpp).
+// of a mip tail (tail_store_in_place.hpp). On a discrete GPU a large image of whole pages with tight rows
+// keeps a buffer of its own, whose pages can wait for a reader (gpu_retile.hpp).
 #pragma once
 #include "gpu/resources/shader_resources.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
+#include "shared/live/tail_store_in_place.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -31,14 +32,15 @@ inline bool& linear_stores_enabled() {
 
 // False: the image is stored some other way.
 template <class Context>
-bool prepare_linear_store(Context& ctx, BoundImage& bi) {
+bool prepare_linear_store(Context& ctx, BoundImage& bi, bool discrete) {
     const auto* r = bi.resource;
     if (!r || r->tile_mode || r->in_mip_tail || !bi.storage_writeback || bi.alias_of != SIZE_MAX ||
         bi.imported || bi.storage_write_mask || !bi.exact_storage_bytes() ||
         bi.overlaps_other_output || r->host_data || !r->gpu_addr || r->layer_mip_offset_bytes ||
         r->sample_count > 1 || r->depth != 1 || (r->img_dim != 1 && r->img_dim != 5) ||
         bi.array_layers != 1 || bi.texel_depth != 1 || bi.mip_levels != 1 ||
-        keeps_its_own_linear_buffer(bi) || !linear_stores_enabled())
+        ((discrete || !results_stored_in_place()) && keeps_its_own_linear_buffer(bi)) ||
+        !linear_stores_enabled())
         return false;
     const uint32_t texel =
         storage_image_guest_texel_bytes(r->format, r->num_components ? r->num_components : 1u);
