@@ -169,6 +169,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/compute/compute_image_key_diff.hpp"
 #include "shared/live/renderer_cpu_copies.hpp"
 #include "shared/live/tail_store_in_place.hpp"
+#include "shared/live/volume_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
 namespace prosper::frontend {
@@ -14155,43 +14156,16 @@ void gpu_completion_number_failed(uint32_t number) {
     prosper::host::gpu_work_never_ran(*context->completion_word, number);
 }
 
-bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
-                                 std::span<const VkBufferImageCopy> texels) {
-    auto* context = numbering_context();
-    if (!context || texels.empty() || !context->prepare_dispatch_commands()) return false;
-    VulkanComputeContext& ctx = *context;
-    const auto window = ctx.guest_memory.window(addr, bytes);
-    if (!window) return false;
-    std::vector<VkBufferImageCopy> copies(texels.begin(), texels.end());
-    for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
-
+// `record` fills a command buffer that writes guest memory [addr, addr+bytes) with what `owned` holds.
+// It is submitted behind everything else, and who reads the bytes waits for it.
+template <class Record>
+static bool submit_guest_store(VulkanComputeContext& ctx, uint64_t addr, uint64_t bytes,
+                               const std::shared_ptr<DispatchOwned>& owned, const Record& record) {
     const VkCommandBuffer command = ctx.command_buffer;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return false;
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    barrier.oldLayout = layout;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    // An earlier store into the same guest memory comes first, too.
-    VkMemoryBarrier stores{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    stores.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    stores.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &stores, 0, nullptr, 1, &barrier);
-    vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, window.buffer,
-                           static_cast<uint32_t>(copies.size()), copies.data());
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    barrier.newLayout = layout;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &barrier);
+    record(command);
     const uint32_t number = ctx.record_completion_number(command);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
@@ -14209,10 +14183,41 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
     }
     const bool readers_wait =
         prosper::host::add_pending_gpu_write_in_all_views(addr, bytes, number);
-    ctx.chained.push_back({ctx.hand_over_objects(), std::make_shared<DispatchOwned>(ctx, nullptr),
-                           number, false, 0, 0, 0});
+    ctx.chained.push_back({ctx.hand_over_objects(), owned, number, false, 0, 0, 0});
     if (!readers_wait) ctx.retire_chained(true);
     return true;
+}
+
+bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
+                                 std::span<const VkBufferImageCopy> texels) {
+    auto* ctx = numbering_context();
+    if (!ctx || texels.empty() || !ctx->prepare_dispatch_commands()) return false;
+    const auto window = ctx->guest_memory.window(addr, bytes);
+    if (!window) return false;
+    std::vector<VkBufferImageCopy> copies(texels.begin(), texels.end());
+    for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
+    return submit_guest_store(*ctx, addr, bytes, std::make_shared<DispatchOwned>(*ctx, nullptr),
+                              [&](VkCommandBuffer command) {
+                                  record_image_texels(command, image, layout, window.buffer, copies);
+                              });
+}
+
+bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
+                                  const prosper::gpu::VolumeGuestLayout& volume, uint64_t addr,
+                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts) {
+    auto* ctx = numbering_context();
+    if (!ctx || !results_stored_in_place() || !ctx->prepare_dispatch_commands()) return false;
+    const auto owned = std::make_shared<DispatchOwned>(*ctx, nullptr);
+    owned->images.resize(1);
+    owned->staging.resize(1);
+    owned->staging_memory.resize(1);
+    VolumeStore store{owned->images[0]};
+    const bool stored = store.prepare(*ctx, volume, addr, bytes, parts) &&
+                        submit_guest_store(*ctx, addr, bytes, owned, [&](VkCommandBuffer command) {
+                            store.record(command, image, layout, volume);
+                        });
+    if (!stored) owned->release(true);
+    return stored;
 }
 
 void retire_chained_live_compute() {

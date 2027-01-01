@@ -14,6 +14,7 @@
 #include "host/image/exec_image.hpp"
 #include "host/memory/gpu_completion.hpp"
 #include "fixtures/deferred_result_mapping.hpp"
+#include "fixtures/filled_volume_image.hpp"
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
@@ -922,6 +923,61 @@ TEST_F(LayerWriteback, TheGpuWritesASmallTargetToGuestMemory) {
         const auto* memory = reinterpret_cast<const uint32_t*>(guest_);
         for (size_t i = 0; i < 0x4000; ++i) changed += memory[i] != 0xeeeeeeeeu;
         EXPECT_EQ(changed, 45u) << "nothing but the texels";
+    }
+}
+
+// A volume that was drawn goes home on the GPU as the CPU would have tiled it. Later data keeps its part.
+TEST_F(LayerWriteback, TheGpuWritesADrawnVolumeHome) {
+    ASSERT_NO_FATAL_FAILURE(give_the_game_a_screen());
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    (void)computed(0, faces(0));   // from here on there is a compute context
+    const VolumeGuestLayout volume{60, 34, 16, 27, 8};
+    const uint64_t bytes = tiled_volume_bytes(volume.width, volume.height, volume.depth,
+                                              volume.tile_mode, volume.bytes_per_texel);
+    ASSERT_TRUE(bytes && bytes <= kScratch);
+    std::vector<uint8_t> texels(size_t{volume.width} * volume.height * volume.depth * 8);
+    for (size_t i = 0; i < texels.size(); ++i) texels[i] = static_cast<uint8_t>(i * 31 + i / 509);
+    const prosper::test::FilledVolumeImage image(VK_FORMAT_R16G16B16A16_UINT, volume.width,
+                                                 volume.height, volume.depth, texels);
+    ASSERT_TRUE(image.ok());
+    std::vector<uint8_t> tiled(bytes);
+    ASSERT_TRUE(tile_volume(tiled.data(), tiled.size(), texels.data(), volume.width, volume.height,
+                            volume.depth, volume.tile_mode, volume.bytes_per_texel));
+    const VolumeParts all{{guest_, bytes}},
+        two{{guest_, 0x1000}, {guest_ + 0x3010, bytes - 0x3010}};
+    for (const VolumeParts& parts : {all, two}) {
+        SCOPED_TRACE(parts.size());
+        fill_guest(0xee);
+        bool read_back = false;
+        VolumePublicationSource source;
+        source.base = guest_;
+        source.claimed_bytes = bytes;
+        source.footprint_proven = source.renderer_image_valid = source.exact_representation = true;
+        source.image_width = volume.width;
+        source.image_height = volume.height;
+        source.image_depth = volume.depth;
+        source.layout = volume;
+        bool stored = false;
+        ASSERT_EQ(publish_volume_to_guest(
+                      source, [&](std::vector<uint8_t>&) { return !(read_back = true); },
+                      reinterpret_cast<uint8_t*>(guest_), &parts,
+                      [&](const VolumeParts& wanted) {
+                          return stored = prosper::frontend::store_volume_in_guest_memory(
+                                     image.image(), VK_IMAGE_LAYOUT_GENERAL, volume, guest_, bytes,
+                                     wanted);
+                      }) == VolumePublication::Published,
+                  stored);
+        if (!stored) {
+            ASSERT_FALSE(prosper::frontend::gpu_reaches_guest_memory_for_test(guest_, bytes));
+            GTEST_SKIP() << "the GPU cannot write guest memory here";
+        }
+        EXPECT_FALSE(read_back);
+        ASSERT_TRUE(guest_readable(guest_, static_cast<uint32_t>(bytes))) << "waits for the GPU";
+        std::vector<uint8_t> expected(bytes, 0xee);
+        for (const auto& [address, size] : parts)
+            std::copy_n(tiled.begin() + (address - guest_), size,
+                        expected.begin() + (address - guest_));
+        EXPECT_TRUE(std::memcmp(expected.data(), reinterpret_cast<void*>(guest_), bytes) == 0);
     }
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/renderer_volume_publication.hpp"
 #include "shared/compute/compute_image_borrow_census.hpp"
 #include "shared/device/storage_image_contract.hpp"  // #3531: the OOB image-read contract
 #include "shared/texture/write_watch_census.hpp"
@@ -31,6 +32,11 @@ void gpu_completion_number_failed(uint32_t number);   // it was not submitted af
 // that was submitted, and nobody waits. `texels` count from `addr`. False: nothing was done.
 bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t addr, uint64_t bytes,
                                  std::span<const VkBufferImageCopy> texels);
+
+// The same for a whole volume, tiled the way the guest keeps it. Only `parts` of its bytes are written.
+bool store_volume_in_guest_memory(VkImage image, VkImageLayout layout,
+                                  const prosper::gpu::VolumeGuestLayout& volume, uint64_t addr,
+                                  uint64_t bytes, const prosper::gpu::VolumeParts& parts);
 
 enum class ComputeImageCacheClass : uint8_t { sampled, storage };
 

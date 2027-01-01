@@ -203,11 +203,35 @@ VolumeParts VolumeGuestPages::still_the_volumes(const VolumeParts& parts) const 
     return kept;
 }
 
+namespace {
+// As for a store by the CPU: kept results under these bytes are forgotten, watched pages are opened, and
+// afterwards every cache hears of it.
+bool stored_by_gpu(const VolumeParts& parts, const VolumeGpuStoreFn& gpu_store) {
+    if (parts.empty()) return true;   // all of it was replaced
+    for (const auto& [address, bytes] : parts)
+        host::guest_write_watch_notify_host_overwrite(address, bytes);
+    const bool stored = gpu_store(parts);
+    for (const auto& [address, bytes] : parts) {
+        host::guest_write_watch_notify_host_write_done(address, bytes);
+        if (!stored) continue;
+        set_guest_gpu_write_origin("renderer-volume-publication");
+        notify_guest_gpu_write(address, bytes);
+        set_guest_gpu_write_origin(nullptr);
+    }
+    return stored;
+}
+}   // namespace
+
 VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
                                           const VolumeReadbackFn& readback, uint8_t* guest,
-                                          const VolumeParts* parts) {
+                                          const VolumeParts* parts,
+                                          const VolumeGpuStoreFn& gpu_store) {
     const VolumePublication plan = plan_volume_publication(source);
     if (plan != VolumePublication::Published) return plan;
+    const VolumeParts whole{{source.base, source.claimed_bytes}};
+    if (gpu_store && guest && guest_mapped_readable(source.base, source.claimed_bytes) &&
+        stored_by_gpu(parts ? *parts : whole, gpu_store))
+        return VolumePublication::Published;
     // Mapped, as the compute writeback this stands in for checks: a write-watched page is
     // read-only to the OS until the fault handler admits the write, so guest_writable() would
     // refuse exactly the GPU allocations a volume lives in.
@@ -225,7 +249,6 @@ VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
                            layout.width, layout.height, layout.depth, layout.tile_mode,
                            layout.bytes_per_texel);
     };
-    const VolumeParts whole{{source.base, source.claimed_bytes}};
     const bool all = !parts || *parts == whole;
     std::vector<uint8_t> tiled;
     if (!all) {
