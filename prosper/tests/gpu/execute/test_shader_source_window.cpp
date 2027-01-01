@@ -193,6 +193,24 @@ TEST_F(ShaderSourceWindow, ReadablePrefixStopsAtTheFirstHole) {
     EXPECT_EQ(fragment_consumed_attribute_mask_cached(code, request), 0u);
 }
 
+// The mapping table says where the code's memory ends; only what it does not know is searched for.
+TEST_F(ShaderSourceWindow, TheEndOfAKnownMappingIsTheEndOfTheCode) {
+    PageWindow pages;
+    ASSERT_TRUE(pages.valid());
+    const uint64_t code = uint64_t(uintptr_t(pages.tail(2))), end = code + 8;
+    const uint64_t page = pages.page_dwords() * 4;
+    const size_t request = pages.page_dwords() * 2 + 2;
+    // The mapping ends before the readable memory does: the search has to go on.
+    prosper::host::notify_guest_mapping_added(end - page, page - 4, true);
+    EXPECT_EQ(shader_source_dwords(code, 2), 2u);
+    ASSERT_TRUE(pages.guard_middle());
+    EXPECT_EQ(shader_source_dwords(code, request), 2u);
+    prosper::host::notify_guest_mapping_added(end - page, page, true);
+    EXPECT_EQ(shader_source_dwords(code, request), 2u);
+    EXPECT_EQ(shader_source_dwords(code, 1), 1u);
+    prosper::host::notify_guest_mapping_removed(end - page, page);
+}
+
 TEST_F(ShaderSourceWindow, TruncatedEncodingDoesNotInventMissingOperandsOrPoisonTheCache) {
     PageWindow pages;
     ASSERT_TRUE(pages.valid());

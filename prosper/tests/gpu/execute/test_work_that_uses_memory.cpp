@@ -97,4 +97,35 @@ TEST_F(WorkThatUsesMemory, EverythingIsFinishedWithoutNumbers) {
     store(guest[0] + 0x8000);
     EXPECT_EQ(g_finished_everything, 1);
 }
+
+TEST_F(WorkThatUsesMemory, ACopyWaitsForWhatUsesItsDestinationOrWritesItsSource) {
+    constexpr uint32_t kMemory = 0x10303;
+    submit_use(0x4000, 1);
+    retire_work_before_copy(guest[0] + 0x8000, guest[0] + 0xc000, 256, kMemory);
+    retire_work_before_copy(guest[0] + 0x4000, guest[0] + 0xc000, 256,
+                            kMemory);   // only read there
+    EXPECT_EQ(word, 0u);
+
+    std::thread gpu([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        word = 1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        word = 2;
+    });
+    retire_work_before_copy(guest[0] + 0x8000, guest[1] + 0x4000, 256, kMemory);
+    EXPECT_EQ(word, 1u) << "the GPU still used the destination";
+    prosper::host::note_gpu_work_submitted(2);
+    ASSERT_TRUE(prosper::host::add_pending_gpu_write(guest[0] + 0x8000, 256, 2));
+    retire_work_before_copy(guest[0] + 0x8000, guest[0] + 0xc000, 256, kMemory);
+    EXPECT_EQ(word, 2u) << "the GPU had not written the source";
+    EXPECT_EQ(g_finished_everything, 0);
+    gpu.join();
+    prosper::host::drop_pending_gpu_writes(2);
+}
+
+TEST_F(WorkThatUsesMemory, ACopyOfTheSharedMemoryWaitsForEverything) {
+    retire_work_before_copy(0x20, guest[0], 16, 0x10103);
+    retire_work_before_copy(guest[0], 0x20, 16, 0x10301);
+    EXPECT_EQ(g_finished_everything, 2);
+}
 }   // namespace

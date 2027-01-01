@@ -1,3 +1,5 @@
+#include "shared/live/image_compares.hpp"
+#include "shared/live/image_rewrites.hpp"
 #include "shared/live/address_store_publish.hpp"
 #include "shared/live/bridged_image_copy.hpp"
 #include "shared/live/compute_wait_census.hpp"
@@ -166,6 +168,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/linear_store_in_place.hpp"
+#include "shared/live/metadata_reset_in_place.hpp"
 #include "shared/compute/compute_image_key_diff.hpp"
 #include "shared/live/renderer_cpu_copies.hpp"
 #include "shared/live/tail_store_in_place.hpp"
@@ -612,7 +615,8 @@ struct CachedComputeImage {
     bool validation_result = false;
     prosper::host::GuestWriteWatch write_watch;
     uint32_t write_watch_stable_validations = 0;
-    prosper::gpu::GuestGpuWriteSnapshot validation_snapshot;
+    prosper::frontend::ImageValidation validation_snapshot;
+    prosper::frontend::ImageRewrites rewrites;
     // A successful typed-storage dispatch leaves `image` in GENERAL with the exact result. Graphics
     // may borrow it only while a current-submit journal or this watch proves that no later guest
     // write changed the architectural backing. This is separate from source validation: a failed
@@ -799,6 +803,12 @@ std::atomic<uint32_t>& compare_memory_topology() {
 
 bool compute_memory_is_discrete() {
     return compare_memory_topology().load(std::memory_order_relaxed) == 1u;
+}
+// See image_rewrites.hpp.
+bool refills_rewritten_images() {
+    return prosper::frontend::results_stored_in_place() && !compute_memory_is_discrete() &&
+           // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read
+           !PROSPER_ENV_ON("PROSPER_COMPARE_REWRITTEN_IMAGES");
 }
 
 // Called once from each device-init path, with the physical device that will run the comparison.
@@ -2258,6 +2268,7 @@ struct VulkanComputeContext : DispatchObjects {
             prosper::gpu::guest_gpu_writes_since(cached.validation_snapshot, key.gpu_addr,
                                                  key.guest_bytes) ==
                 prosper::gpu::GuestGpuWriteQuery::Unchanged;
+        const bool watched_before = static_cast<bool>(cached.write_watch);
         const prosper::host::GuestWriteWatchQuery watch_query =
             !exact_source_only && !version && !submit_unchanged && cached.content_valid &&
                     cached.write_watch
@@ -2265,6 +2276,10 @@ struct VulkanComputeContext : DispatchObjects {
                 : prosper::host::GuestWriteWatchQuery::Unknown;
         const bool watch_unchanged = !submit_unchanged &&
             watch_query == prosper::host::GuestWriteWatchQuery::Unchanged;
+        const bool written_again = refills_rewritten_images() && !exact_source_only && !version &&
+                                   !submit_unchanged && !watch_unchanged && cached.content_valid &&
+                                   cached.rewrites.written_again(cached.validation_snapshot,
+                                                                 key.gpu_addr, key.guest_bytes);
         if (!exact_source_only && cached.content_valid && !version && !submit_unchanged &&
             !watch_unchanged && source) {
             // Rearm a dirtied watch, or promote a repeatedly stable exact source, before memcmp.
@@ -2272,23 +2287,27 @@ struct VulkanComputeContext : DispatchObjects {
             // being erased by a post-comparison rearm.
             if (cached.write_watch && !cached.write_watch.rearm())
                 cached.write_watch.reset();
-            if (!cached.write_watch && may_promote_write_watch_before_exact(
-                    key.guest_bytes, cached.write_watch_stable_validations)) {
+            if (!cached.write_watch &&
+                (cached.rewrites.repeatedly() ||
+                 may_promote_write_watch_before_exact(key.guest_bytes,
+                                                      cached.write_watch_stable_validations)))
                 cached.write_watch = prosper::host::GuestWriteWatch::create(
                     key.gpu_addr, key.guest_bytes);
-            }
         }
-        // Same predicate as before, split so the census can count the comparison WHERE IT RUNS.
-        // Recording at the consumer would over-count: the chain reaches `exact_unchanged` through
-        // several branches that never touch a byte (no source, no retained snapshot, a snapshot of
-        // the wrong size, an entry whose content is not valid).
+        // The census counts the comparison where it runs: most branches never touch a byte.
         bool exact_unchanged = false;
         if (version_unchanged) {
             g_write_watch_census.record_journal_skip(key.guest_bytes);
         } else if (cached.content_valid && !submit_unchanged && !watch_unchanged && source &&
-                   filled_from && !still_running) {
+                   filled_from && !still_running && !written_again) {
             g_write_watch_census.record_exact_compare(key.guest_bytes, wanted);
             exact_unchanged = std::memcmp(filled_from, wanted, key.guest_bytes) == 0;
+            prosper::frontend::note_image_compare(
+                {key.gpu_addr, key.guest_bytes, key.width, key.height, key.depth, key.storage,
+                 exact_unchanged,
+                 watch_query == prosper::host::GuestWriteWatchQuery::Dirty ? 'd'
+                 : watched_before                                          ? 'u'
+                                                                           : 'n'});
         } else if (submit_unchanged) {
             g_write_watch_census.record_journal_skip(key.guest_bytes);
         } else if (watch_unchanged) {
@@ -2314,11 +2333,11 @@ struct VulkanComputeContext : DispatchObjects {
         } else if (!upload_skipped) {
             cached.write_watch_stable_validations = 0;
             // A kept result names its contents, so they need no copy to be compared with later.
-            if (source && source_snapshot_required && !version)
+            if (source && source_snapshot_required && !version && !cached.rewrites.repeatedly())
                 remember_image_source_snapshot(
                     cached, source, key.guest_bytes, key.storage,
                     SnapshotReason::ContentChanged);
-            else if (version)
+            else if (version || cached.rewrites.repeatedly())
                 std::vector<uint8_t>().swap(cached.source_snapshot);
             // Do not trust the new mirror until the corresponding transfer completes. A failed
             // submit leaves this false, so the next use refreshes instead of skipping stale pixels.
@@ -2884,6 +2903,9 @@ struct VulkanComputeContext : DispatchObjects {
         exact = image_cache.find(key);
         if (exact == image_cache.end() || exact->second.pins) return false;
         image_cache_bytes -= exact->second.allocation_bytes;
+        // The same memory: what was written since its last look also outdates this image, and making a
+        // new one costs a system call and a record for each page.
+        replacement.write_watch = std::move(exact->second.write_watch);
         destroy_cached_image_resources(exact->second);
         exact->second = std::move(replacement);
         image_cache_bytes += allocation_bytes;
@@ -5524,6 +5546,7 @@ static void publish_in_place_output(const prosper::gpu::ComputeItem& item,
     prosper::gpu::set_guest_gpu_write_origin("compute-writeback(in-place)");
     notify_output_write(&r, reinterpret_cast<uint8_t*>(r.gpu_addr), buffer.bytes);
     prosper::gpu::set_guest_gpu_write_origin(nullptr);
+    prosper::gpu::note_constant_store(item);
     prosper::host::gpu_result_read_census_publish(r.gpu_addr, buffer.bytes,
                                                   prosper::host::GpuResultKind::Buffer);
     if (prosper::gpu::writer_provenance_enabled())
@@ -6448,11 +6471,11 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                    r->gpu_addr, bi.guest_bytes,
                                    item.submit_no, item.dispatch_index,
                                    item.command_order, item.code_addr);
-            if (bi.dcc_metadata && bi.dcc_metadata_bytes) {
+            if (bi.dcc.data && bi.dcc.bytes) {
                 if (!g_leave_next_dcc_metadata_compressed_for_test.exchange(
                         false, std::memory_order_acq_rel))
                     prosper::frontend::publish_uncompressed_storage_dcc(
-                        *r, {bi.dcc_metadata, bi.dcc_metadata_bytes}, item, bi.binding, trace);
+                        *r, bi.dcc, item, bi.binding, trace, bi.metadata_reset != VK_NULL_HANDLE);
                 else if (trace)
                     std::fprintf(stderr,
                                  "[compute]   injected unresolved DCC writeback binding=%u\n",
@@ -6542,9 +6565,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             bool retain_gpu_result_baseline = false;
             bool promoted_after_writeback = false;
             bool renderer_result_retained = false;
-            const bool final_dcc_cache_safe = bi.dcc_metadata && bi.dcc_metadata_bytes &&
-                std::all_of(bi.dcc_metadata, bi.dcc_metadata + bi.dcc_metadata_bytes,
-                            [](uint8_t value) { return value == 0xff; });
+            const bool final_dcc_cache_safe =
+                prosper::frontend::storage_dcc_plane_is_uncompressed(bi.dcc);
             const auto cache_scan_done = ComputeClock::now();
             auto cache_before_result = cache_scan_done;
             if (bi.renderer_seeded_result_candidate &&
@@ -6855,10 +6877,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 !image.resource) continue;
             const ShaderResource& r = *image.resource;
             if (r.compression_enabled &&
-                (!image.dcc_metadata || !image.dcc_metadata_bytes ||
-                 !std::all_of(image.dcc_metadata,
-                              image.dcc_metadata + image.dcc_metadata_bytes,
-                              [](uint8_t value) { return value == 0xff; })))
+                !prosper::frontend::storage_dcc_plane_is_uncompressed(image.dcc))
                 continue;
             notify_live_render_target_image_written(
                 {.gpu_addr = r.gpu_addr,
@@ -6886,10 +6905,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 continue;
             const ShaderResource& r = *image.resource;
             if (r.compression_enabled &&
-                (!image.dcc_metadata || !image.dcc_metadata_bytes ||
-                 !std::all_of(image.dcc_metadata,
-                              image.dcc_metadata + image.dcc_metadata_bytes,
-                              [](uint8_t value) { return value == 0xff; })))
+                !prosper::frontend::storage_dcc_plane_is_uncompressed(image.dcc))
                 continue;
             prosper::frontend::compute_scanout_commit(image.scanout_mirror, image.guest_bytes,
                                                       r.tile_mode, item.submit_no);
@@ -7153,24 +7169,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                               static_cast<uint32_t>(kArgumentBytes)) ||
                 (item.indirect_args_addr & 3u))
                 return decline("indirect-arguments-unreadable");
-            uint32_t counts[3] = {};
-            std::memcpy(counts, reinterpret_cast<const void*>(
-                                    static_cast<uintptr_t>(item.indirect_args_addr)),
-                        sizeof(counts));
-            if (!counts[0] || !counts[1] || !counts[2]) return true;   // zero groups: hardware no-op
-            prosper::gpu::ComputeItem resolved = item;
-            resolved.indirect_args_addr = 0;
-            resolved.launch.groups_x = counts[0];
-            resolved.launch.groups_y = counts[1];
-            resolved.launch.groups_z = counts[2];
-            const auto extent = [](uint32_t groups, uint32_t local) {
-                return static_cast<uint32_t>(std::min<uint64_t>(
-                    static_cast<uint64_t>(groups) * local, UINT32_MAX));
-            };
-            resolved.launch.threads_x = extent(counts[0], resolved.launch.local_x);
-            resolved.launch.threads_y = extent(counts[1], resolved.launch.local_y);
-            resolved.launch.threads_z = extent(counts[2], resolved.launch.local_z);
-            return execute_item(ctx, resolved, known_fill);
+            const auto resolved = prosper::frontend::launch_with_counts_in_memory(item);
+            return !resolved || execute_item(ctx, *resolved, known_fill);
         }
     }
     // Phase markers are set in order as execute_item() passes each boundary. A `break` out of the
@@ -8288,8 +8288,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             bi.array_layers = owner.array_layers;
             bi.mip_levels = owner.mip_levels;
             bi.mip_staging_offsets = owner.mip_staging_offsets;
-            bi.dcc_metadata = owner.dcc_metadata;
-            bi.dcc_metadata_bytes = owner.dcc_metadata_bytes;
+            bi.dcc = owner.dcc;
             staging_bytes[i] = staging_bytes[bi.alias_of];
             const ShaderResource& r = *bi.resource;
             if (trace)
@@ -8559,13 +8558,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // A compressed U# therefore also needs writable DCC metadata so successful writeback can
             // publish the hardware's 0xff (uncompressed) state before a later sampled descriptor sees it.
             if (bi.storage) {
-                prosper::frontend::StorageDccPlane plane;
-                if (const char* why = prosper::frontend::resolve_storage_dcc_plane(*r, plane)) {
+                if (const char* why = prosper::frontend::resolve_storage_dcc_plane(*r, bi.dcc)) {
                     skip_image(r, why);
                     break;
                 }
-                bi.dcc_metadata = plane.data;
-                bi.dcc_metadata_bytes = plane.bytes;
             }
             // A renderer-owned target's current pixels are not in raw guest memory. Sampled
             // descriptors may borrow its Vulkan image directly; storage descriptors use the CPU
@@ -9653,17 +9649,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // keeps its value there; see sampled_clear_color.hpp).
                 if (r->compression_enabled) {
                     const uint64_t metadata_bytes = gpu_capture_dcc_metadata_footprint(*r);
-                    if (metadata_bytes && metadata_bytes <= SIZE_MAX &&
-                        metadata_bytes <= UINT32_MAX) {
+                    if (metadata_bytes && metadata_bytes <= UINT32_MAX) {
                         sampled_dcc_metadata_bytes = static_cast<size_t>(metadata_bytes);
                         if (r->dcc_metadata_host_data) {
                             if (r->dcc_metadata_host_data_size >= metadata_bytes)
                                 sampled_dcc_metadata = r->dcc_metadata_host_data;
-                        } else if (guest_readable(
-                                       r->metadata_addr,
-                                       static_cast<uint32_t>(metadata_bytes))) {
-                            sampled_dcc_metadata = reinterpret_cast<const uint8_t*>(
-                                uintptr_t(r->metadata_addr));
+                        } else {
+                            sampled_dcc_metadata =
+                                guest_bytes_after_gpu(r->metadata_addr, metadata_bytes);
                         }
                     }
                 }
@@ -9748,10 +9741,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // concluded for anything that is genuinely compressed.
                 bool dcc_cache_safe = !r->compression_enabled;
                 if (r->compression_enabled && (dcc_cache_disabled || trace)) {
-                    dcc_cache_safe = sampled_dcc_metadata && sampled_dcc_metadata_bytes &&
-                        std::all_of(sampled_dcc_metadata,
-                                    sampled_dcc_metadata + sampled_dcc_metadata_bytes,
-                                    [](uint8_t value) { return value == 0xff; });
+                    dcc_cache_safe =
+                        sampled_dcc_metadata && sampled_dcc_metadata_bytes &&
+                        every_byte_is(sampled_dcc_metadata, sampled_dcc_metadata_bytes, 0xff);
                 }
                 // Fast clears are keyed by metadata, not by the inactive base allocation. Keep
                 // this first narrow path uncached rather than teaching the existing base-byte key
@@ -10179,10 +10171,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // the validated guest bytes. A readable/atomic group must upload canonical values
                 // instead because unpack(pack(raw)) need not equal raw. Both paths validate current
                 // contents; past shader coverage never authorizes a seed or writeback omission.
-                const bool dcc_cache_safe = !r->compression_enabled ||
-                    (bi.dcc_metadata && bi.dcc_metadata_bytes &&
-                     std::all_of(bi.dcc_metadata, bi.dcc_metadata + bi.dcc_metadata_bytes,
-                                 [](uint8_t value) { return value == 0xff; }));
+                const bool dcc_cache_safe =
+                    !r->compression_enabled ||
+                    prosper::frontend::storage_dcc_plane_is_uncompressed(bi.dcc);
                 const ComputeStorageCacheGateInputs storage_cache_gates{
                     renderer_owned,
                     dcc_cache_safe,
@@ -10242,12 +10233,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     }
                     if (want_dump) dump_storage_gate_census();
                 }
-                bi.post_writeback_promotion_candidate = bi.storage_writeback &&
-                    compute_storage_post_writeback_promotion_candidate({
-                        storage_cache_gates,
-                        bi.dcc_metadata && bi.dcc_metadata_bytes,
-                        bi.alias_of == SIZE_MAX,
-                    });
+                bi.post_writeback_promotion_candidate =
+                    bi.storage_writeback && compute_storage_post_writeback_promotion_candidate({
+                                                storage_cache_gates,
+                                                bi.dcc.data && bi.dcc.bytes,
+                                                bi.alias_of == SIZE_MAX,
+                                            });
                 if (bi.cache_candidate) {
                     const auto cache_lookup_start = ComputeClock::now();
                     bi.persistent = ctx.acquire_cached_image(
@@ -11367,10 +11358,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 return ranges_conflict(guest, image.guest_bytes, address, bytes) ||
                        ranges_conflict(effective, image.guest_bytes, address, bytes);
             };
-            const uint64_t metadata_bytes = image.storage
-                ? image.dcc_metadata_bytes : image.sampled_metadata_bytes;
-            const uint64_t metadata_effective = reinterpret_cast<uintptr_t>(image.storage
-                ? image.dcc_metadata : image.sampled_metadata);
+            const uint64_t metadata_bytes =
+                image.storage ? image.dcc.bytes : image.sampled_metadata_bytes;
+            const uint64_t metadata_effective = reinterpret_cast<uintptr_t>(
+                image.storage ? image.dcc.data : image.sampled_metadata);
             const auto conflicts = [&](uint64_t address, uint64_t bytes) {
                 // Inputs are retained before guest writeback. Pixel notifications invalidate
                 // their old snapshots naturally, but pixel-only watches cannot see metadata.
@@ -11384,22 +11375,23 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (j == i) {
                     // A reset overlapping its own pixels changes the completed image's bytes.
                     const bool own_metadata =
-                        pixel_conflict(other.resource->metadata_addr, other.dcc_metadata_bytes) ||
-                        pixel_conflict(reinterpret_cast<uintptr_t>(other.dcc_metadata),
-                                       other.dcc_metadata_bytes);
+                        pixel_conflict(other.resource->metadata_addr, other.dcc.bytes) ||
+                        pixel_conflict(reinterpret_cast<uintptr_t>(other.dcc.data),
+                                       other.dcc.bytes);
                     image.final_output_conflict |= own_metadata;
                     image.overlaps_other_output |= own_metadata;
                     continue;
                 }
                 if (conflicts(other.resource->gpu_addr, other.guest_bytes) ||
-                    conflicts(reinterpret_cast<uintptr_t>(resource_bytes_for(
-                        other.resource, other.guest_bytes)), other.guest_bytes) ||
-                    conflicts(other.resource->metadata_addr, other.dcc_metadata_bytes) ||
-                    conflicts(reinterpret_cast<uintptr_t>(other.dcc_metadata), other.dcc_metadata_bytes)) {
+                    conflicts(reinterpret_cast<uintptr_t>(
+                                  resource_bytes_for(other.resource, other.guest_bytes)),
+                              other.guest_bytes) ||
+                    conflicts(other.resource->metadata_addr, other.dcc.bytes) ||
+                    conflicts(reinterpret_cast<uintptr_t>(other.dcc.data), other.dcc.bytes)) {
                     if (image.storage_writeback && j < i) image.prior_output_conflict = true;
                     else image.final_output_conflict = true;
                     image.overlaps_other_output |=
-                        metadata_bytes || other.dcc_metadata_bytes ||
+                        metadata_bytes || other.dcc.bytes ||
                         !prosper::frontend::separate_tail_levels(*image.resource, *other.resource);
                 }
             }
@@ -11475,11 +11467,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // Only count images that would otherwise have been candidates: an image with no
                     // storage writeback at all never had a CPU tiling pass to avoid, and counting it
                     // would put the census's largest number on the one reason that costs nothing.
-                    // Named individually: the first version of this census put all seven behind one
-                    // label, which put its largest number on a bucket that cannot be acted on. The
-                    // second version still merged `!r` into `no-staging`, which is the same defect one
-                    // arm down -- a missing resource and a missing staging buffer are different
-                    // subsystems and need different fixes.
+                    // Named individually: one label for all seven had the largest number and could not
+                    // be acted on.
                     if (bi.storage_writeback) {
                         decline(bi.alias_of != SIZE_MAX ? GpuRetileDecline::Aliased
                                 : bi.imported          ? GpuRetileDecline::Imported
@@ -11625,6 +11614,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
             }
         }
+        prosper::frontend::prepare_metadata_resets(ctx, images);
         if (!images_ready) break;
 
         // #1854 shadow census: all bindings are now finalized, including aliases, persistent-cache
@@ -13069,6 +13059,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Include the optional compute retile after the image transfer.
             vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                 ctx.dispatch_timestamp_pool, 3);
+        prosper::frontend::record_metadata_resets(command, images);
         // Compare retained exact results before replacing their baselines. Guest-buffer shader
         // writes and image transfer writes become comparator reads; one atomic flag per target then
         // becomes a four-byte host read after the fence.
@@ -13410,6 +13401,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !settle())
                     break;
             for (const BoundImage& image : images)
+                if (running && image.metadata_reset &&
+                    !prosper::host::add_pending_gpu_write_in_all_views(
+                        image.resource->metadata_addr, image.dcc.bytes, running) &&
+                    !settle())
+                    break;
+            for (const BoundImage& image : images)
                 if (running && image.tail_store &&
                     !prosper::host::add_pending_gpu_write_in_all_views(
                         image.resource->gpu_addr, image.guest_bytes, running) &&
@@ -13474,15 +13471,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     } while (false);
     // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.
     if (submission_entered) prosper::frontend::publish_stores_by_address(item, ok);
-    if (submission_entered && !ok)
-        for (const BoundBuffer& buffer : buffers)
-            if (buffer.in_place && buffer.writable) publish_in_place_output(item, buffer);
+    for (const BoundBuffer& buffer : buffers)
+        if (submission_entered && !ok && buffer.in_place && buffer.writable)
+            publish_in_place_output(item, buffer);
     if (submission_entered && !ok)
         for (const BoundImage& image : images)
-            if (image.tail_store)
+            if (image.tail_store) {
                 notify_output_write(image.resource,
                                     reinterpret_cast<const uint8_t*>(image.resource->gpu_addr),
                                     image.guest_bytes);
+                prosper::frontend::announce_metadata_reset(image);
+            }
     // Where the phase chain stopped: equal to the writeback mark (to the clock's resolution) on both
     // success paths, and the end of the truncated phase on every early break.
     const auto phase_loop_exit = ComputeClock::now();

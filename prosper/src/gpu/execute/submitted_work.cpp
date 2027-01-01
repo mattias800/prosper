@@ -174,6 +174,19 @@ void retire_work_that_uses(uint64_t address, uint64_t bytes, RetireReason reason
     }
     retire_census().add(reason, std::chrono::steady_clock::now() - began);
 }
+void retire_work_before_copy(uint64_t source, uint64_t destination, uint32_t bytes, uint32_t sels) {
+    constexpr uint32_t kGds = 1;
+    // Dispatches that still run may use the shared GDS memory, which is no guest memory.
+    if ((sels & 0xffu) == kGds || ((sels >> 8u) & 0xffu) == kGds)
+        return retire_submitted_work(RetireReason::DmaCopy);
+    retire_work_that_uses(destination, bytes, RetireReason::DmaCopy);
+    for (const uint64_t address : {source, destination})
+        if (host::pending_gpu_write(address, bytes)) {
+            const auto began = std::chrono::steady_clock::now();
+            host::await_pending_gpu_writes(address, bytes);
+            retire_census().add(RetireReason::DmaCopy, std::chrono::steady_clock::now() - began);
+        }
+}
 namespace {
 bool waits_at_submit_end() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it

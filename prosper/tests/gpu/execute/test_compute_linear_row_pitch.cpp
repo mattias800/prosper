@@ -48,6 +48,7 @@
 #include "fixtures/render_runner.h"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/live/linear_store_in_place.hpp"
+#include "shared/live/metadata_reset_in_place.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "shared/live/live_compute.hpp"
@@ -377,6 +378,37 @@ TEST(ComputeLinearRowPitch, TheGpuStoresPaddedRowsInPlace) {
         ASSERT_TRUE(
             sample_into(linear_image(image, size_t(Pitch) * H, ResourceClass::Texture), out, 92));
         EXPECT_EQ(out[W], changed) << "at " << at;
+    }
+}
+
+// The metadata of an image that a dispatch stored into says "uncompressed" afterwards.
+TEST(ComputeLinearRowPitch, TheGpuResetsTheMetadataInPlace) {
+    if (!prosper::host::direct_memory_export_available()) GTEST_SKIP() << "no /dev/udmabuf";
+    constexpr uint64_t kPage = prosper::test::DeferredResultMapping::kGuestPage;
+    static prosper::test::DeferredResultMapping memory{16 * kPage};
+    ASSERT_TRUE(memory.ok());
+    uint8_t* const metadata = memory.view(0) + 8 * kPage;
+    ShaderResource image = linear_image(memory.view(0), 4 * kPage, ResourceClass::StorageImage);
+    image.tile_mode = 27;
+    image.compression_enabled = true;
+    image.metadata_addr = reinterpret_cast<uint64_t>(metadata);
+    const uint64_t bytes = gpu_capture_dcc_metadata_footprint(image);
+    ASSERT_GT(bytes, 0u);
+    for (const uint8_t before : {uint8_t{0}, uint8_t{0xff}}) {
+        std::memset(metadata, before, bytes);
+        metadata[bytes] = Poison;
+        ShaderResourceTable table;
+        table.resources = {image};
+        const ComputeItem item = compile(writer_program(1), table, 95 + before,
+                                         native_storage_format_support_bit(DataFormat::Uint32, 1));
+        ASSERT_FALSE(item.spirv.empty());
+        const uint64_t resets = prosper::frontend::metadata_resets_in_place();
+        ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+        for (uint64_t i = 0; i < bytes; ++i) ASSERT_EQ(metadata[i], 0xff) << "code " << i;
+        EXPECT_EQ(metadata[bytes], Poison);
+        if (!prosper::frontend::results_stored_in_place()) continue;
+        EXPECT_EQ(prosper::frontend::metadata_resets_in_place() - resets, before ? 0u : 1u)
+            << "only a plane that says something else is written";
     }
 }
 

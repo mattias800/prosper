@@ -70,6 +70,7 @@ std::shared_ptr<ComputeProgramFacts> analyze(const uint32_t* code, size_t dwords
     facts->code.assign(code, code + dwords);
     rdna2_walk(code, dwords, facts->decoded);
     facts->address_loads = address_loads(facts->decoded);
+    facts->constant_store = constant_store(facts->decoded);
     {
         TerminalRejectCapture capture;
         facts->prefers_native_multiwave =
@@ -184,6 +185,7 @@ compute_program_facts_peek(const uint32_t* code, size_t dwords, uint64_t program
     facts->code.assign(code, code + dwords);
     rdna2_walk(code, dwords, facts->decoded);
     facts->address_loads = address_loads(facts->decoded);
+    facts->constant_store = constant_store(facts->decoded);
     return facts;
 }
 

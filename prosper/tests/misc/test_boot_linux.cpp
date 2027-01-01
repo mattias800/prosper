@@ -51,6 +51,8 @@ int main(int argc, char** argv) {
     set_app0_root(dump);                        // guest "/app0" -> the game dump directory
     for (auto& img : prog.imgs)
         if (!map_image(img, &err)) { printf("  [FAIL] map: %s\n", err.c_str()); return 1; }
+    // Its own thread-local variables, as boot_program does: otherwise they overwrite prosper's.
+    guest_tls_set_templates(prog.tls_templates.data(), prog.tls_templates.size());
     if (!install_stubs(prog.slots, prog.stub_base, prog.stub_size, &err)) { printf("  [FAIL] stubs: %s\n", err.c_str()); return 1; }
     if (!install_import_data(prog.data_slots, prog.data_base, prog.data_stride, &err)) {
         printf("  [FAIL] import data: %s\n", err.c_str()); return 1; }
@@ -72,7 +74,14 @@ int main(int argc, char** argv) {
     printf("  entry=0x%llx  %zu dependent-module init fns  running guest in a child...\n",
            (unsigned long long)prog.entry, prog.init_fns.size());
     pid_t pid = fork();
-    if (pid == 0) { run_guest_inits(prog.init_fns); run_entry(prog.imgs[0]); _exit(0); }
+    if (pid == 0) {
+        run_guest_inits(prog.init_fns);
+        const BootResult end = run_entry(prog.imgs[0]);
+        fprintf(stderr, "  the guest stopped: kind=%d %s fault=0x%llx rip=0x%llx\n", end.kind,
+                end.detail.c_str(), (unsigned long long)end.fault_addr,
+                (unsigned long long)end.fault_rip);
+        _exit(0);
+    }
     // Wait for the depth milestones, not a fixed wall-clock window. The guest reads the ~GB game
     // dump over WSL's /mnt/c 9p mount, which on a COLD page cache is far slower than warm — the old
     // fixed 200×50 ms = 10 s budget made this test flaky (issue #89): a cold first-of-session run

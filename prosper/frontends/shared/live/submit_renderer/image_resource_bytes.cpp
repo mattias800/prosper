@@ -1,6 +1,7 @@
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/decode_scratch.hpp"
+#include "gpu/memory/known_fills.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <stddef.h>
 #include <stdint.h>
@@ -54,8 +55,13 @@ const uint8_t* stage_tiled_shader_resource(const prosper::gpu::ShaderResource& r
 }
 
 size_t copy_shader_dcc_metadata(const prosper::gpu::ShaderResource& r, uint8_t* dst, size_t n) {
-              if (!r.dcc_metadata_host_data)
+              if (!r.dcc_metadata_host_data) {
+                  if (const auto word = prosper::gpu::known_fill(r.metadata_addr, n); word && n % 4 == 0) {
+                      for (size_t at = 0; at < n; at += 4) std::memcpy(dst + at, &*word, 4);
+                      return n;
+                  }
                   return safe_copy(dst, r.metadata_addr, n);
+              }
               const size_t take = static_cast<size_t>(std::min<uint64_t>(
                   n, r.dcc_metadata_host_data_size));
               std::memcpy(dst, r.dcc_metadata_host_data, take);

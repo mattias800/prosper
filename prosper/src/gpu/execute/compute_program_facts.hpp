@@ -27,10 +27,12 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "gpu/execute/constant_store.hpp"
 #include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/recompiler/compute_wave_route.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -57,6 +59,8 @@ struct ComputeProgramFacts {
     uint64_t address = 0;
     std::vector<Rdna2Inst> decoded;   // rdna2_walk(code, dwords)
     std::vector<AddressLoad> address_loads;
+    std::optional<ConstantStore>
+        constant_store;   // what the program is, if it only clears a buffer
     bool prefers_native_multiwave = false;  // compute_shader_prefers_native_multiwave(decoded, ...)
     bool uses_gds = false;                  // a DS GDS access the dispatch must bind a buffer for
     // ADR 0028: every cross-lane operation and the control-flow context it sits in. Host

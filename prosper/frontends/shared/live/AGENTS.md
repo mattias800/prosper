@@ -79,6 +79,9 @@ found Vulkan.
   admission accepted and how many it declined **for which named reason**, with one representative
   shape per reason. The admission has a dozen `continue`s; before the census, "the CPU layout path is
   hot" and "which condition sent it there" were separate questions with only the first answerable.
+- `image_compares.hpp`: which kept images were compared with guest memory byte by byte, and who wrote
+  there last (`[image-compares]`). `image_rewrites.hpp` decides when that is not needed: prosper knows
+  what it wrote itself.
 - `slow_pipeline_note.hpp`: names a compute program that kept the driver compiling for a second or more.
 - `linear_store_in_place.hpp`: the GPU stores a linear image in guest memory itself when its rows are
   padded, when it is small, or when it shares a page with something else.
@@ -86,6 +89,8 @@ found Vulkan.
   before changing what a dispatch does with its results.
 - `tail_store_in_place.hpp`: the GPU stores a small mip level into the block it shares with other levels,
   and on shared memory every whole tiled image into the guest's pages.
+- `metadata_reset_in_place.hpp`: the GPU marks a compressed image uncompressed with the dispatch that
+  stores its texels.
 - `volume_store_in_place.hpp`: the GPU writes a drawn volume to guest memory for a reader of its bytes.
 - `renderer_cpu_copies.hpp`: which renderer images and drawn volumes came through the CPU, for which
   program, why, and what it cost (`[renderer-cpu-copies]`).

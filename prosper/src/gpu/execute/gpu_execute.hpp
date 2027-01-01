@@ -10,6 +10,7 @@
 #pragma once
 #include "gpu/memory/guest_readable.hpp"
 #include "gpu/diagnostics/compute_binding_watch.hpp"   // IWYU pragma: export
+#include "gpu/execute/constant_store.hpp"
 #include "gpu/execute/draw_index_width.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_source.hpp"   // IWYU pragma: export
 #include "gpu/diagnostics/lost_draw_programs.hpp"
@@ -707,6 +708,9 @@ enum class ComputeCpuFastPath : uint8_t {
 };
 
 ComputeCpuFastPath classify_compute_cpu_fast_path(const uint32_t* code, size_t dwords);
+struct ComputeItem;
+// Remembers what `item`, whose stores were just announced, writes (constant_store.hpp).
+void note_constant_store(const ComputeItem& item);
 
 // Read the exact bound compute program from a dispatch's retained register snapshot, falling back to
 // the submit state for hand-built records without a snapshot. Capture selectors use this before DMA-
@@ -751,6 +755,7 @@ struct ComputeItem {
     // the admission check needs no cache lookup per dispatch. Null (no refcount traffic) otherwise.
     std::shared_ptr<const ComputeProgramFacts> exchange_facts;
     ComputeCpuFastPath cpu_fast_path = ComputeCpuFastPath::None;
+    std::optional<ConstantStore> constant_store;
     // Capture v39 retains the raw compute program and every semantic launch/recompiler input. The
     // stored SPIR-V remains the default replay artifact; --recompile-raw may rebuild it with the
     // current translator and replay device's optional format/subgroup capabilities.
@@ -4067,6 +4072,9 @@ void retire_submitted_work(RetireReason reason);
 // Ahead of a store by prosper into `bytes` at `address`: only what uses that memory where it is has to
 // be complete (gpu/memory/in_place_use.hpp). Where that is not known, everything.
 void retire_work_that_uses(uint64_t address, uint64_t bytes, RetireReason reason);
+// Ahead of a DMA_DATA that the CPU carries out: what writes the source and what uses the destination
+// has to be complete. Whoever reads the source out of a render target waits for the drawing too.
+void retire_work_before_copy(uint64_t source, uint64_t destination, uint32_t bytes, uint32_t sels);
 // Between two ordered operations, where nothing is recorded and not submitted: gives the memory bound
 // since the last call the number of the newest work.
 void settle_in_place_use();

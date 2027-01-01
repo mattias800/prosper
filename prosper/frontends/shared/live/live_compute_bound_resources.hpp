@@ -155,8 +155,9 @@ struct BoundImage {
     VkDeviceSize row_pitch = 0;         // LINEAR-tiling row pitch (bytes), from vkGetImageSubresourceLayout
     size_t guest_bytes = 0;             // real linear/tiled guest backing footprint
     size_t alias_of = SIZE_MAX;         // exact sampled/storage binding sharing an earlier image/view
-    uint8_t* dcc_metadata = nullptr;    // DCC control bytes to mark uncompressed after writeback
-    size_t dcc_metadata_bytes = 0;
+    prosper::frontend::StorageDccPlane dcc;   // to mark uncompressed after writeback
+    VkBuffer metadata_reset = VK_NULL_HANDLE;   // where the GPU does (metadata_reset_in_place.hpp)
+    VkDeviceSize metadata_reset_offset = 0;
     const uint8_t* sampled_metadata = nullptr; // input dependency, never a reset obligation
     size_t sampled_metadata_bytes = 0;
     // The byte-keeping format the renderer holds this storage image's target in, when it was seeded

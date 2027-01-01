@@ -124,6 +124,9 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   its characters so, #3500) becomes a dispatch: `recompiler/vertex_store_program` puts a prologue before
   the guest's program that makes its launch registers from the invocation. What it cannot convert is
   counted as a lost draw with the reason `stores-without-target:…`.
+- `constant_store` — programs that only store one value into a buffer, which engines ship to clear them:
+  recognized by what the instructions do, not by their bytes. What such a dispatch writes is known
+  before it ran (`gpu/memory/known_fills`).
 - `compute_program_facts` — what a compute dispatch needs to know about its PROGRAM (decoded
   stream, native-multiwave preference, GDS use), memoized per exact program bytes so a program
   dispatched thousands of times is analyzed once. Anything derived from the dispatch's resource

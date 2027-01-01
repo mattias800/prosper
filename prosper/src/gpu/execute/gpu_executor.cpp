@@ -9159,6 +9159,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         item.code_dwords = static_cast<uint32_t>(own_dwords);
         if (config.wave64_exchange_width) item.exchange_facts = facts;
         item.cpu_fast_path = classify_compute_cpu_fast_path(program, shader_dwords);
+        item.constant_store = facts->constant_store;
         item.recompile_config = config;
         // Capture-bound SPIR-V deliberately uses the device-independent storage path, but v39 raw
         // replay needs the capability mask that a normal live dispatch would have used.
@@ -12061,8 +12062,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 if (const auto observer = g_ordered_operation_observer.load(std::memory_order_relaxed))
                     observer(OrderedOperationKind::Dma, 1u);
                 flush_span(dma_flush_authoritative(span, copy));
-                retire_submitted_work(
-                    RetireReason::DmaCopy);   // #3948 stage 2: CPU reads of target bytes follow
+                retire_work_before_copy(copy.src, copy.dst, copy.bytes, copy.sels);
                 publish_resource_writes_before(operation.command_order);
                 // Distinct ordered consumers: neither may hide that the other overlaps.
                 const bool source_gds = ((copy.sels >> 8u) & 0xffu) == 1u;

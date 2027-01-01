@@ -49,7 +49,7 @@ uint64_t latest_guest_write_serial() {
     return ring().next.load(std::memory_order_relaxed) - 1;
 }
 
-uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after) {
+uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after, bool changed) {
     const Ring& r = ring();
     const uint64_t newest = latest_guest_write_serial();
     const uint64_t oldest = std::max(after, newest > Ring::kSlots ? newest - Ring::kSlots : 0);
@@ -58,8 +58,10 @@ uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size, uint64_t after)
         if (slot.serial.load(std::memory_order_acquire) != serial) continue;
         const uint64_t a = slot.addr.load(std::memory_order_relaxed),
                        n = slot.size.load(std::memory_order_relaxed);
+        const bool kept = slot.preserving.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (slot.serial.load(std::memory_order_relaxed) != serial) continue;
+        if (changed && kept) continue;
         if (a < addr ? addr - a < n : a - addr < size) return serial;
     }
     return 0;

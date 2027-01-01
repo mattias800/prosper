@@ -1,6 +1,7 @@
 // Whether a compressed image's base allocation holds ordinary texels, according to its metadata, and
 // the announcement for a compute read that goes ahead without that proof.
 #pragma once
+#include "gpu/memory/known_fills.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/compressed_source_authority.hpp"
@@ -46,8 +47,8 @@ inline bool compressed_base_proves_plain(const prosper::gpu::ShaderResource& res
         // same virtual address belongs to a different source and cannot repair this proof.
         if (resource.dcc_metadata_host_data_size < bytes) return false;
     } else {
-        if (!guest_readable(resource.metadata_addr, static_cast<uint32_t>(bytes))) return false;
-        metadata = reinterpret_cast<const uint8_t*>(uintptr_t(resource.metadata_addr));
+        metadata = prosper::gpu::guest_bytes_after_gpu(resource.metadata_addr, bytes);
+        if (!metadata) return false;
     }
     const MetadataPlaneShape shape{
         .kind = kind,

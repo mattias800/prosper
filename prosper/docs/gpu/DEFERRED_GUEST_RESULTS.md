@@ -170,6 +170,11 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   - `[guest-reads]` at exit names the source lines that waited, longest first. A caller that only asks
     whether memory is mapped belongs on `guest_mapped_readable`: one such question held up Kena's draw
     workers for 3 ms per frame.
+  - A reader of compression metadata need not wait while the GPU clears it: `known_fills` has the value
+    that the dispatch stores, and the metadata of an image that a dispatch stored into is reset by the
+    GPU as well (`metadata_reset_in_place.hpp`). `PROSPER_NO_KNOWN_FILLS=1` reads it back as before.
+  - A `DMA_DATA` copy waits for what writes its source and what uses its destination
+    (`retire_work_before_copy`), and for drawing only if a render target holds the source.
 - Buffers, images and kept results that a dispatch uses live until it is complete. At most 16 are
   outstanding.
 - A dispatch is waited for as before when the CPU has to read or compare its result, when it writes

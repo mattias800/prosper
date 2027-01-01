@@ -298,15 +298,15 @@ int main() {
               4ull * 1024ull, ComputeImageCacheClass::storage),
           "image residency policy includes each crossover exactly without caching smaller inputs");
     CHECK(prosper::frontend::compute_image_cache_default_limit_bytes(0) ==
-              512ull * 1024ull * 1024ull &&
-          prosper::frontend::compute_image_cache_default_limit_bytes(
-              4ull * 1024ull * 1024ull * 1024ull) == 512ull * 1024ull * 1024ull &&
-          prosper::frontend::compute_image_cache_default_limit_bytes(
-              8ull * 1024ull * 1024ull * 1024ull) == 1024ull * 1024ull * 1024ull &&
-          prosper::frontend::compute_image_cache_default_limit_bytes(
-              16ull * 1024ull * 1024ull * 1024ull) == 2048ull * 1024ull * 1024ull &&
-          prosper::frontend::compute_image_cache_default_limit_bytes(UINT64_MAX) ==
-              2048ull * 1024ull * 1024ull,
+                  512ull * 1024ull * 1024ull &&
+              prosper::frontend::compute_image_cache_default_limit_bytes(
+                  4ull * 1024ull * 1024ull * 1024ull) == 512ull * 1024ull * 1024ull &&
+              prosper::frontend::compute_image_cache_default_limit_bytes(
+                  8ull * 1024ull * 1024ull * 1024ull) == 1024ull * 1024ull * 1024ull &&
+              prosper::frontend::compute_image_cache_default_limit_bytes(
+                  16ull * 1024ull * 1024ull * 1024ull) == 2048ull * 1024ull * 1024ull &&
+              prosper::frontend::compute_image_cache_default_limit_bytes(UINT64_MAX) ==
+                  4096ull * 1024ull * 1024ull,
           "image cache limit scales with local memory and retains bounded floor and ceiling");
     constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
     CHECK(prosper::frontend::compute_buffer_cache_default_limit_bytes(8 * kGiB) == kGiB * 3 / 2 &&
