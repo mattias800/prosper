@@ -654,8 +654,7 @@ protected:
     // queue's own thread lands it.
     static void queue(uint64_t order, std::vector<uint32_t> body, uint32_t reg) {
         std::vector<uint32_t> packet{0xC0000000u | static_cast<uint32_t>(body.size() - 1u) << 16u |
-                                     (IT_NOP << 8u) |
-                                     ((reg & (R_NUM - 1u)) << 2u)};
+                                     (IT_NOP << 8u) | ((reg & (R_NUM - 1u)) << 2u)};
         packet.insert(packet.end(), body.begin(), body.end());
         GpuState stream;
         stream.command_order = order - 1;
@@ -713,6 +712,25 @@ TEST_F(OrderedDrawRuns, AWriteOfTheStreamLandsBetweenTheDrawsAroundIt) {
     ASSERT_EQ(indices_.size(), 2 * kRun);
     for (size_t i = 0; i < indices_.size(); ++i)
         EXPECT_EQ(indices_[i].front(), i < kRun ? 2u : 1u) << "draw " << i;
+}
+
+// The count of a series of draws may come from a packet of the same stream.
+TEST_F(OrderedDrawRuns, ACountOfTheStreamLandsBeforeItsDrawsAreCounted) {
+    const uint64_t count = guest_ + 0x3000u;
+    GpuState state = flat_state();
+    add_run(state, 100);
+    add_run(state, 200);
+    for (size_t i = 0; i < kRun; ++i) {
+        GpuState::Draw& draw = state.draws[kRun + i];
+        draw.series_count_addr = count;
+        draw.series_index = static_cast<uint32_t>(i);
+    }
+    prosper_gpu_submit_scope_begin();
+    queue_write(150, count, 2u);
+    (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(indices_.size(), kRun + 2u);
 }
 
 // The sort of Silent Hill 2's ray trees: two dispatches still use the memory in which the packet

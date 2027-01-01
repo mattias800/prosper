@@ -37,7 +37,8 @@ MipChainPlan assembled_chain_plan(const ShaderResource& resource) {
 
 void release_renderer_levels(const std::vector<BoundImage::LayerSeed>& seeds) {
     for (const auto& seed : seeds)
-        if (seed.target_addr) prosper::gpu::release_live_render_target_image(seed.target_addr, seed.image);
+        if (seed.target_addr)
+            prosper::gpu::release_live_render_target_image(seed.target_addr, seed.image);
 }
 
 bool pin_renderer_levels(const ShaderResource& resource, const MipChainPlan& plan, void* device,

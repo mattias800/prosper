@@ -745,7 +745,8 @@ static int run_destination_mirror_regression() {
               import_live_render_target_image(first_compute_address, source_request,
                                               first_compute_borrow),
           "completed first producer publishes a readable packed renderer image");
-    if (first_compute_borrow.valid()) release_live_render_target_image(first_compute_address, first_compute_borrow.image);
+    if (first_compute_borrow.valid())
+        release_live_render_target_image(first_compute_address, first_compute_borrow.image);
     std::vector<uint8_t> first_compute_pixels;
     std::string first_compute_error;
     CHECK(prosper::test::readback_persistent_color_target(
@@ -996,7 +997,7 @@ static int run_destination_mirror_regression() {
     }
     // A dispatch in flight still reads the old surface when the renderer draws the next one there.
     {
-        std::vector<uint32_t> reused_words(W * H);
+        std::vector<uint32_t> reused_words(size_t{W} * H);
         const uint64_t reused_address = reinterpret_cast<uint64_t>(reused_words.data());
         const auto pins = [&](uint32_t height) {
             const auto* target = prosper::test::find_persistent_color_target(
@@ -1006,20 +1007,23 @@ static int run_destination_mirror_regression() {
         DrawItem drawn = r11_producer;
         drawn.color0_base = drawn.color_targets[0].base = reused_address;
         LiveTargetImageImport old_surface, new_surface;
-        CHECK(!render(drawn).empty() &&
-                  import_live_render_target_image(reused_address, source_request, old_surface),
+        CHECK(!render(drawn).empty(), "the old surface is drawn");
+        const uint32_t old_pins = pins(H);   // the renderer keeps a mip producer itself
+        CHECK(import_live_render_target_image(reused_address, source_request, old_surface),
               "the old surface is read on the GPU");
         drawn.color0_height = drawn.color_targets[0].height = H / 2;
         auto new_request = source_request;
         new_request.height = H / 2;
-        CHECK(!render(drawn).empty() &&
-                  import_live_render_target_image(reused_address, new_request, new_surface) &&
+        CHECK(!render(drawn).empty(), "the new surface is drawn");
+        const uint32_t new_pins = pins(H / 2);
+        CHECK(import_live_render_target_image(reused_address, new_request, new_surface) &&
                   new_surface.image != old_surface.image && new_surface.height == H / 2,
               "the new surface at that address is read on the GPU as well");
         release_live_render_target_image(reused_address, old_surface.image);
-        CHECK(pins(H) == 0 && pins(H / 2) == 1, "the release drops the pin of the old surface");
+        CHECK(pins(H) == old_pins && pins(H / 2) == new_pins + 1,
+              "the release drops the pin of the old surface");
         release_live_render_target_image(reused_address, new_surface.image);
-        CHECK(pins(H / 2) == 0, "the release drops the pin of the new surface");
+        CHECK(pins(H / 2) == new_pins, "the release drops the pin of the new surface");
     }
     ShaderResource collision_sampled = r11_output;
     collision_sampled.cls = ResourceClass::Texture;
@@ -1224,7 +1228,8 @@ static int run_destination_mirror_regression() {
             alias16_address, source_request, alias16_import);
         CHECK(alias16_gpu_valid == !read_alias_disabled,
               "RGBA16F read alias publishes strict GPU authority only when enabled");
-        if (alias16_gpu_valid) release_live_render_target_image(alias16_address, alias16_import.image);
+        if (alias16_gpu_valid)
+            release_live_render_target_image(alias16_address, alias16_import.image);
         if (!read_alias_disabled) {
             std::vector<uint8_t> mirrored;
             CHECK(prosper::test::readback_persistent_color_target(
@@ -1309,7 +1314,8 @@ static int run_destination_mirror_regression() {
             alias16_address, source_request, folded_import);
         CHECK(folded_gpu_valid == !folded_read_alias_disabled,
               "folded sampled aliases retain strict GPU authority only when enabled");
-        if (folded_gpu_valid) release_live_render_target_image(alias16_address, folded_import.image);
+        if (folded_gpu_valid)
+            release_live_render_target_image(alias16_address, folded_import.image);
         if (!folded_read_alias_disabled) {
             std::vector<uint8_t> folded_pixels;
             CHECK(prosper::test::readback_persistent_color_target(
@@ -1578,7 +1584,8 @@ static int run_destination_mirror_regression() {
                   cold16_target->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
                   import_live_render_target_image(cold16_address, source_request, rgba16_source),
               "cold RGBA16F result becomes a readable exact renderer image");
-        if (rgba16_source.valid()) release_live_render_target_image(cold16_address, rgba16_source.image);
+        if (rgba16_source.valid())
+            release_live_render_target_image(cold16_address, rgba16_source.image);
         std::vector<uint16_t> cold16_expected(W * H * 4);
         for (size_t pixel = 0; pixel < W * H; ++pixel) {
             cold16_expected[pixel * 4] = 0x3c00u; // red=1 from the complete first dispatch

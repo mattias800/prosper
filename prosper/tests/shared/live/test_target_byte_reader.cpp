@@ -295,11 +295,13 @@ TEST_F(DrawnTargetCopy, AWriteReplacesATargetThatWasDrawnInAVolumesPlace) {
     RttSurf& target = cache_[base_];
     target.w = target.h = target.volume_depth = 16;
     target.gpu_valid = true;
-    settle_volume_guest_footprint(base_, target, true, kBlock, true);
+    settle_volume_guest_footprint(base_, target, true, uint64_t{4} * kBlock, true);
     target.volume_depth = 0;
     draw(base_, 128, 256, 0x40);
     note_2d_target_over_volumes(cache_, base_, kBytes);
     EXPECT_EQ(copy(base_, 4), std::vector<uint8_t>(4, 0x40));
+    invalidate_cpu_rtt_guest_write(cache_, base_ + kBytes + 0x1000, 0x1000);
+    EXPECT_EQ(copy(base_, 4), std::vector<uint8_t>(4, 0x40)) << "a write beside it takes nothing";
     invalidate_cpu_rtt_guest_write(cache_, base_ + kBlock + 0x1000, 0x1000);
     ASSERT_TRUE(cache_.contains(base_)) << "its record of the volume stays";
     EXPECT_EQ(copy(base_, 4), std::vector<uint8_t>(4, 0x11));

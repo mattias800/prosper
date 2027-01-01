@@ -1075,7 +1075,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         [invalidate_ds, direct_bind](uint64_t addr,
                                      const prosper::gpu::LiveTargetImageRequest& request,
                                      prosper::gpu::LiveTargetImageImport& import) {
-            if (!direct_bind) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
+            if (!direct_bind) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled;
+                return false;
+            }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             // `depth_texel_bytes` is set only for a one-component view of an ordinary 2D descriptor
             // that reads a depth plane -- FLOAT32 or UINT32 over Z32, UNORM16 over Z16, UINT8 over
@@ -1115,8 +1118,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 using Refusal = prosper::gpu::LiveTargetImageImport::Refusal;
                 if (!prosper::frontend::find_claimed_volume_image(g_rtt, addr, request, import))
                     return false;
-                const PinnedImport wanted{addr, import.width, import.height,
-                                          static_cast<VkFormat>(import.native_format), 0u,
+                const PinnedImport wanted{addr,
+                                          import.width,
+                                          import.height,
+                                          static_cast<VkFormat>(import.native_format),
+                                          0u,
                                           request.volume_depth};
                 if (!prosper::test::pin_persistent_color_target(
                         addr, wanted.width, wanted.height, wanted.format, wanted.volume_depth)) {
@@ -1127,11 +1133,20 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return true;
             }
             auto it = g_rtt.find(addr);
-            if (it == g_rtt.end()) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRttEntry; return false; }
+            if (it == g_rtt.end()) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRttEntry;
+                return false;
+            }
             RttSurf& surface = it->second;
-            if (!surface.w || !surface.h) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::ZeroExtent; return false; }
+            if (!surface.w || !surface.h) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::ZeroExtent;
+                return false;
+            }
             // image import is a 2D contract
-            if (surface.volume_depth) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::VolumeDepth; return false; }
+            if (surface.volume_depth) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::VolumeDepth;
+                return false;
+            }
             const VkFormat format = prosper::test::backend_color_format(surface.format);
             // Map the backend format explicitly and fail closed. A direct bind hands the consumer a
             // real VkImage, so an unrecognized format must decline rather than be reported as rgba8:
@@ -1143,7 +1158,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const uint32_t bytes_per_pixel = prosper::test::backend_color_bytes_per_pixel(format);
-            if (!bytes_per_pixel) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::UnmappedFormat; return false; }
+            if (!bytes_per_pixel) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::UnmappedFormat;
+                return false;
+            }
             const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
             if (texels > UINT64_MAX / bytes_per_pixel) {
                 import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::TexelOverflow;
@@ -1161,7 +1179,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
-            if (!ctx.ok) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext; return false; }
+            if (!ctx.ok) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext;
+                return false;
+            }
             prosper::test::PersistentColorTargetImage* target =
                 prosper::test::find_persistent_color_target(addr, surface.w, surface.h, format);
             if (!target || !target->image || target->layout == VK_IMAGE_LAYOUT_UNDEFINED) {

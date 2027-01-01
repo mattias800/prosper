@@ -11221,6 +11221,12 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         settle_in_place_use();
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
+                if (next_write < operation.command_order) {
+                    // The draws before the write read the old bytes.
+                    flush_span(false, false, false, /*before_label=*/true);
+                    publish_resource_writes_before(operation.command_order);
+                    next_write = next_resource_write();
+                }
                 // Most draws of a *_MULTI packet lie past the count its culling pass left; they are
                 // not work, so nothing below should look at them. A count whose culling pass did not
                 // run says nothing: the stale-arguments check below reports those.
@@ -11229,12 +11235,6 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                                                  sizeof(uint32_t)) &&
                     past_end_of_indirect_series(st.draws[operation.index]))
                     break;
-                if (next_write < operation.command_order) {
-                    // The draws before the write read the old bytes.
-                    flush_span(false, false, false, /*before_label=*/true);
-                    publish_resource_writes_before(operation.command_order);
-                    next_write = next_resource_write();
-                }
                 if (prepare_draw_runs && position >= draw_run_end) prepare_draw_run(position);
                 // PROSPER_DRAW_CENSUS=1 — the most basic number about a missing world, and nothing
                 // reported it: how many draws does prosper actually execute, and how many of them
@@ -12762,9 +12762,8 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
     // however, are always realized at their ordered position: a preceding dispatch in the same
     // submit can write a pointer or descriptor consumed by the next dispatch (Astro Bot's BVH root
     // is one such dependency). Pre-realizing every compute snapshots stale guest bytes.
-    const bool can_eagerly_realize_draws =
-        !has_ordered_dma && !has_indirect && !has_owned_waves && !has_scalar_bank_inputs &&
-        !writes_between;
+    const bool can_eagerly_realize_draws = !has_ordered_dma && !has_indirect && !has_owned_waves &&
+                                           !has_scalar_bank_inputs && !writes_between;
     // The normal AGC path is serialized, but execute_ordered_and_present is public and tests may
     // call it concurrently. The active collection generation is process-global because eager draw
     // workers need to see it, so serialize armed executions only; the default path never locks.

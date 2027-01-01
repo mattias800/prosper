@@ -110,8 +110,9 @@ int main(int argc, char** argv) {
             prosper::test::BackendPersistentResourceGuard guard;
             auto* image = prosper::test::find_persistent_color_target(
                 address, width, height, VK_FORMAT_R8G8B8A8_UNORM);
-            if (!image || !prosper::test::pin_persistent_color_target(
-                    address, width, height, VK_FORMAT_R8G8B8A8_UNORM)) return false;
+            if (!image || !prosper::test::pin_persistent_color_target(address, width, height,
+                                                                      VK_FORMAT_R8G8B8A8_UNORM))
+                return false;
             ++imports;
             result.width = miss == Miss::Extent ? width / 2 : width;
             result.height = height;
