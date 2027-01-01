@@ -124,6 +124,7 @@ PROSPER_CLOCKFENCE_LOG  unclassified
 PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB  unclassified
 PROSPER_COLORSTATETRACE  unclassified
 PROSPER_COMMAND_POOL_CACHE  unclassified
+PROSPER_COMPARE_KEPT_RESULTS  diagnostic  # A/B: wait for a compute result that could stay on the GPU, to see whether it changed
 PROSPER_COMPUTE  unclassified
 PROSPER_COMPUTELOG  unclassified
 PROSPER_COMPUTELOG_CHANGED  unclassified

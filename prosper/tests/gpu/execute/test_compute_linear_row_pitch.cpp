@@ -328,6 +328,10 @@ void expect_padded_guest_rows(const std::vector<uint8_t>& backing, uint32_t base
 }   // namespace
 
 TEST(ComputeLinearRowPitch, ComputeProducerSeedsComputeConsumer) {
+    struct CopiedHome {
+        CopiedHome() { prosper::frontend::linear_stores_enabled() = false; }
+        ~CopiedHome() { prosper::frontend::linear_stores_enabled() = true; }
+    } copied_home;
     auto& backing = keep_alive(size_t(Pitch) * H, Poison);
     constexpr uint32_t Base = 0x30000000u;
     std::vector<uint32_t> out;
@@ -346,10 +350,6 @@ TEST(ComputeLinearRowPitch, TheGpuStoresPaddedRowsInPlace) {
     static prosper::test::DeferredResultMapping memory{16 * kPage};
     ASSERT_TRUE(memory.ok());
     constexpr uint32_t Base = 0x50000000u;
-    struct AnySize {
-        uint64_t before = std::exchange(prosper::frontend::linear_store_fewest_bytes(), 1);
-        ~AnySize() { prosper::frontend::linear_store_fewest_bytes() = before; }
-    } any_size;
     for (const uint64_t at : {uint64_t{0x100}, kPage, 2 * kPage + 0x300}) {
         uint8_t* const image = memory.view(0) + at;
         std::memset(memory.view(0), Poison, 16 * kPage);

@@ -1,7 +1,7 @@
-// linear_store_in_place.hpp -- the GPU stores a linear image with padded rows, or a small one, where
-// the guest keeps it: one copy of its texels, which leaves the padding alone. Nobody waits for the
-// dispatch, as with the levels of a mip tail (tail_store_in_place.hpp). A large image with tight rows
-// keeps its own buffer, whose pages can wait for a reader (gpu_retile.hpp).
+// linear_store_in_place.hpp -- the GPU stores a linear image where the guest keeps it: one copy of its
+// texels, which leaves the padding of the rows alone. Nobody waits for the dispatch, as with the levels
+// of a mip tail (tail_store_in_place.hpp). Only a large image of whole pages with tight rows keeps a
+// buffer of its own, whose pages can wait for a reader (gpu_retile.hpp).
 #pragma once
 #include "gpu/resources/shader_resources.hpp"
 #include "shared/live/live_compute.hpp"
@@ -19,11 +19,14 @@ inline std::atomic<uint64_t>& linear_stores_in_place() {
     return stores;
 }
 
-// A later dispatch takes the image itself, not its bytes, when nobody wrote them since. That is known
-// only for whole pages, so a smaller image is worth more on the old way.
-inline uint64_t& linear_store_fewest_bytes() {
-    static uint64_t bytes = 4096;
-    return bytes;
+inline bool keeps_its_own_linear_buffer(const BoundImage& bi) {
+    return !bi.guest_row_pitch && bi.guest_bytes >= uint64_t{17} * 4096 &&
+           !((bi.resource->gpu_addr | bi.guest_bytes) & 4095u);
+}
+// A test that looks at the kept image of a small result turns this off.
+inline bool& linear_stores_enabled() {
+    static bool enabled = true;
+    return enabled;
 }
 
 // False: the image is stored some other way.
@@ -35,7 +38,7 @@ bool prepare_linear_store(Context& ctx, BoundImage& bi) {
         bi.overlaps_other_output || r->host_data || !r->gpu_addr || r->layer_mip_offset_bytes ||
         r->sample_count > 1 || r->depth != 1 || (r->img_dim != 1 && r->img_dim != 5) ||
         bi.array_layers != 1 || bi.texel_depth != 1 || bi.mip_levels != 1 ||
-        bi.guest_bytes < linear_store_fewest_bytes())
+        keeps_its_own_linear_buffer(bi) || !linear_stores_enabled())
         return false;
     const uint32_t texel =
         storage_image_guest_texel_bytes(r->format, r->num_components ? r->num_components : 1u);

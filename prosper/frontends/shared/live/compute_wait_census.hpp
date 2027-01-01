@@ -34,6 +34,14 @@ enum class DispatchResult : uint8_t {
     Count
 };
 
+// The first thing that made the CPU wait for a dispatch, and the binding it is about.
+struct WhyWaited {
+    std::string_view text;   // a literal; empty: nothing did
+    uint32_t binding = 0;
+    uint64_t bytes = 0;
+    explicit operator bool() const { return !text.empty(); }
+};
+
 inline DispatchResult dispatch_result_kind(const std::vector<BoundBuffer>& buffers,
                                            const std::vector<BoundImage>& images, bool compares) {
     DispatchResult kind = DispatchResult::InPlace;
@@ -57,34 +65,25 @@ struct ComputeWaitCensus {
     };
     std::array<Row, static_cast<size_t>(DispatchResult::Count)> rows;
 
-    // The programs whose copied buffers cost a wait, by the first of these buffers.
-    struct Copied {
+    struct Reason {
         uint64_t dispatches = 0, nanoseconds = 0, bytes = 0;
         uint32_t binding = 0;
     };
-    std::map<std::pair<uint64_t, std::string_view>, Copied> copied;   // by program and reason
-    std::mutex copied_mutex;
-
-    void add_copied(std::chrono::nanoseconds waited, uint64_t program,
-                    const std::vector<BoundBuffer>& buffers) {
-        const auto first = std::ranges::find_if(buffers, [](const BoundBuffer& buffer) {
-            return buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place;
-        });
-        if (first == buffers.end()) return;
-        const std::scoped_lock lock(copied_mutex);
-        Copied& row = copied[{program, first->why_copied}];
-        ++row.dispatches;
-        row.nanoseconds += static_cast<uint64_t>(waited.count());
-        row.bytes = first->bytes;
-        row.binding = first->resource ? first->resource->binding : 0u;
-    }
+    std::map<std::pair<uint64_t, std::string_view>, Reason> reasons;   // by program too
+    std::mutex reasons_mutex;
 
     void add(DispatchResult kind, std::chrono::nanoseconds waited, uint64_t program,
-             const std::vector<BoundBuffer>& buffers) {
-        if (kind == DispatchResult::BufferCopy) add_copied(waited, program, buffers);
+             const WhyWaited& why) {
         Row& row = rows[static_cast<size_t>(kind)];
         row.dispatches.fetch_add(1, std::memory_order_relaxed);
         row.nanoseconds.fetch_add(static_cast<uint64_t>(waited.count()), std::memory_order_relaxed);
+        if (!why) return;
+        const std::scoped_lock lock(reasons_mutex);
+        Reason& reason = reasons[{program, why.text}];
+        ++reason.dispatches;
+        reason.nanoseconds += static_cast<uint64_t>(waited.count());
+        reason.bytes = why.bytes;
+        reason.binding = why.binding;
     }
     std::atomic<uint64_t> chained{0};
     void add_chained() { chained.fetch_add(1, std::memory_order_relaxed); }
@@ -97,11 +96,11 @@ struct ComputeWaitCensus {
                 std::fprintf(stderr, "[compute-waits] %llu dispatches, %.1f s: %s\n",
                              static_cast<unsigned long long>(n),
                              static_cast<double>(rows[i].nanoseconds.load()) / 1e9, names[i]);
-        std::vector<std::pair<std::pair<uint64_t, std::string_view>, Copied>> costly(copied.begin(),
-                                                                                     copied.end());
+        std::vector<std::pair<std::pair<uint64_t, std::string_view>, Reason>> costly(reasons.begin(),
+                                                                                     reasons.end());
         std::ranges::sort(costly, std::ranges::greater{},
                           [](const auto& row) { return row.second.nanoseconds; });
-        for (size_t i = 0; i < std::min<size_t>(costly.size(), 10); ++i) {
+        for (size_t i = 0; i < std::min<size_t>(costly.size(), 16); ++i) {
             const auto& [key, row] = costly[i];
             std::fprintf(
                 stderr,

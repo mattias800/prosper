@@ -7104,28 +7104,40 @@ static bool may_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
     return item.may_be_chained &&
            (ctx.borrowed || g_chain_on_own_device_for_test.load(std::memory_order_relaxed));
 }
-static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
-                           const DispatchOwned& owned) {
+static prosper::frontend::WhyWaited why_not_chained(const VulkanComputeContext& ctx,
+                                                    const prosper::gpu::ComputeItem& item,
+                                                    const DispatchOwned& owned) {
     using namespace prosper::gpu;
-    if (!may_be_chained(ctx, item) || !ctx.completion_memory) return false;
+    if (!may_be_chained(ctx, item)) return {.text = "its place in the submission"};
+    if (!ctx.completion_memory) return {.text = "no completion numbers"};
     for (const BoundBuffer& buffer : owned.buffers)
-        if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place) return false;
+        if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place)
+            return {buffer.why_copied ? buffer.why_copied : "a copied buffer",
+                    buffer.resource ? buffer.resource->binding : 0u, buffer.bytes};
     for (const BoundImage& image : owned.images) {
         if (!image.storage_writeback || image.alias_of != SIZE_MAX || image.imported) continue;
         const ShaderResource& r = *image.resource;
+        const auto because = [&](std::string_view text) {
+            return prosper::frontend::WhyWaited{text, image.binding, image.guest_bytes};
+        };
         LiveTargetPixelFormat format{};
-        const bool renderer_takes_a_copy =
-            !image.mirror_destination_recorded && !image.mirror_result_to_imported &&
-            prosper::frontend::renderer_takes_cpu_snapshot(image, r, format);
-        const bool order_matters = image.tail_store
-                                       ? image.overlaps_other_output
-                                       : image.final_output_conflict || image.prior_output_conflict;
-        if (!(image.retile_buffer || image.tail_store) || image.storage_write_mask || r.host_data ||
-            !r.gpu_addr || order_matters || renderer_takes_a_copy ||
-            (image.retile_buffer && (r.gpu_addr | image.guest_bytes) & 0xfffu))
-            return false;
+        if (!image.retile_buffer && !image.tail_store) return because("the CPU stores this image");
+        if (image.storage_write_mask) return because("parts of this image are stored");
+        if (r.host_data || !r.gpu_addr) return because("this image is not in guest memory");
+        if (image.tail_store ? image.overlaps_other_output
+                             : image.final_output_conflict || image.prior_output_conflict)
+            return because("another output overlaps this image");
+        if (!image.mirror_destination_recorded && !image.mirror_result_to_imported &&
+            prosper::frontend::renderer_takes_cpu_snapshot(image, r, format))
+            return because("the renderer's target gets a copy of this image by the CPU");
+        if (image.retile_buffer && (r.gpu_addr | image.guest_bytes) & 0xfffu)
+            return because("this image does not fill its pages");
     }
-    return true;
+    return {};
+}
+static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
+                           const DispatchOwned& owned) {
+    return !why_not_chained(ctx, item, owned);
 }
 
 bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
@@ -11473,8 +11485,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
-                if (!trace && (bi.guest_row_pitch || bi.guest_bytes < 17 * 4096) &&
-                    prosper::frontend::prepare_linear_store(ctx, bi))
+                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi))
                     continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
@@ -11970,6 +11981,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                            &buffer, nullptr});
             }
         }
+        // An unchanged image saves its writeback, but to know that the CPU waits for the dispatch. Next
+        // to the GPU there is no writeback when the result may stay where it is (Ninja Gaiden 4
+        // waited 7 ms per frame for such answers).
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+        static const bool compare_always = PROSPER_ENV_ON("PROSPER_COMPARE_KEPT_RESULTS");
+        if (!compare_always && !compute_memory_is_discrete() && compare_targets.empty() &&
+            !device_indirect && !trace && !device_buffers.has_results() &&
+            can_be_chained(ctx, item, *owned))
+            for (BoundImage& image : images)
+                if (std::exchange(image.result_baseline, VK_NULL_HANDLE))
+                    ctx.discard_cached_image_result(image.cache_key);
         for (size_t i = 0; i < images.size(); ++i) {
             BoundImage& image = images[i];
             if (image.storage_writeback && !image.tail_store && !image.prior_output_conflict &&
@@ -13352,7 +13374,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             prosper::frontend::note_compute_fence_wait(item, fence_waited, wait_result);
             prosper::frontend::compute_wait_census().add(
                 prosper::frontend::dispatch_result_kind(buffers, images, !compare_targets.empty()),
-                fence_waited, item.code_addr, buffers);
+                fence_waited, item.code_addr,
+                !compare_targets.empty() && can_be_chained(ctx, item, *owned)
+                    ? prosper::frontend::WhyWaited{.text = "only to see whether it changed"}
+                    : why_not_chained(ctx, item, *owned));
             if (!vk_ok(wait_result, "queue-wait")) {
                 // cleanup() releases resources referenced by the command buffer, including a borrowed
                 // renderer image's pin. With that image bound, in-flight work still references it and
