@@ -67,9 +67,10 @@ struct VolumeStore {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(ctx.physical, &properties);
         const auto window = ctx.guest_memory.window(addr, bytes);
-        if (!window || !parameters.initialize_volume(volume.width, volume.height, volume.depth,
-                                                     volume.bytes_per_texel, volume.tile_mode,
-                                                     properties.limits) ||
+        if (!window ||
+            !parameters.initialize_volume(volume.width, volume.height, volume.depth,
+                                          volume.bytes_per_texel, volume.tile_mode,
+                                          properties.limits) ||
             parameters.tiled_bytes != bytes)
             return false;
         guest = window.buffer;
@@ -78,7 +79,8 @@ struct VolumeStore {
         if (whole && guest_offset % properties.limits.minStorageBufferOffsetAlignment) return false;
         for (const auto& [begin, size] : wanted) {
             if (begin < addr || size > bytes || begin - addr > bytes - size) return false;
-            if (!whole && size) parts.push_back({begin - addr, guest_offset + (begin - addr), size});
+            if (!whole && size)
+                parts.push_back({begin - addr, guest_offset + (begin - addr), size});
         }
         GpuRetilePipeline& tiler = ctx.retile_pipelines[size_t(parameters.kind)];
         {

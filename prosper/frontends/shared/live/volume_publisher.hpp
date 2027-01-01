@@ -81,8 +81,9 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
     // the retained image at the next drain.
     if (result == prosper::gpu::VolumePublication::Published) {
         release_volume_claim(surface);
-        if (!by_gpu) note_volume_cpu_copy(base, image.w, image.h, image.depth, volume.published_bytes,
-                             std::chrono::steady_clock::now() - started);
+        if (!by_gpu)
+            note_volume_cpu_copy(base, image.w, image.h, image.depth, volume.published_bytes,
+                                 std::chrono::steady_clock::now() - started);
     }
     return result;
 }

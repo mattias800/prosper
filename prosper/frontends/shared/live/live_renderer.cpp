@@ -1211,9 +1211,13 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         });
     prosper::gpu::set_live_target_image_destination_borrower(
         [invalidate_ds, direct_bind](uint64_t addr,
-                        const prosper::gpu::LiveTargetImageDestinationRequest& request,
-                        prosper::gpu::LiveTargetImageImport& destination) {
-            if (!direct_bind) { destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
+                                     const prosper::gpu::LiveTargetImageDestinationRequest& request,
+                                     prosper::gpu::LiveTargetImageImport& destination) {
+            if (!direct_bind) {
+                destination.refusal =
+                    prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled;
+                return false;
+            }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             auto it = g_rtt.find(addr);
             const VkFormat format = prosper::frontend::live_target_pixel_format_vk(request.format);
@@ -1253,7 +1257,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
-            if (!ctx.ok) { destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext; return false; }
+            if (!ctx.ok) {
+                destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext;
+                return false;
+            }
             if (request.allow_create && request.device != static_cast<void*>(ctx.dev)) {
                 destination.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DeviceMismatch;
                 return false;

@@ -14198,7 +14198,8 @@ bool store_image_in_guest_memory(VkImage image, VkImageLayout layout, uint64_t a
     for (VkBufferImageCopy& copy : copies) copy.bufferOffset += window.offset;
     return submit_guest_store(*ctx, addr, bytes, std::make_shared<DispatchOwned>(*ctx, nullptr),
                               [&](VkCommandBuffer command) {
-                                  record_image_texels(command, image, layout, window.buffer, copies);
+                                  record_image_texels(command, image, layout, window.buffer,
+                                                      copies);
                               });
 }
 

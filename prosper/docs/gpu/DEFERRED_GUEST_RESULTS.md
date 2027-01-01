@@ -153,6 +153,9 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   block, so a kept result for one of them would cover the bytes of the others. The GPU writes the
   texels of the level into the guest's block and nothing else, and reads such a level from there too.
   Only where guest memory is imported; elsewhere the CPU stores it.
+- **A volume that the renderer drew goes home on the GPU, too** (`volume_store_in_place.hpp`), when a
+  reader needs its bytes: image, buffer, re-tiling shader, guest memory. Where later data owns a part,
+  only the volume's own parts are copied.
 - **On shared memory the GPU stores every whole result in place** (`prepare_tiled_store`,
   `prepare_linear_store`; `PROSPER_NO_TILED_STORE_IN_PLACE=1` keeps results aside as before). There the
   window onto guest memory is as fast as any other, so nothing is kept, hidden or copied home. A
