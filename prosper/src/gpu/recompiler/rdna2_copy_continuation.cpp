@@ -336,7 +336,7 @@ void revoke_saved_mask_copy_proof(SpirvCompute& b) {
     b.fragment_parked_mask_pcs.clear();
     b.fragment_late_parked_mask_pcs.clear();
     b.fragment_kept_mask_roots.clear();
-    b.fragment_mask_compare_pcs.clear();
+    b.mask_compare_pcs.clear();
     b.fragment_parked_reload_roots.clear();
     b.ngg_bool_only_vcc_copy_pcs.clear();
     if (b.saved_mask_copy_revocation_epoch != std::numeric_limits<uint64_t>::max())

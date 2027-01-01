@@ -72,13 +72,12 @@ uint32_t GuestTableReader::load(const Place& place, uint32_t dword, bool coheren
     return b.sel(place.present, b.cbuf_load(index, memory, coherent), b.uconst(0));
 }
 
-void GuestTableReader::store(const RegState& rs, const Place& place, uint32_t when, uint32_t value,
-                             bool coherent) const {
+// The lanes that write at `place`, after the bit of its page is set.
+uint32_t GuestTableReader::mark_written(const RegState& rs, const Place& place,
+                                        uint32_t when) const {
     using Layout = GuestMemoryTableLayout;
     const uint32_t wanted = b.land(when, place.present);
     const uint32_t happens = rs.exec_narrowed ? b.land(rs.exec, wanted) : wanted;
-    // The bit says "written", so it is set whoever else sets it.
-    if (!written) return;   // a program without it is refused before this
     const uint32_t block =
         b.ibin(Op_BitwiseOr,
                b.ibin(Op_ShiftLeftLogical, place.element,
@@ -88,7 +87,22 @@ void GuestTableReader::store(const RegState& rs, const Place& place, uint32_t wh
         Op_AtomicOr, b.ibin(Op_ShiftRightLogical, block, b.uconst(5)),
         b.ibin(Op_ShiftLeftLogical, b.uconst(1), b.ibin(Op_BitwiseAnd, block, b.uconst(31))),
         *written, true, happens, b.uconst(0));
+    return happens;
+}
+
+void GuestTableReader::store(const RegState& rs, const Place& place, uint32_t when, uint32_t value,
+                             bool coherent) const {
+    if (!written) return;   // a program without it is refused before this
+    const uint32_t happens = mark_written(rs, place, when);
     b.cbuf_store_in_element(place.element, place.index, value, memory, happens, coherent);
+}
+
+uint32_t GuestTableReader::atomic(const RegState& rs, const Place& place, uint32_t when,
+                                  uint32_t op, uint32_t value, uint32_t compare) const {
+    if (!written) return b.uconst(0);
+    const uint32_t happens = mark_written(rs, place, when);
+    return b.cbuf_atomic_in_element(op, place.element, place.index, value, compare, memory,
+                                    happens);
 }
 
 void GuestTableReader::note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
@@ -187,6 +201,12 @@ struct LoadedBuffer {
         missed = b.lor(missed, b.land(inside, b.logical_not(place.present)));
         table.store(rs, place, inside, value, coherent);
     }
+    uint32_t atomic(const RegState& rs, GuestAddress at, uint32_t inside, uint32_t op,
+                    uint32_t value, uint32_t compare) {
+        const auto place = table.find(at);
+        missed = b.lor(missed, b.land(inside, b.logical_not(place.present)));
+        return table.atomic(rs, place, inside, op, value, compare);
+    }
     void note(const RegState& rs, uint32_t pc) const {
         table.note(rs, missed, GuestTableNote::NoMemory, base(), pc);
     }
@@ -276,11 +296,11 @@ bool SmemCaseRoutes::by_address(uint32_t n) {
 // Through a descriptor that swizzles (word 1 bit 31) or adds the thread id (word 3 bit 23) nothing is
 // stored and a load gives zero, with a note.
 bool BufferCaseRoutes::through_loaded_descriptor() {
-    if (is_atomic || (is_format && (is_store || in.fmt != Rdna2Format::MUBUF)) ||
+    if (is_atomic_x2 || is_atomic_fminmax || (is_format && (is_store || in.fmt != Rdna2Format::MUBUF)) ||
         (is_store && raw_subword))
         return false;
     auto buffer = LoadedBuffer::of(b, rs, *rt, in.pc, in.src[1].value);
-    if (!buffer || (is_store && !buffer->table.written)) return false;
+    if (!buffer || ((is_store || is_atomic) && !buffer->table.written)) return false;
     const uint32_t index = idxen ? val(in.src[0]) : b.uconst(0);
     uint32_t within = b.uconst(offset);   // the part of the address that a record holds
     if (offen)
@@ -352,13 +372,21 @@ bool BufferCaseRoutes::through_loaded_descriptor() {
                 rs, at, inside,
                 read_vector_for_arbitrary_retry(b, rs, in, in.dst.value + static_cast<int>(k), ok),
                 coherent_store);
+        else if (is_atomic)
+            values[k] = buffer->atomic(
+                rs, at, inside, atomic_op,
+                read_vector_for_arbitrary_retry(b, rs, in, in.dst.value, ok),
+                atomic_op == Op_AtomicCompareExchange
+                    ? read_vector_for_arbitrary_retry(b, rs, in, in.dst.value + 1, ok)
+                    : 0);
         else
             values[k] = buffer->load(at, inside, coherent_load);
     }
     buffer->note(rs, in.pc);
     buffer->table.note(rs, b.logical_not(linear), GuestTableNote::SwizzledBuffer, buffer->base(),
                        in.pc);
-    if (is_store) return true;
+    // An atomic gives back what memory held only when GLC asks for it.
+    if (is_store || (is_atomic && !in.mubuf_glc)) return true;
     for (uint32_t k = 0; k < n; ++k) {
         const int reg = in.dst.value + static_cast<int>(k);
         const uint32_t old_value = vreg_old(b, rs, reg);

@@ -207,8 +207,9 @@ LiveComputeBufferDescriptorPlan plan_live_compute_buffer_descriptors(
         if (descriptor.descriptor_count == kDescriptorArityUnknown ||
             (array && descriptor.descriptor_count != runtime_count) ||
             (!array && descriptor.descriptor_count != 1u) ||
-            (array && (!descriptor_indexing_support || descriptor.atomic_access ||
-                       (descriptor.writable && !resource->guest_table))))
+            (array && (!descriptor_indexing_support ||
+                       ((descriptor.writable || descriptor.atomic_access) &&
+                        !resource->guest_table))))
             return plan;
         if (total + runtime_count > UINT32_MAX) return plan;
 

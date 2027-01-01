@@ -1,6 +1,6 @@
 // vopc.cpp — VOPC lowering (v_cmp_* / v_cmpx_*, VOPC and VOP3 encodings): source admission and
 // modifiers, the comparison value, then the shared lane-mask write.
-#include "gpu/recompiler/ir/lower/fragment_mask_compare.hpp"
+#include "gpu/recompiler/ir/lower/wave_mask_compare.hpp"
 #include "gpu/recompiler/ir/lower/vopc_lowering_internal.hpp"
 #include "gpu/recompiler/ir/lower/vopc_mask_write.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
@@ -26,8 +26,8 @@ bool VopcLowering::lower() {
     // V_CMP_{EQ,NE}_U64 of two lane masks: their words are not needed to tell whether they differ.
     // Against zero the ordered forms ask the same (vopc_mask_zero_compare_source): mask <= 0 and
     // 0 >= mask are "equal", mask > 0 and 0 < mask are not.
-    if (allow_wave && b.fragment_mask_compare_pcs.contains(in.pc))
-        if (const uint32_t different = fragment_masks_differ(b, rs, in)) {
+    if (allow_wave && b.mask_compare_pcs.contains(in.pc))
+        if (const uint32_t different = wave_masks_differ(b, rs, in)) {
             write_vopc_mask(b, rs, in, equal_to_zero(in) ? b.logical_not(different) : different,
                             false);
             return true;

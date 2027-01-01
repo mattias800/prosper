@@ -34,7 +34,7 @@ uint32_t texture_heap_region(const TextureHeap& heap) {
         if (!all.full)
             std::fprintf(stderr,
                          "[texture-heap] no room for a heap of %u at 0x%llx beside %zu others: the "
-                         "programs that read it are refused\n",
+                         "textures of its shape read as zeros\n",
                          heap.records, static_cast<unsigned long long>(heap.first),
                          all.taken.size());
         all.full = true;

@@ -428,7 +428,7 @@
     std::map<uint32_t, uint32_t> mask_high_halves;
     uint32_t mask_high_half(uint32_t mask);
     // V_CMP_{EQ,NE}_U64 of two masks.
-    std::set<uint32_t> fragment_mask_compare_pcs;
+    std::set<uint32_t> mask_compare_pcs;
     // Native NGG copies preserve only the same current whole-mask predicate generation.
     std::set<uint32_t> ngg_bool_only_vcc_copy_pcs;
     std::array<uint32_t, 10> native_vcc_copy_entry_domain{};

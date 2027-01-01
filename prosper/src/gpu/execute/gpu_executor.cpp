@@ -89,6 +89,7 @@
 #include "gpu/recompiler/float32_rte_support.hpp"
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/execute/graphics_shader_compile.hpp"
+#include "gpu/execute/storing_draws.hpp"
 #include <chrono>
 #include <cerrno>
 #include <cstdlib>
@@ -8386,6 +8387,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         };
         const auto* header = static_cast<const AgcShaderHeader*>(
             prosper_agc_shader_header_for_code(code_addr));
+        if (!header) header = storing_draw_header(code_addr);
         if (!header || !code_addr || !guest_readable(code_addr, sizeof(uint32_t))) {
             record_failure(RealizationFailureReason::MissingProgram, {}, {});
             skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip::MissingProgram, code_addr);

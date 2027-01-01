@@ -155,8 +155,9 @@ bool ServiceRecognizers::vopc_mask_zero_compare_inverts(const Rdna2Inst& in) con
 }
 
 bool ServiceRecognizers::vopc_compares_two_masks(const Rdna2Inst& in) const {
-    return b.is_fragment && vopc_mask_zero_compare_source(in) < 0 &&
-           b.fragment_mask_compare_pcs.contains(in.pc) && in.dst.value == 106;
+    // A vote through workgroup memory leaves its answer in VCC only, after a phase of its own.
+    return (b.is_fragment ? in.dst.value == 106 : b.is_compute && b.native_subgroup_size) &&
+           vopc_mask_zero_compare_source(in) < 0 && b.mask_compare_pcs.contains(in.pc);
 }
 
 bool ServiceRecognizers::b64_mask_logical_opcode(const Rdna2Inst& in) const {

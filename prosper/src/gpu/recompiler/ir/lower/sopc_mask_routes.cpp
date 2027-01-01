@@ -2,7 +2,7 @@
 // Relocated verbatim from emit_alu's SOPC case by tools/refactor/extract_case_routes.py (ADR 0012).
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
-#include "gpu/recompiler/ir/lower/fragment_mask_compare.hpp"
+#include "gpu/recompiler/ir/lower/wave_mask_compare.hpp"
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
@@ -44,7 +44,7 @@ std::optional<bool> SopcLowering::route_wave32_mask_compare() {
     return std::nullopt;
 }
 
-uint32_t fragment_masks_differ(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+uint32_t wave_masks_differ(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
     const auto mask = [&](const Operand& o) -> uint32_t {
         if (o.value == 106 || o.value == 107) return rs.vcc;
         if (o.value == 126 || o.value == 127) return rs.exec;
@@ -57,7 +57,10 @@ uint32_t fragment_masks_differ(SpirvCompute& b, const RegState& rs, const Rdna2I
     };
     const uint32_t m0 = mask(in.src[0]), m1 = mask(in.src[1]);
     if (!m0 || !m1) return 0;
-    return b.fragment_wave_any(b.bsel(m0, b.logical_not(m1), m1));
+    const uint32_t differs = b.bsel(m0, b.logical_not(m1), m1);
+    return b.is_fragment            ? b.fragment_wave_any(differs)
+           : b.native_subgroup_size ? b.native_wave_any(differs)
+                                    : b.guest_wave_any(differs);
 }
 
 std::optional<bool> SopcLowering::route_b64_mask_compare() {
@@ -68,7 +71,7 @@ std::optional<bool> SopcLowering::route_b64_mask_compare() {
     // 64-lane subgroup. This is the exact SCC result of s_cmp_eq/lg_u64 and, unlike reading
     // VCC_LO as uint data, also preserves masks built by vector comparisons and saveexec.
     if ((in.opcode == 0x12 || in.opcode == 0x13) && allow_wave && b.is_fragment) {
-        if (const uint32_t different = fragment_masks_differ(b, rs, in)) {
+        if (const uint32_t different = wave_masks_differ(b, rs, in)) {
             rs.scc = in.opcode == 0x12 ? b.logical_not(different) : different;
             rs.scc_from_lane_masks = rs.scc;
             return true;

@@ -3977,6 +3977,9 @@ if(TARGET prosper_core)
     ENVIRONMENT "PROSPER_NO_SHADER_KEY_WORD_HASH=1;PROSPER_NO_SHADER_KEY_SCRATCH=1")
 
   # RDNA2 shader instruction-stream walker (first stage of the RDNA2->SPIR-V recompiler).
+  prosper_add_gtest(test_texture_heap_regions
+    SOURCES tests/gpu/resources/test_texture_heap_regions.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compressed_source_authority
     SOURCES tests/gpu/resources/test_compressed_source_authority.cpp
     LIBRARIES prosper_core)
