@@ -12470,9 +12470,10 @@ void set_gpu_present_active(bool active) {
 bool gpu_present_active() {
     return g_gpu_present_active.load(std::memory_order_acquire);
 }
-bool read_live_render_target(uint64_t gpu_addr, LiveTargetSnapshot& snapshot) {
+bool read_live_render_target(uint64_t gpu_addr, LiveTargetSnapshot& snapshot,
+                             const LiveTargetWanted& wanted) {
     snapshot = {};
-    return g_live_target_reader && g_live_target_reader(gpu_addr, snapshot);
+    return g_live_target_reader && g_live_target_reader(gpu_addr, snapshot, wanted);
 }
 static LiveTargetByteRangeReaderFn g_live_target_byte_range_reader;
 void set_live_target_byte_range_reader(LiveTargetByteRangeReaderFn fn) {

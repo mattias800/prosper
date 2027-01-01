@@ -166,6 +166,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 #include "shared/live/live_compute_storage_codec.hpp"
 #include "shared/live/slow_pipeline_note.hpp"
 #include "shared/live/linear_store_in_place.hpp"
+#include "shared/live/renderer_cpu_copies.hpp"
 #include "shared/live/tail_store_in_place.hpp"
 #include "shared/live/traced_program_dump.hpp"
 
@@ -2401,6 +2402,9 @@ struct VulkanComputeContext : DispatchObjects {
         return true;
     }
 
+    // Images that had no watch on their pages when a draw of a later submission asked for them.
+    std::unordered_set<uint64_t> wanted_by_later_submissions;
+
     void invalidate_cached_image_export(const ComputeImageCacheKey& key) {
         const auto found = image_cache.find(key);
         if (found == image_cache.end()) return;
@@ -2435,7 +2439,8 @@ struct VulkanComputeContext : DispatchObjects {
         found->second.graphics_export_command_order = producer_command_order;
         found->second.graphics_export_valid = true;
         if (holds_result) return true;
-        if (within_submission) {   // the ordered journal answers until this submission ends
+        // The ordered journal answers until this submission ends.
+        if (within_submission && !wanted_by_later_submissions.contains(key.gpu_addr)) {
             found->second.write_watch.reset();
             return true;
         }
@@ -2671,6 +2676,9 @@ struct VulkanComputeContext : DispatchObjects {
                                      cached_image_exact_guest_mirror_unchanged(key, cached);
         if (!submit_unchanged && !version_unchanged && !watch_unchanged && !exact_unchanged) {
             set_outcome(Outcome::AuthorityChanged);
+            // From its next result on, this image has a watch.
+            if (!version && !cached.write_watch && wanted_by_later_submissions.size() < 1024)
+                wanted_by_later_submissions.insert(key.gpu_addr);
             if (observation) {
                 observation->journal_armed = prosper::gpu::guest_gpu_write_tracking_active();
                 observation->submit_query = static_cast<uint8_t>(submit_query);
@@ -6815,7 +6823,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             // more than the conversion it avoided. So they have none: draws of the same submission
             // may borrow them on the journal's word (Kena's fog volumes: cleared by a dispatch,
             // then drawn into), and a borrower without current authority falls back to ordinary
-            // guest preparation.
+            // guest preparation. An image that draws of later submissions ask for gets its watch then
+            // (Kena's light volumes, whose result no hidden page stands for when the GPU stores it).
             const auto export_start = image_timing ? ComputeClock::now() : ComputeClock::time_point{};
             double export_watch_ms = 0.0;
             bool export_watch_had = false;
@@ -8139,7 +8148,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const uint64_t window = resource->gpu_addr, span = buffers[i].bytes;
                     const BufferArenaDecision plan =
                         select_buffer_arena(ctx.buffer_arenas, window, span,
-                                            ctx.storage_buffer_offset_alignment, guest_readable);
+                                            ctx.storage_buffer_offset_alignment, guest_bytes_readable);
                     if (plan.action != BufferArenaAction::Private) {
                         const ComputeBufferCacheKey window_key = buffers[i].cache_key;
                         for (const BufferArenaExtent& gone : plan.replaces)
@@ -8615,13 +8624,20 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                  prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
             const bool volume_bytes_needed =
                 !volume_seed && (dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned);
-            if (const char* why = compute_renderer_volume_refusal(r->gpu_addr, resource_bytes,
-                                                                  volume_bytes_needed)) {
-                if (const char* gap = prosper::frontend::full_overwrite_gap(
-                        item, bi.storage, image_descriptors[i], r->binding)) {
-                    skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
-                    break;
-                }
+            const char* const gap = volume_bytes_needed ? prosper::frontend::full_overwrite_gap(
+                                                              item, bi.storage, image_descriptors[i],
+                                                              r->binding)
+                                                        : nullptr;
+            const prosper::frontend::RendererCopyReader copy_reader(
+                item.code_addr, r->gpu_addr, gap ? gap : "");
+            if (volume_bytes_needed && !gap &&
+                overlaps_unpublished_renderer_volume(r->gpu_addr, resource_bytes)) {
+                // Nobody sees these bytes of the volume again. Its other bytes stay the renderer's.
+                renderer_owned = false;
+            } else if (const char* why = compute_renderer_volume_refusal(
+                           r->gpu_addr, resource_bytes, volume_bytes_needed)) {
+                skip_image(r, why, (std::string("; no full overwrite: ") + gap).c_str());
+                break;
             } else if (renderer_owned && volume_bytes_needed) {
                 // A volume there may just have gone to guest memory, which owns the bytes from then
                 // on. Beast of Reincarnation reuses its memory for a flat image.
@@ -9008,11 +9024,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.binding, (unsigned long long)r->gpu_addr, r->width, r->height,
                         bi.standalone_seed_decision);
             }
+            const auto cpu_copy_start = ComputeClock::now();
             if (renderer_owned && !bi.imported && !bi.color_bits_source &&
                 !bi.has_renderer_seed()) {
                 const bool flat = !dim_3d && r->depth == 1;
+                const bool held =
+                    flat && read_live_render_target(r->gpu_addr, live_target,
+                                                    {r->width, r->height, render_scale});
+                // Without pixels it has another extent, and guest memory is read below.
                 const bool snapshot =
-                    flat && read_live_render_target(r->gpu_addr, live_target) && live_target.pixels;
+                    held && (live_target.pixels || live_target.width != r->width ||
+                             live_target.height != r->height);
                 // The renderer can hold a volume here whose memory this flat image reuses. The bytes
                 // are then in guest memory, once the volume is published.
                 const bool volume_here =
@@ -9026,9 +9048,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             if (renderer_owned && !bi.imported && !bi.color_bits_source &&
                 !bi.has_renderer_seed()) {
-                prosper::frontend::report_renderer_image_cpu_copy(
-                    *r, live_target, item.code_addr, bi.storage,
-                    bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision);
+                if (live_target.pixels)
+                    prosper::frontend::note_renderer_image_cpu_copy(
+                        *r, live_target, item.code_addr, bi.storage,
+                        bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision,
+                        ComputeClock::now() - cpu_copy_start);
                 // #4291: the snapshot is canonical; compute decodes it as guest (BGRA) memory.
                 prosper::frontend::restore_guest_component_order(live_target);
                 // A target of another extent is not this view's: the check below skips it.

@@ -17,10 +17,10 @@ namespace prosper::frontend::submit_renderer {
 // reservation; it also prepares Windows sparse direct pages within the proven extent.
 // Callers keep their existing zero-filled short-read fallback.
 inline constexpr auto safe_span = [](uint64_t a, size_t n) -> size_t {
-    return guest_source_readable_prefix(a, n, prosper::gpu::guest_readable);
+    return guest_source_readable_prefix(a, n, prosper::gpu::guest_bytes_readable);
 };
 inline constexpr auto safe_copy = [](uint8_t* dst, uint64_t a, size_t n) -> size_t {
-    return copy_guest_source(dst, a, n, prosper::gpu::guest_readable);
+    return copy_guest_source(dst, a, n, prosper::gpu::guest_bytes_readable);
 };
 inline constexpr auto safe_equal = [](const uint8_t* expected, uint64_t a, size_t n,
                                                 size_t& compared,
@@ -30,7 +30,7 @@ inline constexpr auto safe_equal = [](const uint8_t* expected, uint64_t a, size_
     GuestSourceComparisonObservation local_observation;
     GuestSourceComparisonObservation* const seen = observation ? observation : &local_observation;
     const bool equal = equal_guest_source_prefix(
-        expected, a, n, compared, prosper::gpu::guest_readable, seen);
+        expected, a, n, compared, prosper::gpu::guest_bytes_readable, seen);
     note_validation_mapping(a, seen->memcmp_extent_bytes,
                             seen->outcome == GuestSourceComparisonOutcome::BytesDiffer);
     return equal;

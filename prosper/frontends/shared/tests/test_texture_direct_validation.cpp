@@ -38,7 +38,7 @@ static frontend::GuestSourceComparisonObservation compare(
         bool& helper_equal, size_t& matched) {
     frontend::GuestSourceComparisonObservation observation;
     helper_equal = frontend::equal_guest_source_prefix(expected, address, bytes, matched,
-        prosper::gpu::guest_readable, &observation);
+        prosper::gpu::guest_bytes_readable, &observation);
     perf::note_texture_direct_validation(helper_equal && matched == required,
         observation.outcome == Outcome::BytesDiffer,
         observation.outcome == Outcome::ExpectedMissing,

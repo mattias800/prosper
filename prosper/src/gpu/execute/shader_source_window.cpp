@@ -1,4 +1,5 @@
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/execute/guest_readable.hpp"
 
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -17,7 +18,6 @@
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
 
 namespace prosper::gpu {
-bool guest_readable(uint64_t address, uint32_t bytes);
 
 size_t shader_source_dwords(uint64_t address, size_t maximum_dwords,
                             const AgcShaderHeader* registered_header) {

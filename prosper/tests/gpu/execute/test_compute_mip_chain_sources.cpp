@@ -244,7 +244,7 @@ struct Renderer {
 
     Renderer() {
         set_live_target_query([this](uint64_t address) { return targets.contains(address); });
-        set_live_target_reader([this](uint64_t address, LiveTargetSnapshot& snapshot) {
+        set_live_target_reader([this](uint64_t address, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             const auto it = targets.find(address);
             if (it == targets.end()) return false;
             ++reads;

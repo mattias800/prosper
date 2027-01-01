@@ -962,8 +962,11 @@ TEST(RendererVolumePublication, AFullOverwriteOfAnUnpublishableVolumeRuns) {
     set_unpublished_volume_query([&](uint64_t addr, uint64_t bytes) {
         return addr < image.gpu_addr + volume.size() && image.gpu_addr < addr + bytes;
     });
-    set_renderer_volume_publisher(
-        [](uint64_t, uint64_t) { return VolumePublication::NoRendererImage; });
+    unsigned asked = 0;
+    set_renderer_volume_publisher([&](uint64_t, uint64_t) {
+        ++asked;
+        return VolumePublication::NoRendererImage;
+    });
     uint64_t announced = 0;
     set_guest_gpu_write_observer([&](uint64_t addr, uint64_t bytes, const char*) {
         if (addr == image.gpu_addr) announced = std::max(announced, bytes);
@@ -973,7 +976,9 @@ TEST(RendererVolumePublication, AFullOverwriteOfAnUnpublishableVolumeRuns) {
     EXPECT_EQ(volume, before) << "a clear that leaves a column must stay refused";
     EXPECT_EQ(announced, 0u);
 
+    EXPECT_EQ(asked, 1u);
     EXPECT_TRUE(prosper::frontend::execute_live_compute_items({dispatch(kW / 4)}));
+    EXPECT_EQ(asked, 1u) << "bytes that are all replaced were brought home first";
     set_guest_gpu_write_observer({});
     std::vector<uint8_t> result(linear_bytes());
     ASSERT_TRUE(

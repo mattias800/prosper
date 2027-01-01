@@ -1,4 +1,5 @@
 #include "gpu/pm4/fold_bind_census.hpp"
+#include "gpu/execute/guest_readable.hpp"
 
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -9,7 +10,6 @@
 
 namespace prosper::gpu {
 
-bool guest_readable(uint64_t addr, uint32_t bytes);   // gpu_executor.cpp
 
 // PROSPER_BINDTRACE (#305): per-top-level-fold census. A stream that issues draws but contains
 // no shader-program bind of its own is running on the register state a PREVIOUS submit left —

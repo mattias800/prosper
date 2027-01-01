@@ -322,7 +322,7 @@ TEST(RendererTrackedMappingCache, Contract) {
             std::memset(reinterpret_cast<void*>(source), 0x5a, available);
             std::vector<uint8_t> copied(requested, 0);
             const size_t count = frontend::copy_guest_source(
-                copied.data(), source, requested, gpu::guest_readable);
+                copied.data(), source, requested, gpu::guest_bytes_readable);
             check(count == available &&
                       std::all_of(copied.begin(), copied.begin() + available,
                                   [](uint8_t byte) { return byte == 0x5a; }) &&
@@ -332,12 +332,12 @@ TEST(RendererTrackedMappingCache, Contract) {
                   "overdeclared copy preserves its zero tail without committing reservation");
             size_t compared = 0;
             check(frontend::equal_guest_source_prefix(
-                      copied.data(), source, requested, compared, gpu::guest_readable) &&
+                      copied.data(), source, requested, compared, gpu::guest_bytes_readable) &&
                       compared == available && prosper_reserved_range_state(split + page) == 1,
                   "validation compares only the mapped source prefix");
             copied[0] ^= 1;
             check(!frontend::equal_guest_source_prefix(
-                      copied.data(), source, requested, compared, gpu::guest_readable),
+                      copied.data(), source, requested, compared, gpu::guest_bytes_readable),
                   "mutated readable bytes fail exact validation");
 
             uint64_t second = split + page;
@@ -350,7 +350,7 @@ TEST(RendererTrackedMappingCache, Contract) {
                 std::memset(reinterpret_cast<void*>(second), 0x33, requested - available);
                 std::fill(copied.begin(), copied.end(), 0);
                 check(frontend::copy_guest_source(
-                          copied.data(), source, requested, gpu::guest_readable) == requested &&
+                          copied.data(), source, requested, gpu::guest_bytes_readable) == requested &&
                           std::all_of(copied.begin(), copied.begin() + available,
                                       [](uint8_t byte) { return byte == 0x5a; }) &&
                           std::all_of(copied.begin() + available, copied.end(),

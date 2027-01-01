@@ -7,15 +7,19 @@
 #include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <mutex>
+#include <shared_mutex>
 
 namespace prosper::gpu {
 namespace {
 struct ShaderDecodeCache {
-    std::mutex mutex;
+    // Shared by the lookups: every draw asks several times, on all the draw workers at once.
+    std::shared_mutex mutex;
     std::unordered_map<uintptr_t, DecodedShaderEntry> entries;
-    ShaderDecodeCacheStats stats;
-    uint64_t use_counter = 0;
+    ShaderDecodeCacheStats stats;   // without the hits
+    std::atomic<uint64_t> hits{0}, use_counter{0};
 };
 
 ShaderDecodeCache& shader_decode_cache() {
@@ -266,11 +270,19 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
     }
 
     const uintptr_t address = reinterpret_cast<uintptr_t>(code);
+    std::shared_ptr<const DecodedShader> cached;
     {
-        std::lock_guard lock(cache.mutex);
-        auto found = cache.entries.find(address);
-        if (found != cache.entries.end()) {
-            const auto& cached = found->second.shader;
+        const std::shared_lock lock(cache.mutex);
+        if (const auto found = cache.entries.find(address); found != cache.entries.end()) {
+            cached = found->second.shader;
+            found->second.last_use.store(
+                cache.use_counter.fetch_add(1, std::memory_order_relaxed) + 1,
+                std::memory_order_relaxed);
+        }
+    }
+    {
+        // The comparison with guest memory needs no lock: the decoded program never changes.
+        if (cached) {
             const bool compatible_length = cached->terminated || cached->source_dwords == dwords;
             const uint64_t code_bytes =
                 static_cast<uint64_t>(cached->code.size()) * sizeof(uint32_t);
@@ -279,10 +291,13 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 (code_bytes <= UINT32_MAX && guest_readable(address, (uint32_t)code_bytes));
             if (compatible_length && cached->code.size() <= dwords && readable &&
                 (code_bytes == 0 || memcmp(code, cached->code.data(), (size_t)code_bytes) == 0)) {
-                ++cache.stats.hits;
-                found->second.last_use = ++cache.use_counter;
+                cache.hits.fetch_add(1, std::memory_order_relaxed);
                 return cached;
             }
+        }
+        const std::lock_guard lock(cache.mutex);
+        const auto found = cached ? cache.entries.find(address) : cache.entries.end();
+        if (found != cache.entries.end() && found->second.shader == cached) {
             cache.stats.bytes -= cached->bytes;
             cache.entries.erase(found);
             ++cache.stats.invalidations;
@@ -315,7 +330,9 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::ShaderDecodeEvictions);
     }
     if (!decoded->code.empty() && decoded->bytes <= limit && max_entries != 0) {
-        cache.entries[address] = {decoded, ++cache.use_counter};
+        DecodedShaderEntry& entry = cache.entries[address];
+        entry.shader = decoded;
+        entry.last_use = cache.use_counter.fetch_add(1) + 1;
         cache.stats.bytes += decoded->bytes;
     }
     cache.stats.entries = cache.entries.size();
@@ -327,6 +344,7 @@ ShaderDecodeCacheStats shader_decode_cache_stats() {
     std::lock_guard lock(cache.mutex);
     ShaderDecodeCacheStats stats = cache.stats;
     stats.entries = cache.entries.size();
+    stats.hits = cache.hits.load();
     return stats;
 }
 
@@ -335,6 +353,7 @@ void clear_shader_decode_cache() {
     std::lock_guard lock(cache.mutex);
     cache.entries.clear();
     cache.stats = {};
+    cache.hits = 0;
     cache.use_counter = 0;
 }
 

@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
     Miss miss = Miss::None;
     VkImageLayout saved_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     set_live_target_query([&](uint64_t addr) { return renderer_visible && addr == address; });
-    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& result) {
+    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& result, const LiveTargetWanted&) {
         if (addr != address) return false;
         ++reads;
         result.width = width; result.height = height;

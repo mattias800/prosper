@@ -77,7 +77,7 @@ struct HeldTarget {
         const auto address = reinterpret_cast<uint64_t>(guest.data());
         set_live_target_query([address](uint64_t addr) { return addr == address; });
         set_live_target_reader([=, held = std::make_shared<const std::vector<uint8_t>>(pixels)](
-                                   uint64_t addr, LiveTargetSnapshot& snapshot) {
+                                   uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             if (addr != address) return false;
             snapshot.width = kWidth;
             snapshot.height = kHeight;

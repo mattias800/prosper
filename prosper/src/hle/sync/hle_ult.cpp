@@ -100,6 +100,7 @@
 //   PROSPER_ULT_RETURN_SUCCESS=1  restore the pre-#1603 fake success (return 0, implement nothing).
 //   PROSPER_ULT_BLOCK_WARN_MS=N   watchdog threshold for a blocked mutex lock (default 5000).
 #include "hle/dispatch/dispatch.hpp"
+#include "gpu/execute/guest_readable.hpp"
 #include "hle/kernel/sce_errno.hpp"
 #include "hle/sync/host_tcb_scope.hpp"
 
@@ -130,7 +131,6 @@
 // than pulling the Vulkan-gated gpu headers into the HLE. It is a probe that cannot fault, used here
 // only to reject a wild object pointer before prosper writes a header into it.
 namespace prosper::gpu {
-bool guest_readable(uint64_t addr, uint32_t bytes);
 bool guest_store_allowed(uint64_t addr, uint32_t bytes);
 }   // namespace prosper::gpu
 

@@ -910,6 +910,7 @@ uint64_t guest_view_serial() {
 }
 
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader) {
+    await_pending_gpu_writes(addr, bytes);   // what the GPU stores there itself
     if (nothing_hidden() || !addr || !bytes || addr > UINT64_MAX - bytes - kPage) return;
     const Locked locked;
     bring_range_home(state(), page_down(addr), page_up(addr + bytes), reader);

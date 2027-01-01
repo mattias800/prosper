@@ -37,12 +37,6 @@ std::array<char, 96> lost_bits_detail(const prosper::gpu::LiveTargetSnapshot& he
 void report_store_over_lost_bits(const prosper::gpu::ShaderResource& view,
                                  const prosper::gpu::LiveTargetSnapshot& held, uint64_t program);
 
-// One line per program and address: this dispatch waits for the GPU and copies a renderer image
-// through the CPU, and why the image could not be bound or copied on the GPU instead.
-void report_renderer_image_cpu_copy(const prosper::gpu::ShaderResource& view,
-                                    const prosper::gpu::LiveTargetSnapshot& held, uint64_t program,
-                                    bool storage, const char* why_not_in_place);
-
 // Names, once per format, a guest target format that the renderer keeps as 8-bit RGBA: values outside
 // 0..1 and steps finer than 1/255 are lost, for every later reader.
 void announce_folded_target(VkFormat guest);

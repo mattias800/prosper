@@ -8,6 +8,7 @@
 // device (the app/HLE, or tests via render_runner.h). agc_driver_submit_dcb calls this with the live
 // renderer once the device is wired; tests call it with the offscreen renderer to verify the spine.
 #pragma once
+#include "gpu/execute/guest_readable.hpp"
 #include "gpu/diagnostics/compute_binding_watch.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_width.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_source.hpp"   // IWYU pragma: export
@@ -76,14 +77,6 @@ namespace prosper::gpu {
 
 struct ShaderResourceTable;   // fwd (shader_resources.hpp); passed to the backend so it can bind resources
 struct Rdna2Inst;
-
-// Generation-scoped host-readability guard used while a synchronous GPU submit is active. Positive
-// mapping ranges are cached for that submit only and discarded before guest code can reuse an address.
-// Waits for dispatches that still write the range in place (host/memory/gpu_completion.hpp).
-bool guest_readable(uint64_t address, uint32_t bytes);
-// The same without the wait, for a range that the GPU will read, or that the caller waits for where
-// it reads it (host::await_pending_gpu_writes).
-bool guest_mapped_readable(uint64_t address, uint32_t bytes);
 
 using SharedShaderWords = std::shared_ptr<const std::vector<uint32_t>>;
 struct FragmentPacketVgprRequirements;
@@ -303,10 +296,6 @@ inline DrawItem transfer_eager_draw(DrawItem& source, bool copy) {
 // pixels (or {} on failure). Empty list -> {} (nothing to draw).
 using RenderFn = std::function<std::vector<uint8_t>(const std::vector<DrawItem>& items)>;
 
-// Safe guest-address readability probe: a page-touching pipe probe on Linux/macOS and VirtualQuery
-// on Windows let callers test a guest pointer without risking a host fault. Implemented in
-// gpu_executor.cpp; shared by the executor's const-eval and HLE diagnostic probes.
-bool guest_readable(uint64_t addr, uint32_t bytes);
 // True only when the complete guest range is currently mapped writable. DMA_DATA uses this before
 // copying into a guest-provided destination so a read-only mapping cannot turn a malformed packet
 // into a host fault.
@@ -1411,9 +1400,16 @@ struct LiveTargetSnapshot {
     // hold fewer bits of it.
     bool guest_memory_current = false;
 };
-using LiveTargetReaderFn = std::function<bool(uint64_t gpu_addr, LiveTargetSnapshot& snapshot)>;
+// The extent a reader can use, at the renderer's scale. A target of another extent is described
+// without its pixels, which would have to be brought back from the GPU for nothing.
+struct LiveTargetWanted {
+    uint32_t width = 0, height = 0, render_scale = 1;   // width 0: any
+};
+using LiveTargetReaderFn =
+    std::function<bool(uint64_t gpu_addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&)>;
 void set_live_target_reader(LiveTargetReaderFn fn);
-bool read_live_render_target(uint64_t gpu_addr, LiveTargetSnapshot& snapshot);
+bool read_live_render_target(uint64_t gpu_addr, LiveTargetSnapshot& snapshot,
+                             const LiveTargetWanted& wanted = {});
 
 // Direct GPU import of a renderer-owned color target (#1095, phase 2 of #1091). Once graphics and
 // compute share one VkDevice, a dispatch that SAMPLES a renderer-owned surface can read the

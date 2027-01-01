@@ -4841,7 +4841,7 @@ int main() {
         set_live_target_query(
             [volume_dst_addr](uint64_t addr) { return addr == volume_dst_addr; });
         set_live_target_reader(
-            [&](uint64_t, LiveTargetSnapshot&) {
+            [&](uint64_t, LiveTargetSnapshot&, const LiveTargetWanted&) {
                 layered_reader_called = true;
                 return false;
             });
@@ -5254,7 +5254,7 @@ int main() {
     const uint64_t live_addr = reinterpret_cast<uint64_t>(stale_rtt.data());
     set_live_target_query([live_addr](uint64_t addr) { return addr == live_addr; });
     set_live_target_reader(
-        [live_addr, live_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
+        [live_addr, live_rtt](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             if (addr != live_addr) return false;
             snapshot.width = W;
             snapshot.height = 1;
@@ -5326,7 +5326,7 @@ int main() {
         const uint64_t address = reinterpret_cast<uint64_t>(stale.data());
         set_live_target_query([address](uint64_t candidate) { return candidate == address; });
         set_live_target_reader(
-            [address, live, pixel_format, W](uint64_t candidate, LiveTargetSnapshot& snapshot) {
+            [address, live, pixel_format, W](uint64_t candidate, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
                 if (candidate != address) return false;
                 snapshot.width = W;
                 snapshot.height = 1;
@@ -5387,7 +5387,7 @@ int main() {
     const uint64_t writable_addr = reinterpret_cast<uint64_t>(writable_rtt_guest.data());
     set_live_target_query([writable_addr](uint64_t addr) { return addr == writable_addr; });
     set_live_target_reader(
-        [writable_addr, writable_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
+        [writable_addr, writable_rtt](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             if (addr != writable_addr) return false;
             snapshot.width = W;
             snapshot.height = TILED_H;
@@ -5509,7 +5509,7 @@ int main() {
             ++queries;
             return true;
         });
-        set_live_target_reader([&](uint64_t candidate, LiveTargetSnapshot& snapshot) {
+        set_live_target_reader([&](uint64_t candidate, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             if (candidate != address) return false;
             ++reads;
             if (fail_reader) return false;
@@ -5836,7 +5836,7 @@ int main() {
     set_live_target_query(
         [packed_writable_addr](uint64_t addr) { return addr == packed_writable_addr; });
     set_live_target_reader(
-        [packed_writable_addr, packed_rtt](uint64_t addr, LiveTargetSnapshot& snapshot) {
+        [packed_writable_addr, packed_rtt](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
             if (addr != packed_writable_addr) return false;
             snapshot.width = W;
             snapshot.height = TILED_H;

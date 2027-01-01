@@ -1,5 +1,6 @@
 // cond_indirect_buffer.cpp -- see cond_indirect_buffer.hpp.
 #include "gpu/pm4/cond_indirect_buffer.hpp"
+#include "gpu/execute/guest_readable.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -10,7 +11,6 @@
 
 namespace prosper::gpu {
 
-bool guest_readable(uint64_t addr, uint32_t bytes);   // gpu_executor.cpp
 
 namespace {
 bool report_now(std::atomic<uint64_t>& counter, uint64_t& ordinal) {

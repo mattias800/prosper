@@ -1,4 +1,5 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
+#include "gpu/execute/guest_readable.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_scalar_writes.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 
@@ -15,7 +16,6 @@
 
 namespace prosper::gpu {
 
-bool guest_readable(uint64_t address, uint32_t bytes);
 
 namespace {
 

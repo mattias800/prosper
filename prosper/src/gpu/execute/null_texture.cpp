@@ -62,7 +62,7 @@ TextureSlotAnswer judge_rejected_texture(const SrtUse& use, const char* reject,
     const uint64_t base = decode_image_descriptor(use.t8.data()).base;
     if (image_reject_reason_is_not_a_descriptor(reject))
         answer.reason = reject;
-    else if (!guest_readable(base, 1) && !prosper::guest_virtual_address_tracked(base))
+    else if (!guest_mapped_readable(base, 1) && !prosper::guest_virtual_address_tracked(base))
         answer.reason = "base-names-no-guest-mapping";
     if (answer.reason) answer.slot = TextureSlot::Unwritten;
     return answer;

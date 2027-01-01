@@ -41,7 +41,7 @@ std::vector<uint8_t> copy_through_array_view(uint32_t layers, std::vector<uint8_
                                              const std::vector<uint8_t>& rendered) {
     const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
     set_live_target_query([=](uint64_t addr) { return addr == address; });
-    set_live_target_reader([&, address](uint64_t addr, LiveTargetSnapshot& snapshot) {
+    set_live_target_reader([&, address](uint64_t addr, LiveTargetSnapshot& snapshot, const LiveTargetWanted&) {
         if (addr != address) return false;
         snapshot.width = kWidth;
         snapshot.height = 1;

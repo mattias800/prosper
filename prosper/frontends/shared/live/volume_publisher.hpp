@@ -5,8 +5,10 @@
 #include "host/memory/gpu_completion.hpp"
 #include "shared/live/claimed_volume_image.hpp"
 #include "shared/live/live_renderer_internal.hpp"
+#include "shared/live/renderer_cpu_copies.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -50,6 +52,7 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
     if (surface.volume_guest_pages) parts = surface.volume_guest_pages->still_the_volumes(parts);
     volume.published_bytes = 0;
     for (const auto& [address, bytes] : parts) volume.published_bytes += bytes;
+    const auto started = std::chrono::steady_clock::now();
     const auto result = prosper::gpu::publish_volume_to_guest(
         volume.source,
         [&](std::vector<uint8_t>& linear) {
@@ -62,7 +65,11 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
         reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(base)), &parts);
     // Guest memory now holds every slice. The queued notification erases this entry and invalidates
     // the retained image at the next drain.
-    if (result == prosper::gpu::VolumePublication::Published) release_volume_claim(surface);
+    if (result == prosper::gpu::VolumePublication::Published) {
+        release_volume_claim(surface);
+        note_volume_cpu_copy(base, image.w, image.h, image.depth, volume.published_bytes,
+                             std::chrono::steady_clock::now() - started);
+    }
     return result;
 }
 

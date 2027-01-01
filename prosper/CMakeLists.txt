@@ -6205,6 +6205,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/renderer_cpu_copies.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
@@ -6652,6 +6653,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/renderer_cpu_copies.cpp
                                                frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
