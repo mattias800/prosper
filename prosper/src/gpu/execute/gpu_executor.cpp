@@ -10155,16 +10155,6 @@ struct RetainedSubmitOperation {
     uint64_t command_order;
 };
 
-bool use_per_draw_policy(const GpuState& st) {
-    static const bool force_perdraw = getenv("PROSPER_PERDRAW") != nullptr;
-    static const bool force_folded = getenv("PROSPER_FOLDED") != nullptr;
-    return force_perdraw || (!force_folded && (st.draws.size() > 1 || !st.dispatches.empty()));
-}
-
-bool retained_draw_selected(const GpuState& st, size_t index) {
-    return use_per_draw_policy(st) || index + 1 == st.draws.size();
-}
-
 enum class DispatchArgumentResolution : uint8_t { Ready, Noop, Invalid };
 
 // Indirect dispatch outcome census, reported once at teardown.
@@ -10331,8 +10321,7 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         // census is on, because extract_render_state is not free -- so an indirect operation's
         // destination is nameable.
         if (index < st.draws.size() && dropped_draw_census_enabled()) {
-            const RenderState rs = extract_render_state(
-                use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            const RenderState rs = extract_render_state(st.state_at_draw(index));
             report_dropped_draw_target(
                 rs.color0_base,
                 reason == RealizationFailureReason::RetainedDrawNotSelected ? "retained-not-selected"
@@ -10350,10 +10339,9 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         failure->reason = reason;
         return false;
     };
-    if (index >= st.draws.size() || !retained_draw_selected(st, index))
+    if (index >= st.draws.size())
         return note(RealizationFailureReason::RetainedDrawNotSelected);
-    const bool per_draw = use_per_draw_policy(st);
-    const GpuState& draw_state = per_draw ? st.state_at_draw(index) : st;
+    const GpuState& draw_state = st.state_at_draw(index);
     GpuState::Draw draw;
     const IndirectDrawResult arguments =
         resolve_indirect_draw_arguments(draw_state, st.draws[index], draw);
@@ -10999,8 +10987,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     const bool scalar_ordering =
         std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
             const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            return draw_requires_original_scalar_bank(
-                use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            return draw_requires_original_scalar_bank(st.state_at_draw(index));
         });
     // The ordered path reaches build_stage_table through realize_retained_draw rather than through
     // realize_gpustate_draws, so it needs its own sampling window or its per-draw switches fall
@@ -11022,8 +11009,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     executable.reserve(st.draws.size() + st.dispatches.size() + st.dma_copies.size() +
                        st.parser_stalls.size() + st.ordered_memory_effects.size());
     for (size_t i = 0; i < st.draws.size(); ++i)
-        if (retained_draw_selected(st, i))
-            executable.push_back({RetainedSubmitKind::Draw, i, st.draws[i].command_order});
+        executable.push_back({RetainedSubmitKind::Draw, i, st.draws[i].command_order});
     for (size_t i = 0; i < st.dispatches.size(); ++i)
         if (!direct_compute_dispatch_is_noop(st.dispatches[i]))
             executable.push_back({RetainedSubmitKind::Dispatch, i,
@@ -11139,7 +11125,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 end = std::max(at, first + 1);
                 break;
             }
-            const GpuState& state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
+            const GpuState& state = st.state_at_draw(index);
             const auto needs = owned_wave_needs(state, nullptr, executable[at].command_order);
             const bool flushes = needs.any() && !owned_waves_futile(state, needs);
             if (flushes || (scalar_ordering && draw_can_take_scalar_read_point(state))) {
@@ -11460,8 +11446,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     ComputeAuthorityBoundaryKind::Draw,
                     submit_no, operation.command_order);
                 DrawItem item;
-                const GpuState& read_state =
-                    use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
+                const GpuState& read_state = st.state_at_draw(operation.index);
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
                 // A batch that still runs would have this draw refused.
@@ -12748,7 +12733,7 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
     const auto any_draw = [&](const auto& test) {
         return std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
             const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            return test(use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            return test(st.state_at_draw(index));
         });
     };
     // A code-free hint. The real source is classified at that later draw boundary, not here.

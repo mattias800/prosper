@@ -320,7 +320,6 @@ PROSPER_FLICKER_TRACE  diagnostic  # #5152: per-presented-frame d1/d2 CSV; obser
 PROSPER_FLIP_FRONT_FACE  unclassified
 PROSPER_FLIP_GUEST_SCANOUT  unclassified
 PROSPER_FLIP_PACE_FPS  unclassified
-PROSPER_FOLDED  unclassified
 PROSPER_FOLD_CAPTURE_DIR  unclassified
 PROSPER_FOLD_CAPTURE_LIMIT  unclassified
 PROSPER_FOLD_CAPTURE_SKIP  unclassified
@@ -789,7 +788,6 @@ PROSPER_PASS_TIMING  unclassified
 PROSPER_PEEK  unclassified
 PROSPER_PEND_AGE  unclassified
 PROSPER_PEND_AGE_WARN_MS  unclassified
-PROSPER_PERDRAW  unclassified
 PROSPER_PERF_ALARM_LOG  unclassified
 PROSPER_PERF_ALARM_THRESHOLD_PCT  unclassified
 PROSPER_PERF_ALARM_WINDOW_MS  unclassified

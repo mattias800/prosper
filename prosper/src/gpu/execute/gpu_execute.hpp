@@ -1027,7 +1027,7 @@ enum class RealizationFailureReason : uint8_t {
     // they can never carry a shader/pipeline diagnostic. They are distinct reasons rather than
     // Unknown because "nothing was attempted, and here is why" is the answer an investigation needs
     // (#1636) — collapsing them to Unknown is indistinguishable from the reason being lost.
-    RetainedDrawNotSelected,   // the retained-submit policy did not select this draw index
+    RetainedDrawNotSelected,   // the submission has no draw with this index
     IndirectArguments,         // indirect DRAW or DISPATCH arguments could not be resolved --
                                // a null, misaligned or unreadable argument address
     IndirectDependencies,      // an indirect operation's producer had not landed for this submit
@@ -1935,7 +1935,7 @@ inline void trace_color_state_if_requested(const RenderState& rs,
 // `draw` is the PM4 draw record (index count + indexed/index_addr); null means "no record" (hand-built
 // states) and renders vcount_hint vertices non-indexed. Returns false (and leaves `out` untouched) if
 // the draw is a no-op (no PGM bound, recompile failed, or no color/depth/stencil effect). Shared by the default
-// (folded-state, one item) and PROSPER_PERDRAW (per-draw) paths so their per-draw handling is identical.
+// realization of a list and of one retained draw, so their handling is identical.
 // `hoisted_validate_mode` (#2287): a POINTER to a PROSPER_DESCRIPTOR_VALIDATE value the caller
 // already read once for the whole submit, or nullptr to read it here as before. The extra
 // indirection is what distinguishes "the caller hoisted it and it was unset" (non-null pointer to a
@@ -3827,15 +3827,9 @@ std::vector<DrawItem> realize_gpustate_draws_parallel(
     const GpuState& st, uint32_t max_shader_dwords, bool log,
     bool retain_shared_shader_words, bool* attempted = nullptr);
 
-// Recompile + resolve a GpuState's draws and render them via `render`. Default: ONE item from the folded
-// end state, realized as the submit's LAST draw — the folded register file IS the state at the last
-// draw, so that is the one draw record (count + index buffer) coherent with it. (The pre-#64 code paired
-// the end state with draws[0]'s count instead, and needed a "4-record VB -> TRIANGLE_FAN" heuristic to
-// paper over the mismatch; the title composite is in fact the submit's last draw, a 6-index DrawIndex
-// quad, which now renders through the real indexed path.) PROSPER_PERDRAW=1: ONE item per draw, each
-// realized from ITS OWN register snapshot (Draw::state), so per-draw masks/blends/shaders composite
-// correctly — the path for multi-geometry scenes (opt-in until the AGC context-log section semantics
-// that stage duplicate register writes are fully RE'd; see docs/archive/REAL_FRAMES_FINDINGS.md).
+// Recompile + resolve a GpuState's draws: one item per draw, each realized from the registers it was
+// drawn with (Draw::state). The registers at the end of the submission are never a stand-in for them,
+// not even for its only draw: AGC's helper passes restore the caller's context right behind theirs.
 // `max_shader_dwords` bounds the recompiler's walk (it stops at S_ENDPGM).
 // vp_scale_{x,y}: scale each draw's guest viewport by this factor. The guest programs PA_CL_VPORT in
 // full present-resolution pixels; when we render into a reduced-resolution framebuffer (PROSPER_RENDER_SCALE)
@@ -3857,82 +3851,37 @@ inline std::vector<DrawItem> realize_gpustate_draws(const GpuState& st,
     // firehose (which is GBs over a minutes-long run) — for "which draws skip and why" surveys (#319).
     const bool log = getenv("PROSPER_GFXLOG") != nullptr ||
                      PROSPER_ENV_ON("PROSPER_EXECLOG");   // bail-point visibility (why no frame?)
-    // Render each draw from its OWN register snapshot when the submit has MULTIPLE draws — a real
-    // multi-geometry scene (the game's in-game/cutscene submits carry 8-11 distinct draws with per-draw
-    // shaders/textures/blends). Folding those to just the last draw drops the rest and the frame comes out
-    // as the bare clear; per-draw rendering makes the intro cutscene's real content appear (black scene +
-    // its geometry) instead of a blank blue clear. A single-draw submit stays folded (nothing to composite).
-    // Overridable: PROSPER_PERDRAW forces per-draw always, PROSPER_FOLDED forces the old single-item path.
-    // CONFIDENCE: MED — verified multi-draw scenes render their content per-draw vs. a blank clear folded.
-    static const bool force_perdraw = getenv("PROSPER_PERDRAW") != nullptr;
-    static const bool force_folded  = getenv("PROSPER_FOLDED") != nullptr;
-    const bool perdraw = force_perdraw ||
-                         (!force_folded && (st.draws.size() > 1 || !st.dispatches.empty()));
     std::vector<DrawItem> items;
-    if (perdraw) {
-        bool parallel_attempted = false;
-        // SuppressDrawDropCounting is thread-local, and a capture's re-realization must not
-        // count its drops again (#3951). The worker pool would count them on other threads, so a
-        // suppressed realization runs serially on the thread that holds the guard. Captures are
-        // rare, so the lost parallelism is irrelevant.
-        if (allow_parallel && !failures &&
-            !prosper::diagnostics::perf::thread_draw_drop_suppression())
-            items = realize_gpustate_draws_parallel(
-                st, max_shader_dwords, log, retain_shared_shader_words,
-                &parallel_attempted);
-        if (!parallel_attempted) {
-            for (size_t i = 0; i < st.draws.size(); i++) {
-                DrawItem it;
-                OperationRealizationFailure failure;
-                if (realize_draw_item(st.state_at_draw(i), &st.draws[i], st.draws[i].index_count,
-                                      max_shader_dwords, log, it,
-                                      failures ? &failure : nullptr,
-                                      retain_shared_shader_words)) {
-                    it.draw_index = i;
-                    it.command_order = st.draws[i].command_order;
-                    items.push_back(std::move(it));
-                } else if (failures) {
-                    failure.index = i;
-                    failure.command_order = st.draws[i].command_order;
-                    failures->push_back(std::move(failure));
-                }
-            }
-        }
-    } else {
-        // A forced folded capture still needs an explanation for every earlier semantic draw that
-        // the execution policy omits. Diagnose those draws without adding them to the realized list.
-        if (failures && st.draws.size() > 1) {
-            for (size_t i = 0; i + 1 < st.draws.size(); ++i) {
-                DrawItem ignored;
-                OperationRealizationFailure failure;
-                const bool would_realize = realize_draw_item(
-                    st.state_at_draw(i), &st.draws[i], st.draws[i].index_count,
-                    max_shader_dwords, log, ignored, &failure,
-                    retain_shared_shader_words);
-                if (would_realize) failure.reason = RealizationFailureReason::Filtered;
+    bool parallel_attempted = false;
+    // SuppressDrawDropCounting is thread-local, and a capture's re-realization must not
+    // count its drops again (#3951). The worker pool would count them on other threads, so a
+    // suppressed realization runs serially on the thread that holds the guard. Captures are
+    // rare, so the lost parallelism is irrelevant.
+    if (allow_parallel && !failures &&
+        !prosper::diagnostics::perf::thread_draw_drop_suppression())
+        items = realize_gpustate_draws_parallel(
+            st, max_shader_dwords, log, retain_shared_shader_words,
+            &parallel_attempted);
+    if (!parallel_attempted) {
+        for (size_t i = 0; i < st.draws.size(); i++) {
+            DrawItem it;
+            OperationRealizationFailure failure;
+            if (realize_draw_item(st.state_at_draw(i), &st.draws[i], st.draws[i].index_count,
+                                  max_shader_dwords, log, it,
+                                  failures ? &failure : nullptr,
+                                  retain_shared_shader_words)) {
+                it.draw_index = i;
+                it.command_order = st.draws[i].command_order;
+                items.push_back(std::move(it));
+            } else if (failures) {
                 failure.index = i;
                 failure.command_order = st.draws[i].command_order;
                 failures->push_back(std::move(failure));
             }
         }
-        // Default: render the submit's last draw from the folded end state as a single item.
-        DrawItem it;
-        const GpuState::Draw& last = st.draws.back();
-        OperationRealizationFailure failure;
-        if (realize_draw_item(st, &last, last.index_count, max_shader_dwords, log, it,
-                              failures ? &failure : nullptr,
-                              retain_shared_shader_words)) {
-            it.draw_index = st.draws.size() - 1;
-            it.command_order = last.command_order;
-            items.push_back(std::move(it));
-        } else if (failures) {
-            failure.index = st.draws.size() - 1;
-            failure.command_order = last.command_order;
-            failures->push_back(std::move(failure));
-        }
     }
-    if (PROSPER_ENV_ON("PROSPER_DRAWLOG")) { fprintf(stderr, "[exec] draws=%zu perdraw=%d -> %zu item(s): raw index_counts=[",
-        st.draws.size(), (int)perdraw, items.size());
+    if (PROSPER_ENV_ON("PROSPER_DRAWLOG")) { fprintf(stderr, "[exec] draws=%zu -> %zu item(s): raw index_counts=[",
+        st.draws.size(), items.size());
         for (size_t i = 0; i < st.draws.size(); i++) fprintf(stderr, "%s%u%s", i?",":"", st.draws[i].index_count,
                                                              st.draws[i].indexed ? "i" : "");
         fprintf(stderr, "] items:");
