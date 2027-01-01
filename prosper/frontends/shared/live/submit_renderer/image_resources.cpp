@@ -1376,8 +1376,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool sampled_source_f16 =
                   r.format == prosper::gpu::DataFormat::Float16 &&
                   (sampled_source_bpt == 2 || sampled_source_bpt == 4 || sampled_source_bpt == 8);
+              // Metadata whose layout nobody knows (single-sample HTILE) is not read at all: such an
+              // image is decoded as plain texels, so its base bytes decide every pixel.
+              const bool unread_metadata = r.compression_enabled &&
+                                           !prosper::gpu::gpu_capture_dcc_metadata_footprint(r);
               const bool sampled_source_f32 =
-                  r.cls == RC::Texture && r.img_dim != 3u && !r.compression_enabled &&
+                  r.cls == RC::Texture && r.img_dim != 3u &&
+                  (!r.compression_enabled || unread_metadata) &&
                   r.format == prosper::gpu::DataFormat::Float32 &&
                   (sampled_source_bpt == 4 || sampled_source_bpt == 8 ||
                    sampled_source_bpt == 16);
@@ -1943,7 +1948,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.is_storage_image,
                       PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") != nullptr,
                       !r.compression_enabled || persistent_dcc_uncompressed ||
-                          persistent_dcc_fast_clear,
+                          persistent_dcc_fast_clear || unread_metadata,
                       persistent_decode_limit, persistent_source_size);
               const bool retained_depth_cube_cache_eligible =
                   retained_depth_cube_cache_candidate &&
@@ -2977,7 +2982,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       matching_entry->second.source_addr == persistent_source_addr &&
                       matching_entry->second.source_size == persistent_source_size;
                   const bool compression_supported = !r.compression_enabled ||
-                      persistent_dcc_uncompressed || persistent_dcc_fast_clear;
+                      persistent_dcc_uncompressed || persistent_dcc_fast_clear ||
+                      unread_metadata;
                   const bool cache_disabled =
                       PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") != nullptr;
                   const TextureDecodeMissReason miss_reason = texture_decode_miss_reason(
