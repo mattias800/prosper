@@ -329,8 +329,8 @@ void expect_padded_guest_rows(const std::vector<uint8_t>& backing, uint32_t base
 
 TEST(ComputeLinearRowPitch, ComputeProducerSeedsComputeConsumer) {
     struct CopiedHome {
-        CopiedHome() { prosper::frontend::results_stored_in_place() = false; }
-        ~CopiedHome() { prosper::frontend::results_stored_in_place() = true; }
+        CopiedHome() { prosper::frontend::linear_stores_enabled() = false; }
+        ~CopiedHome() { prosper::frontend::linear_stores_enabled() = true; }
     } copied_home;
     auto& backing = keep_alive(size_t(Pitch) * H, Poison);
     constexpr uint32_t Base = 0x30000000u;

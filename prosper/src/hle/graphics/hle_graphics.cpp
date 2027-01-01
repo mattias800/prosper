@@ -735,6 +735,8 @@ void videoout_reset_front() {
 }
 
 bool videoout_copy_buffer(const VideoOutBufferSnapshot& expected, std::vector<uint8_t>& out) {
+    if (size_t pending = 0; videoout_buffer_bytes(expected, pending))
+        host::await_pending_gpu_writes(expected.address, pending);   // not under the lock
     std::lock_guard<std::mutex> lk(g_display_mx);
     VideoOutBufferSnapshot current;
     if (!videoout_buffer_snapshot_locked(expected.buffer_index, current) ||

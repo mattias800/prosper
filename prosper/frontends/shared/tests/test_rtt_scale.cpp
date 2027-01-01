@@ -83,6 +83,9 @@ TEST(RttScale, Contract) {
     CHECK(rtt_scaled_axis(684, 3) == 228);
     CHECK(rtt_scaled_axis(1, 3) == 1);
     CHECK(rtt_scaled_extent_compatible(1216, 684, 405, 228, 3));
+    CHECK(prosper::frontend::rtt_extent_serves(1216, 684, 1216, 684, 1));
+    CHECK(prosper::frontend::rtt_extent_serves(1216, 684, 405, 228, 3));
+    CHECK(!prosper::frontend::rtt_extent_serves(1216, 684, 960, 540, 3));
     CHECK(rtt_sampled_extent_compatible(1216, 684, 405, 228, 3, true));
     CHECK(!rtt_sampled_extent_compatible(1216, 684, 405, 228, 3, false));
     CHECK(!rtt_sampled_extent_compatible(1216, 684, 406, 228, 3, true));

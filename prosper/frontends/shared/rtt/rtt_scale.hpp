@@ -52,6 +52,13 @@ constexpr bool rtt_scaled_extent_compatible(uint32_t requested_w, uint32_t reque
            rtt_scaled_axis(requested_h, render_scale) == cached_h;
 }
 
+// Whether the pixels of a target are of use to a view of the requested extent.
+constexpr bool rtt_extent_serves(uint32_t requested_w, uint32_t requested_h, uint32_t cached_w,
+                                 uint32_t cached_h, uint32_t render_scale) {
+    return (requested_w == cached_w && requested_h == cached_h) ||
+           rtt_scaled_extent_compatible(requested_w, requested_h, cached_w, cached_h, render_scale);
+}
+
 // A sampled descriptor can bind the renderer's reduced-resolution image directly: normalized
 // sampling naturally maps the guest view onto the smaller image. Exact extents are always valid;
 // a mismatch is valid only when it was produced by the configured render scale. Storage images and

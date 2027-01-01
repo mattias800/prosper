@@ -9018,9 +9018,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::frontend::restore_guest_component_order(live_target);
                 // A target of another extent is not this view's: the check below skips it.
                 bool restored_bits = false;
-                if ((live_target.width == r->width && live_target.height == r->height) ||
-                    prosper::frontend::rtt_scaled_extent_compatible(
-                        r->width, r->height, live_target.width, live_target.height, render_scale)) {
+                if (prosper::frontend::rtt_extent_serves(r->width, r->height, live_target.width,
+                                                         live_target.height, render_scale)) {
                     using prosper::frontend::FoldedTarget;
                     const auto folded = prosper::frontend::restore_folded_target_bits(
                         live_target, r->format, r->num_components, bi.storage);

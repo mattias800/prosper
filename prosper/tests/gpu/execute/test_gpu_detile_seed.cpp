@@ -133,7 +133,10 @@ void take_row(std::vector<uint32_t>& to, const std::vector<uint32_t>& from, uint
 }   // namespace
 
 TEST(GpuDetileSeed, ReadsTheGuestsPagesAndKeptResults) {
-    live::results_stored_in_place() = false;   // nothing is kept otherwise
+    struct KeptAside {
+        KeptAside() { live::results_stored_in_place() = false; }
+        ~KeptAside() { live::results_stored_in_place() = true; }
+    } kept_aside;
     if (!prosper::host::direct_memory_export_available())
         GTEST_SKIP() << "no access to /dev/udmabuf";
     prosper::test::DeferredResultMapping memory(3 * kSlot);

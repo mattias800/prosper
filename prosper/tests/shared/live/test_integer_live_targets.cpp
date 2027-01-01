@@ -5,6 +5,7 @@
 #include "gpu/capture/color_target_formats.hpp"
 #include "gpu/execute/renderer_volume_publication.hpp"
 #include "shared/live/live_target_format.hpp"
+#include "shared/rtt/rtt_scale.hpp"
 #include <limits>
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -61,7 +62,9 @@ void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
             snapshot.format = format;
             snapshot.guest_format = static_cast<uint32_t>(guest_format);
         // As the renderer does it: no readback of an image of another extent.
-            if (!wanted.width || (wanted.width == extent.width && wanted.height == extent.height))
+            if (!wanted.width ||
+                prosper::frontend::rtt_extent_serves(wanted.width, wanted.height, extent.width,
+                                                     extent.height, wanted.render_scale))
                 snapshot.pixels = held;
             pixels_handed_over = snapshot.pixels != nullptr;
             return true;

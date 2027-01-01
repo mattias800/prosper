@@ -991,9 +991,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             snapshot.width = surface.w;
             snapshot.height = surface.h;
             snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
-            if (wanted.width && (surface.w != wanted.width || surface.h != wanted.height) &&
-                !prosper::frontend::rtt_scaled_extent_compatible(
-                    wanted.width, wanted.height, surface.w, surface.h, wanted.render_scale))
+            if (wanted.width &&
+                !prosper::frontend::rtt_extent_serves(wanted.width, wanted.height, surface.w,
+                                                      surface.h, wanted.render_scale))
                 return true;
             const uint32_t bytes_per_pixel = prosper::test::backend_color_bytes_per_pixel(format);
             const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
