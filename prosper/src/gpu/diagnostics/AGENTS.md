@@ -188,6 +188,9 @@ lost draws. `[draw-disposition] ... dropped=` starts at the renderer's pass loop
 `draw_constant_watch` (`PROSPER_WATCH_CONSTANTS`) logs chosen pixel shader constants each time they
 change. Reach for it when a picture is black, faded or blown out and every pass before the last one
 looks right: the game may be asking for exactly that.
+If the constants are sane and a bundle replays correctly, `PROSPER_DUMP_DRAW_IMAGES=<w>x<h>x<d>:<ms>`
+(`tests/fixtures/draw_image_dump.h`) writes the images the draw is really given: neither the bundle nor a
+persistent dump shows a stale upload or a kept compute image that stands in for guest memory.
 
 `vk_object_names.hpp` is the odd one out here and worth a line: it is not a census or a trace but a
 naming shim, giving guest shader modules a `vkSetDebugUtilsObjectNameEXT` name so an external tool —

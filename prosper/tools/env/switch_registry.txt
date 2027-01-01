@@ -267,6 +267,7 @@ PROSPER_DUMP_COMPUTE_SPIRV  unclassified
 PROSPER_DUMP_CONTENT  unclassified
 PROSPER_DUMP_DISPATCH_SPIRV  unclassified
 PROSPER_DUMP_DRAWSTEPS  unclassified
+PROSPER_DUMP_DRAW_IMAGES  diagnostic  # writes every image that one draw samples, as the GPU has it right before the draw
 PROSPER_DUMP_PASS  unclassified
 PROSPER_DUMP_PASS_EVERY  unclassified
 PROSPER_DUMP_PERSISTENT  unclassified

@@ -75,6 +75,7 @@ if(TARGET Vulkan::Vulkan)
     test_mesh_backend
     test_mimg_nsa_forms_render
     test_mip_assembly_barrier
+    test_draw_image_dump
     test_multidraw_render
     test_native_bc_upload
     test_native_mask_participation_exec

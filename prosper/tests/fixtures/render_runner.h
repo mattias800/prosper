@@ -7802,6 +7802,7 @@ inline uint64_t backend_pass_source_submit(std::span<const BackendDraw> draws) {
 #include "fixtures/owned_graphics_wave_gpu.h"
 #include "fixtures/ngg_launch_store.h"
 #include "fixtures/ngg_subgroup_gpu.h"
+#include "fixtures/draw_image_dump.h"
 
 inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> draws,
                                                   uint32_t W, uint32_t H,
@@ -9963,6 +9964,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     const VkDeviceSize range_residency_limit = resident_render_buffer_range_limit();
     std::vector<SharedTextureUpload> texture_uploads;
+    const bool dump_draw_images = draw_image_dump().armed(color_target);   // PROSPER_DUMP_DRAW_IMAGES
+    std::vector<DrawImageDump::Image> draw_images;
     texture_uploads.reserve(std::min<size_t>(draws.size() * 2, 1024));
     std::unordered_map<TextureUploadKey, size_t, TextureUploadKeyHash> texture_upload_indices;
     texture_upload_indices.reserve(std::min<size_t>(draws.size() * 2, 1024));
@@ -12488,6 +12491,18 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         : descriptor_upload.borrowed_ds_feedback
                             ? self_depth_layout
                             : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    if (dump_draw_images && !r.is_storage_image &&
+                        !descriptor_upload.borrowed_ds)
+                        draw_images.push_back(
+                            {di, r.set, r.binding, descriptor_upload.image,
+                             backend_color_format(r.texture_format),
+                             {r.tw, r.th, r.td},
+                             image_layout,
+                             descriptor_upload.borrowed_compute  ? "a compute result"
+                             : descriptor_upload.borrowed_target ? "a target"
+                             : descriptor_upload.persistent_hit  ? "a kept texture"
+                                                                 : "an upload",
+                             r.persistent_render_target_id});
                     draw_dii[i] = {shared_texture_bindings[binding_index].sampler,
                               shared_texture_bindings[binding_index].view, image_layout};
                     draw_wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; draw_wr[i].dstBinding = r.binding; draw_wr[i].descriptorCount = 1;
@@ -13226,8 +13241,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // without that it answers only for the few passes that happened to end a batch.
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
     const bool measures_every_pass = PROSPER_ENV_ON("PROSPER_DRAW_STATS");
+    if (dump_draw_images) draw_images = draw_image_dump().choose(draw_images, color_target);
+    const bool write_draw_images = dump_draw_images && (!draw_images.empty() ||
+                                                        draw_image_dump().follows(color_target));
     const bool flush_now = !submission_batch || synchronous_results_requested ||
-                           flush_submission_batch || measures_every_pass;
+                           flush_submission_batch || measures_every_pass || write_draw_images;
     if (fragment_draw_batch && flush_now)
         fragment_draw_batch->prepare_completed_observations(std::span<const DV>(dv));
     // Attributed in the same order the condition above evaluates, so exactly one bucket is charged
@@ -13958,6 +13976,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     };
     if (fragment_draw_batch) fragment_draw_batch->record(cmd, std::span<const DV>(dv));
     if (ngg_batch) ngg_batch->record(cmd, active_submission, std::span<DV>(dv));
+    if (write_draw_images) {
+        draw_image_dump().note_pass(draws, draw_images, color_target, {W, H}, FMT);
+        draw_image_dump().record(ctx, cmd, std::move(draw_images));
+    }
     if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ true);
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     for (size_t di = 0; di < dv.size(); di++) {
@@ -14819,6 +14841,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     if (fragment_draw_batch && flush_now && batch_completed)
         fragment_draw_batch->report_completed_observations();
 
+    if (draw_image_dump().pending()) draw_image_dump().write(ctx, batch_completed);
     if (cached_ds && flush_now && batch_completed)
         report_ds_values(ds_key, *cached_ds, "after a pass", depth_may_be_written);
     // Fragment-funnel readback (PROSPER_DRAW_STATS): one line per realized draw showing where its

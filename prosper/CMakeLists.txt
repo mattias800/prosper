@@ -7381,6 +7381,14 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      prosper_add_gtest(test_draw_image_dump
+        SOURCES tests/render/test_draw_image_dump.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        ENVIRONMENT PROSPER_DUMP_DRAW_IMAGES=2x2x1:0
+                    PROSPER_FRAME_DIR=${CMAKE_CURRENT_BINARY_DIR}/draw_image_dump)
+      file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/draw_image_dump)
+
       # The address-watch matcher's edge cases (exclusive end, empty range, UINT64_MAX wrap).
       prosper_add_gtest(test_compute_address_watch
         SOURCES tests/gpu/test_compute_address_watch.cpp
