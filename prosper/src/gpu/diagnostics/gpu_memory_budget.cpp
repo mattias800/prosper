@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 namespace prosper::gpu {
@@ -77,6 +78,19 @@ const char* pressure_label(uint64_t held, uint64_t heap_size) {
     return "";
 }
 
+// What of `held` prosper asked the driver for. Imported pages are the guest's own RAM: binding them
+// in place takes nothing from the heap their memory type belongs to.
+uint64_t own_bytes(uint32_t heap, uint64_t held) {
+    return held - std::min(held, g_imported[heap].load(std::memory_order_relaxed));
+}
+
+std::string imported_label(uint32_t heap, uint64_t held) {
+    const uint64_t imported = held - own_bytes(heap, held);
+    return imported
+               ? ", " + std::to_string(imported >> 20) + " MiB of it guest memory bound in place"
+               : std::string();
+}
+
 }  // namespace
 
 void set_device_heaps(const uint32_t* type_heap_index, uint32_t type_count,
@@ -114,8 +128,7 @@ bool device_allocation_fits(uint32_t memory_type, uint64_t bytes) {
     if (memory_type >= g_type_count) return true;
     const uint32_t heap = g_type_heap[memory_type];
     if (heap >= g_heap_count || heap >= kMaxHeaps) return true;
-    const uint64_t all = g_held[heap].load(std::memory_order_relaxed);
-    const uint64_t held = all - std::min(all, g_imported[heap].load(std::memory_order_relaxed));
+    const uint64_t held = own_bytes(heap, g_held[heap].load(std::memory_order_relaxed));
     return held <= g_heap_size[heap] && bytes <= g_heap_size[heap] - held;
 }
 
@@ -168,15 +181,14 @@ void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes, bo
     if (!g_next_step[heap].compare_exchange_strong(observed, advanced, std::memory_order_relaxed))
         return;   // another thread is printing this crossing
 
-    std::fprintf(stderr,
-                 "[gpu-mem] prosper holds %llu MiB on heap %u of %llu MiB (peak %llu MiB)%s\n",
-                 (unsigned long long)(held >> 20), heap,
-                 (unsigned long long)(heap_size >> 20),
-                 (unsigned long long)(g_peak[heap].load(std::memory_order_relaxed) >> 20),
-                 pressure_label(held, heap_size));
+    std::fprintf(
+        stderr, "[gpu-mem] prosper holds %llu MiB on heap %u of %llu MiB (peak %llu MiB%s)%s\n",
+        (unsigned long long)(held >> 20), heap, (unsigned long long)(heap_size >> 20),
+        (unsigned long long)(g_peak[heap].load(std::memory_order_relaxed) >> 20),
+        imported_label(heap, held).c_str(), pressure_label(own_bytes(heap, held), heap_size));
     // Who has it, at half and at every further tenth.
     static std::array<std::atomic<uint64_t>, kMaxHeaps> named_at{};
-    const uint64_t tenths = heap_size ? held * 10ull / heap_size : 0;
+    const uint64_t tenths = heap_size ? own_bytes(heap, held) * 10ull / heap_size : 0;
     uint64_t named = named_at.at(heap).load(std::memory_order_relaxed);
     if (tenths >= 5 && tenths > named &&
         named_at.at(heap).compare_exchange_strong(named, tenths, std::memory_order_relaxed))
@@ -275,13 +287,13 @@ void report_device_memory(const char* why) {
     }
     for (uint32_t i = 0; i < heaps; i++) {
         const uint64_t held = g_held[i].load(std::memory_order_relaxed);
-        std::fprintf(stderr,
-                     "[gpu-mem] %s: heap %u is %llu MiB; prosper holds %llu MiB (peak %llu MiB)%s\n",
-                     why ? why : "report", i,
-                     (unsigned long long)(sizes[i] >> 20),
-                     (unsigned long long)(held >> 20),
-                     (unsigned long long)(g_peak[i].load(std::memory_order_relaxed) >> 20),
-                     pressure_label(held, sizes[i]));
+        std::fprintf(
+            stderr,
+            "[gpu-mem] %s: heap %u is %llu MiB; prosper holds %llu MiB (peak %llu MiB%s)%s\n",
+            why ? why : "report", i, (unsigned long long)(sizes[i] >> 20),
+            (unsigned long long)(held >> 20),
+            (unsigned long long)(g_peak[i].load(std::memory_order_relaxed) >> 20),
+            imported_label(i, held).c_str(), pressure_label(own_bytes(i, held), sizes[i]));
     }
     // Say what the numbers do NOT cover, every time they are printed. On an integrated GPU these
     // heaps are shared with the compositor, so "prosper holds far less than the heap" is not on its

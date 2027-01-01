@@ -295,6 +295,23 @@ TEST(GpuMemoryBudget, Contract) {
 }
 
 // What a site still holds, whoever had the memory before and however it was freed.
+// The guest's own RAM, bound in place, is counted and named but fills no heap.
+TEST(GpuMemoryBudget, ImportedGuestMemoryIsNoPressure) {
+    constexpr uint64_t kSize = 64 * kMiB;
+    const uint32_t type_heap = 0;
+    set_device_heaps(&type_heap, 1, &kSize, 1);
+    const uint64_t own = device_bytes_held(0);
+    ASSERT_LT(own, kSize / 2);
+    note_device_alloc(0xa00, 0, kSize, /*imported=*/true);
+    testing::internal::CaptureStderr();
+    report_device_memory("imported");
+    const std::string output = testing::internal::GetCapturedStderr();
+    note_device_free(0xa00);
+    const std::string line = output.substr(0, output.find('\n'));
+    EXPECT_NE(line.find("64 MiB of it guest memory bound in place"), std::string::npos) << output;
+    EXPECT_EQ(line.find("OF THE HEAP"), std::string::npos) << output;
+}
+
 TEST(DeviceMemoryHolders, AreTheSitesWhoseMemoryWasNotGivenBack) {
     const auto held_by = [](const std::source_location& where) {
         for (const DeviceAllocationSite& site : device_allocation_sites())

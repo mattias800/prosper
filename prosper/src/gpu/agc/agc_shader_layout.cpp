@@ -711,10 +711,7 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
                 return tiled_volume_mip_layout(d.width, d.height, d.depth, fi.bytes_per_block,
                                                d.tile_mode, d.max_mip, level);
             };
-            // Level zero in the tail of a deep SW_64KB_S volume has no evidence yet.
-            const bool sliced = d.tile_mode == static_cast<uint32_t>(TileMode::Sw64KbRX);
-            if (!d.max_mip || !level_layout(d.base_level).supported ||
-                (level_layout(0).in_tail && !sliced)) {
+            if (!d.max_mip || !level_layout(d.base_level).supported) {
                 view.supported = unshifted_view_supported();
                 if (view.supported && d.max_mip) warn_plain_level_zero_of_volume_chain(d);
                 return view;
@@ -788,10 +785,11 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
                 chain_shape ? tiled_volume_mip_layout(elements_x, elements_y, d.depth,
                                                       fi.bytes_per_block, d.tile_mode, d.max_mip, 0)
                             : TiledVolumeMipLayout{};
-            // An SW_64KB_S allocation whose level zero is in the tail is the case above or a deeper
-            // volume, which has no evidence yet.
-            if (!chain.supported ||
-                (chain.in_tail && d.tile_mode != static_cast<uint32_t>(TileMode::Sw64KbRX))) {
+            // A volume deeper than one block whose level zero is in the tail is placed like the
+            // small levels of a larger one: a whole tail per slab. CONFIDENCE: HIGH -- Silent Hill
+            // 2's 64x64x64 BC1 volume, where each level read this way is the average of the one
+            // above it.
+            if (!chain.supported) {
                 view.supported = false;
                 return view;
             }
