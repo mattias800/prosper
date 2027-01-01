@@ -153,8 +153,7 @@ TEST(KernelSemaWakeups, SemaphoresMadeAfterRacingDeletesAreSeparate) {
         const uint64_t sema = api().make(1);
         std::vector<std::thread> waiters;
         waiters.reserve(3);
-        for (int i = 0; i < 3; ++i)
-            waiters.emplace_back([&] { api().wait(sema, 1, 0, 0, 0, 0); });
+        for (int i = 0; i < 3; ++i) waiters.emplace_back([&] { api().wait(sema, 1, 0, 0, 0, 0); });
         api().destroy(sema, 0, 0, 0, 0, 0);
         for (auto& t : waiters) t.join();
     }

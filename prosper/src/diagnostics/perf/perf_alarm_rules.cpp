@@ -616,17 +616,18 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
         a.detail = format("copied=%.0fMiB flips=%llu rate=%.0fMiB/s sites=%s",
                           copy_bytes / kMiB, (unsigned long long)w.flips,
                           per_second(copy_bytes, w.seconds) / kMiB, sites.c_str());
-        a.hint = "every guest frame costs this many bytes of CPU copying, independent of frame "
-                 "rate: usually a residency or dirty-tracking gap re-copying what did not change "
-                 "(storage-materialize: storage images re-staged per dispatch; rtt-snapshot: "
-                 "render targets re-read to the CPU; guest-scanout: the CPU present fallback; "
-                 "draw-buffer-stage: a draw's buffer copied because guest memory could not be "
-                 "borrowed for it, see PROSPER_RENDER_TIMING=detail's [render-timing] buffer "
-                 "lines with direct=0; draw-buffer-upload: the backend's copy for a draw, by address in "
-                 "the [host-buffers] exit lines, where address 0 is what prosper made itself). "
-                 "@MiB/call separates bigger copies from more copies; next: the "
-                 "[transfer-pressure] exit line, [storage-materialize]/[gpu-seed-refused], "
-                 "[tile-census] for detile; cf. #3871, #3926";
+        a.hint =
+            "every guest frame costs this many bytes of CPU copying, independent of frame "
+            "rate: usually a residency or dirty-tracking gap re-copying what did not change "
+            "(storage-materialize: storage images re-staged per dispatch; rtt-snapshot: "
+            "render targets re-read to the CPU; guest-scanout: the CPU present fallback; "
+            "draw-buffer-stage: a draw's buffer copied because guest memory could not be "
+            "borrowed for it, see PROSPER_RENDER_TIMING=detail's [render-timing] buffer "
+            "lines with direct=0; draw-buffer-upload: the backend's copy for a draw, by address in "
+            "the [host-buffers] exit lines, where address 0 is what prosper made itself). "
+            "@MiB/call separates bigger copies from more copies; next: the "
+            "[transfer-pressure] exit line, [storage-materialize]/[gpu-seed-refused], "
+            "[tile-census] for detile; cf. #3871, #3926";
         out.push_back(std::move(a));
     }
     {

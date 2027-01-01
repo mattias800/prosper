@@ -34,7 +34,8 @@ TEST(MemoryPool, TakesPiecesOnlyWhenTheyAreEnough) {
     pool.expand(0x100000, 0x20000);
     pool.expand(0x200000, 0x30000);
     EXPECT_TRUE(pool.take(0x60000, 0, {}).empty());
-    EXPECT_EQ(pool.take(0x28000, 0, {}), (Pieces{{0x200000, 0x28000}})) << "one piece if there is one";
+    EXPECT_EQ(pool.take(0x28000, 0, {}), (Pieces{{0x200000, 0x28000}}))
+        << "one piece if there is one";
     const std::vector<MemoryPool::Mapped> first{{0x200000, 0x28000}};
     EXPECT_EQ(pool.take(0x28000, 0, first), (Pieces{{0x100000, 0x20000}, {0x228000, 0x8000}}));
     EXPECT_EQ(pool.take(0x30000, 0, {}), (Pieces{{0x200000, 0x30000, true}})) << "has old bytes";
@@ -59,7 +60,9 @@ uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, 
     EXPECT_NE(function, nullptr) << name;
     return function ? function(a, b, c, d, e, 0) : ~0ull;
 }
-volatile uint32_t& word(uint64_t at) { return *reinterpret_cast<volatile uint32_t*>(at); }
+volatile uint32_t& word(uint64_t at) {
+    return *reinterpret_cast<volatile uint32_t*>(at);
+}
 
 TEST(MemoryPoolCalls, CommittedMemoryIsDirectMemory) {
     register_builtin_hle();
@@ -67,9 +70,11 @@ TEST(MemoryPoolCalls, CommittedMemoryIsDirectMemory) {
     constexpr uint64_t kGranule = 0x10000, kReserved = 8 * kGranule;
     uint64_t expanded = 0, base = 0;
     ASSERT_EQ(call("sceKernelMemoryPoolExpand", 0, ~0ull >> 1, 4 * kGranule, kGranule,
-                   reinterpret_cast<uint64_t>(&expanded)), 0u);
+                   reinterpret_cast<uint64_t>(&expanded)),
+              0u);
     ASSERT_EQ(call("sceKernelMemoryPoolReserve", 0, kReserved, kReserved, 0,
-                   reinterpret_cast<uint64_t>(&base)), 0u);
+                   reinterpret_cast<uint64_t>(&base)),
+              0u);
     const auto commit = [&](uint64_t at, uint64_t bytes) {
         return call("sceKernelMemoryPoolCommit", base + at, bytes, 0xc, 0x32, 0);
     };

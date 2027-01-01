@@ -112,8 +112,9 @@ std::optional<uint32_t> program_reads_user_data_address(std::span<const uint32_t
         for (uint32_t source = 0; source < in.n_src; ++source) {
             const Operand& read = in.src[source];
             if (read.kind != OperandKind::SGPR || read.value > 1) continue;
-            const bool wide = in.fmt == Rdna2Format::SMEM ? source == 0   // its base, not its offset
-                                                          : scalar_alu_source_words(in, source) > 1;
+            const bool wide = in.fmt == Rdna2Format::SMEM
+                                  ? source == 0   // its base, not its offset
+                                  : scalar_alu_source_words(in, source) > 1;
             const bool pair = wide && read.value == 0;
             if (!written[read.value] || (pair && !written[1])) return in.pc;
         }

@@ -1378,14 +1378,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   (sampled_source_bpt == 2 || sampled_source_bpt == 4 || sampled_source_bpt == 8);
               // Metadata whose layout nobody knows (single-sample HTILE) is not read at all: such an
               // image is decoded as plain texels, so its base bytes decide every pixel.
-              const bool unread_metadata = r.compression_enabled &&
-                                           !prosper::gpu::gpu_capture_dcc_metadata_footprint(r);
+              const bool unread_metadata =
+                  r.compression_enabled && !prosper::gpu::gpu_capture_dcc_metadata_footprint(r);
               const bool sampled_source_f32 =
                   r.cls == RC::Texture && r.img_dim != 3u &&
                   (!r.compression_enabled || unread_metadata) &&
                   r.format == prosper::gpu::DataFormat::Float32 &&
-                  (sampled_source_bpt == 4 || sampled_source_bpt == 8 ||
-                   sampled_source_bpt == 16);
+                  (sampled_source_bpt == 4 || sampled_source_bpt == 8 || sampled_source_bpt == 16);
               const bool native_unorm16 = r.format == prosper::gpu::DataFormat::Unorm16 &&
                                           !fr.is_storage_image &&
                                           native_texel_format(r) != VK_FORMAT_UNDEFINED;
@@ -1941,15 +1940,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       ? copy_dcc_metadata(dst, bytes)
                       : copy_resource(dst, persistent_source_addr, bytes);
               };
-              const bool guest_persistent_cache_eligible =
-                  persistent_texture_decode_cache_eligible(
-                      persistent_sampled_texture && !retained_depth_cube_gpu,
-                      resource_compute_image_hit || resource_compute_depth_hybrid,
-                      fr.is_storage_image,
-                      PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") != nullptr,
-                      !r.compression_enabled || persistent_dcc_uncompressed ||
-                          persistent_dcc_fast_clear || unread_metadata,
-                      persistent_decode_limit, persistent_source_size);
+              const bool guest_persistent_cache_eligible = persistent_texture_decode_cache_eligible(
+                  persistent_sampled_texture && !retained_depth_cube_gpu,
+                  resource_compute_image_hit || resource_compute_depth_hybrid, fr.is_storage_image,
+                  PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") != nullptr,
+                  !r.compression_enabled || persistent_dcc_uncompressed ||
+                      persistent_dcc_fast_clear || unread_metadata,
+                  persistent_decode_limit, persistent_source_size);
               const bool retained_depth_cube_cache_eligible =
                   retained_depth_cube_cache_candidate &&
                   !PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") &&
@@ -2982,8 +2979,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       matching_entry->second.source_addr == persistent_source_addr &&
                       matching_entry->second.source_size == persistent_source_size;
                   const bool compression_supported = !r.compression_enabled ||
-                      persistent_dcc_uncompressed || persistent_dcc_fast_clear ||
-                      unread_metadata;
+                                                     persistent_dcc_uncompressed ||
+                                                     persistent_dcc_fast_clear || unread_metadata;
                   const bool cache_disabled =
                       PROSPER_ENV_VALUE("PROSPER_NO_TEXTURE_DECODE_CACHE") != nullptr;
                   const TextureDecodeMissReason miss_reason = texture_decode_miss_reason(

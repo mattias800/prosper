@@ -368,14 +368,14 @@ TEST(ComputeLinearRowPitch, TheGpuStoresPaddedRowsInPlace) {
         EXPECT_EQ(image[PaddedSpan], Poison);
         // Another program reads them from there.
         std::vector<uint32_t> out;
-        ASSERT_TRUE(sample_into(linear_image(image, size_t(Pitch) * H, ResourceClass::Texture), out,
-                                91));
+        ASSERT_TRUE(
+            sample_into(linear_image(image, size_t(Pitch) * H, ResourceClass::Texture), out, 91));
         EXPECT_EQ(out, expected_values(Base));
         // And what the guest writes afterwards counts.
         const uint32_t changed = 0x12345678u;
         std::memcpy(image + Pitch, &changed, Bpt);
-        ASSERT_TRUE(sample_into(linear_image(image, size_t(Pitch) * H, ResourceClass::Texture), out,
-                                92));
+        ASSERT_TRUE(
+            sample_into(linear_image(image, size_t(Pitch) * H, ResourceClass::Texture), out, 92));
         EXPECT_EQ(out[W], changed) << "at " << at;
     }
 }

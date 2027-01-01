@@ -83,7 +83,8 @@ struct HostImageCensus {
         std::fprintf(
             stderr,
             "[host-images] the GPU read %llu images out of guest tiling: %llu from earlier "
-            "results, %llu in place, %llu from a copy; %llu linear images; %llu changing textures of draws in place; "
+            "results, %llu in place, %llu from a copy; %llu linear images; %llu changing textures "
+            "of draws in place; "
             "%llu volumes copied from compute images\n",
             static_cast<unsigned long long>(detiled.total()),
             static_cast<unsigned long long>(detiled.kept.load()),

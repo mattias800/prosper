@@ -10842,8 +10842,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool on_gpu =
                         needs_sampled_upload && !sampled_dcc_fast_clear && !bpb && !trace &&
                         native_texels && bi.mip_levels == 1 && !dim_cube_stacked &&
-                        !native_cube_sampled && !cube_face_as_2d &&
-                        !gpu_detile_disabled() &&
+                        !native_cube_sampled && !cube_face_as_2d && !gpu_detile_disabled() &&
                         bi.detile_seed.prepare(
                             ctx,
                             {.resource = r,
@@ -11462,8 +11461,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!trace && prosper::frontend::prepare_tail_store(
                                   ctx, bi, staging[i], staging_bytes[i], properties.limits))
                     continue;
-                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi))
-                    continue;
+                if (!trace && prosper::frontend::prepare_linear_store(ctx, bi)) continue;
                 if (!bi.storage_writeback || bi.alias_of != SIZE_MAX || bi.imported || bi.storage_write_mask ||
                     !bi.exact_storage_bytes() || !r ||
                     r->in_mip_tail ||

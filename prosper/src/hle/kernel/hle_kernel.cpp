@@ -3612,18 +3612,20 @@ HLE(k_sema_wait)   { // (sema, need, SceKernelUseconds* timeout) — timeout hon
         const timespec dl = abs_deadline_us(usec);
         result = sema_wait(*s, need, &dl);
         timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
-        const int64_t spent = std::max<int64_t>(0, (int64_t)(t1.tv_sec - t0.tv_sec) * 1000000
-                                                   + ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000);
+        const int64_t spent =
+            std::max<int64_t>(0, (int64_t)(t1.tv_sec - t0.tv_sec) * 1000000 +
+                                     ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000);
         *(uint32_t*)(uintptr_t)a2 = spent >= usec ? 0u : (uint32_t)(usec - spent);
     } else {
         result = sema_wait(*s, need, nullptr);
     }
     switch (result) {
         case SemaWait::Taken: return 0;
-        case SemaWait::TimedOut: return 0x8002003Cull;    // KERNEL_ERROR_ETIMEDOUT
-        case SemaWait::Deleted: break;                    // deleted under us -> EACCES
+        case SemaWait::TimedOut: return 0x8002003Cull;   // KERNEL_ERROR_ETIMEDOUT
+        case SemaWait::Deleted: break;   // deleted under us -> EACCES
     }
-    return 0x8002000Dull; }
+    return 0x8002000Dull;
+}
 HLE(k_sema_signal) {
     auto* s = sema_find(a0);
     if (!s) return prosper::hle::kSceKernelErrorESRCH;

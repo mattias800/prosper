@@ -126,8 +126,8 @@ struct ComputeWaitCensus {
                 std::fprintf(stderr, "[compute-waits] %llu dispatches, %.1f s: %s\n",
                              static_cast<unsigned long long>(n),
                              static_cast<double>(rows[i].nanoseconds.load()) / 1e9, names[i]);
-        std::vector<std::pair<std::pair<uint64_t, std::string_view>, Reason>> costly(reasons.begin(),
-                                                                                     reasons.end());
+        std::vector<std::pair<std::pair<uint64_t, std::string_view>, Reason>> costly(
+            reasons.begin(), reasons.end());
         std::ranges::sort(costly, std::ranges::greater{},
                           [](const auto& row) { return row.second.nanoseconds; });
         for (size_t i = 0; i < std::min<size_t>(costly.size(), 16); ++i) {

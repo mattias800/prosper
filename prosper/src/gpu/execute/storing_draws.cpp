@@ -224,10 +224,11 @@ Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgr
         if (const auto pc = program_reads_user_data_address(*source.words)) {
             static std::atomic<uint32_t> told{0};
             if (told.fetch_add(1, std::memory_order_relaxed) < 8)
-                std::fprintf(stderr,
-                             "[storing-draws] a program reads the address of its user data at pc %u, "
-                             "but no register has given one\n",
-                             *pc);
+                std::fprintf(
+                    stderr,
+                    "[storing-draws] a program reads the address of its user data at pc %u, "
+                    "but no register has given one\n",
+                    *pc);
             return {{}, "stores-without-target:user-data-address"};
         }
     const SourceProgram::Made& made = programs().made(source, launch);

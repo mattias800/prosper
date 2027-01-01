@@ -1841,13 +1841,14 @@ HLE(k_pool_commit) {
     }
     static std::atomic<int> noted{0};
     if (noted.fetch_add(1) < 4)
-        fprintf(stderr, "[memhle] sceKernelMemoryPoolCommit: 0x%llx of 0x%llx bytes are not in the "
-                        "pool and get ordinary memory, which the GPU cannot use in place (first 4 "
-                        "are printed)\n",
+        fprintf(stderr,
+                "[memhle] sceKernelMemoryPoolCommit: 0x%llx of 0x%llx bytes are not in the "
+                "pool and get ordinary memory, which the GPU cannot use in place (first 4 "
+                "are printed)\n",
                 (unsigned long long)(a1 - mapped), (unsigned long long)a1);
     uint64_t addr = a0 + mapped;
-    const uint64_t rc = k_map_flexible((uint64_t)(uintptr_t)&addr, a1 - mapped, a3, 0x10 /*SCE_KERNEL_MAP_FIXED*/,
-                                       0, 0);
+    const uint64_t rc = k_map_flexible((uint64_t)(uintptr_t)&addr, a1 - mapped, a3,
+                                       0x10 /*SCE_KERNEL_MAP_FIXED*/, 0, 0);
     MLOG("pool_commit addr=0x%llx len=0x%llx type=0x%llx prot=0x%llx -> 0x%llx (mapped 0x%llx)\n",
          (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2,
          (unsigned long long)a3, (unsigned long long)rc, (unsigned long long)addr);
