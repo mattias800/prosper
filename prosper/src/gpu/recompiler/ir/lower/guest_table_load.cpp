@@ -431,6 +431,8 @@ std::optional<bool> FlatCaseRoutes::guest_table() {
         return !global && exists ? b.ucmp(Op_IEqual, base.hi, b.uconst(high)) : 0u;
     };
     const uint32_t scratch = window(b.guest_scratch && b.guest_scratch_dynamic, 0x70000000u);
+    // The pushes of a traversal stand before its first ds_read_b32, which used to declare the memory.
+    if (!global && b.launch_reserves_lds) b.declare_lds();
     const uint32_t shared = window(b.lds_var != 0, 0x80000000u);
     uint32_t in_guest_memory = b.btrue();
     for (const uint32_t other : {scratch, shared})

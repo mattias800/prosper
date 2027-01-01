@@ -138,6 +138,12 @@ bool PendingMemoryQueue::renderer_write_can_land(const GuestMappingLease& lease,
     return false;
 }
 
+uint64_t PendingMemoryQueue::next_renderer_write(const GuestMappingLease& lease, uint64_t submit) {
+    if (!renderer_write_can_land(lease, {submit, UINT64_MAX})) return UINT64_MAX;
+    const PendingMemoryWrite& next = writes_[screened_];
+    return next.submit == submit ? next.cmd.stream_order : 0;
+}
+
 std::vector<PendingMemorySpan>
 PendingMemoryQueue::renderer_write_spans(PendingMemoryPlace place) const {
     std::vector<PendingMemorySpan> spans;

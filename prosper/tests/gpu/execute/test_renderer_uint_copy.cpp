@@ -52,19 +52,21 @@ TEST(RendererUintCopy, Contract) {
             prosper::test::BackendPersistentResourceGuard guard;
             auto* image = prosper::test::find_persistent_color_target(
                 address, width, 1, VK_FORMAT_R8G8B8A8_UNORM);
-            if (!image || !prosper::test::pin_persistent_color_target(
-                    address, width, 1, VK_FORMAT_R8G8B8A8_UNORM)) return false;
+            if (!image || !prosper::test::pin_persistent_color_target(address, width, 1,
+                                                                      VK_FORMAT_R8G8B8A8_UNORM))
+                return false;
             ++imports;
             result.width = matching_extent ? width : width / 2;
             result.height = 1;
             result.format = LiveTargetPixelFormat::Rgba8Unorm;
-            result.image = image->image; result.device = ctx.dev;
+            result.image = image->image;
+            result.device = ctx.dev;
             result.layout = image->layout;
             result.transfer_src = transfer_source;
             result.guest_format = guest_format;
             return true;
         },
-        [&](uint64_t addr) {
+        [&](uint64_t addr, void*) {
             CHECK(addr == address, "release names the pinned renderer target");
             ++releases;
             prosper::test::BackendPersistentResourceGuard guard;

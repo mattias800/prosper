@@ -3270,6 +3270,20 @@ bool resource_writes_queued_before(uint64_t command_order) {
     return p.inflight || p.q.has_renderer_write({t_submit_call, command_order});
 }
 
+uint64_t next_resource_write() {
+    PendQueue& p = pend_q();
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(p.mx);
+            p.cv.wait(lk, [&] { return p.inflight == 0; });
+            if (!p.q.has_renderer_write({t_submit_call})) return UINT64_MAX;
+        }
+        const GuestMappingLease lease;   // before the queue's lock
+        const std::scoped_lock lk(p.mx);
+        if (p.inflight == 0) return p.q.next_renderer_write(lease, t_submit_call);
+    }
+}
+
 extern "C" void prosper_gpu_drain_renderer_writes() {
     publish_resource_writes_before(UINT64_MAX);
 }

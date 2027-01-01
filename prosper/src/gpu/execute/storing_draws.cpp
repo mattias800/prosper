@@ -11,6 +11,7 @@
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/pm4/vgt_shader_stages.hpp"
 #include "gpu/recompiler/vertex_store_program.hpp"
+#include "gpu/state/pixel_shader_effect.hpp"
 #include "gpu/state/render_state.hpp"
 
 #include <algorithm>
@@ -290,7 +291,8 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
             if (taken) kept.push_back(std::move(draw));
         };
         // A draw without a state of its own takes the submit's, which is that of its end.
-        if (!draw.state || !draw.index_count || !draw.instance_count ||
+        // The counts of an indirect draw come later.
+        if (!draw.state || (!draw.indirect && (!draw.index_count || !draw.instance_count)) ||
             !shows_nothing(*draw.state)) {
             stays();
             continue;
@@ -298,8 +300,17 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
         const RenderState render = extract_render_state(*draw.state);
         SourceProgram* const vertex = render.es_addr ? programs().at(render.es_addr) : nullptr;
         SourceProgram* const pixel = render.ps_addr ? programs().at(render.ps_addr) : nullptr;
-        if (pixel && pixel->stores)
-            note_lost_draw_program("ps", render.ps_addr, "stores-without-target:pixel-program");
+        // The program of an earlier draw may still be bound: one that is wanted for its stores asks for it.
+        if (pixel && pixel->stores && !pixel_shader_cannot_affect_draw(*draw.state, true)) {
+            const bool both = vertex && vertex->stores;
+            RenderState alone = render;
+            if (both || !draw_without_targets(alone))
+                note_lost_draw_program("ps", render.ps_addr,
+                                       both ? "stores-without-target:both-programs"
+                                            : "stores-without-target:no-scissor");
+            else
+                draw.only_pixels_store = true;
+        }
         if (!vertex || !vertex->stores) {
             stays();
             continue;
@@ -320,6 +331,25 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
     std::ranges::inplace_merge(submit.dispatches,
                                submit.dispatches.begin() + static_cast<long>(dispatches), {},
                                &GpuState::Dispatch::command_order);
+}
+
+bool draw_without_targets(RenderState& render) {
+    // The renderer makes an image of that size, which nobody sees.
+    constexpr int32_t kLargest = 4096;
+    if (!render.has_scissor || render.scissor_right <= 0 || render.scissor_bottom <= 0 ||
+        render.scissor_right > kLargest || render.scissor_bottom > kLargest)
+        return false;
+    render.color_targets = {};
+    render.color0_base = render.color1_base = 0;
+    render.color0_format = render.color1_format = 0;
+    render.color1_width = render.color1_height = 0;
+    render.color0_has_clear = false;
+    render.cb_color_control = (render.cb_color_control &
+                               ~(P::CB_COLOR_CONTROL_MODE_MASK << P::CB_COLOR_CONTROL_MODE_SHIFT)) |
+                              P::CB_COLOR_CONTROL_MODE_NORMAL << P::CB_COLOR_CONTROL_MODE_SHIFT;
+    render.color0_width = static_cast<uint32_t>(render.scissor_right);
+    render.color0_height = static_cast<uint32_t>(render.scissor_bottom);
+    return true;
 }
 
 const AgcShaderHeader* storing_draw_header(uint64_t code_addr) {

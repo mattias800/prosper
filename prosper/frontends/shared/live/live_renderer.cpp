@@ -1052,12 +1052,19 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // while guest GPU writes erase the cache entry before this callback runs (#780).
     // One dispatch can bind the same target through several descriptors, so pins are counted: the
     // compute backend releases once per successful import and the entry drops at zero.
+    // Dispatches in flight can hold a target whose address is that of another surface by now, so an
+    // image has an entry of its own.
     struct PinnedImport {
+        uint64_t addr;
         uint32_t width, height;
         VkFormat format;
         uint32_t count, volume_depth;
     };
-    static std::unordered_map<uint64_t, PinnedImport> pinned_imports;
+    static std::unordered_map<void*, PinnedImport> pinned_imports;
+    static const auto hold_pin = [](void* image, const PinnedImport& wanted) {
+        auto& pin = pinned_imports.try_emplace(image, wanted).first->second;
+        ++pin.count;
+    };
     // gpu_replay registers a renderer from more than one entry point, so this can run twice in a
     // process. Pins are taken and released within a single dispatch, so the map is empty between
     // them; clear it anyway so a second registration cannot inherit counts for a cache that no
@@ -1068,7 +1075,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         [invalidate_ds, direct_bind](uint64_t addr,
                                      const prosper::gpu::LiveTargetImageRequest& request,
                                      prosper::gpu::LiveTargetImageImport& import) {
-            if (!direct_bind) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
+            if (!direct_bind) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled;
+                return false;
+            }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             // `depth_texel_bytes` is set only for a one-component view of an ordinary 2D descriptor
             // that reads a depth plane -- FLOAT32 or UINT32 over Z32, UNORM16 over Z16, UINT8 over
@@ -1108,34 +1118,35 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 using Refusal = prosper::gpu::LiveTargetImageImport::Refusal;
                 if (!prosper::frontend::find_claimed_volume_image(g_rtt, addr, request, import))
                     return false;
-                const PinnedImport wanted{import.width, import.height,
-                                          static_cast<VkFormat>(import.native_format), 1u,
+                const PinnedImport wanted{addr,
+                                          import.width,
+                                          import.height,
+                                          static_cast<VkFormat>(import.native_format),
+                                          0u,
                                           request.volume_depth};
-                const auto held = pinned_imports.find(addr);
-                if (held != pinned_imports.end() &&
-                    (held->second.width != wanted.width || held->second.height != wanted.height ||
-                     held->second.format != wanted.format ||
-                     held->second.volume_depth != wanted.volume_depth)) {
-                    import.refusal = Refusal::PinKeyMismatch;
-                    return false;
-                }
                 if (!prosper::test::pin_persistent_color_target(
                         addr, wanted.width, wanted.height, wanted.format, wanted.volume_depth)) {
                     import.refusal = Refusal::PinRefused;
                     return false;
                 }
-                if (held != pinned_imports.end())
-                    ++held->second.count;
-                else
-                    pinned_imports.emplace(addr, wanted);
+                hold_pin(import.image, wanted);
                 return true;
             }
             auto it = g_rtt.find(addr);
-            if (it == g_rtt.end()) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRttEntry; return false; }
+            if (it == g_rtt.end()) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRttEntry;
+                return false;
+            }
             RttSurf& surface = it->second;
-            if (!surface.w || !surface.h) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::ZeroExtent; return false; }
+            if (!surface.w || !surface.h) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::ZeroExtent;
+                return false;
+            }
             // image import is a 2D contract
-            if (surface.volume_depth) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::VolumeDepth; return false; }
+            if (surface.volume_depth) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::VolumeDepth;
+                return false;
+            }
             const VkFormat format = prosper::test::backend_color_format(surface.format);
             // Map the backend format explicitly and fail closed. A direct bind hands the consumer a
             // real VkImage, so an unrecognized format must decline rather than be reported as rgba8:
@@ -1147,7 +1158,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const uint32_t bytes_per_pixel = prosper::test::backend_color_bytes_per_pixel(format);
-            if (!bytes_per_pixel) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::UnmappedFormat; return false; }
+            if (!bytes_per_pixel) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::UnmappedFormat;
+                return false;
+            }
             const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
             if (texels > UINT64_MAX / bytes_per_pixel) {
                 import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::TexelOverflow;
@@ -1165,7 +1179,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
-            if (!ctx.ok) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext; return false; }
+            if (!ctx.ok) {
+                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRenderContext;
+                return false;
+            }
             prosper::test::PersistentColorTargetImage* target =
                 prosper::test::find_persistent_color_target(addr, surface.w, surface.h, format);
             if (!target || !target->image || target->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
@@ -1177,16 +1194,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 return false;
             }
             target->last_use = ++prosper::test::persistent_color_target_generation();
-            // The unpin key is {addr, w, h, format}. A repeat import that disagreed with the
-            // recorded key would corrupt the outstanding pin's release, so decline instead.
-            PinnedImport& pin = pinned_imports[addr];
-            if (pin.count && (pin.width != surface.w || pin.height != surface.h ||
-                              pin.format != format || pin.volume_depth)) {
-                prosper::test::unpin_persistent_color_target(addr, surface.w, surface.h, format);
-                import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinKeyMismatch;
-                return false;
-            }
-            pin = {surface.w, surface.h, format, pin.count + 1, 0u};
+            hold_pin(target->image, {addr, surface.w, surface.h, format, 0u, 0u});
             import.width = surface.w;
             import.height = surface.h;
             import.format = pixel_format;
@@ -1201,8 +1209,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             import.guest_format = static_cast<uint32_t>(surface.guest_format);
             return true;
         },
-        [](uint64_t addr) {
-            auto pinned = pinned_imports.find(addr);
+        [](uint64_t addr, void* image) {
+            auto pinned = pinned_imports.find(image);   // none: depth images are not pinned
             if (pinned == pinned_imports.end()) return;
             PinnedImport& pin = pinned->second;
             prosper::test::unpin_persistent_color_target(addr, pin.width, pin.height, pin.format,

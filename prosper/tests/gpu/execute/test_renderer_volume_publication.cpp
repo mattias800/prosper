@@ -1042,7 +1042,7 @@ TEST(RendererVolumePublication, WriterOfAClaimedVolumeStartsFromTheRenderersImag
             out.transfer_src = true;
             return true;
         },
-        [&](uint64_t addr) { releases += addr == base; });
+        [&](uint64_t addr, void*) { releases += addr == base; });
     auto expected = rendered;
     std::copy_n(source_texels.begin(), size_t{kW} * kBpe, expected.begin());
     const auto written = [&] {

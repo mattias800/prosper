@@ -46,6 +46,13 @@ inline std::vector<uint32_t> release(uint64_t target, uint64_t value) {
     return {header(6, R_RELEASE_MEM), uint32_t(target),     uint32_t(target >> 32), 2,
             uint32_t(value),          uint32_t(value >> 32)};
 }
+// A plain write lands before the next submit, so a wait sees it queued only in its own stream.
+inline std::vector<uint32_t> write_and_wait(uint64_t target, uint64_t value) {
+    auto stream = write(target, value);
+    const auto waiting = wait(target, value);
+    stream.insert(stream.end(), waiting.begin(), waiting.end());
+    return stream;
+}
 using Record = std::unordered_map<std::string, std::string>;
 inline std::vector<Record> records(const std::string& output, const char* phase) {
     std::vector<Record> result;

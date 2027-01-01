@@ -9921,6 +9921,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             : !draw_guest_memory(ctx).ready()                     ? "no guest memory import"
                                                                   : "";
         plan->in_place = !*plan->why_copied;
+        if (!plan->in_place && !fragment_draw_batch && !ngg_batch)
+            announce_copied_stores(plan->why_copied);
         for (size_t i = 0; i < draws.size() && plan->in_place; ++i)
             plan->in_place = plan_guest_stores(ctx, draws[i], effective_resources[i], *plan);
         if (!plan->in_place) plan->ranges.clear();

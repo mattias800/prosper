@@ -198,7 +198,7 @@ TEST(CompressedVolumeProof, AnImageThatALaterSubmissionAskedForIsWatchedFromThen
             out.transfer_src = true;
             return true;
         },
-        [](uint64_t) {});
+        [](uint64_t, void*) {});
     bool renderers = false;
     set_live_target_query(
         [&](uint64_t addr) { return renderers && addr == volume.image.gpu_addr; });

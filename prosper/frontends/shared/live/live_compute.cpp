@@ -6994,9 +6994,10 @@ struct DispatchOwned {
                                                              images[i].mirror_destination);
             }
             if (images[i].standalone_seed.valid())
-                release_live_render_target_image(images[i].resource->gpu_addr);
+                release_live_render_target_image(images[i].resource->gpu_addr,
+                                                 images[i].standalone_seed.image);
             if (images[i].imported || images[i].depth_bits_source || images[i].color_bits_source)
-                release_live_render_target_image(images[i].imported_addr);
+                release_live_render_target_image(images[i].imported_addr, images[i].pinned_image());
             prosper::frontend::release_renderer_levels(images[i].layer_seeds);
             if (images[i].alias_of != SIZE_MAX) continue;
             if (images[i].sampler) vkDestroySampler(ctx.device, images[i].sampler, nullptr);
@@ -8844,7 +8845,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                      : !direct_extent     ? "extent-mismatch"
                                                      : !compatible_device ? "device-mismatch"
                                                                           : "depth-extent-mismatch";
-                        release_live_render_target_image(r->gpu_addr);
+                        release_live_render_target_image(r->gpu_addr, import.image);
                     }
                 }
             }
@@ -8892,9 +8893,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // source: direct writable imports would bypass the guest mirror required by aliases.
             // The sampled-sibling path above remains preferred and owns its own import lifetime.
             if (renderer_owned && bi.storage && !bi.has_renderer_seed()) {
-                const bool exact_rgba8 = bi.native_float_storage &&
-                    r->format == DataFormat::Unorm8 && descriptor_components == 4 &&
-                    native_storage_format == VK_FORMAT_R8G8B8A8_UNORM;
                 const bool exact_packed_r11 = bi.packed_r11_storage &&
                     r->format == DataFormat::Float10_11_11 && descriptor_components == 3;
                 const bool exact_format =
@@ -8945,8 +8943,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 : source.native_format !=
                                             static_cast<uint32_t>(
                                                 live_target_pixel_format_vk(source.format)) ||
-                                        !prosper::frontend::copies_renderer_texels(
-                                            bi, native_storage_format, source.format)
+                                        !prosper::frontend::seeds_from_renderer_texels(
+                                            bi, native_storage_format, source)
                                     ? "format-mismatch"
                                 : !source.transfer_src ? "no-transfer-src"
                                 : !rtt_gpu_seed_import_extent_compatible(
@@ -8960,7 +8958,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 // exchanged (#4291); an RGBA8 one is seeded via BgraSeedScratch.
                                 // Last, so the scratch grows only for an otherwise admitted seed.
                                 : source.component_order_bgra &&
-                                        !(exact_rgba8 && ctx.prepare_bgra_seed(r->width, r->height))
+                                        !(source.format == LiveTargetPixelFormat::Rgba8Unorm &&
+                                          ctx.prepare_bgra_seed(r->width, r->height))
                                     ? "component-order"
                                     : "admitted";
                             bi.standalone_seed_decision = reason;
@@ -8969,7 +8968,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 bi.standalone_seed_swap_rb = source.component_order_bgra;
                                 prosper::frontend::hold_target_bytes(bi, *r, source.format);
                             } else {
-                                release_live_render_target_image(r->gpu_addr);
+                                release_live_render_target_image(r->gpu_addr, source.image);
                             }
                         }
                     }

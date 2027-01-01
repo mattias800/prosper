@@ -153,6 +153,7 @@ struct GuestMemoryLoads : testing::Test {
         return reinterpret_cast<uint64_t>(memory.view(view)) + offset;
     }
     // One wave of 64 lanes, offered all of direct memory besides `table`.
+    uint32_t shared_bytes = 0;   // that the launch reserves
     void run(std::span<const uint32_t> code, gpu::ShaderResourceTable table,
              const std::vector<uint32_t>& user_sgprs) {
         std::vector<gpu::Rdna2Inst> program;
@@ -166,6 +167,7 @@ struct GuestMemoryLoads : testing::Test {
         gpu::ComputeShaderConfig config;
         config.local_x = kLanes;
         config.user_sgprs = user_sgprs;
+        config.lds_bytes = shared_bytes;
         gpu::ComputeItem item;
         item.spirv = gpu::recompile_compute(code.data(), code.size(), &table, config);
         EXPECT_FALSE(item.spirv.empty());
@@ -849,6 +851,28 @@ TEST_F(GuestMemoryLoads, FlatAddressesReachScratchAndSharedMemory) {
     }
     EXPECT_EQ(noted().what, gpu::GuestTableNote::Nothing)
         << "an address in a window is not one without memory";
+}
+
+// The pushes of a traversal stand before the first instruction that names shared memory.
+TEST_F(GuestMemoryLoads, APushReachesSharedMemoryThatIsNamedLater) {
+    constexpr uint32_t kProgram[] = {
+        0x34040082u,   // v_lshlrev_b32 v2, 2, v0
+        0x7e0602ffu, 0x80000000u,   // v_mov_b32 v3, 0x80000000
+        0xdc700000u, 0x007d0002u,   // flat_store_dword v[2:3], v0
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xd8d80000u, 0x08000002u,   // ds_read_b32 v8, v2
+        0xbf8c0000u,   // s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+        0xe0702000u, 0x80020800u,   // buffer_store_dword v8, v0, s[8:11], 0 idxen
+        0xbf810000u,
+    };
+    gpu::ShaderResourceTable table;
+    table.resources = {buffer(8, memory.view(0) + kResults, 4)};
+    shared_bytes = 4 * kLanes;
+    run(kProgram, table, std::vector<uint32_t>(16));
+    if (!imported) GTEST_SKIP() << "this device does not import guest memory";
+    std::vector<uint32_t> results(kLanes);
+    std::memcpy(results.data(), memory.view(1) + kResults, results.size() * 4);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) EXPECT_EQ(results[lane], lane);
 }
 
 TEST_F(GuestMemoryLoads, TheRegistersThatNameTheWindows) {

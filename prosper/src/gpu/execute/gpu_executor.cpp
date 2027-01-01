@@ -11118,6 +11118,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         !parallel_draw_diagnostic_active(PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
                                          PROSPER_ENV_ON("PROSPER_EXECLOG"));
     // NOLINTEND(concurrency-mt-unsafe)
+    uint64_t next_write = render && !eager_draws ? next_resource_write() : UINT64_MAX;
     OrderedDrawRun draw_run;
     size_t draw_run_end = 0;   // first operation the last look-ahead did not cover
     size_t draws_end = 0;   // first operation after the draws that follow each other here
@@ -11131,6 +11132,10 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         // Too few to hand out: do not look at their programs a second time.
         for (size_t at = first; end - first >= OrderedDrawRun::kMinimumDraws && at < end; ++at) {
             const size_t index = executable[at].index;
+            if (next_write < executable[at].command_order) {
+                end = std::max(at, first + 1);
+                break;
+            }
             const GpuState& state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
             const auto needs = owned_wave_needs(state, nullptr, executable[at].command_order);
             const bool flushes = needs.any() && !owned_waves_futile(state, needs);
@@ -11216,6 +11221,12 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         settle_in_place_use();
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
+                if (next_write < operation.command_order) {
+                    // The draws before the write read the old bytes.
+                    flush_span(false, false, false, /*before_label=*/true);
+                    publish_resource_writes_before(operation.command_order);
+                    next_write = next_resource_write();
+                }
                 // Most draws of a *_MULTI packet lie past the count its culling pass left; they are
                 // not work, so nothing below should look at them. A count whose culling pass did not
                 // run says nothing: the stale-arguments check below reports those.
@@ -11607,9 +11618,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::Dispatch: {
                 flush_span(false, /*before_dispatch=*/true);
-                // A submit that draws lands every upload before it starts. One that only computes
-                // lands them here, each at its own place in the stream: a table written for a later
-                // dispatch must not replace the one this dispatch reads.
+                // Each at its own place in the stream: a table written for a later dispatch must not
+                // replace the one this dispatch reads.
                 publish_resource_writes_before(operation.command_order);
                 const uint64_t current_compute_code = compute_dispatch_code_addr(
                     st, st.dispatches[operation.index]);
@@ -12360,7 +12370,7 @@ bool import_live_render_target_image(uint64_t gpu_addr, const LiveTargetImageReq
     if (!import.valid()) {
         // The importer pinned the entry before returning true; drop that pin rather than leaking a
         // permanently un-evictable cache entry if a future importer breaks the contract.
-        release_live_render_target_image(gpu_addr);
+        release_live_render_target_image(gpu_addr, import.image);
         import = LiveTargetImageImport{};
         import.refusal = LiveTargetImageImport::Refusal::ImporterReturnedInvalid;
         return false;
@@ -12395,15 +12405,15 @@ void invalidate_live_render_target_image_destination(
     if (g_live_target_image_destination_invalidate && destination.valid())
         g_live_target_image_destination_invalidate(gpu_addr, destination);
 }
-void release_live_render_target_image(uint64_t gpu_addr) {
-    if (g_live_target_image_release) g_live_target_image_release(gpu_addr);
+void release_live_render_target_image(uint64_t gpu_addr, void* image) {
+    if (g_live_target_image_release) g_live_target_image_release(gpu_addr, image);
 }
 void release_live_render_target_image_destination(uint64_t gpu_addr,
                                                   const LiveTargetImageImport& destination) {
     if (g_live_target_image_destination_release)
         g_live_target_image_destination_release(gpu_addr, destination);
     else
-        release_live_render_target_image(gpu_addr);
+        release_live_render_target_image(gpu_addr, destination.image);
 }
 void notify_live_render_target_image_written(const LiveTargetImageWrite& write) {
     if (g_live_target_image_written && write.valid()) g_live_target_image_written(write);
@@ -12667,9 +12677,29 @@ bool execute_compute_items(const std::vector<ComputeItem>& items) {
     return ok;
 }
 
+namespace {
+// Lands the memory writes that precede all work of the submit. True: another one lies between its
+// operations, and lands there. A sort of Silent Hill 2 reads a table that such a packet writes where
+// two earlier dispatches still keep their own data.
+bool resource_writes_between_operations(const GpuState& st) {
+    uint64_t first = UINT64_MAX, last = 0;
+    const auto cover = [&](const auto& operations) {
+        if (operations.empty()) return;
+        first = std::min(first, operations.front().command_order);
+        last = std::max(last, operations.back().command_order);
+    };
+    cover(st.draws);
+    cover(st.dispatches);
+    cover(st.dma_copies);
+    publish_resource_writes_before(first);
+    return next_resource_write() < last;
+}
+}   // namespace
+
 bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t height,
                                  uint64_t submit_no, bool publish, RenderedFrame* unpublished) {
     const GraphicsExecutionActivity execution;
+    const bool writes_between = resource_writes_between_operations(st);
     if ((!g_live && !g_compute && st.dma_copies.empty()) ||
         (st.draws.empty() && st.dispatches.empty() && st.dma_copies.empty())) return false;
     // One per-submit sampling window around the WHOLE submit, both branches below. Without it a
@@ -12727,13 +12757,13 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
         any_draw([](const GpuState& state) { return draw_requires_owned_waves(state); });
     const bool needs_ordered_realization = has_ordered_dma || has_indirect ||
                                            !st.dispatches.empty() || has_owned_waves ||
-                                           has_scalar_bank_inputs;
+                                           has_scalar_bank_inputs || writes_between;
     // Draws without DMA/indirect arguments remain safe to prepare in parallel. Compute resources,
     // however, are always realized at their ordered position: a preceding dispatch in the same
     // submit can write a pointer or descriptor consumed by the next dispatch (Astro Bot's BVH root
     // is one such dependency). Pre-realizing every compute snapshots stale guest bytes.
-    const bool can_eagerly_realize_draws =
-        !has_ordered_dma && !has_indirect && !has_owned_waves && !has_scalar_bank_inputs;
+    const bool can_eagerly_realize_draws = !has_ordered_dma && !has_indirect && !has_owned_waves &&
+                                           !has_scalar_bank_inputs && !writes_between;
     // The normal AGC path is serialized, but execute_ordered_and_present is public and tests may
     // call it concurrently. The active collection generation is process-global because eager draw
     // workers need to see it, so serialize armed executions only; the default path never locks.

@@ -2426,13 +2426,12 @@ static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned&
         if (!w) w = 2;
         if (!h) h = 2;
     }
-    // Draw spans and dispatches are synchronous. Apply bulk resource uploads needed by the renderer,
-    // but leave fence/label completions on their post-submit FIFO: exposing a ReleaseMem fence before
-    // this call returns lets another guest thread recycle its label while the submitter is still
-    // updating the corresponding allocation lists (#312).
+    // execute_ordered_and_present lands the resource uploads that the renderer needs, each at its own
+    // place. Fence and label completions stay on their post-submit FIFO: exposing a ReleaseMem fence
+    // before this call returns lets another guest thread recycle its label while the submitter is
+    // still updating the corresponding allocation lists (#312).
     HostGpuClockScope host_gpu_clock(clock_budget_ns);
     gpu::flush_deferred_streams();
-    prosper_gpu_drain_renderer_writes();
     // PROSPER_PRESENT_EVERY=N suppresses publication only. Unlike PROSPER_RENDER_EVERY, every
     // graphics/compute operation still executes and persistent targets advance on every submit.
     // Publish the first eligible frame, then one in every N so a consumer gets an image promptly.
@@ -2869,6 +2868,9 @@ static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
     // vertex user-data bindings before the next Dcb draw (Plucky's first gameplay scene).
     // Origin 3 (SubmitDcbFinal) is no longer produced: that fold was sceAgcCbBranch's (#4540).
     gpu::prosper_gpu_set_fold_origin(async_compute ? 2 : 1);
+    // What is queued now belongs to earlier work. One call can run pieces of several queues, whose
+    // packets are numbered apart, and the fold reads registers and jump targets from guest memory.
+    prosper_gpu_drain_renderer_writes();
     // #312: flush any earlier stream paused on a WAIT_REG_MEM — this submit may be its producer.
     gpu::flush_deferred_streams();
     state.begin_submit();

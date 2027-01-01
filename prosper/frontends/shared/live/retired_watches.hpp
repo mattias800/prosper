@@ -6,13 +6,9 @@
 #include <vector>
 
 #include "host/memory/guest_write_watch.hpp"
+#include "shared/live/layer_bytes.hpp"
 
 namespace prosper::frontend {
-
-struct LayerBytes {
-    uint64_t begin = 0, bytes = 0;   // what a write touches; the whole block for a tail level
-    bool operator==(const LayerBytes&) const = default;
-};
 
 // Write watches whose target the renderer no longer keeps. A game that shares memory between
 // targets draws the same few ranges again and again, and a watch costs a record per page to build:

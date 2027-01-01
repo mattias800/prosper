@@ -393,7 +393,7 @@ struct GpuTarget {
                 result.guest_format = static_cast<uint32_t>(guest_format);
                 return true;
             },
-            [this, address](uint64_t released) {
+            [this, address](uint64_t released, void*) {
                 EXPECT_EQ(released, address);
                 --pins;
             });

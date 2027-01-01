@@ -37,7 +37,8 @@ MipChainPlan assembled_chain_plan(const ShaderResource& resource) {
 
 void release_renderer_levels(const std::vector<BoundImage::LayerSeed>& seeds) {
     for (const auto& seed : seeds)
-        if (seed.target_addr) prosper::gpu::release_live_render_target_image(seed.target_addr);
+        if (seed.target_addr)
+            prosper::gpu::release_live_render_target_image(seed.target_addr, seed.image);
 }
 
 bool pin_renderer_levels(const ShaderResource& resource, const MipChainPlan& plan, void* device,
@@ -62,7 +63,7 @@ bool pin_renderer_levels(const ShaderResource& resource, const MipChainPlan& pla
             any = true;
             continue;
         }
-        if (pinned) prosper::gpu::release_live_render_target_image(address);
+        if (pinned) prosper::gpu::release_live_render_target_image(address, held.image);
         // An image of another extent is another surface, or another level of the packed tail.
         const bool same_extent =
             held.width == plan.levels[level].width && held.height == plan.levels[level].height;

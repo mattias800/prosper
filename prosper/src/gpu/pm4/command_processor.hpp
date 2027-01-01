@@ -302,6 +302,8 @@ struct GpuState {
         // of draws that really happen (0 when the packet itself says).
         uint32_t series_index = 0;
         uint64_t series_count_addr = 0;
+        // No target, but the pixel program stores to memory (execute/storing_draws.hpp).
+        bool only_pixels_store = false;
     };
     std::vector<Draw> draws;                             // one per DrawIndexAuto / DrawIndex
     // Compute dispatch + register state AT the packet. Compute is not executed yet, but retaining
@@ -630,6 +632,9 @@ bool udprov_enabled();
 void publish_resource_writes_before(uint64_t command_order);
 // Whether that call would land anything, or wait for another thread that does.
 bool resource_writes_queued_before(uint64_t command_order);
+// The place of the first queued upload that call can land: zero when it stands before this submit,
+// UINT64_MAX when there is none. An upload that stays behind a completion does not count.
+uint64_t next_resource_write();
 
 } // namespace prosper::gpu
 

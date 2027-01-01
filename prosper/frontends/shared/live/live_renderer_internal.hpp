@@ -7,6 +7,7 @@
 // live_renderer.cpp — see live_renderer.hpp. Extracted from boot_trace's PROSPER_RENDER lambda
 // (behavior-preserving); Vulkan-backed, so this unit links Vulkan::Vulkan.
 #include "shared/live/folded_target_bits.hpp"
+#include "shared/live/layer_bytes.hpp"
 #include "shared/live/uniform_clear_texel.hpp"
 #include "shared/live/unorm10_to_rgba8.hpp"
 #include "shared/live/live_renderer.hpp"
@@ -641,6 +642,24 @@ inline uint64_t cpu_rtt_guest_write_bytes(const RttSurf& surface, GuestWriteDrai
     return std::max(current_bytes, surface.volume_guest_bytes);
 }
 
+// Whether a write can reach the bytes of a 2D target, by address or as another mapping of its memory.
+// Within a volume's claim the address answers.
+inline bool write_reaches_target(uint64_t base, const RttSurf& surface, uint64_t addr,
+                                 uint64_t size) {
+    const auto flat = prosper::frontend::live_rtt_color_footprint_bytes(
+        surface.w, surface.h, 0, color_texel_bytes(surface.format));
+    const prosper::frontend::LayerBytes laid_out =
+        prosper::frontend::layer_guest_bytes(surface.guest_layout);
+    const uint64_t begin = laid_out.bytes ? laid_out.begin : base;
+    const uint64_t bytes = laid_out.bytes ? laid_out.bytes : flat;
+    if (!bytes || prosper::frontend::live_rtt_ranges_overlap(begin, bytes, addr, size)) return true;
+    const auto relation = ::prosper::guest_memory_topology_relation(begin, bytes, addr, size);
+    if (relation != ::prosper::GuestMemoryTopologyRelation::Unknown)
+        return relation == ::prosper::GuestMemoryTopologyRelation::Overlap;
+    return !prosper::frontend::live_rtt_ranges_overlap(base, surface.volume_guest_bytes, addr,
+                                                       size);
+}
+
 inline RttCache::iterator
 invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
                          prosper::frontend::LiveRttGuestWriteEffect effect,
@@ -661,6 +680,11 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
                     for (const auto& [offset, bytes] : *shared)
                         it->second.volume_superseded.add(it->first + offset, bytes);
                 }
+            // A 2D target drawn in the volume's place has only its own bytes, and a write beside them
+            // takes nothing from it.
+            if (!it->second.volume_depth &&
+                !write_reaches_target(it->first, it->second, addr, size))
+                return ++it;
             static std::atomic<int> reports{0};
             if (!by_address && it->second.gpu_valid && reports.fetch_add(1) < 32) {
                 const char* const origin = prosper::gpu::guest_gpu_write_origin();
@@ -679,6 +703,8 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
             it->second.gpu_valid = false;
+            // A 2D target drawn in the volume's place: without a claim the entry would be gone here.
+            if (!it->second.volume_depth) it->second.written_back = true;
             it->second.dcc_metadata_written &= it->second.dcc_metadata_dirty;
             it->second.dcc_metadata_dirty = true;
             it->second.dcc_uniform_write_byte.reset();

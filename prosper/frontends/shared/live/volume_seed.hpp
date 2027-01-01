@@ -77,7 +77,7 @@ inline bool pin_claimed_volume(const prosper::gpu::ShaderResource& r, VkDevice d
         source.layout != VK_IMAGE_LAYOUT_UNDEFINED &&
         source.layout != VK_IMAGE_LAYOUT_PREINITIALIZED)
         return true;
-    prosper::gpu::release_live_render_target_image(r.gpu_addr);
+    prosper::gpu::release_live_render_target_image(r.gpu_addr, source.image);
     decision = "volume-image-mismatch";
     return false;
 }
@@ -92,7 +92,7 @@ inline bool seed_from_claimed_volume(BoundImage& image, const prosper::gpu::Shad
     prosper::gpu::LiveTargetImageImport source;
     if (!pin_claimed_volume(r, device, source, image.standalone_seed_decision)) return false;
     if (!source.transfer_src || source.native_format != static_cast<uint32_t>(storage_format)) {
-        prosper::gpu::release_live_render_target_image(r.gpu_addr);
+        prosper::gpu::release_live_render_target_image(r.gpu_addr, source.image);
         image.standalone_seed_decision = "volume-image-mismatch";
         return false;
     }
@@ -116,7 +116,7 @@ inline bool bind_claimed_volume(BoundImage& image, const prosper::gpu::ShaderRes
         source.native_format != static_cast<uint32_t>(live_target_pixel_format_vk(source.format)) ||
         !direct_sampled_rtt_compatible(r.format, r.num_components ? r.num_components : 1u,
                                        source.format, false)) {
-        prosper::gpu::release_live_render_target_image(r.gpu_addr);
+        prosper::gpu::release_live_render_target_image(r.gpu_addr, source.image);
         image.sampled_import_decision = "volume-image-mismatch";
         return false;
     }

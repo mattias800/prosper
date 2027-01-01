@@ -612,6 +612,7 @@ protected:
                 order_.push_back(item.draw_index);
                 indices_.push_back(item.indices);
             }
+            ++spans_;
             if (on_span_) std::exchange(on_span_, {})();
             return RenderedFrame{};
         });
@@ -649,6 +650,27 @@ protected:
         state.dispatches.push_back(dispatch);
     }
 
+    // Queues the packet as the command stream does, at `order`. Needs an open submit scope, or the
+    // queue's own thread lands it.
+    static void queue(uint64_t order, std::vector<uint32_t> body, uint32_t reg) {
+        std::vector<uint32_t> packet{0xC0000000u | static_cast<uint32_t>(body.size() - 1u) << 16u |
+                                     (IT_NOP << 8u) | ((reg & (R_NUM - 1u)) << 2u)};
+        packet.insert(packet.end(), body.begin(), body.end());
+        GpuState stream;
+        stream.command_order = order - 1;
+        ASSERT_EQ(run_command_buffer(packet.data(), packet.size(), stream), 1u);
+    }
+    static void queue_write(uint64_t order, uint64_t to, uint32_t value) {
+        queue(order, {0u, static_cast<uint32_t>(to), static_cast<uint32_t>(to >> 32u), 1u, value},
+              R_WRITE_DATA);
+    }
+    static void queue_label(uint64_t order, uint64_t to, uint32_t value) {
+        queue(order,
+              {static_cast<uint32_t>(to), static_cast<uint32_t>(to >> 32u), 2u, value, 0u, 0x04u},
+              R_RELEASE_MEM);
+    }
+    size_t spans_ = 0;
+
     std::vector<size_t> order_;
     std::vector<std::vector<uint32_t>> indices_;
     std::function<void()> on_span_;
@@ -673,6 +695,81 @@ TEST_F(OrderedDrawRuns, ADispatchThatWritesTheirInputSeparatesTwoRuns) {
             << "draw " << i;
     }
     EXPECT_EQ(realized_on_pool(), 2 * kRun);
+}
+
+// A memory write of the command stream lands at its own place, also when the submit draws.
+TEST_F(OrderedDrawRuns, AWriteOfTheStreamLandsBetweenTheDrawsAroundIt) {
+    GpuState state = flat_state();
+    add_run(state, 100);
+    add_run(state, 200);
+    prosper_gpu_submit_scope_begin();
+    queue_write(50, index_buffer(), 0x00020002u);
+    queue_write(150, index_buffer(), 0x00010001u);
+    (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(spans_, 2u);
+    ASSERT_EQ(indices_.size(), 2 * kRun);
+    for (size_t i = 0; i < indices_.size(); ++i)
+        EXPECT_EQ(indices_[i].front(), i < kRun ? 2u : 1u) << "draw " << i;
+}
+
+// The count of a series of draws may come from a packet of the same stream.
+TEST_F(OrderedDrawRuns, ACountOfTheStreamLandsBeforeItsDrawsAreCounted) {
+    const uint64_t count = guest_ + 0x3000u;
+    GpuState state = flat_state();
+    add_run(state, 100);
+    add_run(state, 200);
+    for (size_t i = 0; i < kRun; ++i) {
+        GpuState::Draw& draw = state.draws[kRun + i];
+        draw.series_count_addr = count;
+        draw.series_index = static_cast<uint32_t>(i);
+    }
+    prosper_gpu_submit_scope_begin();
+    queue_write(150, count, 2u);
+    (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(indices_.size(), kRun + 2u);
+}
+
+// The sort of Silent Hill 2's ray trees: two dispatches still use the memory in which the packet
+// behind them puts the table of the next one. The sort read the old words and never finished.
+TEST_F(OrderedDrawRuns, ATableWrittenBehindTwoDispatchesIsNotOverwrittenByThem) {
+    const uint64_t table = guest_ + 0x3000u;
+    GpuState state = flat_state();
+    add_run(state, 100);
+    for (const uint64_t order : {10u, 20u, 40u}) add_dispatch(state, order);
+    std::vector<uint32_t> seen;
+    set_submit_compute([&](const std::vector<ComputeItem>&) {
+        seen.push_back(*reinterpret_cast<const uint32_t*>(table));
+        if (seen.size() < 3u) *reinterpret_cast<uint32_t*>(table) = 0x400u + seen.size();
+        return true;
+    });
+    prosper_gpu_submit_scope_begin();
+    queue_write(30, table, 0x40060u);
+    (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(seen, (std::vector<uint32_t>{0u, 0x401u, 0x40060u}));
+}
+
+// Kena clears each label right before the packet that sets it. Such a write stays with its label, so
+// it is no reason to split the draws around it.
+TEST_F(OrderedDrawRuns, AWriteThatStaysBehindItsLabelSplitsNothing) {
+    const uint64_t label = guest_ + 0x3000u;
+    GpuState state = flat_state();
+    add_run(state, 100);
+    add_run(state, 200);
+    prosper_gpu_submit_scope_begin();
+    queue_write(150, label, 0u);
+    queue_label(151, label, 7u);
+    (void)execute_ordered_and_present(state, 1, 1, submit_, false);
+    EXPECT_EQ(spans_, 1u);
+    EXPECT_EQ(*reinterpret_cast<const uint32_t*>(label), 0u);
+    prosper_gpu_submit_scope_end();
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(*reinterpret_cast<const uint32_t*>(label), 7u);
 }
 
 TEST_F(OrderedDrawRuns, AnOwnedWaveDrawEndsTheRunBecauseItsFlushPublishesTheEarlierDraws) {

@@ -17,6 +17,7 @@
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/execute/refused_shader_source.hpp"   // default original refused-shader evidence
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/execute/storing_draws.hpp"
 #include "gpu/state/pixel_shader_effect.hpp"
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
@@ -1454,7 +1455,6 @@ struct LiveTargetImageImport {
         NoRenderContext,
         NoPersistentImage, // no retained GPU allocation for this target, or an undefined layout
         PinRefused,        // the persistent-target cache would not pin it
-        PinKeyMismatch,
         ImporterReturnedInvalid,
         // Destination-borrow only. The borrow never reads the old image, so it has no authority
         // requirement -- these are the shape checks that stand between a compute result and the
@@ -1507,7 +1507,6 @@ constexpr const char* live_target_import_refusal_name(LiveTargetImageImport::Ref
         case LiveTargetImageImport::Refusal::NoRenderContext: return "no-render-context";
         case LiveTargetImageImport::Refusal::NoPersistentImage: return "no-persistent-image";
         case LiveTargetImageImport::Refusal::PinRefused: return "pin-refused";
-        case LiveTargetImageImport::Refusal::PinKeyMismatch: return "pin-key-mismatch";
         case LiveTargetImageImport::Refusal::ImporterReturnedInvalid: return "importer-invalid";
         case LiveTargetImageImport::Refusal::ExtentMismatch: return "extent-mismatch";
         case LiveTargetImageImport::Refusal::FormatMismatch: return "format-mismatch";
@@ -1560,7 +1559,7 @@ using LiveTargetImageDestinationFn = std::function<bool(
     LiveTargetImageImport& destination)>;
 using LiveTargetImageDestinationInvalidateFn = std::function<void(
     uint64_t gpu_addr, const LiveTargetImageImport& destination)>;
-using LiveTargetImageReleaseFn = std::function<void(uint64_t gpu_addr)>;
+using LiveTargetImageReleaseFn = std::function<void(uint64_t gpu_addr, void* image)>;
 struct LiveTargetImageWrite {
     uint64_t gpu_addr = 0;
     uint32_t width = 0, height = 0;
@@ -1591,7 +1590,8 @@ bool borrow_live_render_target_image_destination(
     LiveTargetImageImport& destination);
 void invalidate_live_render_target_image_destination(
     uint64_t gpu_addr, const LiveTargetImageImport& destination);
-void release_live_render_target_image(uint64_t gpu_addr);
+// `image` is LiveTargetImageImport::image: one address can hold pins of several surfaces at once.
+void release_live_render_target_image(uint64_t gpu_addr, void* image);
 // Drops the pin of a borrowed destination. The address does not name it: a dispatch may read one image
 // of a surface there while it writes another, of the next surface. Without a function of its own, a
 // destination is released like an import.
@@ -1959,6 +1959,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                   std::shared_ptr<const OrderedScalarBankReadPoint> scalar_read_point = {},
                   std::shared_ptr<const FragmentScalarBank> scalar_bank = {}) {
     RenderState rs = extract_render_state(ds);
+    const bool only_pixels_store = draw && draw->only_pixels_store && draw_without_targets(rs);
     out.original_vs_source = {};
     out.original_ps_source = {};
     out.native_vs_source.reset();
@@ -2107,8 +2108,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool preexport_color_effect = std::any_of(
         resolved_pipeline.color_targets.begin(), resolved_pipeline.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
+    // NOLINTBEGIN(concurrency-mt-unsafe): read once, never set at run time
     if (!preexport_color_effect && !has_depth_stencil_side_effect(resolved_pipeline) &&
-        !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE") && !PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT")) {
+        !only_pixels_store && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE") &&
+        !PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT")) {
+        // NOLINTEND(concurrency-mt-unsafe)
         // PROSPER_DROPPED_DRAW_CENSUS=1 — which colour targets lose draws before they ever reach the
         // renderer, and why. A target census counts draws that ARRIVE; a surface whose draws are all
         // discarded here reads as "written by nothing" in that census and in every write-path watch,
@@ -2377,7 +2381,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // freed one used to drop the draw, a stencil clear (#5609). The pinned path authenticates the
     // program the guest bound, so it keeps that program.
     const bool pixel_shader_unused =
-        !scalar_read_point && !helper_force_colorwrite &&
+        !scalar_read_point && !helper_force_colorwrite && !only_pixels_store &&
         pixel_shader_cannot_affect_draw(ds, helper_eliminate || helper_decompress);
     if (pixel_shader_unused) {
         report_unused_pixel_shader(rs.ps_addr, rs.es_addr, rs.db_shader_control);
@@ -3322,7 +3326,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool color_effect = std::any_of(
         ps.color_targets.begin(), ps.color_targets.end(),
         [](const auto& target) { return target.write_mask != 0; });
-    if (!color_effect && !ds_effect && !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
+    // NOLINTBEGIN(concurrency-mt-unsafe): read once, never set at run time
+    if (!color_effect && !ds_effect && !only_pixels_store &&
+        !PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE")) {
+        // NOLINTEND(concurrency-mt-unsafe)
         report_dropped_draw_target(rs.color0_base, "no-effect", rs.cb_target_mask,
                                    rs.cb_shader_mask);
         if (failure) failure->reason = RealizationFailureReason::NoEffect;
