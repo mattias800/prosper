@@ -251,9 +251,13 @@ TEST_F(InPlaceDrawBuffers, APixelProgramsImageAtomicsWorkInTheGuestsTiles) {
         SCOPED_TRACE(words);
         // v_cvt_u32_f32 v0, v0; v1, v1; v_mov_b32 v2, 7; v3, v0;
         // image_atomic_umax v3 or v[2:3], v[0:1], s[8:15] 2D
-        const uint32_t code[]{0x7e000f00u, 0x7e020f01u, 0x7e040287u,
-                              0x7e060300u, 0xf05c0008u | ((1u << words) - 1u) << 8u,
-                              words == 1 ? 0x00020300u : 0x00020200u, 0xbf810000u};
+        const uint32_t code[]{0x7e000f00u,
+                              0x7e020f01u,
+                              0x7e040287u,
+                              0x7e060300u,
+                              0xf05c0008u | ((1u << words) - 1u) << 8u,
+                              words == 1 ? 0x00020300u : 0x00020200u,
+                              0xbf810000u};
         ShaderResource image{};
         image.cls = ResourceClass::StorageImage;
         image.binding = 4;
@@ -283,13 +287,14 @@ TEST_F(InPlaceDrawBuffers, APixelProgramsImageAtomicsWorkInTheGuestsTiles) {
         draw.vs = vs_;
         draw.fs = compiled(kDrawImageAtomicsInGuestMemory);
         ASSERT_FALSE(draw.fs.empty());
-        const auto interface =
-            validate_spirv_descriptor_interface(draw.fs, &table, 1, SpirvShaderStage::Fragment, false);
+        const auto interface = validate_spirv_descriptor_interface(
+            draw.fs, &table, 1, SpirvShaderStage::Fragment, false);
         EXPECT_TRUE(interface.issues.empty());
         const auto* declared = find_spirv_descriptor_binding(interface, 1, 4);
         ASSERT_NE(declared, nullptr);
         ShaderResource buffer;
-        ASSERT_TRUE(prosper::frontend::submit_renderer::tiled_image_as_buffer(image, *declared, buffer));
+        ASSERT_TRUE(
+            prosper::frontend::submit_renderer::tiled_image_as_buffer(image, *declared, buffer));
         EXPECT_EQ(buffer.size, bytes);
 
         // Half of the texels hold more than the program brings, and half less.

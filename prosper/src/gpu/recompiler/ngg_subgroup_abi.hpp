@@ -38,7 +38,10 @@
 //   ngg-abi-undecoded                  an instruction the decoder could not identify
 //
 // "Read before written" is a MUST analysis over the CFG: a register counts as written only when
-// every path from entry writes it. A VGPR counts as written for a lane only through a full-dword
+// every path from entry writes it. An SGPR from s8 up, or VCC, that only some paths write is admitted
+// and reported (`unproven_reads`, NeverLoaded): no launch of this packet loads it, so the other paths
+// hold any word at all. V_READLANE and V_WRITELANE name their lane and do not read EXEC; a Wave32
+// lane mask, implicit VCC included, is one word. A VGPR counts as written for a lane only through a full-dword
 // write while that lane is in EXEC: either under a provably full EXEC, under an EXEC that has only
 // narrowed since the write, or under an EXEC restored (s_mov_b64 exec, sP) from a pair that saved
 // the EXEC of the write (s_mov_b64 sP, exec or a SAVEEXEC) and was not overwritten since (#3135 P6:
@@ -48,7 +51,7 @@
 // only while EXEC is narrowed (`unproven_reads`). The read inventory is fail-closed where it is unsure: an unknown scalar
 // source width reads two registers, DS data fields are always read, a MIMG address is charged
 // through v7, and a vector source whose width is not classified refuses the program. Not
-// inventoried: ordinary cross-lane reads (v_readlane, ds_bpermute, permlane) of lanes outside the
+// inventoried: ordinary cross-lane reads (v_readlane, ds_permute, ds_bpermute, permlane) of lanes outside the
 // EXEC a definition covered. The bounded named-slot path for v4/v6/v7 is separate: canonical
 // inline WRITELANE creates only its matching peer, independently of EXEC, and READLANE must find
 // that peer on every path. Ordinary overlapping writers retire slots; full ordinary definitions

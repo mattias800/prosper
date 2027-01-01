@@ -457,6 +457,45 @@ TEST(ArbitraryPlaceholderPolicy, AWordWrittenOnOneSideSurvivesAJoinWithAnUnloade
     }
 }
 
+// The number of lanes that take the arm is 3 on one path and was never loaded on the other. Each arm
+// writes v7, so v7 is the program's whichever lanes those are.
+TEST(ArbitraryPlaceholderPolicy, ANumberLoadedOnOnePathMayChooseTheLanesOfAnArm) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    fixture::Words words = {
+        0xbf068004,   // s_cmp_eq_u32 s4, 0
+        0xbf850001,   // s_cbranch_scc1 +1
+        0xbea90383,   // s_mov_b32 s41, 3
+        0x7e0e0285,   // v_mov_b32 v7, 5
+        0x7d880029,   // v_cmp_gt_u32 vcc, s41, v0
+        0xbe94246a,   // s_and_saveexec_b64 s[20:21], vcc
+        0xbf880001,   // s_cbranch_execz +1
+        0x7e0e0289,   // v_mov_b32 v7, 9
+        0xbefe0414,   // s_mov_b64 exec, s[20:21]
+        0xbf068004,   // s_cmp_eq_u32 s4, 0
+        0xbf850000,   // s_cbranch_scc1 +0
+        0x7e020307,   // v_mov_b32 v1, v7
+        0xe0702000, 0x80020100,   // buffer_store_dword v1, v0, s[8:11] idxen
+        0xbf810000,
+    };
+    const auto resources = fixture::table();
+    for (uint32_t path : {0u, 1u}) {
+        auto launch = fixture::config();
+        launch.user_sgprs[4] = path;
+        launch.force_exchange_dispatcher = true;
+        const uint64_t address = 0x5497b02100ull + path;
+        const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
+                                              {RecompileDiagnosticStage::Compute, address});
+        ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+        bpermute_oracle::Interpreter vm(module);
+        vm.native_subgroup_width = 64;
+        vm.supplied_push_constants = launch.user_sgprs;
+        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        for (uint32_t lane = 0; lane < 64; ++lane)
+            EXPECT_EQ(actual[lane], path && lane < 3 ? 9u : 5u) << "lane " << lane;
+    }
+}
+
 TEST(ArbitraryPlaceholderPolicy, ImplicitScalarOperandsRemainHardOnTheRetry) {
     namespace fixture = prosper::test::arbitrary_placeholder;
     const auto words = fixture::implicit_compare_after_predicate(true);

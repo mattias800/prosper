@@ -605,7 +605,7 @@ Three things about it are load-bearing and each has cost someone a run:
 - **Wave64 compute on a narrower host: `compute_wave_route.{hpp,cpp}` is the analysis, not an
   emitter** (ADR 0028, #4753). It inventories every cross-lane operation of a decoded compute program
   (readlane, readfirstlane, mbcnt, whole-wave vote branches, `s_bcnt1/s_ff1` over a mask, DPP,
-  permlane, `ds_swizzle`, `ds_bpermute`, `ds_append`) with the control-flow context it sits in, and
+  permlane, `ds_swizzle`, `ds_permute`, `ds_bpermute`, `ds_append`) with the control-flow context it sits in, and
   `select_compute_wave_route` turns that plus the host/launch facts into one of `native`,
   `width-independent`, `workgroup-exchange`, `needs-n-lanes` or `refused:<reason>`. The context comes
   from this directory's own region detectors (`detect_forward_ifs`, `detect_divergent_loops`), so

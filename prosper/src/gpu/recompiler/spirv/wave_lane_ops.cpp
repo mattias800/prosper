@@ -72,9 +72,8 @@ uint32_t SpirvCompute::ds_permute_b32(uint32_t address, uint32_t value, uint32_t
     mark_subgroup_min32();
     const uint32_t lane = subgroup_local_id();
     const uint32_t receiver = ibin(Op_ShiftRightLogical, ibin(Op_IAdd, address, offset), uconst(2));
-    const uint32_t upper = native_subgroup_size == 64
-                               ? ucmp(Op_UGreaterThanEqual, lane, uconst(32))
-                               : 0;
+    const uint32_t upper =
+        native_subgroup_size == 64 ? ucmp(Op_UGreaterThanEqual, lane, uconst(32)) : 0;
     const auto lanes_where = [&](uint32_t condition) {
         const uint32_t low = native_wave_ballot_half(condition, 0);
         return upper ? sel(upper, native_wave_ballot_half(condition, 1), low) : low;
@@ -91,11 +90,9 @@ uint32_t SpirvCompute::ds_permute_b32(uint32_t address, uint32_t value, uint32_t
     uint32_t valid = ucmp(Op_INotEqual, senders, uconst(0));
     // The highest set bit of zero is all ones. Keep the shuffle index a lane of the wave.
     const uint32_t last = ibin(Op_BitwiseAnd, find_umsb(senders), uconst(31));
-    const uint32_t source_lane =
-        ibin(Op_BitwiseOr, ibin(Op_BitwiseAnd, lane, uconst(~31u)), last);
+    const uint32_t source_lane = ibin(Op_BitwiseOr, ibin(Op_BitwiseAnd, lane, uconst(~31u)), last);
     const uint32_t sent = subgroup_shuffle(value, source_lane);
-    if (event)
-        valid = land(valid, ucmp(Op_IEqual, subgroup_shuffle(event, source_lane), event));
+    if (event) valid = land(valid, ucmp(Op_IEqual, subgroup_shuffle(event, source_lane), event));
     return sel(valid, sent, uconst(0));
 }
 }   // namespace prosper::gpu

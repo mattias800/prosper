@@ -172,7 +172,7 @@ TEST(NggSubgroupAbi, AWave32ExecIsDefinedByItsLowHalf) {
 // Nanite's primitive shader opens with v_readlane_b32 s0, v5, 0, which ignores EXEC.
 TEST(NggSubgroupAbi, ALaneReadByItsNumberNeedsNoExec) {
     std::vector<uint32_t> code = {0xd7600014u, 0x00010105u,   // v_readlane_b32 s20, v5, 0
-                                  0xbefe04c1u,                // s_mov_b64 exec, -1
+                                  0xbefe04c1u,   // s_mov_b64 exec, -1
                                   0xb07c3005u, 0xbf900009u};
     code.insert(code.end(), kExports.begin(), kExports.end());
     code.push_back(kEnd);

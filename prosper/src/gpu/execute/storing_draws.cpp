@@ -310,9 +310,9 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
                     std::fprintf(stderr,
                                  "[storing-draw] ps=0x%llx has no target to take its size from: "
                                  "scissor=%d (%d,%d)-(%d,%d)\n",
-                                 static_cast<unsigned long long>(render.ps_addr), render.has_scissor,
-                                 render.scissor_left, render.scissor_top, render.scissor_right,
-                                 render.scissor_bottom);
+                                 static_cast<unsigned long long>(render.ps_addr),
+                                 render.has_scissor, render.scissor_left, render.scissor_top,
+                                 render.scissor_right, render.scissor_bottom);
                 note_lost_draw_program("ps", render.ps_addr,
                                        both ? "stores-without-target:both-programs"
                                             : "stores-without-target:no-scissor");

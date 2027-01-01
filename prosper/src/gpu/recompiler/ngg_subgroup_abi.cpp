@@ -916,7 +916,8 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
                 // One path wrote it and another came past the write. The hardware leaves these registers
                 // unloaded, so any word is a possible one there: Nanite's primitive shader computes
                 // with VCC_HI after the branch that loads it, and drops the result.
-                if (s.swritten.test(static_cast<size_t>(read.reg)) && launch_leaves_open(read.reg)) {
+                if (s.swritten.test(static_cast<size_t>(read.reg)) &&
+                    launch_leaves_open(read.reg)) {
                     facts.unproven_reads.push_back(
                         {in.pc, PlaceholderFile::Scalar, read.reg, MissingReadCause::NeverLoaded});
                     continue;

@@ -170,7 +170,7 @@ void SpirvCompute::declare_indirect_pointer_descriptor_capture() {
         store_function(indirect_pointer_source_root_hi_var, uconst(0));
     }
 
-bool SpirvCompute::declare_atomic_image_buffer(uint32_t binding) {
+    bool SpirvCompute::declare_atomic_image_buffer(uint32_t binding) {
         if (!(is_compute || draw_atomics_in_guest_memory) || !t_ptr_sb_struct_u) return false;
         if (atomic_img_buf_bindings.count(binding)) return true;   // ours already; reuse it
         if (cbuf_var.count(binding)) return false;                 // someone else's; refuse

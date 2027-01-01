@@ -149,7 +149,8 @@ bool ServiceDiscovery::lane_shuffles(size_t i) {
         // The portable exchange only gathers.
         if (in.opcode == kDsOpcodePermuteB32 && !b.native_subgroup_size)
             return reject_cfg(b, in.pc, "ds-permute-needs-native-wave");
-        (in.opcode == kDsOpcodePermuteB32 ? services.scatters_lanes : services.gathers_lanes) = true;
+        (in.opcode == kDsOpcodePermuteB32 ? services.scatters_lanes : services.gathers_lanes) =
+            true;
         if (!b.is_compute || in.ds_gds ||
             (b.native_subgroup_size && b.native_subgroup_size != b.wave_size))
             return reject_cfg(b, in.pc, "ds-bpermute-native-wave-contract");

@@ -520,8 +520,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
           memoized ? *memoized : computed;
       for (const auto& listed : t->resources) {
           const prosper::gpu::SpirvDescriptorBinding* reflected_binding =
-              prosper::gpu::find_spirv_descriptor_binding(
-                  reflected, set, listed.binding);
+              prosper::gpu::find_spirv_descriptor_binding(reflected, set, listed.binding);
           // The front half deliberately retains every descriptor candidate it can prove
           // while folding guest code. The final recompiler can use only a subset (for
           // example, pc-specific scalar loads supersede the original broad V#). Extra

@@ -103,8 +103,7 @@ bool BpermuteService::publish(DispatchEmission& e, RegState& state, const Rdna2I
     b.store_function(address_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[1].value));
     b.store_function(offset_var, b.uconst(in.literal));
-    if (scatter_var)
-        b.store_function(scatter_var, in.opcode == kDsOpcodePermuteB32 ? e.yes : e.no);
+    if (scatter_var) b.store_function(scatter_var, in.opcode == kDsOpcodePermuteB32 ? e.yes : e.no);
     b.store_function(event_var, b.uconst(event->second));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     return true;
@@ -124,13 +123,14 @@ void BpermuteService::emit_phase(DispatchEmission& e) const {
     const uint32_t event = b.load_function(b.t_u32, event_var);
     const auto gathered = [&] {
         return services.has_portable_compute_bpermute
-            ? b.portable_ds_bpermute_b32(
-                  b.load_function(b.t_u32, address_var), b.load_function(b.t_u32, source_var),
-                  b.land(pending, active), b.load_function(b.t_u32, offset_var), event,
-                  scratch.dpp_metadata_base)
-            : b.ds_bpermute_b32(b.load_function(b.t_u32, address_var),
-                                b.load_function(b.t_u32, source_var), b.land(pending, active),
-                                b.load_function(b.t_u32, offset_var), event);
+                   ? b.portable_ds_bpermute_b32(
+                         b.load_function(b.t_u32, address_var),
+                         b.load_function(b.t_u32, source_var), b.land(pending, active),
+                         b.load_function(b.t_u32, offset_var), event, scratch.dpp_metadata_base)
+                   : b.ds_bpermute_b32(b.load_function(b.t_u32, address_var),
+                                       b.load_function(b.t_u32, source_var),
+                                       b.land(pending, active),
+                                       b.load_function(b.t_u32, offset_var), event);
     };
     const auto scattered = [&] {
         return b.ds_permute_b32(b.load_function(b.t_u32, address_var),

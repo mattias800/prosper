@@ -51,7 +51,8 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
                          const RegState& initial, const DispatchPlan& plan)
     : ins(request.ins), cfg(plan.blocks.cfg) {
     values = dispatcher_exec_values(cfg, ins, b.wave_size);
-    RegionEntry from = region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs);
+    RegionEntry from = region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs,
+                                    unloaded_scalars_at(initial, ins.front().pc));
     if (b.is_fragment_packet() && ins.front().pc == 0) enter_packet(initial, from);
     options = from.options;
     options.addtid_is_spill_slot = !b.is_compute;   // as the lowering has it

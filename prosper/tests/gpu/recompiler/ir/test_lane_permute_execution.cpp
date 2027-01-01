@@ -77,7 +77,9 @@ TEST(LanePermute, NobodySendingLeavesZero) {
 }
 
 constexpr uint32_t kBits = 0xa5c3f00du;
-bool bit_of(uint32_t lane) { return (kBits >> lane) & 1u; }
+bool bit_of(uint32_t lane) {
+    return (kBits >> lane) & 1u;
+}
 
 // s_mov_b32 vcc_lo or vcc_hi, kBits before a vector instruction that takes a lane mask there.
 TEST(NumberAsLaneMask, AWave32InstructionTakesTheBitOfItsLane) {
