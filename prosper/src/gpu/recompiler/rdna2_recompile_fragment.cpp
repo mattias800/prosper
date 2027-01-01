@@ -1,4 +1,5 @@
 #include "gpu/recompiler/fragment_mask_words_off.hpp"
+#include "gpu/recompiler/vertex_store_program.hpp"
 #include "gpu/recompiler/unused_scalars.hpp"
 #include "gpu/recompiler/fragment_mask_skips.hpp"
 #include "gpu/recompiler/fragment_barycentrics.hpp"
@@ -503,6 +504,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     constexpr uint32_t kMrtzSampleMask = 1u << 2;
     constexpr uint32_t kMrtzAlpha = 1u << 3;
     uint32_t color_mask = 0;
+    bool exports = false;
     bool has_null_export = false;
     bool has_depth_export = false;
     bool has_sample_mask_export = false;
@@ -510,6 +512,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (in.fmt != Rdna2Format::EXP) continue;
+        exports = true;
         if (in.exp_target < kFragmentColorOutputs) color_mask |= 1u << in.exp_target;
         else if (in.exp_target == 8 && !in.exp_compr) {
             has_depth_export |= (in.exp_en & kMrtzDepth) != 0;
@@ -521,8 +524,11 @@ std::vector<uint32_t> recompile_fragment_impl(
     // A NULL export is a real fragment-shader terminator. Depth/stencil-only draws use it after
     // narrowing EXEC to the surviving samples, so the module intentionally has no color outputs.
     // Keep other unsupported MRT-only programs fail-visible instead of accepting every no-color PS.
+    // Without any export, what a program stores is its result: Nanite's raster passes write depth and
+    // triangle with one image atomic.
+    const bool only_stores = !exports && program_stores_to_memory({code, dwords});
     if (!color_mask && !has_null_export && !has_depth_export && !has_sample_mask_export &&
-        !has_stencil_export) {
+        !has_stencil_export && !only_stores) {
         if (pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(
                 diagnostic, "recompile-reject", "terminal",
@@ -563,6 +569,9 @@ std::vector<uint32_t> recompile_fragment_impl(
     }
     b.diagnostic = diagnostic;
     b.native_storage_format_support = native_storage_format_support & kDrawStorageFormats;
+    b.draw_atomics_in_guest_memory =
+        (native_storage_format_support & kDrawImageAtomicsInGuestMemory) != 0;
+    b.storage_buffer_int64_atomics = b.draw_atomics_in_guest_memory;
     b.fragment_float_mode = float_mode;
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
@@ -847,7 +856,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     const bool exported_any_color =
         std::any_of(exported.begin(), exported.end(), [](bool e) { return e; });
     if (!exported_any_color && !has_null_export && !has_depth_export && !has_sample_mask_export &&
-        !has_stencil_export) {
+        !has_stencil_export && !only_stores) {
         if (pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                      "emitted no fragment color pcrel-target=%u",

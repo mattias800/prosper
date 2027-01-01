@@ -304,12 +304,21 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
         if (pixel && pixel->stores && !pixel_shader_cannot_affect_draw(*draw.state, true)) {
             const bool both = vertex && vertex->stores;
             RenderState alone = render;
-            if (both || !draw_without_targets(alone))
+            if (both || !draw_without_targets(alone)) {
+                static std::atomic<int> reports{0};
+                if (!both && reports.fetch_add(1) < 16)
+                    std::fprintf(stderr,
+                                 "[storing-draw] ps=0x%llx has no target to take its size from: "
+                                 "scissor=%d (%d,%d)-(%d,%d)\n",
+                                 static_cast<unsigned long long>(render.ps_addr), render.has_scissor,
+                                 render.scissor_left, render.scissor_top, render.scissor_right,
+                                 render.scissor_bottom);
                 note_lost_draw_program("ps", render.ps_addr,
                                        both ? "stores-without-target:both-programs"
                                             : "stores-without-target:no-scissor");
-            else
+            } else {
                 draw.only_pixels_store = true;
+            }
         }
         if (!vertex || !vertex->stores) {
             stays();
@@ -334,8 +343,9 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
 }
 
 bool draw_without_targets(RenderState& render) {
-    // The renderer makes an image of that size, which nobody sees.
-    constexpr int32_t kLargest = 4096;
+    // The pass has that size and no image at all. Nanite draws its virtual shadow maps, whose pages lie
+    // anywhere in a pool, with a scissor of 16384.
+    constexpr int32_t kLargest = 16384;   // maxFramebufferWidth of desktop devices
     if (!render.has_scissor || render.scissor_right <= 0 || render.scissor_bottom <= 0 ||
         render.scissor_right > kLargest || render.scissor_bottom > kLargest)
         return false;

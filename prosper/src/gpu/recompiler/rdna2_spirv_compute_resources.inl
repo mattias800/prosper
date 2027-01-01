@@ -467,7 +467,7 @@
     // ConstantBuffer/VertexBuffer resource is still refused: the types happen to match, which is
     // exactly what would make aliasing onto someone else's buffer silent rather than loud.
     std::set<uint32_t> atomic_img_buf_bindings;
-    bool declare_compute_atomic_image_buffer(uint32_t binding);
+    bool declare_atomic_image_buffer(uint32_t binding);
 // clang-format on
 #endif
 #endif

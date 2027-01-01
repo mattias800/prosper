@@ -4,8 +4,10 @@
 #include "fixtures/render_runner.h"
 #include "gpu/memory/guest_memory_table.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/texture/tile.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "shared/compute/host_buffer_census.hpp"
+#include "shared/live/submit_renderer/plain_storage_image.hpp"
 
 #include <gtest/gtest.h>
 
@@ -239,6 +241,82 @@ TEST_F(InPlaceDrawBuffers, TheGuestGetsWhatAPassStores) {
     std::memcpy(&now, at(kStored), sizeof now);
     EXPECT_EQ(now, 0u);
     EXPECT_EQ(announced, reinterpret_cast<uint64_t>(at(kStored)));
+}
+
+// Unreal's Nanite draws its large triangles so: no export, one atomic maximum per pixel on a tiled
+// image of 64-bit texels, which no image format of the renderer has. The low word is 7, the high x.
+TEST_F(InPlaceDrawBuffers, APixelProgramsImageAtomicsWorkInTheGuestsTiles) {
+    constexpr uint32_t kMode = 27;
+    for (const uint32_t words : {1u, 2u}) {
+        SCOPED_TRACE(words);
+        // v_cvt_u32_f32 v0, v0; v1, v1; v_mov_b32 v2, 7; v3, v0;
+        // image_atomic_umax v3 or v[2:3], v[0:1], s[8:15] 2D
+        const uint32_t code[]{0x7e000f00u, 0x7e020f01u, 0x7e040287u,
+                              0x7e060300u, 0xf05c0008u | ((1u << words) - 1u) << 8u,
+                              words == 1 ? 0x00020300u : 0x00020200u, 0xbf810000u};
+        ShaderResource image{};
+        image.cls = ResourceClass::StorageImage;
+        image.binding = 4;
+        image.sgpr_base = 8;
+        image.img_dim = 1;
+        image.format = DataFormat::Uint32;
+        image.num_components = words;
+        image.width = image.height = kSide;
+        image.depth = image.declared_mip_levels = 1;
+        image.tile_mode = kMode;
+        image.gpu_addr = reinterpret_cast<uint64_t>(at(kStored));
+        const uint32_t texel = words * 4;
+        const size_t bytes = tiled_surface_bytes(kSide, kSide, kMode, 0, texel);
+        ASSERT_LE(bytes, kLarge - kStored);
+        image.size = static_cast<uint32_t>(bytes);
+        for (uint32_t c = 0; c < 4; ++c) image.swizzle[c] = 4u + c;
+        ShaderResourceTable table;
+        table.resources = {image};
+        const PixelSystemInputMapping position{0x300u, 0x300u};
+        const auto compiled = [&](uint32_t support) {
+            return recompile_fragment(code, std::size(code), &table, &position, UINT32_MAX, nullptr,
+                                      true, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {},
+                                      {}, support);
+        };
+        if (words == 2) EXPECT_TRUE(compiled(0).empty()) << "no image of the renderer holds it";
+        BackendDraw draw;
+        draw.vs = vs_;
+        draw.fs = compiled(kDrawImageAtomicsInGuestMemory);
+        ASSERT_FALSE(draw.fs.empty());
+        const auto interface =
+            validate_spirv_descriptor_interface(draw.fs, &table, 1, SpirvShaderStage::Fragment, false);
+        EXPECT_TRUE(interface.issues.empty());
+        const auto* declared = find_spirv_descriptor_binding(interface, 1, 4);
+        ASSERT_NE(declared, nullptr);
+        ShaderResource buffer;
+        ASSERT_TRUE(prosper::frontend::submit_renderer::tiled_image_as_buffer(image, *declared, buffer));
+        EXPECT_EQ(buffer.size, bytes);
+
+        // Half of the texels hold more than the program brings, and half less.
+        std::vector<uint32_t> texels(size_t{kSide} * kSide * words, 0), expected;
+        for (size_t i = 0; i < texels.size() / words; ++i)
+            if (i % 2) texels[i * words + words - 1] = 1000;
+        expected = texels;
+        for (size_t i = 0; i < texels.size() / words; ++i) {
+            if (i % 2) continue;
+            expected[i * words + words - 1] = i % kSide;
+            if (words == 2) expected[i * words] = 7;
+        }
+        tile_surface(at(kStored), reinterpret_cast<const uint8_t*>(texels.data()), kSide, kSide,
+                     kMode, 0, texel);
+        draw.ps = &state_;
+        draw.vcount = 4;
+        draw.indices = {0, 1, 2, 2, 3, 0};
+        draw.R = {whole(0, 3, at(kVertices)),
+                  whole(1, 4, reinterpret_cast<const uint8_t*>(buffer.gpu_addr), buffer.size)};
+        const uint64_t before = in_place();
+        ASSERT_FALSE(render_draws_rgba({draw}, kSide, kSide).empty());
+        EXPECT_GE(in_place(), before + 2) << "the vertices and the image";
+        std::vector<uint32_t> result(texels.size());
+        detile_surface(reinterpret_cast<uint8_t*>(result.data()), at(kStored), kSide, kSide, kMode,
+                       0, texel);
+        EXPECT_EQ(result, expected);
+    }
 }
 
 // What such a pass stores may overlap what it reads: when one buffer that it writes has to be copied,

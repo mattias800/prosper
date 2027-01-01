@@ -105,9 +105,13 @@ bool ImageStorageRoutes::lower() {
     // A 64-bit texel is one operand: VDATA holds its low word and the next VGPR its high word. Unreal's
     // Nanite rasterizes into such an image with IMAGE_ATOMIC_UMAX, depth in the high word.
     const bool wide_atomic = is_atomic && shader_resource_atomic_texel_bytes(*res) == 8;
+    // A draw does so only in the guest's own bytes. Otherwise a 32-bit atomic has the renderer's image.
+    const bool atomic_buffer =
+        is_atomic && (b.is_compute || (b.draw_atomics_in_guest_memory &&
+                                       atomic_image_guest_layout(*res).has_value()));
     if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
                       in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic ? 3u : 1u) ||
-                      (wide_atomic && !(b.is_compute && b.storage_buffer_int64_atomics)) ||
+                      (wide_atomic && !(atomic_buffer && b.storage_buffer_int64_atomics)) ||
                       arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
                       (res->img_dim == SQ_DIM_3D) != (in.mimg_dim == SQ_DIM_3D) ||
                       // Only the compute backend marks the metadata uncompressed afterwards.
@@ -162,9 +166,8 @@ bool ImageStorageRoutes::lower() {
                              native_uint_storage_image_supported(
                                  res->format, components, res->srgb,
                                  (b.native_storage_format_support & native_support_bit) != 0);
-    const bool compute_atomic_buffer = is_atomic && b.is_compute;
-    if (compute_atomic_buffer) {
-        if (!b.declare_compute_atomic_image_buffer(res->binding)) { return refuse_here(); }
+    if (atomic_buffer) {
+        if (!b.declare_atomic_image_buffer(res->binding)) { return refuse_here(); }
     } else {
         const bool native_r32ui = is_atomic;
         b.declare_storage_image(res->binding, dim, arrayed, ms, native_float,
@@ -242,7 +245,7 @@ bool ImageStorageRoutes::lower() {
             }
             return true;
         }
-        if (compute_atomic_buffer) {
+        if (atomic_buffer) {
             // The buffer holds the guest bytes (atomic_image_guest_layout), or layers tightly packed
             // in layer-major order. The layer MUST be in the bound as well as the
             // index: Vulkan leaves an out-of-bounds image atomic undefined, robust

@@ -489,6 +489,7 @@
     uint32_t native_subgroup_size=0;
     uint32_t native_storage_format_support=0;
     bool storage_buffer_int64_atomics=false;
+    bool draw_atomics_in_guest_memory=false;   // kDrawImageAtomicsInGuestMemory
     bool packed_r11_storage=true;
     uint32_t compute_pgm_rsrc1=kDefaultComputePgmRsrc1;
     uint32_t allocated_vgprs = 0;   // what the launch gave the program; 0 = not known

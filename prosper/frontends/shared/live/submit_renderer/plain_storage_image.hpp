@@ -2,6 +2,7 @@
 // their memory is.
 #pragma once
 
+#include "gpu/resources/atomic_image_staging.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 namespace prosper::frontend::submit_renderer {
@@ -28,6 +29,27 @@ inline bool plain_storage_image(const prosper::gpu::ShaderResource& r,
         plain.format = DataFormat::Uint32;
         plain.num_components = 1u;
     }
+    return true;
+}
+
+// The guest's own bytes of an image that the program's atomics reach through a buffer
+// (kDrawImageAtomicsInGuestMemory). Returns false for any other resource.
+inline bool tiled_image_as_buffer(const prosper::gpu::ShaderResource& r,
+                                  const prosper::gpu::SpirvDescriptorBinding& declared,
+                                  prosper::gpu::ShaderResource& buffer) {
+    using namespace prosper::gpu;
+    if (r.cls != ResourceClass::StorageImage || declared.kind != SpirvDescriptorKind::StorageBuffer)
+        return false;
+    const AtomicImageStagingExtents extents = atomic_image_staging_extents(r);
+    if (!extents.valid || !extents.guest_order) return false;
+    buffer = {};
+    buffer.cls = ResourceClass::ConstantBuffer;
+    buffer.format = DataFormat::Uint32;
+    buffer.num_components = 1;
+    buffer.binding = r.binding;
+    buffer.gpu_addr = r.gpu_addr;
+    buffer.size = static_cast<uint32_t>(extents.guest_bytes);
+    buffer.replay_source_unavailable = r.replay_source_unavailable;
     return true;
 }
 

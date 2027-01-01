@@ -967,7 +967,8 @@ bool compute_spirv_uses_group_non_uniform(const std::vector<uint32_t>& spirv);
 // program; {} leaves a computed index unbounded. NULL-only shaders retain discard/EXEC effects and
 // intentionally expose no color output. Returns {} if unsupported / no implemented export.
 // An optional ShaderResourceTable enables memory ops (SMEM/MUBUF/MTBUF) with resolved bindings.
-// `native_storage_format_support`: as in ComputeShaderConfig, for the formats in kDrawStorageFormats.
+// `native_storage_format_support`: as in ComputeShaderConfig, for the formats in kDrawStorageFormats;
+// and kDrawImageAtomicsInGuestMemory.
 std::vector<uint32_t>
 recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt = nullptr,
                    const PixelSystemInputMapping* system_inputs = nullptr,

@@ -1,5 +1,6 @@
 // shader_resources.cpp — see shader_resources.hpp. Pure lookups + format sizing; no Vulkan, no state.
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/resources/atomic_image_staging.hpp"
 #include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/word_hash.hpp"
 #include "gpu/resources/texture_heap.hpp"
@@ -1465,7 +1466,8 @@ check_descriptor_interface(DescriptorValidationReport report, SpirvShaderStage s
         // the tiled physical footprint, which is larger. Measured on CrossWorlds' 3840x2160x2 R32
         // image: size = 66,355,200 = w*h*depth*4 exactly, while the tiled footprint is 66,846,720.
         const bool atomic_image_buffer =
-            expected_stage == SpirvShaderStage::Compute &&
+            (expected_stage == SpirvShaderStage::Compute ||
+             (expected_stage == SpirvShaderStage::Fragment && atomic_image_guest_layout(r))) &&
             d.kind == SpirvDescriptorKind::StorageBuffer && d.atomic_access &&
             actual == SpirvDescriptorKind::StorageImage &&
             shader_resource_supports_atomic_image_buffer(r) &&

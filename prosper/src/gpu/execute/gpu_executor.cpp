@@ -1188,7 +1188,10 @@ uint32_t draw_storage_formats(const ShaderResourceTable* resources) {
         env_gpu_capture_requires_portable_compute() || interactive_gpu_capture_armed() ||
         interactive_capture_bundle_active())
         return 0;
-    return device.native_storage_format_support & kDrawStorageFormats;
+    return (device.native_storage_format_support & kDrawStorageFormats) |
+           (device.guest_memory_import && device.storage_buffer_int64_atomics
+                ? kDrawImageAtomicsInGuestMemory
+                : 0u);
 }
 
 ShaderCompileKey make_shader_compile_key(
