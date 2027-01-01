@@ -102,7 +102,7 @@ bool read_ngg_user_data_address(const GpuState& state, uint32_t words[2]);
 // Whether the linked program reads s0:s1 as launch values, i.e. needs the user-data address: its
 // ABI admission without the address refuses ngg-abi-read-s0-s1. Cached per program and count.
 bool ngg_program_reads_user_data_address(const std::shared_ptr<const std::vector<uint32_t>>& linked,
-                                         uint32_t user_sgprs);
+                                         uint32_t user_sgprs, bool wave32);
 
 // How many user SGPRs (s8..) the linked program needs: `count` (the RSRC2_GS.USER_SGPR count), or
 // `range_end` (its AGC user-data range) when the program reads an SGPR in [8 + count,
@@ -113,7 +113,7 @@ bool ngg_program_reads_user_data_address(const std::shared_ptr<const std::vector
 // was launched with. CONFIDENCE: MED (the guest's code and its AGC header; no register reference
 // for a second user-SGPR count was found). Cached per program, count and range.
 uint32_t ngg_program_user_sgprs(const std::shared_ptr<const std::vector<uint32_t>>& linked,
-                                uint32_t count, uint32_t range_end);
+                                uint32_t count, uint32_t range_end, bool wave32);
 
 NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
                                         const NggHostCapabilities& host);

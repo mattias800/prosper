@@ -196,6 +196,10 @@ TEST(NggSubgroupAbi, AScalarWrittenOnOnePathIsAdmittedAndReported) {
     EXPECT_TRUE(analyze(program({kWriteVccHi, kReadVccHi})).unproven_reads.empty());
     EXPECT_EQ(analyze(program({kCompare, kSkipOne, kNop, kReadVccHi})).reason,
               "ngg-abi-read-undefined-vcc");
+    // s20 may be a user SGPR that this launch did not supply; s40 is none.
+    EXPECT_EQ(analyze(program({kCompare, kSkipOne, 0xbe940380u, 0xbe9e0314u})).reason,
+              "ngg-abi-read-undefined-sgpr");
+    EXPECT_EQ(analyze(program({kCompare, kSkipOne, 0xbea80380u, 0xbe9e0328u})).refusal, "");
     // The launch does load s5, and the shell cannot supply it.
     EXPECT_EQ(analyze(program({kCompare, kSkipOne, 0xbe850380u, 0xbe940305u})).reason,
               "ngg-abi-read-s4-s5");

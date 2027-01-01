@@ -661,9 +661,10 @@ void transfer(State& s, const Rdna2Inst& in, bool wave32) {
     s.swritten |= s.sdef;
 }
 
-// The launch loads neither VCC nor an SGPR past the system and user ones.
+// The launch loads neither VCC nor an SGPR past the 8 system and 32 user ones. One below that may be a
+// user SGPR beyond the count the caller supplies, which ngg_program_user_sgprs learns from the refusal.
 bool launch_leaves_open(int reg) {
-    return (reg >= 8 && reg <= 105) || reg == kVcc || reg == kVcc + 1;
+    return (reg >= 40 && reg <= 105) || reg == kVcc || reg == kVcc + 1;
 }
 
 const char* sgpr_reason(int reg) {

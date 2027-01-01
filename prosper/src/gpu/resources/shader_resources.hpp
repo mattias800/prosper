@@ -278,8 +278,8 @@ constexpr uint32_t kNativeStorageFormatSupportMask = ~0u;
 // The formats that a draw's storage image has as itself: UNORM8, FLOAT16, FLOAT32, UNORM2_10_10_10 and
 // UNORM16. The others and every volume keep the raw channels, which the renderer packs.
 constexpr uint32_t kDrawStorageFormats = 0x1ffu | 1u << 24 | 1u << 30;
-// Not a format, in the bit that none of those uses: a draw's image atomics work on the guest's own tiled
-// bytes, bound as a buffer, 64-bit ones too. The device binds guest memory and has such atomics.
+// Not a format, in the bit that none of those uses: a draw's atomics on 64-bit texels work on the guest's
+// own tiled bytes, bound as a buffer. The device binds guest memory and has such atomics.
 constexpr uint32_t kDrawImageAtomicsInGuestMemory = 1u << 31;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to

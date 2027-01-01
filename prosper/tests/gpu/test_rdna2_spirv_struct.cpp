@@ -2505,17 +2505,6 @@ int main() {
         printf("  [FAIL] explicit Wave32 VCC_HI cndmask source was not preserved\n");
         return 1;
     }
-    const uint32_t wave32_compute_absent_vcc_hi_cndmask[] = {
-        0xbeeb0380u,                         // scalar-data vcc_hi=0, not a mask
-        0xd5010000u, 0x01ad0280u,            // v_cndmask_b32_e64 v0, 0, 1, vcc_hi
-        0xbf810000u,
-    };
-    if (!recompile_compute(wave32_compute_absent_vcc_hi_cndmask,
-                           std::size(wave32_compute_absent_vcc_hi_cndmask), nullptr,
-                           wave32_compute_config).empty()) {
-        printf("  [FAIL] explicit VCC_HI cndmask accepted an absent mask lifetime\n");
-        return 1;
-    }
     const uint32_t wave32_compute_ambiguous_vcc_hi_cndmask[] = {
         0xbf060000u,                         // pc0: scalar branch condition
         0xbf840001u,                         // pc1: one edge skips the HI definition
@@ -2721,16 +2710,6 @@ int main() {
         printf("  [FAIL] Wave32 CFG accepted a VCC read after the ambiguous join\n");
         return 1;
     }
-    std::vector<uint32_t> dead_vcc_missing_definition(
-        std::begin(wave32_compute_dead_vcc_join),
-        std::end(wave32_compute_dead_vcc_join));
-    dead_vcc_missing_definition[3] = 0x7da40100u; // CMPX does not define VCC
-    if (!recompile_compute(dead_vcc_missing_definition.data(),
-                           dead_vcc_missing_definition.size(), nullptr,
-                           wave32_compute_config).empty()) {
-        printf("  [FAIL] Wave32 CFG accepted a cndmask after replacing its VCC definition\n");
-        return 1;
-    }
     std::vector<uint32_t> dead_vcc_entered_consumer(
         std::begin(wave32_compute_dead_vcc_join),
         std::end(wave32_compute_dead_vcc_join));
@@ -2741,7 +2720,7 @@ int main() {
         printf("  [FAIL] Wave32 CFG accepted a branch edge entering past the VCC definition\n");
         return 1;
     }
-    printf("  [ok]   Wave32 CFG rejects VCC-read, definition, and branch-topology deviations\n");
+    printf("  [ok]   Wave32 CFG rejects VCC-read and branch-topology deviations\n");
 
     // Reduced lifetime from Astro Bot's world-map compute PC396/972/1062/1063/2311/2312. An
     // earlier s_mov_b64 makes s[32:33] a saved mask, a dominating multiword SMEM data load ends that

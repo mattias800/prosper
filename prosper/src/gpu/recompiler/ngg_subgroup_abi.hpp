@@ -38,7 +38,7 @@
 //   ngg-abi-undecoded                  an instruction the decoder could not identify
 //
 // "Read before written" is a MUST analysis over the CFG: a register counts as written only when
-// every path from entry writes it. An SGPR from s8 up, or VCC, that only some paths write is admitted
+// every path from entry writes it. An SGPR from s40 up, or VCC, that only some paths write is admitted
 // and reported (`unproven_reads`, NeverLoaded): no launch of this packet loads it, so the other paths
 // hold any word at all. V_READLANE and V_WRITELANE name their lane and do not read EXEC; a Wave32
 // lane mask, implicit VCC included, is one word. A VGPR counts as written for a lane only through a full-dword

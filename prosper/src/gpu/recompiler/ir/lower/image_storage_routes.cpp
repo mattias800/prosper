@@ -105,9 +105,10 @@ bool ImageStorageRoutes::lower() {
     // A 64-bit texel is one operand: VDATA holds its low word and the next VGPR its high word. Unreal's
     // Nanite rasterizes into such an image with IMAGE_ATOMIC_UMAX, depth in the high word.
     const bool wide_atomic = is_atomic && shader_resource_atomic_texel_bytes(*res) == 8;
-    // A draw does so only in the guest's own bytes. Otherwise a 32-bit atomic has the renderer's image.
+    // A draw does so only in the guest's own bytes, and only with 64-bit texels: an image of 32-bit ones
+    // is copied home where the guest's memory cannot be bound, and is loaded and stored as well.
     const bool atomic_buffer =
-        is_atomic && (b.is_compute || (b.draw_atomics_in_guest_memory &&
+        is_atomic && (b.is_compute || (wide_atomic && b.draw_atomics_in_guest_memory &&
                                        atomic_image_guest_layout(*res).has_value()));
     if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
                       in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic ? 3u : 1u) ||

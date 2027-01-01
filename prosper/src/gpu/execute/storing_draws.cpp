@@ -192,13 +192,13 @@ bool has_restart_index(const GpuState& state, const DrawIndexSource& indices, ui
 }
 
 // The user registers that the program starts with. More than it reads do no harm.
-uint32_t user_registers(const GpuState& state, const SourceProgram& source) {
+uint32_t user_registers(const GpuState& state, const SourceProgram& source, bool wave32) {
     const uint32_t count =
         gs_loaded_user_sgprs(reg(state.sh, P::SPI_SHADER_PGM_RSRC2_GS), source.user_data_end);
     const uint32_t all = std::max(count, source.user_data_end);
     return all <= Registers::kMostGuestUser
                ? all
-               : ngg_program_user_sgprs(source.words, count, source.user_data_end);
+               : ngg_program_user_sgprs(source.words, count, source.user_data_end, wave32);
 }
 
 Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgram& source) {
@@ -219,7 +219,7 @@ Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgr
     VertexStoreLaunch launch;
     launch.indexed = draw.indexed;
     launch.wave32 = stages.gs_wave32();
-    launch.guest_user_registers = user_registers(state, source);
+    launch.guest_user_registers = user_registers(state, source, launch.wave32);
     uint32_t user_data[2] = {};
     if (!read_ngg_user_data_address(state, user_data))
         if (const auto pc = program_reads_user_data_address(*source.words)) {

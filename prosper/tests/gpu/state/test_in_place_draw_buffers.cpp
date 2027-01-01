@@ -282,7 +282,12 @@ TEST_F(InPlaceDrawBuffers, APixelProgramsImageAtomicsWorkInTheGuestsTiles) {
                                       true, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, {},
                                       {}, support);
         };
-        if (words == 2) EXPECT_TRUE(compiled(0).empty()) << "no image of the renderer holds it";
+        if (words == 1) {
+            // The renderer's R32 image holds it, and brings it home where nothing is bound in place.
+            EXPECT_EQ(compiled(kDrawImageAtomicsInGuestMemory), compiled(0));
+            continue;
+        }
+        EXPECT_TRUE(compiled(0).empty()) << "no image of the renderer holds it";
         BackendDraw draw;
         draw.vs = vs_;
         draw.fs = compiled(kDrawImageAtomicsInGuestMemory);
