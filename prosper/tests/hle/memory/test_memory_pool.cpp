@@ -16,25 +16,41 @@ using Pieces = std::vector<MemoryPool::Piece>;
 TEST(MemoryPool, TakesWhatFollowsTheNeighbourFirst) {
     MemoryPool pool;
     pool.expand(0x100000, 0x80000);
-    EXPECT_EQ(pool.take(0x10000, 0), (Pieces{{0x100000, 0x10000}}));
-    EXPECT_EQ(pool.take(0x10000, 0x140000), (Pieces{{0x140000, 0x10000}}));
-    EXPECT_EQ(pool.take(0x10000, 0x140000), (Pieces{{0x110000, 0x10000}})) << "no longer free";
-    EXPECT_EQ(pool.take(0x10000, 0x900000), (Pieces{{0x120000, 0x10000}})) << "not in the pool";
-    EXPECT_EQ(pool.take(0x10000, 0x178000), (Pieces{{0x130000, 0x10000}})) << "would leave it";
+    std::vector<MemoryPool::Mapped> mapped;
+    const auto take = [&](uint64_t bytes, uint64_t after) {
+        const Pieces pieces = pool.take(bytes, after, mapped);
+        for (const auto& piece : pieces) mapped.push_back({piece.phys, piece.bytes});
+        return pieces;
+    };
+    EXPECT_EQ(take(0x10000, 0), (Pieces{{0x100000, 0x10000}}));
+    EXPECT_EQ(take(0x10000, 0x140000), (Pieces{{0x140000, 0x10000}}));
+    EXPECT_EQ(take(0x10000, 0x140000), (Pieces{{0x110000, 0x10000}})) << "no longer free";
+    EXPECT_EQ(take(0x10000, 0x900000), (Pieces{{0x120000, 0x10000}})) << "not in the pool";
+    EXPECT_EQ(take(0x10000, 0x178000), (Pieces{{0x130000, 0x10000}})) << "would leave it";
 }
 
 TEST(MemoryPool, TakesPiecesOnlyWhenTheyAreEnough) {
     MemoryPool pool;
     pool.expand(0x100000, 0x20000);
     pool.expand(0x200000, 0x30000);
-    EXPECT_TRUE(pool.take(0x60000, 0).empty());
-    EXPECT_EQ(pool.take(0x28000, 0), (Pieces{{0x200000, 0x28000}})) << "one piece when there is one";
-    EXPECT_EQ(pool.take(0x28000, 0), (Pieces{{0x100000, 0x20000}, {0x228000, 0x8000}}));
-    EXPECT_TRUE(pool.take(0x4000, 0).empty());
-    EXPECT_FALSE(pool.give_back(0x1f0000, 0x20000)) << "half of it is not the pool's";
-    EXPECT_TRUE(pool.give_back(0x200000, 0x10000));
-    EXPECT_TRUE(pool.give_back(0x210000, 0x20000));
-    EXPECT_EQ(pool.take(0x30000, 0), (Pieces{{0x200000, 0x30000}})) << "joined again";
+    EXPECT_TRUE(pool.take(0x60000, 0, {}).empty());
+    EXPECT_EQ(pool.take(0x28000, 0, {}), (Pieces{{0x200000, 0x28000}})) << "one piece if there is one";
+    const std::vector<MemoryPool::Mapped> first{{0x200000, 0x28000}};
+    EXPECT_EQ(pool.take(0x28000, 0, first), (Pieces{{0x100000, 0x20000}, {0x228000, 0x8000}}));
+    EXPECT_EQ(pool.take(0x30000, 0, {}), (Pieces{{0x200000, 0x30000, true}})) << "has old bytes";
+}
+
+TEST(MemoryPool, GivesNothingThatIsMappedOrReleased) {
+    MemoryPool pool;
+    pool.expand(0x100000, 0x40000);
+    // One mapping begins before the pool's memory, one is a second view of its middle.
+    const std::vector<MemoryPool::Mapped> mapped{{0xf0000, 0x20000}, {0x120000, 0x10000}};
+    EXPECT_EQ(pool.take(0x20000, 0, mapped), (Pieces{{0x110000, 0x10000}, {0x130000, 0x10000}}));
+    pool.release(0x108000, 0x30000);
+    EXPECT_TRUE(pool.take(0x18000, 0, {}).empty());
+    EXPECT_EQ(pool.take(0x10000, 0, {}), (Pieces{{0x100000, 0x8000}, {0x138000, 0x8000, true}}));
+    pool.release(0, ~0ull);
+    EXPECT_FALSE(pool.owns_any());
 }
 
 uint64_t call(const char* name, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0,

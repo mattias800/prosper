@@ -1,5 +1,6 @@
 #include "gpu/recompiler/vertex_store_program.hpp"
 
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -110,8 +111,11 @@ std::optional<uint32_t> program_reads_user_data_address(std::span<const uint32_t
     for (const Rdna2Inst& in : program) {
         for (uint32_t source = 0; source < in.n_src; ++source) {
             const Operand& read = in.src[source];
-            if (read.kind == OperandKind::SGPR && read.value < 2 && !written[read.value])
-                return in.pc;
+            if (read.kind != OperandKind::SGPR || read.value > 1) continue;
+            const bool wide = in.fmt == Rdna2Format::SMEM ? source == 0   // its base, not its offset
+                                                          : scalar_alu_source_words(in, source) > 1;
+            const bool pair = wide && read.value == 0;
+            if (!written[read.value] || (pair && !written[1])) return in.pc;
         }
         for_each_scalar_write(in, [&](int first, uint32_t width) {
             for (int reg = first; reg < 2 && reg < first + static_cast<int>(width); ++reg)

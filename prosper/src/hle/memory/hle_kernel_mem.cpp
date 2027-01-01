@@ -1746,11 +1746,6 @@ static MemoryPool& memory_pool() {
     static auto* const pool = new MemoryPool;   // used until the process ends
     return *pool;
 }
-// The pages behind `views`, which nothing maps any more.
-static void return_to_memory_pool(const std::vector<DirectView>& views) {
-    for (const DirectView& view : views)
-        if (memory_pool().give_back(view.phys, view.size)) dmem_zero(view.phys, view.size);
-}
 
 // sceKernelMemoryPoolExpand(off_t searchStart, off_t searchEnd, size_t len, size_t align,
 //                           off_t* physAddrOut)
@@ -1813,20 +1808,21 @@ HLE(k_pool_reserve) {
 // `type` (a2) is the direct-memory type. Passing a null name keeps track() from strncpy'ing a wild
 // pointer.
 // Returns how many bytes it mapped. The rest is for ordinary memory.
+constexpr uint64_t kGuestAddressEnd = uint64_t{1} << 47;
 static uint64_t commit_from_memory_pool(uint64_t addr, uint64_t len, int32_t type, uint64_t prot) {
     GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
     if ((addr | len) & (kGuestPageSize - 1) || !range_is_free_reservation(addr, len)) return 0;
     const auto below = tracked_direct_views(addr - kGuestPageSize, kGuestPageSize);
+    std::vector<MemoryPool::Mapped> in_use;
+    if (memory_pool().owns_any())
+        for (const DirectView& view : tracked_direct_views(0, kGuestAddressEnd))
+            in_use.push_back({view.phys, view.size});
     const auto pieces =
-        memory_pool().take(len, below.size() == 1 ? below[0].phys + kGuestPageSize : 0);
+        memory_pool().take(len, below.size() == 1 ? below[0].phys + kGuestPageSize : 0, in_use);
     uint64_t mapped = 0;
-    bool failed = false;
-    for (const auto& [phys, bytes] : pieces) {
-        if (failed || !map_phys_at(addr + mapped, bytes, host_prot(prot), phys)) {
-            failed = true;
-            memory_pool().give_back(phys, bytes);
-            continue;
-        }
+    for (const auto& [phys, bytes, used] : pieces) {
+        if (used) dmem_zero(phys, bytes);
+        if (!map_phys_at(addr + mapped, bytes, host_prot(prot), phys)) break;
         dmem_retype(phys, bytes, type);
         track(addr + mapped, bytes, host_prot(prot), static_cast<uint32_t>(prot), true, "pool",
               kVirtualQueryDirect, phys, type);
@@ -1843,6 +1839,12 @@ HLE(k_pool_commit) {
              (unsigned long long)a3);
         return 0;
     }
+    static std::atomic<int> noted{0};
+    if (noted.fetch_add(1) < 4)
+        fprintf(stderr, "[memhle] sceKernelMemoryPoolCommit: 0x%llx of 0x%llx bytes are not in the "
+                        "pool and get ordinary memory, which the GPU cannot use in place (first 4 "
+                        "are printed)\n",
+                (unsigned long long)(a1 - mapped), (unsigned long long)a1);
     uint64_t addr = a0 + mapped;
     const uint64_t rc = k_map_flexible((uint64_t)(uintptr_t)&addr, a1 - mapped, a3, 0x10 /*SCE_KERNEL_MAP_FIXED*/,
                                        0, 0);
@@ -1974,7 +1976,6 @@ HLE(k_pool_decommit) {
         }
         untrack(part.first, part.second);
         track(part.first, part.second, 0, 0, false, "reserved");
-        return_to_memory_pool(views);
         released += part.second;
     }
     if (released < a1) {
@@ -2401,10 +2402,8 @@ HLE(k_munmap) {
     // Retire any texture write-watch over this VA BEFORE the pages disappear (#1144): invalidate the
     // watch (its next query reads Dirty) and drop the alias so a later create can't mprotect a stale
     // or reused mapping. Harmless for non-dmem ranges (no matching alias).
-    const auto views = tracked_direct_views(a0, a1);
     if (!unmap_guest_memory(a0, a1)) return 0x80020016ull;
     untrack(a0, a1);
-    return_to_memory_pool(views);
     return 0;
 }
 static uint64_t sce_mprotect_error(int error) {
@@ -3446,6 +3445,7 @@ HLE(k_ampr_get_buffer_base) {
 HLE(k_release_dmem) {
     GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
     dmem_release(a0, a1);
+    memory_pool().release(a0, a1);
     MLOG("release_dmem [0x%llx,0x%llx)\n", (unsigned long long)a0, (unsigned long long)(a0 + a1));
     return 0;
 }

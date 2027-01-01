@@ -45,6 +45,8 @@ TEST(VertexStoreProgram, KnowsWhoReadsTheAddressOfTheUserData) {
     EXPECT_TRUE(reads({0xf4000200u, 0xfa000000u}));   // s_load_dword s8, s[0:1], 0
     EXPECT_FALSE(reads({0xbe800308u, 0x7e040200u}));   // s_mov_b32 s0, s8 first
     EXPECT_FALSE(reads({0x7e040208u}));   // v_mov_b32 v2, s8
+    // s_mov_b32 s0, s8 and then s_load_dword s8, s[0:1], 0, which still needs the first s1
+    EXPECT_TRUE(reads({0xbe800308u, 0xf4000200u, 0xfa000000u}));
     // s_getpc_b64 s[0:1] writes both
     EXPECT_FALSE(reads({0xbe801f00u, 0x7e040200u, 0x7e060201u}));
 }
