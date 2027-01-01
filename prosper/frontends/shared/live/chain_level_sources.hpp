@@ -36,6 +36,10 @@ std::vector<ChainNeed> chain_needs(std::span<const prosper::gpu::SpirvDescriptor
 // the same extent comes from its pixels, every other level from guest memory. The levels keep the
 // guest's texels, so the image must have the guest's own format. Returns why a level cannot be
 // filled, or null.
+// The bytes of one layer's level as an image is filled from it: texels, or 4x4 blocks.
+uint64_t chain_level_bytes(const prosper::gpu::ShaderResource& resource,
+                           const prosper::gpu::MipChainLevel& level);
+
 const char* fill_chain_levels(const prosper::gpu::ShaderResource& resource,
                               const prosper::gpu::MipChainPlan& plan,
                               std::span<const uint64_t> staging_offsets, ChainNeed need,

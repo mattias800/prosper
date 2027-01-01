@@ -39,6 +39,8 @@ __asm__(".text\n"
 
 namespace prosper {
 
+uint64_t guest_tls_own_tp();   // host/tls/guest_tls.cpp
+
 #ifndef _WIN32
 namespace {
 inline uint64_t read_fsbase() {
@@ -69,7 +71,23 @@ void call_guest_callback(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uin
     GuestFsScope scope(guest_fs);
     prosper_enter_guest(fn, a0, a1, a2);
 }
+
+uint64_t call_guest(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
+#ifdef __APPLE__
+    return prosper_enter_guest(fn, a0, a1, a2);   // guest TLS is emulated there, not switched
 #else
+    // Host thread-locals stand behind %fs too: nothing here may read one until the scope ends.
+    const uint64_t own = guest_tls_own_tp();
+    GuestFsScope scope(own);
+    return prosper_enter_guest(fn, a0, a1, a2);
+#endif
+}
+#else
+uint64_t call_guest(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
+    using GuestFn = __attribute__((sysv_abi)) uint64_t (*)(uint64_t, uint64_t, uint64_t);
+    return reinterpret_cast<GuestFn>(static_cast<uintptr_t>(fn))(a0, a1, a2);
+}
+
 void call_guest_callback(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2,
                          uint64_t /*guest_fs*/) {
     // Only GUEST code needs the SysV trampoline; a host test double is already host-ABI. Classify

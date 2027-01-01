@@ -490,20 +490,25 @@ TEST(ArbitraryPlaceholderPolicy, ABufferStoreCannotPublishAnUnsuppliedLaunchWord
     }
 }
 
-TEST(ArbitraryPlaceholderPolicy, ACarriedOrdinaryValueCannotHideAnUntrackedSpillRead) {
+// The way around the spill (s4 = 1) reads v255 as it was launched: no word the program could depend
+// on. The way through it must still find the spilled one.
+TEST(ArbitraryPlaceholderPolicy, ASpillOneWayIntoALoopSkipsIsReadAsTheRegisterCame) {
     namespace fixture = prosper::test::arbitrary_placeholder;
-    const auto words = fixture::untracked_spill_in_loop();
+    const auto words = fixture::spill_skipped_before_loop();
     const auto resources = fixture::table();
     for (uint32_t path : {0u, 1u}) {
         auto launch = fixture::config();
         launch.user_sgprs[0] = 7;
         launch.user_sgprs[4] = path;
-        TerminalRejectCapture capture;
         const auto module = recompile_compute(words.data(), words.size(), &resources, launch);
-        EXPECT_TRUE(module.empty());
-        std::string reason;
-        for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
-        EXPECT_NE(reason.find("origin=spill word=spill-v255:0"), std::string::npos) << reason;
+        ASSERT_FALSE(module.empty());
+        bpermute_oracle::Interpreter vm(module);
+        vm.native_subgroup_width = 64;
+        vm.supplied_push_constants = launch.user_sgprs;
+        const auto out = vm.run_buffers(64, {{3, fixture::Words(64, 0xdeadbeefu)}}, 3);
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        if (path == 0)
+            EXPECT_EQ(out, fixture::Words(64, 7)) << "the way that spills keeps its word";
     }
 }
 

@@ -177,13 +177,19 @@ std::optional<LocalIndexWaterfall> local_index_waterfall(const std::vector<Rdna2
     if (!saved_cohort_prefix(ins, at, remain, saved, first) ||
         !unobservable_after(ins, tail + 2, restored, index))
         return std::nullopt;
+    // The packet ends with the move that puts M0 back, or, when the program lets M0 go, with EXEC's
+    // restore: the head of another loop may stand right behind it.
+    const auto& behind = ins[restored + 1];
+    const bool restores_m0 = behind.fmt == Rdna2Format::SOP1 &&
+                             behind.opcode == kSop1OpcodeMovB32 && scalar(behind.dst, 124);
+    const uint32_t last_pc = ins[restores_m0 ? restored + 1 : restored].pc;
     for (const auto& in : ins) {
         if (rdna2_escapes_decoded_effects(in)) return std::nullopt;
         if (in.pc == latch.pc || in.fmt != Rdna2Format::SOPP ||
             !sopp_opcode_is_direct_branch(in.opcode))
             continue;
         const uint32_t target = branch_target(in);
-        if (target > ins[first].pc && target <= ins[restored + 1].pc) return std::nullopt;
+        if (target > ins[first].pc && target <= last_pc) return std::nullopt;
     }
     if (!waterfall_branches(ins).contains(latch.pc)) return std::nullopt;
     return LocalIndexWaterfall{latch.pc, saved};

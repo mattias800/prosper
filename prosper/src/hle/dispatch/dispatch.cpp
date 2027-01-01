@@ -22,6 +22,7 @@ namespace {
         bool placeholder = false;
         HleReturnHook return_hook = nullptr;
         abi::CallSignature signature{};   // #2955: only ever set for a float/double-bearing handler
+        GuestThreadWord thread_word = GuestThreadWord::kNone;
         bool guest_abi = false;           // #3246: handler compiled in the guest's own convention
     };
     std::unordered_map<std::string, Reg>& registry() {
@@ -108,7 +109,7 @@ void Hle::register_fn(const std::string& nid, HleFn fn, const char* name,
     // A re-registration with the SAME fn (harmless dedup) is not recorded.
     if (it != reg.end() && it->second.fn != fn && !it->second.placeholder)
         shadow_list().push_back({ nid, it->second.name, name ? name : "" });
-    reg[nid] = { fn, name ? name : "", false, return_hook, {}, false };
+    reg[nid] = {fn, name ? name : "", false, return_hook, {}, GuestThreadWord::kNone, false};
 }
 void Hle::register_fn_with_signature(const std::string& nid, HleFn fn, const char* name,
                                      const abi::CallSignature& signature,
@@ -148,7 +149,7 @@ void Hle::register_placeholder(const std::string& nid, HleFn fn, const char* nam
     auto it = reg.find(nid);
     if (it != reg.end() && it->second.fn != fn && !it->second.placeholder)
         shadow_list().push_back({ nid, it->second.name, name ? name : "" });
-    reg[nid] = { fn, name ? name : "", true, nullptr, {}, false };
+    reg[nid] = {fn, name ? name : "", true, nullptr, {}, GuestThreadWord::kNone, false};
 }
 const std::vector<ShadowedReg>& Hle::shadowed_registrations() { return shadow_list(); }
 std::vector<RegisteredFn> Hle::registrations() {
@@ -195,6 +196,14 @@ HleFn Hle::lookup(const std::string& nid) {
         return nullptr;
     }
     return it->second.fn;
+}
+void Hle::set_thread_word(const std::string& nid, GuestThreadWord word) {
+    const auto it = registry().find(nid);
+    if (it != registry().end()) it->second.thread_word = word;
+}
+GuestThreadWord Hle::thread_word_of(const std::string& nid) {
+    const auto it = registry().find(nid);
+    return it == registry().end() ? GuestThreadWord::kNone : it->second.thread_word;
 }
 HleReturnHook Hle::return_hook_of(const std::string& nid) {
     auto it = registry().find(nid);

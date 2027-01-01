@@ -55,7 +55,7 @@ def main():
     ap.add_argument('--il2cpp-script', help='Il2CppDumper script.json (managed method names)')
     ap.add_argument('--cache', default=os.path.join(HERE, '.cache'))
     ap.add_argument('--stub-base', default='0x600000000')
-    ap.add_argument('--stub-size', type=int, default=96)
+    ap.add_argument('--stub-size', type=int, default=128)
     ap.add_argument('--thread', help='thread id or name (e.g. GameUpdate); default = all')
     ap.add_argument('--all', action='store_true', help='backtrace every guest thread')
     ap.add_argument('--gdb', default='gdb')

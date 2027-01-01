@@ -3,6 +3,7 @@
 
 #include "gpu/recompiler/ir/lower/descriptor_provenance.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 
 #include <algorithm>
@@ -11,11 +12,6 @@ namespace prosper::gpu::ir {
 namespace {
 constexpr int kSamplerWords = 4;
 constexpr int kFirstSpecialScalar = 106;   // VCC and up: not loaded, but not a plain SGPR either
-
-// CONFIDENCE: HIGH -- a stage launches with at most 32 user words, and a merged geometry stage has
-// eight system words before them; the pixel and compute system words come after and are fewer. A
-// graphics launch names no complete scalar inventory, so an absent word below this stays unknown.
-constexpr int kLaunchScalarsEnd = 40;
 
 constexpr uint32_t kTraceWork = 1000000;
 
@@ -41,6 +37,7 @@ bool never_defined_scalar(const PlaceholderRoot& root) {
         case PlaceholderOrigin::Unloaded:
         case PlaceholderOrigin::LostDefinition: return true;
         case PlaceholderOrigin::UnknownLaunch:
+            // A graphics launch names no complete scalar inventory: a word below this stays unknown.
             return root.word.reg >= kLaunchScalarsEnd && root.word.reg < kFirstSpecialScalar;
         default: return false;
     }
@@ -75,7 +72,20 @@ bool samples_with_an_undefined_word(const SpirvCompute& b, const RegState& rs,
                 return never_written_scc(root) || (fabricated && never_loaded_vector(root));
             }))
             return true;
-        return fabricated && std::ranges::any_of(roots(Lanes::All), never_defined_scalar);
+        // A register this program writes on some way here, and on another leaves as it was launched,
+        // holds the written word whenever the sample means anything: a compiler loads a sampler only
+        // in the blocks that need it. A copy of a register nobody wrote is still refused.
+        // CONFIDENCE: HIGH (Ninja Gaiden 4's materials: the load and the sample stand behind two
+        // tests, and the way around the load goes through the second).
+        // A root with a place in the program is a word that an instruction wrote.
+        const auto skipped = [&](const PlaceholderRoot& root) {
+            return root.pc == UINT32_MAX && root.word.reg == word &&
+                   (root.origin == PlaceholderOrigin::Unloaded ||
+                    root.origin == PlaceholderOrigin::UnknownLaunch);
+        };
+        return fabricated && std::ranges::any_of(roots(Lanes::All), [&](const auto& root) {
+                   return never_defined_scalar(root) && !skipped(root);
+               });
     });
 }
 

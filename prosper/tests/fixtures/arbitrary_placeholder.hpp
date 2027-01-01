@@ -9,10 +9,11 @@
 namespace prosper::test::arbitrary_placeholder {
 using Words = std::vector<uint32_t>;
 inline Words with_missing_spill_root(const Words& original, uint32_t scalar) {
-    // Define slot0 on one genuine CFG arm, then read the possibly missing spill after the join.
+    // Fill the slot s4 picks (0) on one genuine CFG arm, then read slot0 after the join. No
+    // instruction names slot0, so nothing shows that it is only the way around that misses it.
     // Every original instruction byte and relative branch displacement remains unchanged.
-    Words result{0xbf068004u,         0xbf840002u,          0xd76100ffu,
-                 128u | (128u << 9u), 0xd7600000u | scalar, 511u | (128u << 9u)};
+    Words result{0xbf068004u,       0xbf840002u,          0xd76100ffu,
+                 128u | (4u << 9u), 0xd7600000u | scalar, 511u | (128u << 9u)};
     result.insert(result.end(), original.begin(), original.end());
     return result;
 }
@@ -213,11 +214,11 @@ inline Words dropped_definition_after_join() {
     append_output(result);
     return result;
 }
-inline Words untracked_spill_in_loop() {
+inline Words spill_skipped_before_loop() {
     return {0xbf068004u, 0xbf840002u, 0xd76100ffu, 0x00010000u,   // one path writes slot0 from s0
             0x7e0c023cu, 0x7d840d06u, 0xbe940380u, 0xbe9e0380u,   // unloaded predicate, s20=s30=0
             0x7e020214u, 0xe0702000u, 0x80020100u,   // loop: output previous s20
-            0xd7600014u, 0x000101ffu,   // s20 = possibly missing spill slot0
+            0xd7600014u, 0x000101ffu,   // s20 = slot0
             0x801e811eu, 0xbf0a831eu, 0xbf85fff8u, 0xbf810000u};
 }
 inline Words written_unloaded_spill() {

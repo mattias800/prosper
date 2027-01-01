@@ -16,7 +16,7 @@ This plugin fixes both halves:
 
 Config comes from the JSON file named by env PROSPER_GBT_CONFIG:
   { "modules": [ {"elf": "...", "base": "0x410000000"}, ... ],
-    "stub_base": "0x600000000", "stub_size": 96, "stub_ret_off": 61 }
+    "stub_base": "0x600000000", "stub_size": 128, "stub_ret_off": 61 }
 stub_ret_off is informational; the unwind rule keys only on PC being inside the stub region.
 
 Command:  guest-bt <thread-id-or-name>     e.g.  guest-bt GameUpdate
@@ -43,7 +43,7 @@ def _load_config():
         raise gdb.GdbError('PROSPER_GBT_CONFIG not set')
     _CFG = json.load(open(path))
     sb = int(_CFG['stub_base'], 0)
-    _STUB_SIZE = int(_CFG.get('stub_size', 96))
+    _STUB_SIZE = int(_CFG.get('stub_size', 128))
     n = int(_CFG.get('stub_count', 65536))
     _STUB_LO, _STUB_HI = sb, sb + _STUB_SIZE * n
     if 'stub_ret_offsets' in _CFG:

@@ -68,7 +68,7 @@ TEST(PlaceholderOrigins, TheFirstLanePicksItsWordByExec) {
 TEST(PlaceholderOrigins, AnUntrackedSpillSlotIsNotAnUnloadedVgpr) {
     const auto p = program({0x7d840d06u, 0xbf810000u});
     EXPECT_EQ(roots(p, 0, {PlaceholderFile::Spill, 20, 3}),
-              "origin=spill word=spill-v20:3 at=entry");
+              "origin=spill word=spill-v20:3 at=entry;origin=unloaded word=v20 at=entry");
     // A lane picked at run time may be one that the program never stores.
     EXPECT_EQ(roots(p, 0, {PlaceholderFile::Spill, 20, -1}), "origin=unloaded word=v20 at=entry");
 }
@@ -307,7 +307,39 @@ TEST(PlaceholderOrigins, ADynamicSpillWriteMayLeaveTheQueriedFixedSlotUnwritten)
         return value;
     }();
     EXPECT_EQ(roots(p, 2, {PlaceholderFile::Spill, 20, 3}),
-              "origin=spill word=spill-v20:3 at=entry");
+              "origin=spill word=spill-v20:3 at=entry;origin=unloaded word=v20 at=entry");
+}
+
+// s_cbranch_scc1 +2 around v_writelane_b32 v20, s1, <lane>; v_readlane_b32 s4, v20, 3.
+TEST(PlaceholderOrigins, AWayAroundTheStoreFindsTheRegisterAsItWasLaunched) {
+    const auto reload = [](uint32_t lane) {
+        auto p = program({0xbf850002u, 0xd7610014u, 1u | ((0x80u + lane) << 9u), 0xd7600004u,
+                          0x00010714u, 0xbf810000u});
+        p.supplied_scalars.insert(1);
+        return roots(p, 3, {PlaceholderFile::Spill, 20, 3});
+    };
+    EXPECT_EQ(reload(3), "origin=unloaded word=v20 at=entry");
+    EXPECT_EQ(reload(2), "origin=spill word=spill-v20:3 at=entry;origin=unloaded word=v20 at=entry")
+        << "nothing stores lane 3";
+    // s4 = lane 3 of v20; lane 3 of v20 = s1: the store comes after the reload.
+    auto late = program({0xd7600004u, 0x00010714u, 0xd7610014u, 1u | (0x83u << 9u), 0xbf810000u});
+    late.supplied_scalars.insert(1);
+    EXPECT_EQ(roots(late, 0, {PlaceholderFile::Spill, 20, 3}),
+              "origin=spill word=spill-v20:3 at=entry;origin=unloaded word=v20 at=entry");
+}
+
+// No program can know the word that one numbered lane has of an interpolated input.
+TEST(PlaceholderOrigins, ALaneOfAnInterpolatedInputIsAsUnknownAsALaunchedOne) {
+    const auto reload = [](uint32_t before) {
+        // lane 3 of v20 = s1; `before`; s4 = lane 3 of v20
+        auto p = program(
+            {0xd7610014u, 1u | (0x83u << 9u), before, 0xd7600004u, 0x00010714u, 0xbf810000u});
+        p.supplied_scalars.insert(1);
+        return roots(p, 3, {PlaceholderFile::Spill, 20, 3});
+    };
+    EXPECT_EQ(reload(0xc8500c02u),
+              "origin=unloaded word=spill-v20:3 at=2");   // v_interp_mov_f32 v20
+    EXPECT_EQ(reload(0x7e280287u), "origin=spill word=spill-v20:3 at=2");   // v_mov_b32 v20, 7
 }
 
 TEST(PlaceholderOrigins, AnUnmatchedLoopEdgeDoesNotInferAnUnloadedRootFromTheHeader) {

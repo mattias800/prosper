@@ -45,6 +45,9 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // prosper resolves implicit LOD to base level (CONFIDENCE: MED). Multi-level textures
     // in fragment shaders are refused fail-visibly to prevent shimmering/aliasing.
     is_gather = (in.opcode == 0x40);
+    // image_gather4_c = 0x48, _o = 0x50 and _c_o = 0x58 add a comparison and an offset to it, and are
+    // subject to the same condition. Ninja Gaiden 4 filters its shadow maps with the last one.
+    is_implicit_gather = is_gather || in.opcode == 0x48 || in.opcode == 0x50 || in.opcode == 0x58;
     // image_gather4_l = 0x44: gather at an explicit level, the last address word. Seen on Unreal
     // Engine 5's depth-pyramid occlusion tests (Dawnwalker), whose shadow maps have an array of
     // pyramids: there the layer stands before the level. Compute only.
@@ -57,12 +60,12 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // FIRST vaddr — llvm-mc gfx1030 round-trip on live DOLL bytes: 0xf15c0808 "image_gather4_lz_o
     // v[4:7], [v0, v18, v19], ..." — coords follow the offset, matching image_sample_b's
     // modifier-first vaddr convention). DOLL's FXAA/upsample pass PS (#294).
-    is_gather_lz_o = (in.opcode == 0x57);
+    is_gather_lz_o = rdna2_mimg_gather_form(in.opcode) == 0x57;
     // image_gather4_c_lz = 0x4f and image_gather4_c_lz_o = 0x5f: four depth comparisons, one per
     // texel of the footprint. The reference follows the offset and precedes the coordinates (ISA
     // 8.2.5). Demon's Souls filters its cascaded shadow maps with the offset form.
-    is_gather_c_lz = in.opcode == 0x4f;
-    is_gather_c_lz_o = in.opcode == 0x5f;
+    is_gather_c_lz = rdna2_mimg_gather_form(in.opcode) == 0x4f;
+    is_gather_c_lz_o = rdna2_mimg_gather_form(in.opcode) == 0x5f;
     // image_sample_lz_o = 0x37 (LOD-0 sample with the _o packed-offset FIRST vaddr — llvm-mc
     // gfx1010 round-trip on live DOLL FXAA bytes: 0xf0dc0808/0xf0dc080a "image_sample_lz_o";
     // the offset-adjust folds into the normalized coords, see image_sample_lz_offset_2d).

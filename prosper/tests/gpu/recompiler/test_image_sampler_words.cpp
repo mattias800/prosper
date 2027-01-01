@@ -111,6 +111,32 @@ TEST_P(ImageSamplerWords, AWordNothingDefinesOnOnePathRefusesTheSample) {
     refuses({kSetScc, kSkipOne, kLastWordFromS60});
 }
 
+// The way around the instruction that writes a sampler word leaves the register as it was launched.
+TEST(ImageSamplerWordsAtS60, AWordLeftUnwrittenOnOneWayIsTheWrittenOne) {
+    // image_sample v[0:3], v[4:5], s[8:15], s[60:63]
+    const auto sample_at_s60 = [](const Words& replace, bool dispatcher = false) {
+        Words code = sampled(replace, dispatcher);
+        code[kSamplePc + replace.size() + 1] = 0x01e20004u;
+        return compile(code);
+    };
+    const Words copies{0xbebc0410u, 0xbebe0412u};   // s[60:61] = s[16:17], s[62:63] = s[18:19]
+    constexpr uint32_t kSkipTwo = 0xbf850002u;   // s_cbranch_scc1 +2
+    const auto loaded = sample_at_s60(copies);
+    EXPECT_FALSE(loaded.module.empty()) << loaded.reason;
+    const auto around = sample_at_s60({kSetScc, kSkipTwo, copies[0], copies[1]});
+    EXPECT_FALSE(around.module.empty()) << around.reason;
+    // The other way copies a word nothing defines: s_mov_b32 s63, s70.
+    const auto copied = sample_at_s60({copies[0], copies[1], kSetScc, kSkipOne, 0xbebf0346u});
+    EXPECT_TRUE(copied.module.empty());
+    EXPECT_NE(copied.reason.find("missing-sampler-word"), std::string::npos) << copied.reason;
+    // The other way takes s63 from whichever lane an EXEC picks that comes from a word nothing defines:
+    // v_cmpx_ne_u32 0, v60; v_readfirstlane_b32 s63, v4. The program did write that word.
+    const auto picked =
+        sample_at_s60({copies[0], copies[1], kSetScc, kSkipTwo, 0x7daa7880u, 0x7e7e0504u}, true);
+    EXPECT_TRUE(picked.module.empty());
+    EXPECT_NE(picked.reason.find("missing-sampler-word"), std::string::npos) << picked.reason;
+}
+
 TEST_P(ImageSamplerWords, AWordFromAVgprNothingLoadsRefusesTheSample) {
     refuses({kLastWordFromV60});
     accepts({kLastWordFromV4});

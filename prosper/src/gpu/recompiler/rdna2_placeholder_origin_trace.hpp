@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <vector>
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/ir/cfg/exec_values.hpp"
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
 
 namespace prosper::gpu::detail {
@@ -19,6 +21,11 @@ struct PlaceholderTraceShape {
     // The instructions that write `word`, in program order.
     const std::vector<uint32_t>& writers(const struct PlaceholderOriginTrace&,
                                          PlaceholderWord) const;
+    // Whether a store to this constant lane may run before the instruction does.
+    bool stored_before(const struct PlaceholderOriginTrace&, PlaceholderWord slot,
+                       uint32_t index) const;
+    // The lane masks of the program and which holds which.
+    const ir::cfg::ExecValues& masks() const;
 
     ir::cfg::GuestCfg cfg;
     std::vector<std::vector<uint32_t>> predecessors;
@@ -35,6 +42,7 @@ private:
     uint32_t wave_size_;
     bool native_interpolation_, entry_full_exec_;
     mutable std::map<PlaceholderWord, std::vector<uint32_t>> writers_;
+    mutable std::optional<ir::cfg::ExecValues> masks_;
 };
 
 struct PlaceholderOriginTrace {

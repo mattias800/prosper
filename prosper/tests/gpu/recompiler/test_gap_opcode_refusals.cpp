@@ -327,6 +327,41 @@ TEST(GapOpcodeRefusals, ImageGather4) {
         << "image_gather4 in fragment stage must refuse for multi-level resource";
 }
 
+// The gathers with a reference value (_c), an offset (_o) and both (_c_o) compute their level like the
+// plain one, and are the _lz form of the same address words where there is one level (Ninja Gaiden 4).
+TEST(GapOpcodeRefusals, ImageGather4WithAReferenceOrAnOffset) {
+    const std::vector<uint32_t> prologue = {
+        0x7e000280u,   // v_mov_b32 v0, 0: the offset, where there is one
+        0x7e0202f0u,   // v_mov_b32 v1, 0.5
+        0x7e0402f0u,   // v_mov_b32 v2, 0.5
+        0x7e0602f0u,   // v_mov_b32 v3, 0.5
+    };
+    ShaderResource texture{};
+    texture.cls = ResourceClass::Texture;
+    texture.binding = 4;
+    texture.img_dim = 1;
+    texture.width = texture.height = 4;
+    texture.sgpr_base = 12;
+    texture.sampler_sgpr_base = 20;
+    for (const uint32_t opcode : {0x48u, 0x50u, 0x58u}) {
+        const auto pixel = [&](uint32_t op, uint32_t levels) {
+            const auto code =
+                program(prologue, {0xf0000108u | op << 18, 0x00a30000u, 0xf800180fu, 0x03020100u});
+            ShaderResourceTable table;
+            texture.declared_mip_levels = levels;
+            texture.depth_compare = opcode != 0x50u;
+            texture.depth_compare_func = 3u;
+            table.resources = {texture};
+            return recompile_fragment(code.data(), code.size(), &table);
+        };
+        const auto base_level = pixel(opcode + 7, 1);
+        EXPECT_FALSE(base_level.empty()) << opcode;
+        EXPECT_EQ(pixel(opcode, 1), base_level) << opcode;
+        EXPECT_FALSE(pixel(opcode + 7, 2).empty()) << opcode;
+        EXPECT_TRUE(pixel(opcode, 2).empty()) << opcode << ": the level depends on the quad";
+    }
+}
+
 // Unlowered float MIMG atomics must refuse fail-visibly. image_atomic_fmin
 // (0x1e) and image_atomic_fmax (0x1f) need float-typed atomic lowering, which
 // does not exist (only the integer/R32_UINT atomic path is lowered); forcing

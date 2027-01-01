@@ -780,6 +780,13 @@ ADR on that authority. What the measurements changed:
 - A dispatcher branch on an SCC computed from such a register.
 - A spill lane picked at run time: it may be one the program never stores, so it counts as what the
   register held at launch. A constant lane without a store is still a lost store, and Hard.
+- A constant spill lane that the program stores, but that one way to the reload goes around
+  (2026-12-31): on that way it is what the register held at launch. Ninja Gaiden 4's material programs
+  load and spill their descriptors behind one test and reload them behind another, as compilers do for
+  a value only some blocks need. A lane whose word a whole-register write replaced stays Hard, and so
+  does one that only a run-time lane number could have filled. The same holds
+  for one numbered lane of an interpolated input: which pixels share a wave, and in which lanes, is
+  the hardware's choice.
 - The value a buffer atomic returns, when every address the program computes is Defined and only lanes
   that EXEC left out could hold another. A lost or never-written address stays Hard.
 - A load from a buffer chosen at run time among a table's records does not ask for its descriptor words

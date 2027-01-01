@@ -78,6 +78,9 @@ private:
 
     static Told told(const PlaceholderOriginProgram&, uint32_t pc);
     uint32_t id(uint32_t at, bool block, PlaceholderWord, Lanes);
+    // `search` for what instruction `index` reads.
+    void ask(const PlaceholderOriginTrace& trace, Step& step, uint32_t index, PlaceholderWord word,
+             Lanes lanes);
     // Adds the definitions of `word` that reach the point before `index` of `block`.
     void search(const PlaceholderOriginTrace&, Step&, uint32_t block, uint32_t index,
                 PlaceholderWord, Lanes);

@@ -308,7 +308,7 @@ platform-ifdef|prosper/src/hle/fs/save_param.cpp 3
 platform-ifdef|prosper/src/hle/fs/save_paths.cpp 3
 platform-ifdef|prosper/src/hle/fs/savedata.cpp 3
 platform-ifdef|prosper/src/hle/graphics/hle_agc.cpp 5
-platform-ifdef|prosper/src/hle/input/ime.cpp 8
+platform-ifdef|prosper/src/hle/input/ime.cpp 4
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.cpp 1
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.hpp 1
 platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 51

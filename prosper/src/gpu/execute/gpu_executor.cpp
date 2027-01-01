@@ -1568,13 +1568,13 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.depth = (storage_image || normalize_unnormalized) ? resource.depth : 0u;
         compiled.img_dim = (texture || storage_image) ? resource.img_dim : 0u;
         compiled.sample_count = (texture || storage_image) ? resource.sample_count : 1u;
-        compiled.materialized_mip_levels =
-            texture ? shader_resource_compute_mip_chain_levels(resource) : 1u;
-        if (texture && resource.declared_mip_levels > 2u && !loads_at_mip)
+        if (texture && resource.declared_mip_levels > 1u && !loads_at_mip)
             loads_at_mip = std::ranges::any_of(std::array{&code, &main}, [](const auto* part) {
                 return *part && !(*part)->empty() &&
                        decode_shader_cached((*part)->data(), (*part)->size())->loads_at_mip;
             });
+        if (texture && loads_at_mip.value_or(false))
+            compiled.materialized_mip_levels = shader_resource_compute_mip_chain_levels(resource);
         if (texture || storage_image)
             compiled.set_mip_shape(resource, texture && loads_at_mip.value_or(false));
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;

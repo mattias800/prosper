@@ -54,13 +54,13 @@ Verdict compile(const Words& code, uint32_t wave = 0) {
     return out;
 }
 
-Verdict compile_sampling(const Words& code) {
+Verdict compile_sampling(const Words& code, const PixelSystemInputMapping* launch = nullptr) {
     static uint64_t address = 0x7d2b000000ull;
     const auto resources = fixture::sampled_table();
     Verdict out;
     out.module =
-        recompile_fragment(code.data(), code.size(), &resources, nullptr, UINT32_MAX, nullptr,
-                           false, {RecompileDiagnosticStage::Fragment, ++address});
+        recompile_fragment(code.data(), code.size(), &resources, launch, UINT32_MAX, nullptr, false,
+                           {RecompileDiagnosticStage::Fragment, ++address});
     if (out.module.empty()) out.rejection = last_terminal_reject_reason(address);
     out.dispatched = prosper::test::uses_dispatcher(out.module);
     return out;
@@ -205,6 +205,38 @@ TEST(DispatchValidity, ASpilledScalarIsGenuineWhereEveryPathSpilledIt) {
 
 // One arm spills a dword into the lane and the other half of a mask. The dispatcher keeps those in
 // two variables, and only in Wave64 compute does something say which of them the reload has to take.
+// Ninja Gaiden 4's materials read an interpolated input from v6, spill to v6 behind a test and reload
+// behind another. On the way around the spill the lane has a word of another pixel, which the hardware
+// picked: nothing can depend on it. A word the program moved to v6 itself is one it may know.
+TEST(DispatchValidity, AWayAroundTheSpillMayFindAnInterpolatedInput) {
+    const auto program = [](Words before) {
+        before.insert(before.end(), {
+                                        0xbe840387u,   // s_mov_b32 s4, 7
+                                        0xbf068004u,
+                                        0xbf840003u,   // s_cmp_eq_u32 s4, 0; around
+                                        0xd7610006u,
+                                        0x00011804u,   // v_writelane_b32 v6, s4, 12
+                                        0xbf820001u,   // s_branch
+                                        0xbf85fffbu,   // back into the spill: no structured region
+                                        0xbf068104u,
+                                        0xbf840003u,   // s_cmp_eq_u32 s4, 1; around
+                                        0xd760000cu,
+                                        0x00011906u,   // v_readlane_b32 s12, v6, 12
+                                        0x7e00020cu,   // v_mov_b32 v0, s12
+                                        0xf800180fu,
+                                        0x00000000u,
+                                        kEnd,
+                                    });
+        const PixelSystemInputMapping launch{2, 2};   // I and J of the pixel centre, in v0 and v1
+        return compile_sampling(before, &launch);
+    };
+    const Verdict interpolated = program({0xc8180c02u});   // v_interp_mov_f32 v6, p0, attr3.x
+    EXPECT_FALSE(interpolated.module.empty()) << interpolated.rejection;
+    EXPECT_TRUE(interpolated.dispatched);
+    const Verdict moved = program({0xc8180c02u, 0x7e0c0287u});
+    EXPECT_TRUE(moved.module.empty()) << "v_mov_b32 v6, 7";
+}
+
 TEST(DispatchValidity, ASlotWithADwordOnOneArmAndAMaskOnTheOtherIsNotRead) {
     const auto program = [](uint32_t other_arm) {
         return Words{v_mov(0, kOne), v_mov(1, kSeven),

@@ -6,6 +6,7 @@
 #include "gpu/recompiler/sopp_cfg.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_parked_mask_reloads.hpp"
 #include "gpu/texture/tile.hpp"
 
@@ -44,6 +45,12 @@ constexpr int kSgprs = 106;
 // A pointer may also travel in VCC, which a descriptor cannot.
 constexpr int kTracked = 108;
 constexpr uint64_t kUnknown = ~0ull;
+// A lane slot, or a register above those a launch fills, that no instruction has written yet. A
+// compiler loads and spills only in the blocks that need the value, and a path around them reaches
+// the use with whatever the register held: nothing can depend on that word, so it agrees with every
+// other path's. CONFIDENCE: HIGH (Ninja Gaiden 4's material programs load their T#s behind one test
+// and use them behind another).
+constexpr uint64_t kNeverWritten = ~0ull - 1u;
 constexpr uint64_t kEntryBit = 1ull << 63;
 
 // s_buffer_load_dword to s_buffer_load_dwordx16.
@@ -297,16 +304,22 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
             (!any_vgpr && (in.dst.kind != OperandKind::VGPR || rdna2_lane_read_writes_sgpr(in))))
             return;
         const int end = in.dst.value + static_cast<int>(rdna2_vgpr_write_count(in));
+        // No program can know the word one numbered lane has of an interpolated input: the hardware
+        // chooses which pixels share a wave. It is as good as none.
+        const uint64_t left = in.fmt == Rdna2Format::VINTRP ? kNeverWritten : kUnknown;
         for (const auto& [spilled, at] : slots)
-            if (any_vgpr || (spilled.first >= in.dst.value && spilled.first < end))
-                s[at] = kUnknown;
+            if (any_vgpr || (spilled.first >= in.dst.value && spilled.first < end)) s[at] = left;
     };
 
     // in_state[i] is the meet over every path from entry to instruction i.
     std::vector<State> in_state(full.size(), State(kTracked + slots.size(), kUnknown));
     std::vector<uint8_t> reached(full.size());
     for (int reg = 0; reg < kTracked; ++reg)
-        in_state[0][static_cast<size_t>(reg)] = kEntryBit | static_cast<uint64_t>(reg);
+        in_state[0][static_cast<size_t>(reg)] = reg >= kLaunchScalarsEnd && reg < kSgprs
+                                                    ? kNeverWritten
+                                                    : kEntryBit | static_cast<uint64_t>(reg);
+    for (size_t slot = kTracked; slot < in_state[0].size(); ++slot)
+        in_state[0][slot] = kNeverWritten;
     reached[0] = 1;
     std::vector<size_t> worklist{0};
     std::vector<uint8_t> queued(full.size());
@@ -325,12 +338,12 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
                 reached[next] = 1;
                 changed = true;
             } else {
-                // Tags only ever fall to unknown, so the iteration terminates.
+                // Words only ever fall, from never written to a tag to unknown, so this terminates.
                 for (size_t reg = 0; reg < out.size(); ++reg) {
-                    if (in_state[next][reg] != kUnknown && in_state[next][reg] != out[reg]) {
-                        in_state[next][reg] = kUnknown;
-                        changed = true;
-                    }
+                    uint64_t& word = in_state[next][reg];
+                    if (word == kUnknown || word == out[reg] || out[reg] == kNeverWritten) continue;
+                    word = word == kNeverWritten ? out[reg] : kUnknown;
+                    changed = true;
                 }
             }
             if (changed && !queued[next]) {

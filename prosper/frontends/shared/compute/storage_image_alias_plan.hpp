@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/image_identity.hpp"
 
 #include <algorithm>
@@ -18,8 +19,7 @@ namespace prosper::frontend {
 // allocates staging for one layer and then packs `width * height * depth` texels out of it. That is
 // a SIGSEGV in storage_pack_float16x4_f16c, which is how this pairing was found.
 //
-// Exactly six layers. A cube ARRAY (depth > 6) addresses more than one cube, and which cube a
-// sample resolves to is not established by anything here -- those stay skipped and loud.
+// Several cubes need a module that declares an array of them: it says which one a sample is of.
 //
 // A cube bound as 2D-ARRAY STORAGE never reaches this: see storage_cubes_as_arrays below.
 inline bool compute_native_cube_sampled(
@@ -27,8 +27,8 @@ inline bool compute_native_cube_sampled(
     const prosper::gpu::SpirvDescriptorBinding& descriptor) {
     return resource.img_dim == 3 &&
            descriptor.kind != prosper::gpu::SpirvDescriptorKind::StorageImage &&
-           descriptor.image_dim == 3u && !descriptor.image_arrayed &&
-           !descriptor.image_multisampled && resource.depth == 6u;
+           descriptor.image_dim == 3u && !descriptor.image_multisampled && resource.depth >= 6u &&
+           descriptor.image_arrayed == (prosper::gpu::cube_faces(resource) > 6u);
 }
 
 // In guest memory a cube is an array of its faces. Where the module declares a storage cube as a 2D
@@ -64,9 +64,10 @@ inline prosper::gpu::ComputeImageViewShape compute_image_alias_shape(
     return {
         descriptor.kind == prosper::gpu::SpirvDescriptorKind::StorageImage,
         resource.img_dim == 2 ? resource.depth : 1u,
-        (resource.img_dim == 5 && descriptor.image_dim == 1u && descriptor.image_arrayed) ||
-                compute_native_cube_sampled(resource, descriptor)
-            ? resource.depth : 1u,
+        compute_native_cube_sampled(resource, descriptor) ? prosper::gpu::cube_faces(resource)
+        : resource.img_dim == 5 && descriptor.image_dim == 1u && descriptor.image_arrayed
+            ? resource.depth
+            : 1u,
     };
 }
 

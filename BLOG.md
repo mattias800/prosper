@@ -19,6 +19,28 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2027-01-01
+
+### Ninja Gaiden 4 gets to its first fight
+
+*Ninja Gaiden 4* hung while starting; now its menus work and a new game runs into the first fight ([tracker](https://github.com/mattias800/prosper/issues/3500)).
+
+![Ninja Gaiden 4, first fight](assets/screenshots/ninja-gaiden-4-first-fight-20270101.webp)
+
+Only the sky and the sword's light show so far: the ground, the train and the fighters are still black.
+
+![Ninja Gaiden 4, first-run settings](assets/screenshots/ninja-gaiden-4-first-run-settings-20270101.webp)
+
+### Black Flag and Luna Abyss start
+
+The fix that got *Ninja Gaiden 4* going also lets *Assassin's Creed Black Flag* reach its setup screens on Linux ([tracker](https://github.com/mattias800/prosper/issues/4131)), and *Luna Abyss* starts a new game with nothing dropped ([tracker](https://github.com/mattias800/prosper/issues/5038)).
+
+![Assassin's Creed Black Flag, first-boot setup](assets/screenshots/black-flag-first-boot-setup-20270101.webp)
+
+![Luna Abyss, difficulty select](assets/screenshots/luna-abyss-difficulty-20270101.webp)
+
+![Luna Abyss, opening scene](assets/screenshots/luna-abyss-opening-20270101.webp)
+
 ## 2026-12-31
 
 ### Beast of Reincarnation has a face

@@ -3,6 +3,8 @@
 // handles: scePthreadMutexInit(&handle, &attr, name) allocates the object and stores
 // the pointer through the caller's handle slot, returning 0 on success.
 #include "hle/kernel/kernel_tls_internal.hpp"
+#include "host/abi/guest_callback.hpp"
+#include "host/abi/guest_key_destructors.hpp"
 #include "hle/kernel/exc_pending.hpp"   // macOS raise payload table (#4324)
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -18,6 +20,7 @@
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
 #include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
 #include "hle/sync/host_tcb_scope.hpp"   // #3623: %fs correction for ownership-sensitive calls
+#include "hle/kernel/kernel_sema.hpp"
 #include "hle/kernel/timedwait_census.hpp"   // PROSPER_TIMEDWAIT_CENSUS (#3013)
 #include "host/platform/precise_sleep.hpp"   // guest sem timedwait must not inherit the tick (#3013)
 #include "hle/sync/sync_futex.hpp"
@@ -1526,13 +1529,12 @@ SCE_PTHREAD_ALIAS(k_sce_rwlockattr_destroy, k_rwlockattr_destroy)
 // losers park on a condvar, and init runs OUTSIDE the lock, so an init that waits for another
 // thread's once() on another control cannot deadlock (#69). Re-entry on the SAME control is a guest
 // bug on real hardware too (pthread_once self-deadlocks there).
-// The init routine is GUEST code and its pointer type says so. Called as a host function on Windows
+// The init routine is GUEST code (call_guest). Called as a host function on Windows
 // it may overwrite rsi/rdi, and "done" was then stored through a clobbered `ctl`: the control stayed
 // at 2, the next caller waited for ever, and four bytes landed at an unrelated address.
 HLE(k_pthread_once) {
     auto* ctl = (std::atomic<int>*)(uintptr_t)a0;
-    auto init = (PROSPER_GUEST_ABI void (*)())(uintptr_t)a1;
-    if (!ctl || !init) return 0x16;
+    if (!ctl || !a1) return 0x16;
     static std::mutex om;                    // guards state TRANSITIONS only, never held during init()
     static std::condition_variable ocv;
     for (;;) {
@@ -1548,7 +1550,7 @@ HLE(k_pthread_once) {
         }
         ctl->store(2, std::memory_order_relaxed);
         lk.unlock();
-        init();
+        call_guest(a1);
         lk.lock();
         ctl->store(1, std::memory_order_release);
         lk.unlock();
@@ -1561,7 +1563,11 @@ HLE(k_pthread_once) {
 // Return the real host thread handle as the Sony ScePthread — unique and stable per
 // thread, used as an opaque id (stored/compared, not dereferenced). A constant here
 // collides across threads and breaks per-thread lookups (GC, TLS).
-HLE(k_pthread_self) { return guest_thread_handle_self(); }
+HLE(k_pthread_self) {
+    const uint64_t self = guest_thread_handle_self();
+    guest_tls_publish_word(GuestThreadWord::kSelf, self);
+    return self;
+}
 HLE(k_pthread_equal){ return (uint64_t)(a0 == a1); }
 HLE(k_pthread_yield){ sched_yield(); return 0; }
 
@@ -2056,6 +2062,7 @@ struct ThreadStart {
     // the real guest-code boundary and to measure guest stack usage (#1603).
     GuestThreadHooks hooks{};
 };
+
 // Runs first on the new thread: register our own stack (keyed by our tid) BEFORE any guest code,
 // so an early GC_register_my_thread / stack-base query from this thread finds it. Closes a race
 // where a fast-starting worker ran before the parent's post-create registration → "Bad stack base".
@@ -2126,6 +2133,7 @@ void* thread_trampoline(void* p) {
     // exit via scePthreadExit never get here — its import gate already restored host %fs and
     // k_pthread_exit purges before host pthread_exit.
     (void)guest_fs_to_host_scoped();
+    host::abi::run_guest_key_destructors();
     if (hooks.on_exit) hooks.on_exit(hooks.opaque, (uint64_t)(uintptr_t)rv);   // back on host %fs
     tls_dtv_purge_current_thread();
     unregister_thread_stack((uint64_t)pthread_self());   // ids recycle; stale bounds = wrong bounds (#138)
@@ -2583,6 +2591,7 @@ HLE(k_pthread_exit)   {
         win_thread_exit_longjmp(a0);   // does not return
     }
 #endif
+    host::abi::run_guest_key_destructors();
     tls_dtv_purge_current_thread();
     retire_guest_thread_name((uint64_t)(uintptr_t)pthread_self(), 0);
 #if defined(__linux__) || defined(__APPLE__)
@@ -2742,8 +2751,9 @@ HLE(k_key_create) {
         return fbsd_errno(r);
     }
 #else
-    int r = pthread_key_create(&k, (void (*)(void*))(uintptr_t)a1);
+    int r = pthread_key_create(&k, nullptr);   // host::abi::run_guest_key_destructors runs it
     if (r) return fbsd_errno(r);   // EAGAIN (keys exhausted) is 11 here, 35 on the PS5
+    host::abi::set_guest_key_destructor(k, a1);
 #endif
     *(uint32_t*)(uintptr_t)a0 = (uint32_t)k;   // hand the guest our host key
     return 0;
@@ -2770,6 +2780,7 @@ HLE(k_key_delete)    {
     }
     if (thunk) VirtualFree(thunk, 0, MEM_RELEASE);
 #else
+    host::abi::set_guest_key_destructor(key, 0);
     const int result = pthread_key_delete(key);
 #endif
     // fbsd_errno, not the raw host number: k_key_create above already routes its EAGAIN through the
@@ -3562,39 +3573,6 @@ HLE(k_ef_poll)    { // (ef, pattern, waitMode, resultPat*)
 }
 
 // --- semaphores (SceKernelSema): counting sem with wait/signal ---
-// deleted/waiters: same defer-free-to-last-waiter scheme as EventFlag above (delete under a blocked
-// waiter would otherwise free the mutex/condvar out from under it — UAF).
-namespace {
-struct Sema {
-    pthread_mutex_t m;
-    pthread_cond_t c;
-    int64_t count;
-    int64_t max;
-    bool deleted;
-    int waiters;
-};
-    void sema_destroy(Sema* s) {
-        pthread_mutex_destroy(&s->m);
-        pthread_cond_destroy(&s->c);
-        interruptible_cond_forget(&s->c);
-        free(s);
-    }
-    // Handles the guest may still use: a deleted one is ESRCH on the console; without this a call after
-    // sceKernelDeleteSema used freed memory (measured: deadlock). A later create can reuse the address.
-    std::mutex g_sema_registry_mutex;
-    std::unordered_set<const Sema*> g_sema_registry;
-    Sema* sema_find(uint64_t handle) {
-        std::lock_guard<std::mutex> lock(g_sema_registry_mutex);
-        return g_sema_registry.count((const Sema*)(uintptr_t)handle) ? (Sema*)(uintptr_t)handle
-                                                                     : nullptr;
-    }
-    // Remove-and-return in one step so two concurrent deletes of one handle cannot both succeed.
-    Sema* sema_take(uint64_t handle) {
-        std::lock_guard<std::mutex> lock(g_sema_registry_mutex);
-        return g_sema_registry.erase((const Sema*)(uintptr_t)handle) ? (Sema*)(uintptr_t)handle
-                                                                     : nullptr;
-    }
-    }   // namespace
     // Checks and codes measured on a console (kernel.golden.tsv, sema_* cases): a bad initial count,
     // maximum or null name is EINVAL, as is a Poll/Signal count of 0 or one past the maximum or a signal
     // whose sum passes it (count + n > max); a deleted handle is ESRCH; an unavailable count is EBUSY.
@@ -3603,15 +3581,7 @@ struct Sema {
         const int64_t init = (int32_t)a3, max = (int32_t)a4;
         if (!a0 || !a1 || init < 0 || max < 1 || init > max)
             return prosper::hle::kSceKernelErrorEINVAL;
-        auto* s = (Sema*)calloc(1, sizeof(Sema));
-        pthread_mutex_init(&s->m, nullptr);
-        pthread_cond_init(&s->c, nullptr);
-        s->count = init;
-        s->max = max;
-        {
-            std::lock_guard<std::mutex> lock(g_sema_registry_mutex);
-            g_sema_registry.insert(s);
-        }
+        Sema* s = sema_make(init, max);
         *(void**)(uintptr_t)a0 = s;
         if (sclog_semaphore())
             fprintf(stderr,
@@ -3645,14 +3615,22 @@ HLE(k_sema_wait)   { // (sema, need, SceKernelUseconds* timeout) — timeout hon
     uint64_t ret = 0;
     interruptible_mutex_lock(&s->m);
     s->waiters++;
+    // Under the mutex, which each condition wait gives up only while this thread really sleeps.
+    const auto note_sleep = [&](int change) {
+        s->asleep += change;
+        if (need > 1) s->asleep_wide += change;
+    };
     if (a2) {
         uint32_t usec = *(uint32_t*)(uintptr_t)a2;
         timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
         timespec dl = abs_deadline_us(usec);
         int rc = 0;
-        while (s->count < need && rc != ETIMEDOUT && !s->deleted)
+        while (s->count < need && rc != ETIMEDOUT && !s->deleted) {
+            note_sleep(1);
             rc = interruptible_cond_timedwait(&s->c, &s->m, &dl,
                                               GuestWaitKind::Semaphore, (uintptr_t)s);
+            note_sleep(-1);
+        }
         timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
         int64_t spent_i = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000000
                         + ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000;
@@ -3660,8 +3638,11 @@ HLE(k_sema_wait)   { // (sema, need, SceKernelUseconds* timeout) — timeout hon
         *(uint32_t*)(uintptr_t)a2 = spent >= usec ? 0u : (uint32_t)(usec - spent);
         if (!s->deleted && s->count < need) ret = 0x8002003Cull;    // KERNEL_ERROR_ETIMEDOUT
     } else {
-        while (s->count < need && !s->deleted)
+        while (s->count < need && !s->deleted) {
+            note_sleep(1);
             interruptible_cond_wait(&s->c, &s->m, GuestWaitKind::Semaphore, (uintptr_t)s);
+            note_sleep(-1);
+        }
     }
     bool deleted = s->deleted;                       // deleted under us -> EACCES
     if (deleted) ret = 0x8002000Dull;
@@ -3683,7 +3664,15 @@ HLE(k_sema_signal) {
         return prosper::hle::kSceKernelErrorEINVAL;
     }
     s->count += n;
-    interruptible_cond_broadcast(&s->c);
+    // One unit serves one waiter, so wake only as many as there are new units: waking everybody made a
+    // job system's idle workers fight for one unit at every signal. A waiter that needs several units
+    // may have to be passed over, so with one of those asleep everybody checks.
+    if (s->asleep_wide > 0 || (s->asleep > 1 && s->asleep <= n)) {
+        interruptible_cond_broadcast(&s->c);
+    } else {
+        const int64_t wake = std::min<int64_t>(n, s->asleep);
+        for (int64_t i = 0; i < wake; ++i) interruptible_cond_signal(&s->c);
+    }
     pthread_mutex_unlock(&s->m);
     return 0;
 }
@@ -5243,6 +5232,8 @@ void register_kernel_hle() {
     R("pthread_getspecific", k_getspecific); R("scePthreadGetspecific", k_getspecific);
     R("pthread_setspecific", k_setspecific); R("scePthreadSetspecific", k_sce_setspecific); // #1983
     R("pthread_self", k_pthread_self);
+    for (const char* name : {"scePthreadSelf", "pthread_self"})
+        Hle::set_thread_word(nid_hash(name), GuestThreadWord::kSelf);
     // POSIX pthread_equal — the GC compares thread ids with this while searching its
     // thread table; unimplemented (always "not equal") made every thread look unknown.
     R("pthread_equal", k_pthread_equal);

@@ -8,11 +8,11 @@ bool unsigned_d16_store_supported(const Rdna2Inst& instruction) {
     // RDNA2 ISA Table41 / section8.2.5: D16 stores convert packed 16-bit elements according to
     // the resource's numeric format. CONFIDENCE: HIGH on packing and legal integer stores.
     // Sparse D16 store-mask placement is not established for this generation; only contiguous
-    // low components are newly admitted. Status/cache variants need separate authority.
+    // low components are newly admitted. Status variants need separate authority; the cache controls
+    // (GLC, SLC, DLC) say how far the write travels before it completes, not what is written.
     const uint32_t mask = instruction.mimg_dmask;
     return instruction.opcode == 8u && mask && !(mask & (mask + 1u)) && !instruction.mimg_r128 &&
-           !instruction.mimg_tfe && !instruction.mimg_lwe && !instruction.mimg_dlc &&
-           !instruction.mimg_glc && !instruction.mimg_slc && !instruction.mimg_reserved &&
+           !instruction.mimg_tfe && !instruction.mimg_lwe && !instruction.mimg_reserved &&
            !instruction.has_modifier;
 }
 

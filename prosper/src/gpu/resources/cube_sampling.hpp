@@ -1,7 +1,7 @@
-// cube_sampling.hpp -- which cube textures a draw samples through a real cube image.
+// cube_sampling.hpp -- which cube textures a draw or a dispatch samples through a real cube image.
 //
 // The recompiler and the renderer both have to know. The recompiler decides here, from the descriptor
-// alone, and the renderer follows what the module declares.
+// alone, and the renderer and the compute backend follow what the module declares.
 #pragma once
 
 #include "gpu/resources/shader_resources.hpp"

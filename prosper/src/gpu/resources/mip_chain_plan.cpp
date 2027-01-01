@@ -1,6 +1,8 @@
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 
+#include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/tile.hpp"
 
 #include <algorithm>
@@ -62,21 +64,25 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
 
 namespace {
 
-// A 2D array of several layers, each with its own chain.
+// A 2D array of several layers, each with its own chain. A cube is an array of its faces.
 bool array_of_chains(const ShaderResource& resource) {
-    return resource.img_dim == 5u && resource.depth > 1u && resource.layer_stride_bytes;
+    return resource.layer_stride_bytes &&
+           ((resource.img_dim == 5u && resource.depth > 1u) || draw_samples_cube_image(resource));
 }
 
 MipChainPlan array_chain_plan(const ShaderResource& resource) {
     if (resource.compression_enabled || resource.metadata_addr) return {};
-    MipChainPlan plan = shader_resource_mip_chain_plan(shader_resource_layer(resource, 0));
+    const ShaderResource layer = shader_resource_layer(resource, 0);
+    const uint32_t block_bytes = bc_block_bytes(resource.format);
+    MipChainPlan plan = block_bytes ? shader_resource_block_mip_chain_plan(layer, block_bytes)
+                                    : shader_resource_mip_chain_plan(layer);
     if (!plan.valid || plan.allocation_bytes > resource.layer_stride_bytes) return {};
     // The two descriptions of where the selected level lies in a layer must be one.
     if (!resource.in_mip_tail && plan.levels[0].byte_offset != resource.layer_mip_offset_bytes)
         return {};
-    plan.layers = resource.depth;
+    plan.layers = resource.img_dim == 3u ? cube_faces(resource) : resource.depth;
     plan.layer_bytes = plan.allocation_bytes;
-    plan.allocation_bytes += uint64_t{resource.layer_stride_bytes} * (resource.depth - 1u);
+    plan.allocation_bytes += uint64_t{resource.layer_stride_bytes} * (plan.layers - 1u);
     return plan;
 }
 
@@ -88,6 +94,14 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
     // for every dispatch, and almost every texture declares a single level -- so the common answer
     // must not reach the plan's allocation arithmetic.
     if (resource.declared_mip_levels < 2u || resource.cls != ResourceClass::Texture) return {};
+    if (resource.depth_compare) return {};
+    if (const uint32_t block_bytes = bc_block_bytes(resource.format)) {
+        // The device samples the blocks themselves. No volume of them has more than its first level.
+        if (resource.img_dim == 2u || block_bytes != resource.mip_chain_bytes_per_block) return {};
+        return array_of_chains(resource)
+                   ? array_chain_plan(resource)
+                   : shader_resource_block_mip_chain_plan(resource, block_bytes);
+    }
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
     // View admission and materialization share format eligibility (#5019). Geometry alone
     // cannot admit a chain: unsupported formats would silently retain only level zero.
@@ -95,7 +109,6 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
                               !resource.layer_mip_offset_bytes &&
                               resource.mip_chain_base_level == 0u;
     if (!sampled_mip_chain_format_supported(resource.format, components, volume_chain)) return {};
-    if (resource.depth_compare) return {};
     // One or two sRGB bytes per texel have no image format here; they are converted to four.
     if (resource.format == DataFormat::Unorm8 && resource.srgb && components < 4u && !volume_chain)
         return {};

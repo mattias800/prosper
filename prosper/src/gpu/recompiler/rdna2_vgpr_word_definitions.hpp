@@ -58,8 +58,11 @@ inline uint32_t ordinary_vgpr_consumed_source_words(const Rdna2Inst& in, uint32_
             case 0x30u:
             case 0x37u:
             case kMimgOpcodeGather4L:
+            case 0x48u:
             case 0x4fu:
+            case 0x50u:
             case 0x57u: return 3u;
+            case 0x58u:
             case 0x5fu: return 4u;
             case 0x22u:
             case 0x68u: return 6u;

@@ -5,6 +5,7 @@
 #include <set>
 #include <vector>
 #include <cstdint>
+#include "gpu/recompiler/rdna2_parked_mask_reloads.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -142,9 +143,9 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
 
 PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
     if (word.file == PlaceholderFile::Spill) {
-        // A compiler does not read a constant lane it never wrote: a store was lost. A lane picked at
-        // run time may be any, so what the register held at launch always looks readable.
-        if (word.lane >= 0) return {{PlaceholderOrigin::Spill, word}};
+        // A constant lane that no way here stores is a lost store, and whoever reads it says so
+        // (PlaceholderTraceMemo::ask). Around a store it holds what the register held at launch
+        // (Ninja Gaiden 4's materials spill in the blocks that need the value).
         return entry({PlaceholderFile::Vector, word.reg});
     }
     // Memory this wave has not stored to yet holds what an earlier one left there.

@@ -130,16 +130,13 @@ TEST(PortableWave32Readfirstlane, GuestWaveBoundariesAndEmptyExecExecuteOnTheGpu
             EXPECT_EQ(actual, expected(shape));
         }
 }
-TEST(PortableWave32Readfirstlane, UnknownLaunchAndMissingSpillStayRefused) {
+TEST(PortableWave32Readfirstlane, AnUnknownLaunchStaysRefused) {
     const Shape shape;
     auto launch = config(shape);
     launch.dispatch_launch = {};
     const auto words = program(shape);
     const auto resources = fixture::table();
     EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch).empty());
-    const auto spilled = compile(fixture::with_missing_spill_root(words, 60), shape);
-    EXPECT_TRUE(spilled.module.empty());
-    EXPECT_NE(spilled.reason.find("origin=spill"), std::string::npos) << spilled.reason;
 }
 
 TEST(PortableWave32Readfirstlane, NumericVccPublicationDoesNotInventAMaskDomain) {

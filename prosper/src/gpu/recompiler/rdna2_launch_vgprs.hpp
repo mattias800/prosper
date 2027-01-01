@@ -23,6 +23,11 @@
 
 namespace prosper::gpu {
 
+// CONFIDENCE: HIGH -- a stage launches with at most 32 user words, and a merged geometry stage has
+// eight system words before them; the pixel and compute system words come after and are fewer. No
+// launch fills an SGPR from here up to VCC, whatever the inventory of a particular one says.
+inline constexpr int kLaunchScalarsEnd = 40;
+
 enum class LaunchVgprState : uint8_t {
     // ADDR reserves the slot but ENA is clear: hardware loads nothing into it.
     Reserved,
