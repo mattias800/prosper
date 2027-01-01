@@ -7,6 +7,7 @@
 #pragma once
 #include "diagnostics/exit_census.hpp"
 #include "host/memory/gpu_completion.hpp"
+#include "shared/live/compute_image_result.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 
 #include <algorithm>
@@ -41,6 +42,35 @@ struct WhyWaited {
     uint64_t bytes = 0;
     explicit operator bool() const { return !text.empty(); }
 };
+
+// Why the rest of a dispatch has to wait for the GPU, as far as its results go; empty: it does not.
+inline WhyWaited why_results_need_a_wait(const std::vector<BoundBuffer>& buffers,
+                                         const std::vector<BoundImage>& images) {
+    for (const BoundBuffer& buffer : buffers)
+        if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place)
+            return {buffer.why_copied ? buffer.why_copied : "a copied buffer",
+                    buffer.resource ? buffer.resource->binding : 0u, buffer.bytes};
+    for (const BoundImage& image : images) {
+        if (!image.storage_writeback || image.alias_of != SIZE_MAX || image.imported) continue;
+        const gpu::ShaderResource& r = *image.resource;
+        const auto because = [&](std::string_view text) {
+            return WhyWaited{text, image.binding, image.guest_bytes};
+        };
+        gpu::LiveTargetPixelFormat format{};
+        if (!image.retile_buffer && !image.tail_store) return because("the CPU stores this image");
+        if (image.storage_write_mask) return because("parts of this image are stored");
+        if (r.host_data || !r.gpu_addr) return because("this image is not in guest memory");
+        if (image.tail_store ? image.overlaps_other_output
+                             : image.final_output_conflict || image.prior_output_conflict)
+            return because("another output overlaps this image");
+        if (!image.mirror_destination_recorded && !image.mirror_result_to_imported &&
+            renderer_takes_cpu_snapshot(image, r, format))
+            return because("the renderer's target gets a copy of this image by the CPU");
+        if (image.retile_buffer && (r.gpu_addr | image.guest_bytes) & 0xfffu)
+            return because("this image does not fill its pages");
+    }
+    return {};
+}
 
 inline DispatchResult dispatch_result_kind(const std::vector<BoundBuffer>& buffers,
                                            const std::vector<BoundImage>& images, bool compares) {

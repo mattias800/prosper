@@ -7107,33 +7107,9 @@ static bool may_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::
 static prosper::frontend::WhyWaited why_not_chained(const VulkanComputeContext& ctx,
                                                     const prosper::gpu::ComputeItem& item,
                                                     const DispatchOwned& owned) {
-    using namespace prosper::gpu;
     if (!may_be_chained(ctx, item)) return {.text = "its place in the submission"};
     if (!ctx.completion_memory) return {.text = "no completion numbers"};
-    for (const BoundBuffer& buffer : owned.buffers)
-        if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place)
-            return {buffer.why_copied ? buffer.why_copied : "a copied buffer",
-                    buffer.resource ? buffer.resource->binding : 0u, buffer.bytes};
-    for (const BoundImage& image : owned.images) {
-        if (!image.storage_writeback || image.alias_of != SIZE_MAX || image.imported) continue;
-        const ShaderResource& r = *image.resource;
-        const auto because = [&](std::string_view text) {
-            return prosper::frontend::WhyWaited{text, image.binding, image.guest_bytes};
-        };
-        LiveTargetPixelFormat format{};
-        if (!image.retile_buffer && !image.tail_store) return because("the CPU stores this image");
-        if (image.storage_write_mask) return because("parts of this image are stored");
-        if (r.host_data || !r.gpu_addr) return because("this image is not in guest memory");
-        if (image.tail_store ? image.overlaps_other_output
-                             : image.final_output_conflict || image.prior_output_conflict)
-            return because("another output overlaps this image");
-        if (!image.mirror_destination_recorded && !image.mirror_result_to_imported &&
-            prosper::frontend::renderer_takes_cpu_snapshot(image, r, format))
-            return because("the renderer's target gets a copy of this image by the CPU");
-        if (image.retile_buffer && (r.gpu_addr | image.guest_bytes) & 0xfffu)
-            return because("this image does not fill its pages");
-    }
-    return {};
+    return prosper::frontend::why_results_need_a_wait(owned.buffers, owned.images);
 }
 static bool can_be_chained(const VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& item,
                            const DispatchOwned& owned) {
