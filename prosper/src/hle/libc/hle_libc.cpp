@@ -1,6 +1,7 @@
 // hle_libc.cpp — HLE implementations of the common libc functions the guest imports.
 // The guest ABI == host SysV ABI, so most of these are thin thunks straight to the
 // host C library. Registered by NID so the loader binds imports directly to them.
+#include "host/abi/guest_callback.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "host/memory/deferred_guest_result.hpp"
@@ -456,32 +457,29 @@ HLE(h_bcmp)    { return (uint64_t)(int64_t)memcmp(CP(a0), CP(a1), a2); }   // bc
 // MinGW build run under Wine faults inside the comparator with the pointer cast straight through,
 // and sorts correctly with the shim below.
 //
-// So the host library gets a host-ABI shim, and the shim calls the guest comparator through a
-// PROSPER_GUEST_ABI pointer type, which makes the compiler marshal the call and preserve what the
-// guest may clobber. Only the pointer TYPE carries the attribute -- no function here is defined in
-// the guest convention, so the SEH restriction in dispatch.hpp does not apply. bsearch/qsort have no
+// So the host library gets a host-ABI shim, and the shim calls the guest comparator through call_guest
+// (host/abi/guest_callback.hpp), which marshals the call, preserves what the guest may clobber and
+// gives the comparator the guest's own thread-local storage. bsearch/qsort have no
 // context argument, so the guest pointer travels in a thread_local; a guest comparator may itself call
-// bsearch or qsort, so each call saves and restores it. On Linux/macOS PROSPER_GUEST_ABI is empty and
-// the shim is one extra indirect call.
+// bsearch or qsort, so each call saves and restores it.
 namespace {
-using GuestComparator = PROSPER_GUEST_ABI int (*)(const void*, const void*);
-thread_local GuestComparator t_guest_comparator = nullptr;
+thread_local uint64_t t_guest_comparator = 0;
 
 int call_guest_comparator(const void* a, const void* b) {
-    return t_guest_comparator(a, b);
+    return (int)call_guest(t_guest_comparator, (uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b);
 }
 
 class ScopedGuestComparator {
 public:
     explicit ScopedGuestComparator(uint64_t guest_fn) : saved_(t_guest_comparator) {
-        t_guest_comparator = reinterpret_cast<GuestComparator>(static_cast<uintptr_t>(guest_fn));
+        t_guest_comparator = guest_fn;
     }
     ~ScopedGuestComparator() { t_guest_comparator = saved_; }
     ScopedGuestComparator(const ScopedGuestComparator&) = delete;
     ScopedGuestComparator& operator=(const ScopedGuestComparator&) = delete;
 
 private:
-    GuestComparator saved_;
+    uint64_t saved_;
 };
 }   // namespace
 
@@ -946,10 +944,13 @@ HLE(h_guard_abort) {   // initializer threw: clear busy so another thread can re
 // the lock so once-inits that depend on other threads' progress can't deadlock.
 HLE(h_execute_once) {
     auto* flag = (std::atomic<uint32_t>*)P(a0);
-    // Guest code: on Windows it takes its arguments in rdi/rsi/rdx and may overwrite registers a host
-    // callee must keep, so the pointer type carries the guest's convention (as GuestComparator above).
-    auto cb = (PROSPER_GUEST_ABI int (*)(void*, void*, void**))P(a1);
-    if (!flag) { void* ctx = nullptr; return (uint64_t)((!cb || cb(nullptr, (void*)P(a2), &ctx)) ? 1 : 0); }
+    const auto cb = [&](void** ctx) {
+        return !a1 || (int)call_guest(a1, a0, a2, (uint64_t)(uintptr_t)ctx) != 0;
+    };
+    if (!flag) {
+        void* ctx = nullptr;
+        return cb(&ctx) ? 1 : 0;
+    }
     for (;;) {
         if (flag->load(std::memory_order_acquire) == 1) return 1;   // already executed
         std::unique_lock<std::mutex> lk(g_guard_mx);
@@ -970,7 +971,7 @@ HLE(h_execute_once) {
         g_init_owner[flag] = std::this_thread::get_id();
         lk.unlock();
         void* ctx = nullptr;
-        int r = cb ? cb((void*)P(a0), (void*)P(a2), &ctx) : 1;
+        const bool r = cb(&ctx);
         lk.lock();
         flag->store(r ? 1u : 0u, std::memory_order_release);        // failure -> retryable next call
         g_init_owner.erase(flag);

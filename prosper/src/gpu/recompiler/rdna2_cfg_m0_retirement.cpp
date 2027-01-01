@@ -1,6 +1,7 @@
 #include "gpu/recompiler/rdna2_cfg_m0_retirement.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
+#include "gpu/recompiler/rdna2_cfg_scalar_merge.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <set>
 #include <vector>
 namespace prosper::gpu {
 namespace {
@@ -63,28 +65,45 @@ bool prefix_has_no_m0_use(const Rdna2Inst& in) {
     }
     return true;
 }
-} // namespace
-bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::size_t first,
-                                      int index) {
-    if (first >= ins.size() || index < 0 || index > 105) return false;
-    // Every way on from `first`, until M0 is replaced or the program ends. Each instruction is seen
-    // at most twice: `replaced` says that the register holds another value, which M0 may take.
-    std::array<std::vector<bool>, 2> seen{std::vector<bool>(ins.size()),
-                                          std::vector<bool>(ins.size())};
+
+bool is_scalar_move(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32;
+}
+
+// Whether the word that `save` copies out of M0 is only ever put back into M0. A compiler keeps M0
+// around an access that needs its own, whether or not anything still wants the old one.
+bool copy_only_returns_to_m0(const std::vector<Rdna2Inst>& ins, const Rdna2Inst& save) {
+    std::vector<Rdna2Inst> without_returns = ins;
+    for (Rdna2Inst& in : without_returns)
+        if (is_scalar_move(in) && names_word(in.dst, 124) && names_word(in.src[0], save.dst.value))
+            in.src[0] = {OperandKind::InlineInt, 0};
+    return sgpr_dead_at_merge(without_returns, save.pc + save.len_dwords, save.dst.value);
+}
+
+// `copies`: the SGPRs that a save has put M0's old word into. The walk ends where M0 is replaced, or,
+// when such a copy can still bring the word back, at the end of the program. A save that is met adds
+// its register, and then the walk is to be made again.
+bool m0_is_retired(const std::vector<Rdna2Inst>& ins, std::size_t first, int index,
+                   std::set<int>& copies) {
+    // `replaced`: the index register holds another value, which M0 may take. `in_m0`: M0 holds the
+    // old word. Each instruction is seen at most once in each state.
     struct Step {
         std::size_t at;
-        bool replaced;
+        bool replaced, in_m0;
     };
+    std::array<std::vector<bool>, 4> seen;
+    seen.fill(std::vector<bool>(ins.size()));
     std::vector<Step> work;
-    const auto go = [&](std::size_t at, uint32_t pc, bool replaced) {
+    const auto go = [&](std::size_t at, uint32_t pc, bool replaced, bool in_m0) {
         if (at >= ins.size() || ins[at].pc != pc) return false;
-        if (!seen[replaced][at]) work.push_back({at, replaced});
-        seen[replaced][at] = true;
+        auto&& before = seen[2 * replaced + in_m0][at];
+        if (!before) work.push_back({at, replaced, in_m0});
+        before = true;
         return true;
     };
-    go(first, ins[first].pc, false);
+    go(first, ins[first].pc, false, true);
     while (!work.empty()) {
-        auto [at, replaced] = work.back();
+        auto [at, replaced, in_m0] = work.back();
         work.pop_back();
         const auto& in = ins[at];
         if (!in.len_dwords || in.len_dwords > std::size(in.words) || in.synthetic_terminator ||
@@ -101,29 +120,55 @@ bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::si
         decoded.pc = in.pc;
         if (decoded != in) return false;
         if (in.is_end) continue;
-        if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32 &&
-            names_word(in.dst, 124)) {
-            if (names_word(in.src[0], 124) || (!replaced && names_word(in.src[0], index)))
-                return false;
-            continue;
-        }
+        const bool moves = is_scalar_move(in);
+        const bool returns = moves && names_word(in.dst, 124) &&
+                             in.src[0].kind == OperandKind::SGPR &&
+                             copies.contains(in.src[0].value);
+        const bool replaces =   // s_mov_b32 m0 or s_movk_i32 m0
+            !returns && names_word(in.dst, 124) &&
+            (moves || (in.fmt == Rdna2Format::SOPK && in.opcode == 0x00));
         bool falls_through = true;
-        if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
+        if (returns) {
+            in_m0 = true;
+        } else if (replaces) {
+            if (moves && ((in_m0 && names_word(in.src[0], 124)) ||
+                          (!replaced && names_word(in.src[0], index))))
+                return false;
+            if (copies.empty()) continue;
+            in_m0 = false;
+        } else if (moves && in_m0 && names_word(in.src[0], 124) &&
+                   in.dst.kind == OperandKind::SGPR && in.dst.value != index) {
+            if (!copies.contains(in.dst.value) && !copy_only_returns_to_m0(ins, in)) return false;
+            copies.insert(in.dst.value);
+        } else if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
             const uint32_t target = branch_target(in);
             const auto to = std::ranges::lower_bound(ins, target, {}, &Rdna2Inst::pc);
-            if (!go(static_cast<std::size_t>(to - ins.begin()), target, replaced)) return false;
+            if (!go(static_cast<std::size_t>(to - ins.begin()), target, replaced, in_m0))
+                return false;
             falls_through = in.opcode != kSoppOpcodeBranch;
         } else if (in.fmt == Rdna2Format::SOPP) {
             if (!sopp_is_noop(in)) return false;
-        } else if (!prefix_has_no_m0_use(in)) {
+        } else if (in_m0 && !prefix_has_no_m0_use(in)) {
             return false;
         }
         // Whether the old index is read before this is sgpr_dead_at_merge's question, not this one's.
         for_each_scalar_write(in, [&](int word, uint32_t width) {
             replaced |= index >= word && index < word + static_cast<int>(width);
         });
-        if (falls_through && !go(at + 1, in.pc + in.len_dwords, replaced)) return false;
+        if (falls_through && !go(at + 1, in.pc + in.len_dwords, replaced, in_m0)) return false;
     }
     return true;
+}
+}   // namespace
+
+bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::size_t first,
+                                      int index) {
+    if (first >= ins.size() || index < 0 || index > 105) return false;
+    std::set<int> copies;
+    for (;;) {
+        const std::size_t known = copies.size();
+        if (!m0_is_retired(ins, first, index, copies)) return false;
+        if (copies.size() == known) return true;
+    }
 }
 } // namespace prosper::gpu

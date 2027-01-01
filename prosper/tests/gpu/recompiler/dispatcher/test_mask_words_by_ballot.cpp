@@ -54,6 +54,25 @@ constexpr Case kCases[] = {
                          "s_cselect_b64 vcc, exec, 0\n"
                          "v_cndmask_b32_e32 v3, v3, v0, vcc\n"
                          "L0:\n"},
+    // Two numbers, one in each half, are read behind the branch as numbers and as the mask they make.
+    {"TwoNumbersInVcc", "s_and_b32 vcc_lo, s20, 4\n"
+                        "s_and_b32 vcc_hi, s21, 3\n"
+                        "s_cbranch_scc0 L0\n"
+                        "v_cndmask_b32_e32 v3, v3, v0, vcc\n"
+                        "v_xor_b32_e32 v3, vcc_lo, v3\n"
+                        "v_xor_b32_e32 v3, vcc_hi, v3\n"
+                        "L0:\n"},
+    // The numbers have bits of lanes that do not run, which the mask form drops.
+    {"TwoNumbersInVccUnderPartOfTheLanes", "s_mov_b64 s[18:19], exec\n"
+                                           "s_mov_b64 exec, s[14:15]\n"
+                                           "s_or_b32 vcc_lo, s20, 0x10000\n"
+                                           "s_or_b32 vcc_hi, s21, 0x40\n"
+                                           "s_cbranch_scc0 L0\n"
+                                           "v_xor_b32_e32 v3, vcc_lo, v3\n"
+                                           "v_xor_b32_e32 v3, vcc_hi, v3\n"
+                                           "L0:\n"
+                                           "v_add_nc_u32_e32 v3, vcc_lo, v3\n"
+                                           "s_mov_b64 exec, s[18:19]\n"},
     // Both halves go through lanes of a vector register, and meet a dword there.
     {"HalvesThroughLanes", "v_mov_b32_e32 v4, 0\n"
                            "v_writelane_b32 v4, s16, 3\n"
@@ -249,4 +268,80 @@ TEST(MaskWordsByBallotLaunch, NeedsWavesTheLaunchFills) {
     config.threads_x = 100;
     config.threads_y = config.threads_z = 1;
     EXPECT_FALSE(compiles());
+}
+
+// A pixel shader knows only the lanes that run, so a rule for its words shows here and not above.
+namespace {
+std::string refusal_of_pixels(const char* text) {
+    std::string error;
+    const auto body = parse(text, error);
+    if (!body) return error;
+    const auto words = encode(*body);
+    if (!words) return "a branch has no label";
+    // v_interp_mov_f32 v5 and v9, attribute 0; s_buffer_load_dword s30, s[8:11], 0
+    std::vector<uint32_t> code{0xc8160002u, 0xc8260002u, 0xf4200784u, 0xfa000000u};
+    code.insert(code.end(), words->begin(), words->end());
+    code.insert(code.end(), {0xf800180fu, 0x01010101u, 0xbf810000u});   // exp mrt0 v1; s_endpgm
+    static uint64_t program = 0x57990000u;
+    prosper::gpu::FragmentInterpolationLayout layout;
+    layout.attribute_mask = layout.passthrough_mask = 1;
+    prosper::gpu::ShaderResource numbers;
+    numbers.cls = prosper::gpu::ResourceClass::ConstantBuffer;
+    numbers.sgpr_base = 8;
+    numbers.binding = 0;
+    numbers.stride = 16;
+    numbers.size = 256;
+    prosper::gpu::ShaderResourceTable resources;
+    resources.resources.push_back(numbers);
+    const auto module = prosper::gpu::recompile_fragment(
+        code.data(), code.size(), &resources, nullptr, UINT32_MAX, &layout, false,
+        {prosper::gpu::RecompileDiagnosticStage::Fragment, ++program});
+    return module.empty() ? "refused: " + prosper::gpu::last_terminal_reject_reason(program) : "";
+}
+
+// Two ways into a loop, which only the dispatcher takes.
+constexpr const char* kTwoWaysIn = "v_mov_b32_e32 v1, 0\n"
+                                   "v_readfirstlane_b32 s1, v5\n"
+                                   "s_cmp_lg_u32 s1, 0\n"
+                                   "s_cbranch_scc0 L8\n"
+                                   "L7:\n"
+                                   "s_add_i32 s1, s1, 1\n"
+                                   "L8:\n"
+                                   "s_add_i32 s1, s1, 2\n"
+                                   "s_cmp_lt_u32 s1, 9\n"
+                                   "s_cbranch_scc1 L7\n";
+}   // namespace
+
+// Ninja Gaiden 4 spills to the register that held an interpolated input, behind one test, and reloads
+// behind another.
+TEST(MaskWordsOfPixels, AWayAroundTheSpillFindsTheInterpolatedInput) {
+    EXPECT_EQ(refusal_of_pixels((std::string(kTwoWaysIn) + "s_cmp_lg_u32 s1, 10\n"
+                                                           "s_cbranch_scc0 L0\n"
+                                                           "v_writelane_b32 v9, s1, 3\n"
+                                                           "L0:\n"
+                                                           "s_cmp_lg_u32 s1, 11\n"
+                                                           "s_cbranch_scc0 L1\n"
+                                                           "v_readlane_b32 s12, v9, 3\n"
+                                                           "v_mov_b32_e32 v1, s12\n"
+                                                           "L1:\n")
+                                    .c_str()),
+              "");
+}
+
+// The halves of a compare's mask send the program to the last retry, where two loaded numbers meet in
+// VCC: a pixel shader does not know which lanes such a pattern stands for.
+TEST(MaskWordsOfPixels, TwoLoadedNumbersInVccStayNumbers) {
+    EXPECT_EQ(refusal_of_pixels((std::string(kTwoWaysIn) + "v_cmp_gt_u32_e64 s[14:15], 10, v5\n"
+                                                           "s_mov_b32 vcc_hi, 7\n"
+                                                           "s_mov_b32 vcc_lo, s1\n"
+                                                           "s_cmp_lg_u32 s1, 10\n"
+                                                           "s_cbranch_scc0 L0\n"
+                                                           "s_add_i32 vcc_lo, s30, 0x50\n"
+                                                           "s_and_b32 vcc_hi, vcc_lo, -3\n"
+                                                           "L0:\n"
+                                                           "v_mov_b32_e32 v1, vcc_lo\n"
+                                                           "v_xor_b32_e32 v1, vcc_hi, v1\n"
+                                                           "v_xor_b32_e32 v1, s15, v1\n")
+                                    .c_str()),
+              "");
 }

@@ -513,7 +513,8 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
         case Rdna2Format::FLAT:
             add_vgpr(reads, in.src[0], 2);
             add_scalar(reads, in, in.src[1], in.flat_segment == 1 ? 1u : 2u, 1);
-            add_vgpr(reads, in.dst, 4);
+            // A load of whole words (0x08 to 0x0f) only writes its data field; the 16-bit forms merge.
+            if (in.opcode < 0x08 || in.opcode > 0x0f) add_vgpr(reads, in.dst, 4);
             break;
         case Rdna2Format::EXP:
             for (uint32_t c = 0; c < 4; ++c) {

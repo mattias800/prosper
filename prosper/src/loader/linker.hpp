@@ -74,7 +74,8 @@ struct Program {
     std::vector<std::pair<std::string, std::vector<uint64_t>>> deferred_inits;
     std::vector<TlsModuleDesc>           tls_templates; // indexed by module TLS id (0 = unused)
     uint64_t entry = 0;                            // main module entry
-    uint64_t stub_base = 0, stub_size = 96;   // 96 contains the largest guest-%fs swap stub (94 bytes)
+    uint64_t stub_base = 0,
+             stub_size = 128;   // holds the largest import stub (kGuestThreadWordStubBytes)
 
     // Unresolved DATA imports (ELF STT_OBJECT) -> slots in a separate, writable, NON-executable,
     // zero-initialised aperture. A data import names a VARIABLE, not an entry point: the guest

@@ -4,6 +4,7 @@
 // game gets consistent values instead of uninitialized memory.
 // (Game-controller input — libScePad — moved to hle_pad.cpp with a real host backend.)
 #include "diagnostics/env_submit.hpp"
+#include "host/abi/guest_callback.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/hle_addcontent.hpp"
 #include "hle/fs/save_paths.hpp"   // per-title save roots (#2734)
@@ -20,7 +21,6 @@
 #include "hle/video/h264_sps.hpp"        // SPS/VUI extraction for GetPictureInfo (#2898)
 #include "gpu/texture/guest_texture_layout.hpp" // exact HLE-produced sampled-linear layouts
 #include "host/platform/posix_shim.hpp"   // Darwin process_vm_readv shim + asm portability
-#include "host/image/boot_program.hpp"  // guest_module_name: is a callback target guest code?
 #include "host/platform/lifecycle.hpp"  // cooperative stop when the guest reports its own crash (#3119)
 #include <cinttypes>
 #include <cstddef>
@@ -64,11 +64,6 @@
 #endif
 
 namespace prosper {
-
-#ifdef _WIN32
-extern "C" uint64_t prosper_call_guest_sysv4(uint64_t fn, uint64_t a0, uint64_t a1,
-                                               uint64_t a2, uint64_t a3);
-#endif
 
 #define HLE(name) static PROSPER_SYSV_ABI uint64_t name(uint64_t a0, uint64_t a1, uint64_t a2, \
                                        uint64_t a3, uint64_t a4, uint64_t a5)
@@ -153,59 +148,10 @@ void ime_deliver(uint64_t handler, uint64_t arg, const ImeKeyEvent& ev, uint64_t
     alignas(16) uint8_t e[0x40] = {0};
     *(uint32_t*)(e + 0x00) = ev.down ? 0x101u : 0x102u;
     *(uint16_t*)(e + 0x08) = ev.hid;
-    // The guest handler is guest code that reads guest TLS (its per-thread allocator etc.). But
-    // sceImeUpdate is an HLE handler, so the import stub already swapped this thread to HOST %fs before
-    // it ran (#1155). Calling the guest handler directly here therefore ran it on host %fs, so its
-    // thread-local reads hit host glibc garbage and the first allocation it drives (the menu->gameplay
-    // transition on a key press) faulted at a near-null address — Evergate's SIGSEGV at eboot+0xaf8431
-    // (#1286). Restore the caller's guest %fs (recovered from the import-stub frame) for the duration of
-    // the call, then swap back to host %fs. Linux-only: only Linux swaps hardware %fs at the import
-    // boundary (guest_fs is 0 on Windows/macOS -> unchanged direct call).
-#if defined(__linux__) && !defined(__APPLE__)
-    uint64_t saved_fs = 0; bool swapped = false;
-    if (guest_fs) {
-        __asm__ volatile("rdfsbase %0" : "=r"(saved_fs));
-        __asm__ volatile("wrfsbase %0" : : "r"(guest_fs));
-        swapped = true;
-    }
-#else
-    (void)guest_fs;
-#endif
-    // The handler is GUEST code, so it reads its arguments per the SysV ABI (rdi, rsi). On Windows the
-    // host is MS x64 (rcx, rdx) and PROSPER_SYSV_ABI is empty on every platform (dispatch.hpp:27) --
-    // the guest<->host conversion lives in the import-stub trampoline, which only covers the
-    // guest->host direction. A raw call here therefore handed the guest whatever happened to be in
-    // rdi/rsi. Observed on Blue Prince (PPSA25009): the guest read rsi == 0x28, the autokey's own
-    // default Enter HID, as a pointer and faulted at eboot+0x137c063 (`mov eax,[rsi]`), after which
-    // the title spun on `sce::Agc::suspendPoint` forever with a black screen. Use the same host->guest
-    // trampoline the AvPlayer callbacks in this file already use.
-    // Only GUEST code needs the trampoline. prosper's own tests install a HOST function as the
-    // handler to observe delivery and the event shape; that address is already the host ABI and must
-    // not be entered through the guest call path (doing so segfaults ime_input). Classify by module
-    // aperture, the same way the rest of the tree names guest addresses.
-    // CONFIDENCE: HIGH -- an IL2CPP title's handler is AOT code in the eboot or a PRX, and the
-    // runtime-PRX pool is labelled too; there is no observed guest handler outside a module.
-#ifdef _WIN32
-    if (std::strcmp(prosper::guest_module_name((uint64_t)(uintptr_t)handler), "mapped/host") != 0) {
-        prosper_call_guest_sysv4((uint64_t)(uintptr_t)handler, arg, (uint64_t)(uintptr_t)e, 0, 0);
-    } else {
-        // Unclassified target: prosper's own test double, or a guest handler somewhere this
-        // classifier does not know about. The second case would take the host ABI and silently hand
-        // the guest wrong arguments -- the exact defect this code fixes -- so say so rather than
-        // reintroduce it quietly. Bounded; a host test double trips it at most a few times.
-        static std::atomic<int> unclassified{0};
-        if (unclassified.fetch_add(1) < 4)
-            fprintf(stderr, "[ime] handler 0x%llx is outside every guest module aperture; calling it "
-                            "directly. If this is guest code it will receive MS-x64 arguments and "
-                            "misread them (#2136).\n", (unsigned long long)(uintptr_t)handler);
-        ((void (PROSPER_SYSV_ABI *)(uint64_t, void*))(uintptr_t)handler)(arg, e);
-    }
-#else
-    ((void (PROSPER_SYSV_ABI *)(uint64_t, void*))(uintptr_t)handler)(arg, e);
-#endif
-#if defined(__linux__) && !defined(__APPLE__)
-    if (swapped) __asm__ volatile("wrfsbase %0" : : "r"(saved_fs));
-#endif
+    // Guest code: it needs the caller's guest %fs, where the first allocation a key press drives finds
+    // its heap (Evergate, #1286), and on Windows its arguments by the guest's convention (Blue Prince
+    // read the default Enter HID as a pointer, #2136).
+    call_guest_callback(handler, arg, (uint64_t)(uintptr_t)e, 0, guest_fs);
 }
 
 // PROSPER_IME_AUTOKEY=1: deliver a repeating Enter down/up pulse so headless routes advance a

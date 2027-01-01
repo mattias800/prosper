@@ -199,7 +199,8 @@ TEST(SavedMaskConstantBranches, PartialExactExtentCannotSupplyPhysicalWords) {
 TEST(SavedMaskConstantBranches, OneArmSpillCannotAuthenticateAScalarBranch) {
     auto p = program({.immediate = false});
     const auto spill = std::find(p.begin(), p.end(), 0xd7610014u);
-    p.insert(spill, {0xbf068004u, 0xbf840002u});   // s4=1 can bypass the only definition
+    // v_mov_b32 v20, 0 replaces the lane; s4=1 then goes around the only store to it.
+    p.insert(spill, {0x7e280280u, 0xbf068004u, 0xbf840002u});
     const auto reload = std::find(p.begin(), p.end(), 0x00013914u);
     p.insert(reload + 1, {0xbf06800eu, 0xbf840001u, 0x7e040282u});
     auto c = prosper::test::native_execution_launch();
@@ -209,8 +210,8 @@ TEST(SavedMaskConstantBranches, OneArmSpillCannotAuthenticateAScalarBranch) {
         c.user_sgprs[4] = path;
         EXPECT_TRUE(compile(p, c, address + path).empty());
         const auto reason = last_terminal_reject_reason(address + path);
-        EXPECT_NE(reason.find("poisoned-scc"), std::string::npos) << reason;
-        EXPECT_NE(reason.find("pc=12 "), std::string::npos) << reason;
+        EXPECT_NE(reason.find("dispatcher pc=10 "), std::string::npos) << reason;
+        EXPECT_NE(reason.find("invalidated-vgpr-lane-slot"), std::string::npos) << reason;
     }
     auto control = p;
     const auto guard = std::find(control.begin(), control.end(), 0xbf068004u);
@@ -219,11 +220,18 @@ TEST(SavedMaskConstantBranches, OneArmSpillCannotAuthenticateAScalarBranch) {
         c.user_sgprs[4] = path;
         values(control, c, UINT32_MAX);
     }
+    // Nothing replaces the lane: around the store it holds what it held at launch, and the branch must
+    // still go by the stored word when the store runs.
+    auto launched = p;
+    launched.erase(std::find(launched.begin(), launched.end(), 0x7e280280u));
+    c.user_sgprs[4] = 0;
+    values(launched, c, UINT32_MAX);
 }
 TEST(SavedMaskConstantBranches, FailedOriginalRetryPublishesOnlyItsOwnBranchCause) {
     auto p = program({});
     const auto spill = std::find(p.begin(), p.end(), 0xd7610014u);
-    p.insert(spill, {0xbf068006u, 0xbf840002u});   // dynamic s6 can bypass the only spill
+    // v_mov_b32 v20, 0 replaces the lane; dynamic s6 then goes around the only store to it.
+    p.insert(spill, {0x7e280280u, 0xbf068006u, 0xbf840002u});
     const auto reload = std::find(p.begin(), p.end(), 0x00013914u);
     p.insert(reload + 1, {0xbf06800eu, 0xbf840001u, 0x7e040282u});
     auto control = p;
@@ -242,7 +250,8 @@ TEST(SavedMaskConstantBranches, FailedOriginalRetryPublishesOnlyItsOwnBranchCaus
             EXPECT_NE(tag, "cfg-recompile-reject") << payload;
             if (tag != "compute-cfg-reject") continue;
             ++branch_causes;
-            EXPECT_NE(payload.find("pc=14 reason=poisoned-scc"), std::string::npos) << payload;
+            EXPECT_NE(payload.find("pc=12 reason=invalidated-vgpr-lane-slot"), std::string::npos)
+                << payload;
         }
         EXPECT_EQ(branch_causes, 1u) << "the discarded optimized attempt must remain private";
     }

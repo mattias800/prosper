@@ -96,6 +96,7 @@ struct LoopCheckValues {
     bool exec_narrowed;   // the flags of `exec` and `masks`
     std::unordered_map<int, bool> narrowed;
     decltype(RegState::sreg_bool_b32) masks_b32;
+    std::set<int> mask_only_words;   // halves of `masks` that no dword stood for
 
 private:
     static uint32_t value_or_phi(const std::unordered_map<int, uint32_t>& values,

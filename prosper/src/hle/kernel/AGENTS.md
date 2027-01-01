@@ -15,6 +15,9 @@ trivial-destruction check. `hle_kernel.cpp` retains the HLE registration and des
 The private interface is the first include in both sources, retaining their original GNU and
 Windows feature guards before system headers.
 
+`kernel_sema` owns the object behind a semaphore handle and the registry of handles that are still
+valid; the calls stay in `hle_kernel.cpp`.
+
 `apr_submission` owns the eager read-batch completion state and opaque kernel submit handles.
 The filesystem layer reports real read outcomes; memory owns command-buffer rewind/destruction;
 equeue event binding tags remain a distinct completion payload in the event queue layer.

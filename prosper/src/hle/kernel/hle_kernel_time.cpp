@@ -1448,7 +1448,11 @@ uint32_t current_guest_thread_id() {
 }
 } // namespace
 
-HLE(k_getthreadid) { return current_guest_thread_id(); } // scePthreadGetthreadid
+HLE(k_getthreadid) {
+    const uint32_t id = current_guest_thread_id();
+    guest_tls_publish_word(GuestThreadWord::kThreadId, id);
+    return id;
+}   // scePthreadGetthreadid
 // sceKernelAprResolveFilepathsToIdsAndFileSizes — PS5 APR (async page read) IO path. Signature
 // unconfirmed; a garbage-out "success" poisons the engine's file table, so fail cleanly and let
 // the engine take its non-APR file path. CONFIDENCE: LOW on ABI, MED that failing is safer.
@@ -2891,6 +2895,8 @@ void register_kernel_time_hle() {
     R("sceKernelDebugRaiseExceptionOnReleaseMode", k_debug_raise_release);
     R("scePthreadGetthreadid", k_getthreadid);
     R("pthread_getthreadid_np", k_getthreadid);
+    for (const char* name : {"scePthreadGetthreadid", "pthread_getthreadid_np"})
+        Hle::set_thread_word(nid_hash(name), GuestThreadWord::kThreadId);
     // sceKernelAprResolveFilepathsToIdsAndFileSizes is now implemented for real in hle_file.cpp
     // (f_apr_resolve: stat each path, assign an id, record id->host-path). Registered there.
     // C11 threads

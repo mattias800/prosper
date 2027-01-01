@@ -9,6 +9,7 @@
 // reverse-engineered the real libSceAgc ABI. A later CommandProcessor will decode this PM4 stream to
 // Vulkan (see docs/gpu/AGC_IMPL_PLAN.md). Registered by raw NID (AGC lib is undocumented).
 #include "hle/dispatch/dispatch.hpp"
+#include "host/abi/guest_callback.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/platform/host_work_stack.hpp"
 #include "hle/kernel/hle_kernel_time.hpp"
@@ -284,7 +285,8 @@ struct AgcDcb {
                                                     (uint64_t)(uintptr_t)user_data, 0);
         return (uint8_t)r != 0;
 #else
-        return callback(this, need, user_data);
+        return (uint8_t)call_guest((uint64_t)(uintptr_t)callback, (uint64_t)(uintptr_t)this, need,
+                                   (uint64_t)(uintptr_t)user_data) != 0;
 #endif
     }
 

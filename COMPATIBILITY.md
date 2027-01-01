@@ -64,7 +64,7 @@ Last updated: 2026-12-29
 | *The House of the Dead 2: Remake* | `PPSA24203` | — | 🚧 Training 1 gameplay | [#1896](https://github.com/mattias800/prosper/issues/1896) |
 | *Bendy and the Dark Revival* | `PPSA27624` | Unity / IL2CPP | 🚧 Chapter 1 gameplay; the menu's background video is not composited | [#1897](https://github.com/mattias800/prosper/issues/1897) |
 | *Beneath* | `PPSA27640` | Unity / IL2CPP | 🚧 Opening dive gameplay aboard the science ship | [#1898](https://github.com/mattias800/prosper/issues/1898) |
-| *Assassin's Creed Black Flag Resynced* | `PPSA28183` | Anvil (inferred) | 🔬 Rung 1 on Windows — the health warning and intro cinematic render since [#4586](https://github.com/mattias800/prosper/pull/4586). **On Linux a default launch faults 3 s in** (2 of 2, 2026-10-09, [#4795](https://github.com/mattias800/prosper/issues/4795)) | [#4131](https://github.com/mattias800/prosper/issues/4131) |
+| *Assassin's Creed Black Flag Resynced* | `PPSA28183` | Anvil (inferred) | 🔬 Rung 1 — **2027-01-01: on Linux the logos and the first-boot setup screens render** (graphics mode, calibration, accessibility) on a default launch, where it used to fault 3 s in; on Windows the health warning and the intro cinematic render since [#4586](https://github.com/mattias800/prosper/pull/4586). Nothing past setup has been tried, and about 5,000 dispatches are skipped in 120 s | [#4131](https://github.com/mattias800/prosper/issues/4131) |
 | *Yakuza Kiwami* | `PPSA31334` | Ryu Ga Gotoku (PAR) | 🔬 Rung 0 — boots without faulting and loads every shader archive, scenario file and database table; the frame loop runs but every draw is skipped by the recompiler's NGG vertex prologue ([#2922](https://github.com/mattias800/prosper/issues/2922)), so all frames are black | [#2864](https://github.com/mattias800/prosper/issues/2864) |
 | *Sniper Ghost Warrior Contracts 2* | `PPSA03130` | CryEngine | 🔬 Rung 0 — boots in 91 ms and drives a 4K present loop at ~21 flips/s, but every frame is black: no pass produces a present source ([#2871](https://github.com/mattias800/prosper/issues/2871)). The boot deadlock in a preloaded PRX the title never imports is fixed | [#2867](https://github.com/mattias800/prosper/issues/2867) |
 | *The Lord of the Rings: Gollum* | `PPSA06367` | Unreal Engine 4 | 🚧 Rung 2 — **2026-12-30: the title screen renders in 3D** on a default launch with `PROSPER_NULL_PAGE=1`; two kinds of draw and some compute programs are still dropped behind it | [#2900](https://github.com/mattias800/prosper/issues/2900) |
@@ -94,6 +94,7 @@ Last updated: 2026-12-29
 | *The Blood of Dawnwalker* | `PPSA28000` | Unreal Engine (inferred) | 🚧 Rung 2 — content warning, brightness setup, intro cinematic and the 3D title menu at 4K, which the owner checked by eye; about 8 fps, and compute dispatches are still being skipped | [#4792](https://github.com/mattias800/prosper/issues/4792) |
 | *Super Meat Boy 3D* | `PPSA31162` | Unreal Engine | 🚧 Rung 3 — **2026-12-30: the first level renders and plays** with `PROSPER_NULL_PAGE=1`, at about 5 fps ([picture](assets/screenshots/super-meat-boy-3d-level1-20261230.webp)) | [#4791](https://github.com/mattias800/prosper/issues/4791) |
 | *Uncharted: Legacy of Thieves Collection* | `PPSA05684` | Naughty Dog engine | 🚧 Rung 2 — **2026-12-30: the logos, the 3D key art, the first-run menus and the main menu render** on a default launch; neither of its two games has been started yet ([status](prosper/docs/games/UNCHARTED_STATUS.md)) | [#3616](https://github.com/mattias800/prosper/issues/3616) |
+| *Ninja Gaiden 4* | `PPSA25258` | Custom (PlatinumGames) | 🔬 Rung 1 — **2027-01-01: the logos, first-run settings and menus render, and a new game reaches the first fight** on a default launch; the effects, sky and controls draw there, but the ground, the characters and the train are black | [#3500](https://github.com/mattias800/prosper/issues/3500) |
 | *Resident Evil Village* | `PPSA01557` | RE Engine | 🔬 Rung 1 — 2026-12-29: the first-launch menus and the opening cutscene render correctly, up to the house behind the gate; nothing past it has been tried | [#5029](https://github.com/mattias800/prosper/issues/5029) |
 | *Resident Evil 4* | `PPSA07412` | RE Engine | 🔬 Rung 0 — the `GameThread` faults on a null structure pointer (`eboot+0x4b41519`) 2 s into a default launch | [#5030](https://github.com/mattias800/prosper/issues/5030) |
 | *METAL GEAR SOLID Δ: SNAKE EATER* | `PPSA15304` | Unreal Engine (inferred) | 🔬 Rung 0 — the boot stalls about 8 s in, after the pak archives open, with nothing presented | [#5031](https://github.com/mattias800/prosper/issues/5031) |
@@ -101,7 +102,7 @@ Last updated: 2026-12-29
 | *METAL GEAR SOLID: Peace Walker (Master Collection)* | `PPSA18216` | — | 🔬 Rung 1 — content warning, matchmaking notice and the language-selection menu render at 4K, and since 2026-12-29 the game it hands over to shows its warnings and key art; what follows has not been reached yet | [#5033](https://github.com/mattias800/prosper/issues/5033) |
 | *STAR WARS: Galactic Racer* | `PPSA28416` | — | 🔬 Rung 0 — the guest entry thread dies on a null dereference (`eboot+0x26a5149`) during boot; no frame is presented | [#5034](https://github.com/mattias800/prosper/issues/5034) |
 | *RESIDENT EVIL requiem* | `PPSA31246` | RE Engine | 🚧 Rung 2 — 2026-12-29: the title menu and the choice of game mode render with sharp text; the 3D scene behind them is still missing (fragment programs with nested descriptor loads are refused) | [#5035](https://github.com/mattias800/prosper/issues/5035) |
-| *Luna Abyss* | `PPSA36257` | Unreal Engine 4 | 🔬 Rung 1 — the FMOD logo splash renders, then black; 23,453 draws dropped and 15,510 dispatches skipped in 86 s, and one of two runs hit a guest null-page fault about 50 s in | [#5038](https://github.com/mattias800/prosper/issues/5038) |
+| *Luna Abyss* | `PPSA36257` | Unreal Engine 4 | 🚧 Rung 2 — **2027-01-01: the title menu, the difficulty select and the opening scene of a new game render**, with no draw dropped and no dispatch skipped in 120 s | [#5038](https://github.com/mattias800/prosper/issues/5038) |
 | *Monument Valley* | `PPSA27038` | Unity / IL2CPP | ✅ First level gameplay | [#5751](https://github.com/mattias800/prosper/issues/5751) |
 | *Monument Valley 2* | `PPSA27039` | Unity / IL2CPP | ✅ First level gameplay | [#5752](https://github.com/mattias800/prosper/issues/5752) |
 | *Monument Valley 3* | `PPSA28915` | Unity 6 / IL2CPP | 🚧 First level gameplay, only with `PROSPER_NP_SIGNED_IN=1`; without it the picture stays white ([#5756](https://github.com/mattias800/prosper/issues/5756)) | [#5758](https://github.com/mattias800/prosper/issues/5758) |
@@ -935,8 +936,19 @@ its 3D title menu at 4K, which the owner checked by eye. It runs at about 8 fps.
 
 ## Luna Abyss — `PPSA36257`
 
-An Unreal Engine 4 title. It renders the FMOD splash and then goes black while many of its shaders are refused, and the owner saw keyboard ("Esc") button prompts. See the
+<p align="center"><img src="assets/screenshots/luna-abyss-difficulty-20270101.webp" alt="Luna Abyss — difficulty select"></p>
+<p align="center"><img src="assets/screenshots/luna-abyss-opening-20270101.webp" alt="Luna Abyss — opening scene of a new game"></p>
+
+An Unreal Engine 4 title. The title menu, the difficulty select and the opening scene render. See the
 [tracker](https://github.com/mattias800/prosper/issues/5038).
+
+## Ninja Gaiden 4 — `PPSA25258`
+
+<p align="center"><img src="assets/screenshots/ninja-gaiden-4-first-fight-20270101.webp" alt="Ninja Gaiden 4 — the first fight: sky, sword light and controls, with black ground and characters"></p>
+<p align="center"><img src="assets/screenshots/ninja-gaiden-4-first-run-settings-20270101.webp" alt="Ninja Gaiden 4 — first-run settings"></p>
+
+The route [`reach-first-level.pad`](prosper/scripts/ninja-gaiden-4/reach-first-level.pad) starts a game from an empty save and reaches the first fight. See the
+[tracker](https://github.com/mattias800/prosper/issues/3500).
 
 ## METAL GEAR SOLID 4 and METAL GEAR SOLID: Peace Walker (Master Collection) — `PPSA18194`, `PPSA18216`
 

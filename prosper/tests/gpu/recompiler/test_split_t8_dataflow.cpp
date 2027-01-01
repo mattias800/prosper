@@ -206,6 +206,34 @@ TEST(SplitT8Dataflow, ASpilledDescriptorComesBackFromItsLanes) {
     EXPECT_FALSE(reaches(spilled_t8({0x7E108500u}))) << "v_movreld_b32 v8, v0";
 }
 
+// Ninja Gaiden 4's materials load and spill a descriptor behind one test and reload it behind another.
+// The way around the spill reaches the reload with lanes nothing ever filled.
+TEST(SplitT8Dataflow, AWayAroundTheSpillLeavesNoOtherWord) {
+    const auto around = [](std::vector<uint32_t> before) {
+        std::vector<uint32_t> code = spilled_t8({0xBF800000u});
+        before.push_back(sopp(kScc0, 0, 19));   // over the load and the sixteen words of the spill
+        code.insert(code.begin(), before.begin(), before.end());
+        return has_use(code, static_cast<uint32_t>(code.size()) - 3u);
+    };
+    EXPECT_TRUE(around({}));
+    EXPECT_TRUE(around({0x7E100280u})) << "v_mov_b32 v8, 0";
+    EXPECT_FALSE(around({0xD7610009u, (0x83u << 9u) | 0u})) << "v_writelane_b32 v9, s0, 3";
+    EXPECT_FALSE(around({0x7E120280u})) << "v_mov_b32 v9, 0";
+    EXPECT_TRUE(around({0xC8260C02u})) << "v_interp_mov_f32 v9, p0, attr3.x";
+}
+
+// The same without a spill: s_load_dwordx16 behind the test, the image op after the join.
+TEST(SplitT8Dataflow, AWayAroundTheLoadLeavesNoOtherWord) {
+    const auto around = [](uint32_t first) {
+        const std::vector<uint32_t> code{
+            sopp(kScc0, 0, 3), 0xF4100000u | (first << 6u),     kLoadX8Off,
+            kImageLoad0,       ((first / 4u) << 16u) | 0x0409u, kEnd};
+        return has_use(code, 3);
+    };
+    EXPECT_TRUE(around(60)) << "no launch fills s60";
+    EXPECT_FALSE(around(20)) << "s20 may be a word of the launch";
+}
+
 // The CPU fold's straight line sees the right word again, the other way does not.
 TEST(SplitT8Dataflow, ALaneLeftWrongOnOneWayIsNotTheDescriptor) {
     std::vector<uint32_t> code = spilled_t8({0xD7610009u, (0x83u << 9u) | 7u});

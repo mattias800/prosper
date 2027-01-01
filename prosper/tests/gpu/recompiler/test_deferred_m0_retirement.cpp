@@ -157,3 +157,31 @@ TEST(DeferredM0Prefix, EveryPathMustReplaceM0OrEnd) {
     EXPECT_FALSE(
         deferred_waterfall_m0_retirement(instructions({0xbf880007u, kill, 0xbf810000u}), 0, 3));
 }
+
+// A compiler clears M0 with s_movk_i32, and keeps its word around an access that needs M0 for itself
+// whether or not anything wants that word afterwards (Ninja Gaiden 4 does both behind its waterfalls).
+namespace {
+constexpr uint32_t kSave = 0xbe80037cu;   // s_mov_b32 s0, m0
+constexpr uint32_t kReturn = 0xbefc0300u;   // s_mov_b32 m0, s0
+constexpr uint32_t kClear = 0xb07c0000u;   // s_movk_i32 m0, 0
+constexpr uint32_t kUse = 0x7e4a8704u;   // v_movrels_b32 v37, v4
+constexpr uint32_t kReadCopy = 0x7e000200u;   // v_mov_b32 v0, s0
+constexpr uint32_t kEnd = 0xbf810000u;
+bool retired(std::initializer_list<uint32_t> words) {
+    return deferred_waterfall_m0_retirement(instructions(words), 0, 3);
+}
+}   // namespace
+TEST(DeferredM0Copies, AConstantMoveReplacesTheWord) {
+    EXPECT_TRUE(retired({kClear, kUse, kEnd}));
+    EXPECT_FALSE(retired({kUse, kClear, kEnd}));
+}
+TEST(DeferredM0Copies, ASaveThatIsOnlyPutBackUsesNothing) {
+    EXPECT_TRUE(retired({kSave, kClear, kUse, kReturn, kClear, kUse, kEnd}));
+    EXPECT_TRUE(retired({kSave, kClear, kUse, kReturn, kEnd}));
+    EXPECT_FALSE(retired({kSave, kClear, kReadCopy, kReturn, kEnd})) << "the copy is a number";
+}
+TEST(DeferredM0Copies, AWordPutBackCanBeUsedAgain) {
+    EXPECT_FALSE(retired({kSave, kClear, kReturn, kUse, kClear, kEnd}));
+    // The save is on one path only, so the first walk has met neither when it passes the other.
+    EXPECT_FALSE(retired({0xbf850001u, kSave, kClear, kReturn, kUse, kEnd}));   // s_cbranch_scc1 +1
+}

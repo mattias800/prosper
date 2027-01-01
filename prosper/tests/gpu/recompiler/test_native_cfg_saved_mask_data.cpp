@@ -115,7 +115,9 @@ enum class SccUse { Immediate, AcrossEdge, ScalarRelay, ReplacedSlot };
 std::vector<uint32_t> slot_scc_program(SccUse use, bool all_paths) {
     auto p = program({.numeric_read = true});
     const auto slot = std::find(p.begin(), p.end(), 0xd7610014u);
-    // s4=1 skips the only spill, so the joined DATA slot is not a MUST-defined word.
+    // s4=1 skips the only spill, so the joined DATA slot is not a MUST-defined word. The spill
+    // fills the slot s4 picks (0): no instruction names the slot that the reload reads.
+    if (!all_paths) slot[1] = (slot[1] & 0x1ffu) | (4u << 9u);
     p.insert(slot, {0xbf068004u, 0xbf840002u});
     if (all_paths) p.insert(p.begin() + 2, {0xd7610014u, 30u | (128u << 9u)});
     if (use == SccUse::ReplacedSlot) {
@@ -317,6 +319,7 @@ std::vector<uint32_t> slot_mask_program(FreshMaskUse use, bool all_paths,
                                         bool replacement = false) {
     auto p = program({.numeric_read = true});
     const auto slot = std::find(p.begin(), p.end(), 0xd7610014u);
+    if (!all_paths) slot[1] = (slot[1] & 0x1ffu) | (4u << 9u);   // no spill names slot 0
     p.insert(slot, {0xbf068004u, 0xbf840002u}); // s4=1 skips the sole spill
     if (all_paths) p.insert(p.begin() + 2, {0xd7610014u, 30u | (128u << 9u)});
     auto sink = std::find(p.begin(), p.end(), 0x7e02020eu);
@@ -468,7 +471,7 @@ std::vector<uint32_t> numeric_direct_break_loop(unsigned mode) {
         if (mode == 4) a.add({0xd7610014u, 30u | (128u << 9u)});
         a.add({0xbf068004u});
         a.branch(0xbf840000u, "slot-join");
-        a.add({0xd7610014u, 30u | (128u << 9u)});
+        a.add({0xd7610014u, 30u | ((mode == 3 ? 4u : 128u) << 9u)});   // slot s4, which is 0
         a.label("slot-join");
     }
     if (mode == 6) a.add({mov(16, 128)});

@@ -14,6 +14,7 @@
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_proved_words.hpp"
+#include "gpu/recompiler/rdna2_reaching_lane_write.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
@@ -126,31 +127,6 @@ void retain_dropped_definition(PlaceholderRoots& roots, const detail::Placeholde
     }
 }
 
-// The first V_WRITELANE of `reg` found walking back from `pc`, through writes that may have left lanes
-// alone; UINT32_MAX when none reaches it. Prosper keeps such a lane apart from the register's SSA word
-// (RegState::vgpr_lane_slots), so a lane no later write covered does not hold the guest's value.
-// Not to be asked of a register whose lanes the module keeps whole (rdna2_whole_lane_vgprs.hpp).
-uint32_t reaching_lane_write(const detail::PlaceholderOriginTrace& trace,
-                             const std::vector<Rdna2Inst>& program, uint32_t pc, int reg) {
-    if (!trace.writelane_destinations.contains(reg)) return UINT32_MAX;
-    const auto at = std::ranges::find(program, pc, &Rdna2Inst::pc);
-    if (at == program.end()) return UINT32_MAX;
-    std::vector<uint32_t> work = trace.predecessors[at - program.begin()];
-    std::vector<bool> seen(program.size());
-    while (!work.empty()) {
-        const uint32_t index = work.back();
-        work.pop_back();
-        if (seen[index]) continue;
-        seen[index] = true;
-        const Rdna2Inst& in = program[index];
-        if (in.dst.kind == OperandKind::VGPR && in.dst.value == reg &&
-            rdna2_instruction_effects(in).lane_flow == Rdna2LaneFlow::WriteLane)
-            return in.pc;
-        work.insert(work.end(), trace.predecessors[index].begin(), trace.predecessors[index].end());
-    }
-    return UINT32_MAX;
-}
-
 bool inactive_destination_is_retained(const SpirvCompute& b, const RegState& rs,
                                       const Rdna2Inst& in, int reg) {
     // The lanes of a spill register that this write leaves alone keep scalars that its SSA word does
@@ -231,8 +207,11 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
             retain_dropped_definition(roots, trace, in.pc, word);
         if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector &&
             !(b.whole_lane_vgprs.contains(word.reg) && rs.vreg.contains(word.reg)))
-            if (const uint32_t pc =
-                    reaching_lane_write(trace, program->instructions, in.pc, word.reg);
+            if (const uint32_t pc = trace.writelane_destinations.contains(word.reg)
+                                        ? reaching_lane_write(program->instructions,
+                                                              trace.predecessors, trace.shape->cfg,
+                                                              trace.shape->masks(), in.pc, word.reg)
+                                        : UINT32_MAX;
                 pc != UINT32_MAX)
                 roots.insert({PlaceholderOrigin::LostDefinition, word, pc});
     } else {

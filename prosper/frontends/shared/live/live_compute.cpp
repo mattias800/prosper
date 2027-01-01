@@ -3479,6 +3479,7 @@ struct VulkanComputeContext : DispatchObjects {
         // The standalone device must enable the same gather capability as the shared renderer.
         enabled.shaderImageGatherExtended = supported.shaderImageGatherExtended;
         enabled.textureCompressionBC = supported.textureCompressionBC;
+        enabled.imageCubeArray = supported.imageCubeArray;
         bc_formats.probe(physical, supported.textureCompressionBC == VK_TRUE);
         // Image bindings (#590): enable the format-free storage-image features when available. The
         // third term of the contract -- image robustness -- is acquired below, once the
@@ -9231,9 +9232,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // a SIGSEGV in storage_pack_float16x4_f16c before this term existed. Every guest-need
             // and decode branch below carries the SAME term for the same reason; a term present
             // here and missing there validates one slice and then reads six.
-            const uint32_t sampled_layers = dim_cube_stacked ? 6u
-                                            : (dim_2d_array || native_cube_sampled)
-                                                ? r->depth : 1u;
+            const uint32_t sampled_layers = dim_cube_stacked      ? 6u
+                                            : native_cube_sampled ? bi.array_layers
+                                            : dim_2d_array        ? r->depth
+                                                                  : 1u;
             const VkDeviceSize volume_texels = static_cast<VkDeviceSize>(r->width) * r->height *
                                                (dim_3d ? r->depth : sampled_layers);
             const uint32_t sampled_components = r->num_components ? r->num_components : 1;
@@ -9414,9 +9416,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     volume_chain ? static_cast<uint64_t>(r->width) * r->height * r->depth
                                  : static_cast<uint64_t>(r->width) * r->height * mip_chain.layers;
                 const bool chain_width_agrees =
-                    volume_chain ? prosper::gpu::volume_chain_backend_width_agrees(
-                                       mip_chain, r->mip_chain_bytes_per_block, texel_bytes, false)
-                                 : texel_bytes == r->mip_chain_bytes_per_block;
+                    volume_chain                ? prosper::gpu::volume_chain_backend_width_agrees(
+                                                      mip_chain, r->mip_chain_bytes_per_block, texel_bytes, false)
+                    : bc_block_bytes(r->format) ? native_bc_format != VK_FORMAT_UNDEFINED
+                                                : texel_bytes == r->mip_chain_bytes_per_block;
                 const bool chain_binding_shape =
                     mip_chain.valid && mip_chain.level_count == declared_chain_levels &&
                     !bi.storage && !bi.imported && !bi.depth_bits_source && !bi.color_bits_source &&
@@ -9455,8 +9458,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (chain_levels > 1u) {
                     // Vulkan requires each region's bufferOffset to be a multiple of four AND of the
                     // texel block size; every width here is a power of two, so one alignment covers both.
-                    const VkDeviceSize alignment = texel_bytes < 4u ? 4u : texel_bytes;
-                    const VkDeviceSize level_zero_bytes = volume_texels * texel_bytes;
+                    const VkDeviceSize alignment =
+                        std::max({4u, texel_bytes, bc_block_bytes(r->format)});
+                    const VkDeviceSize level_zero_bytes =
+                        volume_chain
+                            ? volume_texels * texel_bytes
+                            : prosper::frontend::chain_level_bytes(*r, mip_chain.levels[0]) *
+                                  mip_chain.layers;
                     bi.mip_staging_offsets.assign(mip_chain.level_count, 0);
                     VkDeviceSize offset =
                         (level_zero_bytes + alignment - 1u) / alignment * alignment;
@@ -9481,8 +9489,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         for (uint32_t level = 1; level < mip_chain.level_count; ++level) {
                             bi.mip_staging_offsets[level] = offset;
                             const VkDeviceSize level_bytes =
-                                static_cast<VkDeviceSize>(mip_chain.levels[level].width) *
-                                mip_chain.levels[level].height * mip_chain.layers * texel_bytes;
+                                prosper::frontend::chain_level_bytes(*r, mip_chain.levels[level]) *
+                                mip_chain.layers;
                             offset =
                                 (offset + level_bytes + alignment - 1u) / alignment * alignment;
                         }
@@ -9501,7 +9509,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const VkDeviceSize sbytes =
                 native_bc_format != VK_FORMAT_UNDEFINED
                     ? static_cast<VkDeviceSize>((r->width + 3u) / 4u) * ((r->height + 3u) / 4u) *
-                          bc_block_bytes(r->format) * (dim_3d ? r->depth : sampled_layers)
+                              bc_block_bytes(r->format) * (dim_3d ? r->depth : sampled_layers) +
+                          mip_chain_extra_bytes
                     : volume_texels * texel_bytes + mip_chain_extra_bytes;
             if (!sbytes || sbytes > kMaxComputeImageBytes) {
                 skip_image(r, "expanded image exceeds the 512 MiB backend bound"); break;
@@ -10899,7 +10908,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             decode_source = linear_blocks;
                         } else if (remap && !prosper::gpu::detile_writes_whole_destination(
                                                 r->tile_mode, bpb)) {
-                            std::memset(upload, 0, linear_slice * layers);
+                            std::memset(upload, 0, staging_bytes[i]);
                         } else if (!remap && native_blocks) {
                             std::memcpy(upload, src, linear_slice * layers);
                         }
@@ -10940,6 +10949,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 skip_image(r, "BC decode unsupported"); break;
                             }
                         }
+                        if (images_ready && bi.mip_levels > 1u)
+                            if (const char* reason = prosper::frontend::fill_chain_levels(
+                                    *r, mip_chain, bi.mip_staging_offsets, chain_need, upload))
+                                skip_image(r, reason);
                         if (!images_ready) break;
                     } else if (needs_sampled_upload) {
                         const uint32_t packed_bytes =
@@ -11140,8 +11153,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Vulkan permits the flag only on a square 2D image with at least six layers; the
             // stacked-cube lowering (height x6, one layer) is not such a shape and fails
             // VUID-VkImageCreateInfo-flags-08866.
-            const bool cube_capable_shape = !dim_3d && !dim_cube_stacked &&
-                                            r->width == r->height && bi.array_layers == 6u;
+            const bool cube_capable_shape =
+                !dim_3d && !dim_cube_stacked && r->width == r->height && bi.array_layers >= 6u;
             // These two conditions MUST agree, and that is the whole point of this block. The view
             // below is chosen on `native_cube_sampled` alone, so a cube-declared binding whose
             // image is not cube-capable would take a VK_IMAGE_VIEW_TYPE_CUBE view over an image
@@ -11214,11 +11227,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 ComputeClock::now() - image_allocation_start).count();
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = bi.image;
-            vci.viewType = (dim_1d || query_only_as_1d) ? VK_IMAGE_VIEW_TYPE_1D
-                                  : (dim_3d ? VK_IMAGE_VIEW_TYPE_3D
-                                     : native_cube_sampled ? VK_IMAGE_VIEW_TYPE_CUBE
-                                     : dim_2d_array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
-                                                    : VK_IMAGE_VIEW_TYPE_2D);
+            vci.viewType = (dim_1d || query_only_as_1d)
+                               ? VK_IMAGE_VIEW_TYPE_1D
+                               : (dim_3d                ? VK_IMAGE_VIEW_TYPE_3D
+                                  : native_cube_sampled ? (image_descriptors[i].image_arrayed
+                                                               ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+                                                               : VK_IMAGE_VIEW_TYPE_CUBE)
+                                  : dim_2d_array        ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                                        : VK_IMAGE_VIEW_TYPE_2D);
             vci.format = ici.format;
             if (!bi.storage && r->srgb) {   // decoded to linear light when it is read
                 vci.format = prosper::gpu::sampled_view_format(ici.format, true);

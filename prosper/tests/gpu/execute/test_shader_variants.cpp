@@ -45,6 +45,38 @@ TEST(ShaderVariants, AMipChainCountsAsOneLevelOrSeveral) {
 }
 
 // The same program declares another image for an array of cubes than for one cube.
+// A texture gains and loses levels while the game streams it. Ninja Gaiden 4's materials, four seconds
+// of translation each, were translated again every time.
+TEST(ShaderVariants, OnlyAProgramThatNamesALevelIsMadeForTheirNumber) {
+    ShaderResource image;
+    image.cls = ResourceClass::Texture;
+    image.img_dim = 1;
+    image.depth = 1;
+    image.width = image.height = image.mip_chain_element_width = image.mip_chain_element_height =
+        256;
+    image.format = DataFormat::Unorm8;
+    image.num_components = 4;
+    image.mip_chain_bytes_per_block = 4;
+    image.mip_chain_max_level = 8;
+    image.tile_mode = 9;
+    const auto key = [&](uint32_t levels, uint32_t image_instruction) {
+        image.declared_mip_levels = levels;
+        ShaderResourceTable table;
+        table.resources = {image};
+        std::vector<ShaderResourceCompileKey> out;
+        append_shader_resource_compile_keys(
+            ShaderProgramStage::Compute, table,
+            std::make_shared<const std::vector<uint32_t>>(
+                std::vector<uint32_t>{image_instruction, 0x00020000u, 0xbf810000u}),
+            out);
+        return out.at(0);
+    };
+    constexpr uint32_t load = 0xf0000f08u, load_mip = 0xf0040f08u;
+    ASSERT_EQ(key(7, load_mip).materialized_mip_levels, 7u);
+    EXPECT_EQ(key(7, load), key(5, load));
+    EXPECT_NE(key(7, load_mip), key(5, load_mip));
+}
+
 TEST(ShaderVariants, AnArrayOfCubesIsAnotherModuleThanOneCube) {
     const auto keys = [](uint32_t faces) {
         ShaderResourceTable table;

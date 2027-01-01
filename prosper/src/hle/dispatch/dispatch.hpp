@@ -7,6 +7,7 @@
 #include "hle/dispatch/nid.hpp"
 #include "diagnostics/env_cache.hpp"   // PROSPER_ENV_ON / PROSPER_ENV_VALUE
 #include "host/abi/call_signature.hpp" // #2955: the declared shape of a handler's arguments
+#include "host/tls/guest_tcb_layout.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -197,6 +198,10 @@ public:
         if (!guest_abi_nid(nid)) return nullptr;
         return reinterpret_cast<GuestAbiFn<R, A...>>(const_cast<void*>(lookup_address(nid)));
     }
+    // The handler of `nid` answers with one of the thread's own words and publishes it
+    // (guest_tls_publish_word), so the stub may return the word without calling the handler again.
+    static void set_thread_word(const std::string& nid, GuestThreadWord word);
+    static GuestThreadWord thread_word_of(const std::string& nid);
     static HleReturnHook return_hook_of(const std::string& nid); // called by the import return trampoline
     static const char* name_of(const std::string& nid);   // registered display name or ""
     // Every NID that was registered 2+ times with DIFFERING handlers, in registration order. Empty
@@ -453,6 +458,8 @@ uint64_t guest_tls_activate_thread();   // per guest thread at entry; returns gu
 // This host thread's OWN guest TP (0 if it never activated one). Unlike guest_tls_tp(), which reports
 // whatever %fs currently holds, this is unaffected by a foreign TCB installed on the thread (#3615).
 uint64_t guest_tls_own_tp();
+// Keep a lifelong answer in the calling thread's control block, where the import stub finds it.
+void guest_tls_publish_word(GuestThreadWord word, uint64_t value);
 // macOS trap mode only: the calling thread's guest thread-pointer, or 0. The SIGSEGV handler uses it
 // to relocate a faulting guest `%fs:`-relative access to guest_TP + offset (Rosetta can't set fs base).
 uint64_t guest_tls_tp();

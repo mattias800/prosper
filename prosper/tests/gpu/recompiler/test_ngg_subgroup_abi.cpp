@@ -522,6 +522,13 @@ TEST(NggSubgroupAbi, SixtyFourBitVectorSourcesChargeTheirHighRegister) {
     EXPECT_TRUE(analyze(program({0xd572000au, 0x04010100u})).ok());
 }
 
+// Ninja Gaiden 4: global_load_dword v4, v[2:3], off offset:8, then v_mov_b32 v9, v4.
+TEST(NggSubgroupAbi, AGlobalLoadWritesItsDataFieldWithoutReadingIt) {
+    EXPECT_TRUE(analyze(program({0xdc308008u, 0x047d0002u, 0x7e120304u})).ok());
+    EXPECT_EQ(analyze(program({0xdc308008u, 0x047d0003u})).reason, "ngg-abi-read-v4")
+        << "through v[3:4]";
+}
+
 TEST(NggSubgroupAbi, AnUnclassifiedVectorWidthIsRefused) {
     // VOP3 opcode 0x161 has no gfx10.3 entry; 0x16f (v_div_fmas_f32) is classified.
     EXPECT_EQ(analyze(program({0xd5610009u, 0x040a0300u})).reason,

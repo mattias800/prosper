@@ -311,10 +311,16 @@ TEST(StorageImageAliasPlan, Contract) {
         // both times the arm still passed, which is exactly how the gap hides. Every term of
         // `compute_native_cube_sampled` has an arm below that differs from the positive case in
         // that term alone.
-        context = "a cube ARRAY (depth 18) is NOT admitted -- which cube a sample resolves to is unestablished";
+        context = "an array of cubes needs a module that declares one, and has all their faces";
         ShaderResource cube_array = cube; cube_array.depth = 18;
         CHECK(!prosper::frontend::compute_native_cube_sampled(cube_array, cube_view));
         CHECK(prosper::frontend::compute_image_alias_shape(cube_array, cube_view).array_layers == 1u);
+        SpirvDescriptorBinding array_view = cube_view;
+        array_view.image_arrayed = true;
+        CHECK(prosper::frontend::compute_native_cube_sampled(cube_array, array_view));
+        CHECK(prosper::frontend::compute_image_alias_shape(cube_array, array_view).array_layers ==
+              18u);
+        CHECK(!prosper::frontend::compute_native_cube_sampled(cube, array_view));
 
         context = "a STORAGE descriptor over the same cube is NOT a cube view -- "
                   "storage_cubes_as_arrays turns it into an array first (#3742)";

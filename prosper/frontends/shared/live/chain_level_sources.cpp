@@ -2,6 +2,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/image_identity.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
+#include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/tile.hpp"
 #include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_compute.hpp"
@@ -52,6 +53,7 @@ ChainNeed own_need(const prosper::gpu::SpirvDescriptorBinding& image,
 RendererLevel copy_renderer_level(const ShaderResource& resource, const MipChainPlan& plan,
                                   uint32_t level, uint8_t* destination) {
     const uint64_t address = level_address(resource, plan, level);
+    if (prosper::gpu::bc_block_bytes(resource.format)) return RendererLevel::None;
     if (!prosper::gpu::is_live_render_target(address)) return RendererLevel::None;
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
     LiveTargetSnapshot held;
@@ -130,6 +132,12 @@ std::vector<ChainNeed> chain_needs(std::span<const prosper::gpu::SpirvDescriptor
     return needs;
 }
 
+uint64_t chain_level_bytes(const ShaderResource& resource, const MipChainLevel& level) {
+    const uint32_t side = prosper::gpu::bc_block_bytes(resource.format) ? 4u : 1u;
+    return uint64_t{(level.width + side - 1u) / side} * ((level.height + side - 1u) / side) *
+           resource.mip_chain_bytes_per_block;
+}
+
 const uint8_t* chain_allocation(const ShaderResource& resource, const MipChainPlan& plan) {
     const uint64_t below = prosper::gpu::mip_chain_prefix_bytes(plan);
     if (resource.host_data)
@@ -149,6 +157,17 @@ void detile_level(const ShaderResource& resource, const MipChainLevel& source,
                   const uint8_t* allocation_base, uint8_t* destination) {
     const uint32_t texel_bytes = resource.mip_chain_bytes_per_block;
     const uint8_t* bytes = allocation_base + source.byte_offset;
+    if (prosper::gpu::bc_block_bytes(resource.format)) {
+        const uint32_t across = (source.width + 3u) / 4u, down = (source.height + 3u) / 4u;
+        if (source.in_tail)
+            prosper::gpu::detile_elements_level(destination, bytes, source.byte_size, across, down,
+                                                texel_bytes, resource.tile_mode, source.tail_x,
+                                                source.tail_y);
+        else
+            prosper::gpu::detile_elements(destination, bytes, source.byte_size, across, down,
+                                          texel_bytes, resource.tile_mode);
+        return;
+    }
     if (source.in_tail)
         prosper::gpu::detile_surface_level(destination, bytes, source.byte_size, source.width,
                                            source.height, resource.tile_mode, texel_bytes,
@@ -182,8 +201,7 @@ const char* fill_one_chain(const ShaderResource& resource, const MipChainPlan& p
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
         uint8_t* destination =
-            upload + staging_offsets[level] +
-            size_t{layer} * source.width * source.height * resource.mip_chain_bytes_per_block;
+            upload + staging_offsets[level] + layer * chain_level_bytes(resource, source);
         const RendererLevel held = copy_renderer_level(resource, plan, level, destination);
         if (held == RendererLevel::Copied) continue;
         if (held == RendererLevel::Unusable) {

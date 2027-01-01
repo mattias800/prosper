@@ -221,6 +221,23 @@ void drop_masks_not_carried(RegState& rs, const std::vector<int>& carried) {
     }
 }
 
+// ... except those the check block holds: it is the merge's only predecessor. A bottom-tested loop
+// saves EXEC in its body and restores it, or hands the save on, after the last pass. Ninja Gaiden 4
+// copies such a save to VCC behind the loop, and without the mask it was two lost dwords.
+void keep_masks_of_check(RegState& rs, const LoopCheckValues& check,
+                         const std::vector<int>& carried) {
+    for (const auto& [reg, mask] : check.masks) {
+        if (std::ranges::binary_search(carried, reg)) continue;
+        rs.sreg_bool[reg] = mask;
+        const auto narrowed = check.narrowed.find(reg);
+        if (narrowed != check.narrowed.end()) rs.sreg_bool_narrowed[reg] = narrowed->second;
+        const bool one_word = check.masks_b32.contains(reg);
+        if (one_word) rs.sreg_bool_b32.insert(reg);
+        for (int word = reg; word < reg + (one_word ? 1 : 2); ++word)
+            if (check.mask_only_words.contains(word)) rs.sreg.erase(word);
+    }
+}
+
 }   // namespace
 
 bool RegionEmitter::emit_loop_condition(const DivLoop& L, uint32_t loop_entry_exec) {
@@ -365,6 +382,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     mark_loop_exit_slots(rs, check.marks, &exit.body_marks);   // #4706
     if (!leaves_early(L)) lane_slots.refine_exit_marks(rs);
     drop_masks_not_carried(rs, mask_keys);
+    if (!leaves_early(L)) keep_masks_of_check(rs, check, mask_keys);
     // An execz exit leaves this lane inactive until the compiled restore. Every other exit takes
     // EXEC and the masks from the check block, and from the end of the body when that leaves too.
     rs.exec_narrowed = L.condition == DivLoop::Condition::Exec || check.exec_narrowed ||

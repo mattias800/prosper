@@ -49,4 +49,12 @@ namespace prosper {
 // has returned and the host's own %fs is back in place, so the caller may log and take locks again.
 void call_guest_callback(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t guest_fs);
 
+// Call the guest's `fn(a0, a1, a2)` from a handler and return its rax. It runs on the guest thread
+// block of the calling host thread, which needs no stub frame, and as it is where that thread has none.
+// Every handler that takes a function pointer from the guest makes the call through this: a buffer
+// callback, a comparator, a one-time initialiser. Called straight, the function finds the HOST's
+// thread-local storage; Ninja Gaiden 4's command-buffer callback allocates, and its allocator then
+// followed a null heap. `fn` is guest code, or in a test a function of the guest's convention.
+uint64_t call_guest(uint64_t fn, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0);
+
 }   // namespace prosper

@@ -16,6 +16,7 @@
 #include "loader/tls_layout.hpp"
 #include "host/platform/posix_shim.hpp"
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,10 +44,10 @@ namespace {
 // TCB (at/above the thread pointer): [TP+0]=self pointer (the `mov %fs:0x0` idiom), and we stash this
 // thread's host %fs at [TP+GUEST_TCB_HOSTFS_OFF] so the import stubs can swap back to it. Keep these
 // offsets in sync with exec_image_linux.cpp's stub emitter.
-static constexpr uint64_t TCB_SIZE        = 0x200;
-static constexpr uint64_t HOSTFS_OFF      = 0x100;   // == GUEST_TCB_HOSTFS_OFF in the stub emitter
-static constexpr uint64_t MAGIC_OFF       = 0x108;   // == GUEST_TCB_MAGIC_OFF in the stub emitter
-static constexpr uint32_t TCB_MAGIC       = 0x50524F53u;  // "PROS" — marks OUR guest TCB (== GUEST_TCB_MAGIC)
+static constexpr uint64_t TCB_SIZE = kGuestTcbSize;
+static constexpr uint64_t HOSTFS_OFF = kGuestTcbHostFsOffset;
+static constexpr uint64_t MAGIC_OFF = kGuestTcbMagicOffset;
+static constexpr uint32_t TCB_MAGIC = kGuestTcbMagic;
 
 void guest_tls_set_templates(const TlsModuleDesc* descs, size_t count) {
 #ifdef __APPLE__
@@ -96,6 +97,7 @@ bool guest_tls_enabled() { return g_enabled && g_configured; }
 static thread_local uint64_t t_guest_tp = 0;
 uint64_t guest_tls_tp() { return t_guest_tp; }
 uint64_t guest_tls_own_tp() { return t_guest_tp; }
+void guest_tls_publish_word(GuestThreadWord, uint64_t) {}   // these stubs always call the handler
 
 uint64_t guest_tls_activate_thread() {
     if (!guest_tls_enabled()) return 0;
@@ -187,6 +189,10 @@ uint64_t guest_tls_host_fs_for_current_thread() {
 // guest %fs is live.
 static thread_local uint64_t t_guest_tp = 0;
 uint64_t guest_tls_own_tp() { return t_guest_tp; }
+void guest_tls_publish_word(GuestThreadWord word, uint64_t value) {
+    if (t_guest_tp && word != GuestThreadWord::kNone)
+        *(uint64_t*)(uintptr_t)(t_guest_tp + guest_thread_word_offset(word)) = value;
+}
 
 uint64_t guest_tls_activate_thread() {
     if (!guest_tls_enabled()) return 0;
@@ -215,7 +221,13 @@ uint64_t guest_tls_activate_thread() {
     size_t total = (size_t)g_total_below + TCB_SIZE;
     uint8_t* block = (uint8_t*)mmap(nullptr, total, PROT_READ | PROT_WRITE,
                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (block == MAP_FAILED) return 0;
+    if (block == MAP_FAILED) {
+        fprintf(stderr,
+                "[tls] no memory for a guest thread block of %zu bytes (errno %d): the thread "
+                "runs on the host's, and its thread-local variables read as another's\n",
+                total, errno);
+        return 0;
+    }
     memset(block, 0, total);                    // tbss + TCB start zeroed
     uint64_t tp = (uint64_t)block + g_total_below;
     // Lay each module's TLS below TP at the precomputed Variant II offset (#143). Copy tdata (filesz),
@@ -371,9 +383,9 @@ namespace {
     }
 }
 
-static constexpr uint64_t TCB_SIZE  = 0x200;
-static constexpr uint64_t MAGIC_OFF = 0x108;
-static constexpr uint32_t TCB_MAGIC = 0x50524F53u;   // "PROS"
+static constexpr uint64_t TCB_SIZE = kGuestTcbSize;
+static constexpr uint64_t MAGIC_OFF = kGuestTcbMagicOffset;
+static constexpr uint32_t TCB_MAGIC = kGuestTcbMagic;
 static constexpr uint32_t kTebTlsSlots = 0x1480;   // TEB64.TlsSlots, %gs-relative
 
 uint32_t guest_tls_gs_displacement() {
@@ -424,6 +436,7 @@ uint64_t guest_tls_activate_thread() {
 
 uint64_t guest_fs_current_tp() { return t_guest_tp; }
 uint64_t guest_tls_own_tp() { return t_guest_tp; }
+void guest_tls_publish_word(GuestThreadWord, uint64_t) {}   // these stubs always call the handler
 bool guest_fs_reapply() {
     if (!t_guest_tp) return false;
     if (rd_fsbase() == t_guest_tp) return false;   // already correct -> genuine fault, don't loop

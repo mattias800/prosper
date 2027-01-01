@@ -128,6 +128,9 @@ LoopCheckValues::LoopCheckValues(const RangeEmitter& walk, const std::set<int>& 
       narrowed(walk.rs.sreg_bool_narrowed), masks_b32(walk.rs.sreg_bool_b32) {
     for (int reg : condv) vgprs[reg] = walk.vget(reg);
     for (int reg : conds) sgprs[reg] = walk.sget(reg);
+    for (const auto& [reg, mask] : masks)
+        for (int word = reg; word < reg + (masks_b32.contains(reg) ? 1 : 2); ++word)
+            if (!walk.rs.sreg.contains(word)) mask_only_words.insert(word);
 }
 
 uint32_t LoopCheckValues::value_or_phi(const std::unordered_map<int, uint32_t>& values,

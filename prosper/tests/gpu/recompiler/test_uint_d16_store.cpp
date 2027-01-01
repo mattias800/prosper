@@ -126,12 +126,23 @@ TEST(UintD16Store, SignedImagesDoNotGainUnsignedStoreAuthority) {
     ASSERT_FALSE(fixture::compile(fixture::program(), fixture::table()).empty());
     expect_site_reject(fixture::program(), fixture::table(DataFormat::Sint32));
 }
-TEST(UintD16Store, StatusAndCacheModifiersRemainUnmodeled) {
+// GLC, SLC and DLC say how far a write travels before it completes, not what is written.
+TEST(UintD16Store, CacheControlsChangeNothing) {
+    const auto good = fixture::program();
+    const auto expected = fixture::compile(good, fixture::table());
+    ASSERT_FALSE(expected.empty());
+    for (const uint32_t bit : {7u, 13u, 25u}) {
+        auto cached = good;
+        cached.words[cached.image_pc] |= 1u << bit;
+        EXPECT_EQ(fixture::compile(cached, fixture::table()), expected) << bit;
+    }
+}
+TEST(UintD16Store, StatusModifiersRemainUnmodeled) {
     const auto resources = fixture::table();
     const auto good = fixture::program();
     ASSERT_FALSE(fixture::compile(good, resources).empty());
-    constexpr std::array<std::array<uint32_t, 2>, 9> modifiers{
-        {{0, 15}, {0, 16}, {0, 17}, {0, 7}, {0, 13}, {0, 25}, {0, 6}, {0, 14}, {1, 26}}};
+    constexpr std::array<std::array<uint32_t, 2>, 6> modifiers{
+        {{0, 15}, {0, 16}, {0, 17}, {0, 6}, {0, 14}, {1, 26}}};
     for (const auto modifier : modifiers) {
         auto bad = good;
         bad.words[bad.image_pc + modifier[0]] |= 1u << modifier[1];

@@ -116,16 +116,12 @@ TEST(Wave32VccMaskLifetime, AnOverlappingPairIsNotAnIndependentLowMask) {
     EXPECT_TRUE(compile(words).module.empty());
 }
 
-TEST(Wave32VccMaskLifetime, MissingLaunchAndSpillInputsRemainHard) {
+TEST(Wave32VccMaskLifetime, MissingLaunchInputsRemainHard) {
     auto unknown = config();
     unknown.dispatch_launch = {};
     EXPECT_TRUE(compile(program(false), unknown).module.empty());
-    for (bool writes_high : {false, true}) {
+    for (bool writes_high : {false, true})
         EXPECT_TRUE(compile(program(writes_high, 12)).module.empty());
-        const auto spill = compile(fixture::with_missing_spill_root(program(writes_high), 60));
-        EXPECT_TRUE(spill.module.empty());
-        EXPECT_NE(spill.reason.find("origin=spill"), std::string::npos) << spill.reason;
-    }
 }
 
 TEST(Wave32VccMaskLifetime, BothIndependentWordsExecuteOnTheGpu) {

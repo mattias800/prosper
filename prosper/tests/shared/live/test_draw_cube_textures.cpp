@@ -1,5 +1,6 @@
 // A pixel shader that samples a cube gets the face, the texel and the level it asks for. Every read
-// used to get level zero, so reflections had no roughness and Kena's sky gave no light.
+// used to get level zero, so reflections had no roughness and Kena's sky gave no light. A compute
+// shader too: Ninja Gaiden 4 lights its picture in one, from an array of six cubes.
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -7,6 +8,7 @@
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/tile.hpp"
+#include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
 
@@ -15,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -184,6 +187,61 @@ protected:
                    : std::array<uint32_t, 2>{pixels[kPixel], pixels[kPixel + 1]};
     }
 
+    // The same of a compute shader's one invocation.
+    std::array<uint32_t, 2> computed(std::vector<uint32_t> cs, uint32_t opcode) {
+        const uint32_t rest[] = {0xf0000f18u | (opcode << 18u),
+                                 0x00820004u,
+                                 0xbf8c3f70u,
+                                 0xe0700000u,
+                                 0x80010000u,   // buffer_store_dword v0, s[4:7]
+                                 0xe0700004u,
+                                 0x80010100u,   // v1 behind it
+                                 0xbf810000u};
+        cs.insert(cs.end(), std::begin(rest), std::end(rest));
+        // The buffers stay where they are: a dispatch may write one after the test has moved on.
+        static std::vector<std::unique_ptr<std::array<float, 64>>> results;
+        results.push_back(std::make_unique<std::array<float, 64>>());
+        ShaderResource out{};
+        out.cls = ResourceClass::ConstantBuffer;
+        out.format = DataFormat::Uint32;
+        out.num_components = 1;
+        out.binding = 3;
+        out.sgpr_base = 4;
+        out.stride = 4;
+        out.size = sizeof(*results.back());
+        out.gpu_addr = reinterpret_cast<uint64_t>(results.back()->data());
+        ComputeShaderConfig config;
+        config.wave_size = 64;
+        config.user_sgprs.resize(20);
+        static uint32_t dispatches = 0;
+        ComputeItem item;
+        item.resources = std::make_shared<ShaderResourceTable>();
+        item.resources->resources = {out, cube_};
+        item.code_addr = 0x4a37000000ull + ++dispatches * 0x100ull;
+        item.spirv = recompile_compute(cs.data(), cs.size(), item.resources.get(), config,
+                                       {RecompileDiagnosticStage::Compute, item.code_addr});
+        EXPECT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
+        item.user_sgprs = config.user_sgprs;
+        item.dispatch_index = dispatches;
+        item.command_order = uint64_t{dispatches} * 10;
+        item.launch.threads_x = item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_x = item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        const auto done = execute_ordered_items(
+            {{SubmitOperationKind::Dispatch, item.dispatch_index, item.command_order}}, {}, {item},
+            [](const std::vector<DrawItem>&, uint32_t, uint32_t) { return RenderedFrame{}; },
+            [](const std::vector<ComputeItem>& batch) {
+                return prosper::frontend::execute_live_compute_items(batch);
+            },
+            1, 1);
+        EXPECT_TRUE(done.compute_executed);
+        const float scale = GetParam().format == DataFormat::Float16 ? 0.125f : 1.0f;
+        const auto of_255 = [&](float value) {
+            return static_cast<uint32_t>(std::lround(value * scale * 255.0f));
+        };
+        return {of_255((*results.back())[0]), of_255((*results.back())[1])};
+    }
+
     static std::vector<uint32_t> at(float x, float y, uint32_t face, float level) {
         return {0x7e0802ffu, bits(x),     0x7e0a02ffu,
                 bits(y),     0x7e0c02ffu, bits(static_cast<float>(face)),
@@ -238,6 +296,28 @@ TEST_P(DrawCubeTextures, TheShaderPicksTheCubeOfAnArray) {
             }
     // Beyond the last cube is the last one.
     expect_colour(sampled(at(1.25f, 1.25f, 7 * 8 + 4, 2.0f), kSampleL), red_of(4, 2), green_of(2));
+}
+
+TEST_P(DrawCubeTextures, ADispatchReadsTheFaceAndTheLevelItAsksFor) {
+    for (uint32_t face = 0; face < kFaces; ++face)
+        for (const uint32_t level : {0u, 1u, 3u, kLevels - 1u}) {
+            SCOPED_TRACE(::testing::Message() << "face " << face << " level " << level);
+            expect_colour(computed(at(1.25f, 1.25f, face, static_cast<float>(level)), kSampleL),
+                          red_of(face), green_of(level));
+        }
+    // The lower right quarter; without a level in the instruction the fourth operand is not one.
+    expect_colour(computed(at(1.75f, 1.75f, 2, 5.0f), kSampleLz), red_of(2), green_of(0) + 180u);
+}
+
+TEST_P(DrawCubeTextures, ADispatchPicksTheCubeOfAnArray) {
+    fill(3);
+    for (uint32_t cube = 0; cube < 3; ++cube)
+        for (const uint32_t level : {0u, 3u}) {
+            SCOPED_TRACE(::testing::Message() << "cube " << cube << " level " << level);
+            expect_colour(
+                computed(at(1.25f, 1.25f, cube * 8 + 4, static_cast<float>(level)), kSampleL),
+                red_of(4, cube), green_of(level));
+        }
 }
 
 // The size query and the sample have to agree on what the texture is.

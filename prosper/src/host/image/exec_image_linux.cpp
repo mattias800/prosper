@@ -3204,7 +3204,8 @@ bool map_image(const LoadedImage& img, std::string* err) {
 // The one place a slot's stub bytes are chosen. install_stubs and append_stubs (#639) must emit
 // byte-identical stubs for the same slot, or a runtime-loaded module's imports would take a
 // different path into the HLE than the pre-linked ones.
-static size_t emit_one_stub(uint8_t* slot, const ImportSlot& s, uint32_t idx, bool swap) {
+static size_t emit_one_stub(uint8_t* slot, const ImportSlot& s, uint32_t idx, bool swap,
+                            uint64_t stub_size) {
     // lookup_ADDRESS, not lookup (#3272): this value is only ever patched into the emitted stub as a
     // jump target, never invoked from here, so the calling convention of the handler behind it is
     // none of this function's business -- and `lookup` now refuses the guest-ABI handlers precisely
@@ -3214,6 +3215,9 @@ static size_t emit_one_stub(uint8_t* slot, const ImportSlot& s, uint32_t idx, bo
     if (fn) {
         const uint64_t target = (uint64_t)(uintptr_t)fn;
         if (return_hook) return emit_impl_hook(slot, target, (uint64_t)return_hook, swap);
+        const GuestThreadWord word = Hle::thread_word_of(s.nid);
+        if (swap && word != GuestThreadWord::kNone && stub_size >= kGuestThreadWordStubBytes)
+            return emit_guest_thread_word_stub(slot, word, target);
         return swap ? emit_impl_swap(slot, target) : emit_impl(slot, target);
     }
     return swap ? emit_unimpl_swap(slot, idx, (uint64_t)&prosper_on_unimpl)
@@ -3258,13 +3262,13 @@ bool install_stubs(const std::vector<ImportSlot>& slots, uint64_t stub_base,
     if (stub_base > std::numeric_limits<uint64_t>::max() - region)
         return fail("import stub table address overflows");
 
-    // Current POSIX emitters need at most 82 bytes. Validate every slot before mapping or writing
+    // Current POSIX emitters need at most kGuestThreadWordStubBytes. Validate every slot before mapping or writing
     // live pages: a hook can exceed the accepted host stride even in the last slot of a full page.
-    std::vector<detail::StagedStub<96>> staged;
+    std::vector<detail::StagedStub<128>> staged;
     if (!detail::stage_stub_suffix(
             staged, 0, slots.size(), stub_size,
-            [&slots, swap](auto& bytes, size_t i) {
-                return emit_one_stub(bytes.data(), slots[i], (uint32_t)i, swap);
+            [&slots, swap, stub_size](auto& bytes, size_t i) {
+                return emit_one_stub(bytes.data(), slots[i], (uint32_t)i, swap, stub_size);
             },
             "generated import stub exceeds staging capacity",
             "generated import stub exceeds stub_size", err))
@@ -3308,14 +3312,17 @@ bool append_stubs(const std::vector<ImportSlot>& slots, size_t first_new, std::s
     if (g_stub_base > std::numeric_limits<uint64_t>::max() - need_end)
         return fail("import stub table address overflows");
 
-    // Current POSIX emitters need at most 82 bytes. Validate the whole suffix before mapping or
+    // Current POSIX emitters need at most kGuestThreadWordStubBytes. Validate the whole suffix before mapping or
     // writing live pages, including the padding in the last page of the old table.
-    std::vector<detail::StagedStub<96>> staged;
-    if (!detail::stage_stub_suffix(staged, first_new, slots.size(), g_stub_size,
+    std::vector<detail::StagedStub<128>> staged;
+    if (!detail::stage_stub_suffix(
+            staged, first_new, slots.size(), g_stub_size,
             [&slots, swap](auto& bytes, size_t i) {
-                return emit_one_stub(bytes.data(), slots[i], (uint32_t)i, swap);
-            }, "generated import stub exceeds staging capacity",
-            "generated import stub exceeds stub_size", err)) return false;
+                return emit_one_stub(bytes.data(), slots[i], (uint32_t)i, swap, g_stub_size);
+            },
+            "generated import stub exceeds staging capacity",
+            "generated import stub exceeds stub_size", err))
+        return false;
     // Grow the region only by the pages the new slots need. The already-mapped pages are NEVER
     // remapped: relocated guest code already holds addresses inside them, and a fresh MAP_FIXED
     // would tear a stub out from under a thread executing it.

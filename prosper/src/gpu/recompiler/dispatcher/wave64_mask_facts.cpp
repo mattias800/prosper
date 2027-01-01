@@ -514,7 +514,9 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
                  in.opcode == kSop1OpcodeOrn1SaveexecB64 || exact_quadmask)
             mask_write = in.dst.value;
     } else if (in.fmt == Rdna2Format::SOP2 && in.dst.value <= 107) {
-        if (vcc_pack_scalar_pair || b32_vcc_complete_scalar_pair)
+        // With the dwords of a mask at hand (mask_words) two numbers in VCC stay numbers: a join has
+        // one form for the pair, and a pixel shader cannot make the mask form of two loaded numbers.
+        if (vcc_pack_scalar_pair || (b32_vcc_complete_scalar_pair && !mask_words))
             mask_write = 106;
         else if (in.opcode == kSop2OpcodeBfmB64)
             mask_write = in.dst.value;

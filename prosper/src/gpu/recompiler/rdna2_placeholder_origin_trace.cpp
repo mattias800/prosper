@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <utility>
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
+
+#include "gpu/recompiler/rdna2_parked_mask_reloads.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include "gpu/recompiler/rdna2_placeholder_trace_memo.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
@@ -65,6 +67,39 @@ const std::vector<uint32_t>& PlaceholderTraceShape::writers(const PlaceholderOri
         for (uint32_t i = 0; i < count_; ++i)
             if (trace.writes(instructions_[i], word)) found->second.push_back(i);
     return found->second;
+}
+
+bool PlaceholderTraceShape::stored_before(const PlaceholderOriginTrace& trace, PlaceholderWord slot,
+                                          uint32_t index) const {
+    std::vector<bool> stores(cfg.blocks.size());
+    bool any = false;
+    for (const uint32_t at : writers(trace, slot)) {
+        const Rdna2Inst& in = instructions_[at];
+        if (!writes_lane(in) || fixed_lane(in) != std::pair{slot.reg, slot.lane}) continue;
+        if (block_of[at] == block_of[index] && at < index) return true;
+        any = stores[block_of[at]] = true;
+    }
+    if (!any) return false;
+    std::vector<bool> seen(cfg.blocks.size());
+    std::vector<uint32_t> work = cfg.preds[block_of[index]];
+    while (!work.empty()) {
+        const uint32_t block = work.back();
+        work.pop_back();
+        if (stores[block]) return true;
+        if (seen[block]) continue;
+        seen[block] = true;
+        work.insert(work.end(), cfg.preds[block].begin(), cfg.preds[block].end());
+    }
+    return false;
+}
+
+const ir::cfg::ExecValues& PlaceholderTraceShape::masks() const {
+    if (!masks_)
+        masks_ = ir::cfg::build_exec_values(cfg, {instructions_, count_},
+                                            {.ancestor_relations = true,
+                                             .mask_halves = wave_size_ == 64,
+                                             .wave32_masks = wave_size_ == 32});
+    return *masks_;
 }
 
 namespace {

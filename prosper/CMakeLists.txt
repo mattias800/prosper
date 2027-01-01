@@ -1789,6 +1789,9 @@ if(TARGET prosper_core)
     PROPERTIES TIMEOUT 30)
 
   # Empty PollSema returns the encoded EBUSY value that guest drain loops require (#1640).
+  prosper_add_gtest(test_kernel_sema_wakeups
+    SOURCES tests/hle/kernel/test_kernel_sema_wakeups.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_kernel_sema_poll
     SOURCES tests/hle/kernel/test_kernel_sema_poll.cpp
     LIBRARIES prosper_core)
@@ -1992,6 +1995,16 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_guest_fs_swap_stub
     SOURCES tests/host/image/test_guest_fs_swap_stub.cpp
     LIBRARIES prosper_core)
+  # Every library call that runs a function of the guest's runs it on the guest's thread block.
+  prosper_add_gtest(test_call_guest
+    SOURCES tests/host/abi/test_call_guest.cpp
+    LIBRARIES prosper_core)
+  # Executes the stub that answers thread-identity calls from the guest thread's control block.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    prosper_add_gtest(test_guest_thread_word_stub
+      SOURCES tests/host/image/test_guest_thread_word_stub.cpp
+      LIBRARIES prosper_core)
+  endif()
 
   # The frame-pointer walk shared by the fault reporter and PROSPER_HWBP_STACK. It dereferences
   # guest-controlled pointers inside a signal handler, so every stop condition (cycle, unreadable
@@ -5471,6 +5484,10 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_unread_lane_spills
     SOURCES tests/gpu/recompiler/test_unread_lane_spills.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_loop_saved_masks
+    SOURCES tests/gpu/recompiler/test_loop_saved_masks.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_lane_slots_by_path

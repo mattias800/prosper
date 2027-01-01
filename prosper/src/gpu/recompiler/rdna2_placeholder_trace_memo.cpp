@@ -147,6 +147,15 @@ void PlaceholderTraceMemo::search(const PlaceholderOriginTrace& trace, Step& ste
         step.from.push_back(id(shape.block_of[last], true, word, lanes));
 }
 
+void PlaceholderTraceMemo::ask(const PlaceholderOriginTrace& trace, Step& step, uint32_t index,
+                               PlaceholderWord word, Lanes lanes) {
+    search(trace, step, trace.shape->block_of[index], index, word, lanes);
+    // A compiler does not read a constant lane it has not stored: prosper lost the store.
+    if (word.file == PlaceholderFile::Spill && word.lane >= 0 &&
+        !trace.shape->stored_before(trace, word, index))
+        step.own.insert({PlaceholderOrigin::Spill, word});
+}
+
 PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginTrace& trace,
                                                         uint32_t definition) {
     const auto [index, block, word, lanes] = places_[definition];
@@ -157,9 +166,7 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
         search(trace, step, index, shape.cfg.blocks[index].last + 1, word, lanes);
         return step;
     }
-    const auto before = [&](PlaceholderWord input) {
-        search(trace, step, shape.block_of[index], index, input, lanes);
-    };
+    const auto before = [&](PlaceholderWord input) { ask(trace, step, index, input, lanes); };
     const auto& in = program.instructions[index];
     const bool full_exec = trace.full_exec[index];
     if (word.file == PlaceholderFile::Spill &&
@@ -169,7 +176,11 @@ PlaceholderTraceMemo::Step PlaceholderTraceMemo::expand(const PlaceholderOriginT
             step.from.push_back(id(index, false, {PlaceholderFile::Vector, word.reg}, Lanes::All));
             return step;
         }
-        step.own.insert({PlaceholderOrigin::Spill, word, in.pc});
+        // One numbered lane of an interpolated input is a word no program can know: which pixels
+        // share a wave is the hardware's choice (leaves_unknowable_lanes in dispatcher/mask_storage.cpp).
+        step.own.insert(
+            {in.fmt == Rdna2Format::VINTRP ? PlaceholderOrigin::Unloaded : PlaceholderOrigin::Spill,
+             word, in.pc});
         return step;
     }
     if (word.file == PlaceholderFile::AddtidSlot) {
@@ -328,7 +339,7 @@ PlaceholderTraceMemo::SharedRoots
 PlaceholderTraceMemo::roots_before(const PlaceholderOriginTrace& trace, uint32_t index,
                                    PlaceholderWord word, Lanes lanes, uint32_t budget) {
     Step step;
-    search(trace, step, trace.shape->block_of[index], index, word, lanes);
+    ask(trace, step, index, word, lanes);
     std::vector<SharedRoots> inputs;
     for (const uint32_t definition : step.from) {
         if (!solve(trace, definition, budget)) {

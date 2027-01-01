@@ -45,6 +45,12 @@ constexpr uint32_t rdna2_mimg_sample_opcode(uint32_t opcode) {
     return changes_nothing ? opcode & 0x7fu : opcode;
 }
 
+// A gather that computes its level itself, named as the base-level form with the same address words:
+// image_gather4_c, _o and _c_o become _c_lz, _lz_o and _c_lz_o. They agree on a one-level texture.
+constexpr uint32_t rdna2_mimg_gather_form(uint32_t opcode) {
+    return opcode == 0x48u || opcode == 0x50u || opcode == 0x58u ? opcode + 7u : opcode;
+}
+
 // GFX10.3 scalar ALU opcodes shared by emission and source-lifetime analysis.
 inline constexpr uint32_t kSop1OpcodeMovB32 = 0x03;
 inline constexpr uint32_t kSop1OpcodeMovB64 = 0x04;

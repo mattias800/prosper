@@ -509,3 +509,15 @@ TEST(LocalIndexWaterfall, AMissingOldDestinationSurvivesAnArbitraryRetry) {
     EXPECT_FALSE(compile(code, 0x5518020100ull).empty())
         << last_terminal_reject_reason(0x5518020100ull);
 }
+
+// Ninja Gaiden 4 lets M0 go after the waterfall, and the head of its next loop stands right behind the
+// restore of EXEC. A branch there enters no part of the packet.
+TEST(LocalIndexWaterfall, ALoopMayStartBehindTheExecRestore) {
+    constexpr size_t kBehind = kRestore + 1;   // s_mov_b32 m0, 0
+    constexpr uint32_t kBackToIt = 0xbf85fffeu;   // s_cbranch_scc1, to the instruction before it
+    auto code = program();
+    code.insert(code.begin() + kBehind + 1, kBackToIt);
+    EXPECT_EQ(latch(code), UINT32_MAX) << "the packet ends with that move";
+    code[kBehind] = 0xbf800000u;   // s_nop
+    EXPECT_EQ(latch(code), latch(program()));
+}

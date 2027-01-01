@@ -117,7 +117,8 @@ struct ShaderResourceCompileKey {
     uint32_t atomic_guest_tile_mode = 0;   // of an atomic image's texel index in the module
     // #3048: how many levels the compute backend materializes for this resource. The emitted module
     // bakes it in (the IMAGE_LOAD_MIP LOD clamp is a literal), so two descriptors that differ only
-    // in their allocation-wide mip placement must not share a compiled module.
+    // in their allocation-wide mip placement must not share a compiled module. 1 unless the program
+    // issues it.
     uint32_t materialized_mip_levels = 1;
     bool in_mip_tail = false;
     bool compression_enabled = false;
@@ -185,9 +186,10 @@ struct ShaderResourceCompileKey {
     uint32_t emitted_dst_sel = 0;
 
     // The compiler asks whether an image has one level, not how many it has, unless the program
-    // issues IMAGE_LOAD_MIP: a draw clamps the level to the last one the image declares. The other
-    // numbers it uses, materialized_mip_levels and gather_lod, are here by themselves. Of a sampled
-    // image it asks about the mip tail only where there is one level. A new use of either field in
+    // issues IMAGE_LOAD_MIP: a draw clamps the level to the last one the image declares, a dispatch to
+    // the last of materialized_mip_levels. A streamed texture gains and loses levels all the time, and
+    // Ninja Gaiden 4's materials take four seconds to translate. gather_lod is here by itself. Of a
+    // sampled image it asks about the mip tail only where there is one level. A new use of either field in
     // src/gpu/recompiler has to be reflected here.
     void set_mip_shape(const ShaderResource& image, bool loads_at_mip) {
         declared_mip_levels =

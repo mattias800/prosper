@@ -27,8 +27,9 @@ inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
                                      resource.cls == ResourceClass::Texture;
     result.declared_arrayed =
         result.resource_arrayed && !(result.graphics_declared_array && in.mimg_dim == 1u);
-    const bool gather = in.opcode == 0x47u || in.opcode == 0x40u || in.opcode == 0x57u;
-    const bool compare_gather = in.opcode == 0x4fu || in.opcode == 0x5fu;
+    const uint32_t form = rdna2_mimg_gather_form(in.opcode);
+    const bool gather = form == 0x47u || form == 0x40u || form == 0x57u;
+    const bool compare_gather = form == 0x4fu || form == 0x5fu;
     // CONFIDENCE: HIGH — DIM5 gather consumes [u,v,layer] (after an optional spatial offset).
     // The retained compute invocation supplies a dynamic float layer on a Float16 T#. Compute
     // owns full reflection-selected array views, including one-layer arrays; graphics upload
