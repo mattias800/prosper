@@ -675,7 +675,9 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
                 it->first, it->second.volume_guest_bytes, addr, size);
             if (!by_address)
                 if (const auto shared = volume_parts_aliased_by(it->second, addr, size);
-                    shared && !shared->empty()) {
+                    shared && (!shared->empty() || !it->second.volume_depth)) {
+                    // None: the write met a 2D target in the volume's place beyond the volume's end.
+                    // Under the volume itself it means that its addresses name other memory by now.
                     by_address = true;
                     for (const auto& [offset, bytes] : *shared)
                         it->second.volume_superseded.add(it->first + offset, bytes);
@@ -1401,6 +1403,17 @@ inline std::string describe_renderer_images_at(const RttCache& colors, uint64_t 
         return false;
     });
     return text.empty() ? " renderer-image=none" : text;
+}
+
+// A texture over a volume that only the renderer holds, whose shape no image there can serve.
+inline void report_unserved_volume_view(const RttCache& colors, uint64_t address,
+                                        uint64_t volume_bytes, uint32_t width, uint32_t height,
+                                        prosper::gpu::DataFormat format) {
+    report_volume_sample_drop("shape-mismatch", address, volume_bytes, address, [&] {
+        return " view=" + std::to_string(width) + "x" + std::to_string(height) + "/format" +
+               std::to_string(static_cast<int>(format)) +
+               describe_renderer_images_at(colors, address, 0);
+    });
 }
 
 // ---- appended by a later promotion out of the same source ----

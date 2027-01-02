@@ -1043,6 +1043,54 @@ TEST_F(LayerWriteback, ALargerTargetStaysWithTheRenderer) {
     expect_colour(guest_texel(0, 0), {0xee, 0xee});
 }
 
+// The game reuses the target's memory for an image with other texels, which a compute program reads.
+TEST_F(LayerWriteback, AViewOfOtherTexelsReadsTheBytesOfTheTarget) {
+    (void)render_submit_items({small_draw(64, 64, kTile, {77, 88})}, 64, 64);
+    expect_colour(guest_texel(0, 0), {0xee, 0xee});   // the renderer alone has it
+    ShaderResource halves = faces(0, 0, 1);
+    halves.num_components = 2;
+    halves.size /= 2;
+    halves.swizzle[2] = 0;
+    halves.swizzle[3] = 1;
+    halves.layer_stride_bytes = 0;
+    expect_colour(computed(0, halves, 2), {77, 88});
+    expect_colour(computed(0, halves, 3), {0, 255});   // blue and alpha
+    expect_colour(guest_texel(5, 6), {77, 88});
+    // What is drawn next is read next.
+    (void)render_submit_items({small_draw(64, 64, kTile, {5, 6})}, 64, 64);
+    expect_colour(computed(0, halves, 2), {5, 6});
+}
+
+// Two 64 KiB blocks: the target drawn last covers the second one.
+TEST_F(LayerWriteback, AViewOfOtherTexelsReadsTheTargetsInTheOrderTheyWereDrawn) {
+    const DrawItem lower = small_draw(128, 256, kTile, {77, 88});
+    DrawItem upper = small_draw(128, 128, kTile, {5, 6});
+    upper.color0_base = upper.color_targets[0].base += 0x10000;
+    upper.color_targets[0].layer_layout.block += 0x10000;
+    shape_ = {.width = 128, .height = 256, .max_mip = 0, .layers = 1, .tile = kTile};
+    ShaderResource halves = faces(0, 0, 1);
+    halves.num_components = 2;
+    halves.width = 256;
+    halves.swizzle[2] = 0;
+    halves.swizzle[3] = 1;
+    halves.layer_stride_bytes = 0;
+    const auto read = [&] {
+        (void)computed(0, halves, 2);
+        expect_colour(guest_texel(5, 6), {77, 88});
+    };
+    (void)render_submit_items({lower, upper}, 128, 256);
+    read();
+    expect_colour(guest_texel(5, 200), {5, 6});
+    (void)render_submit_items({upper, lower}, 128, 256);
+    read();
+    expect_colour(guest_texel(5, 200), {77, 88});
+    // The older one is drawn again and written over what memory already has of the other.
+    (void)render_submit_items({lower}, 128, 256);
+    (void)render_submit_items({upper}, 128, 256);
+    read();
+    expect_colour(guest_texel(5, 200), {5, 6});
+}
+
 TEST_F(LayerWriteback, ASmallTargetUnderALaterOneIsNotWritten) {
     const DrawItem small = small_draw(9, 1, kTile, {77, 88});
     const DrawItem over = small_draw(kSize, kSize, kTile, {1, 2});

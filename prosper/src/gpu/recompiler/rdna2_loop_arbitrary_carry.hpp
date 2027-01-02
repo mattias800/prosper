@@ -5,6 +5,7 @@
 // defined ones), or violated it (it brought in a hard lane). Compiler facts only.
 #pragma once
 
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <cstdint>
@@ -22,26 +23,26 @@ struct SpirvCompute;
 
 struct LoopRootVerdicts {
     // Roots whose back edge brought in a hard lane. A read that relied on one is refused.
-    std::set<uint64_t> violated;
+    LoopRoots violated;
     // Roots a defined-preheader word assumed defined, whose back edge brought in only defined or
     // arbitrary lanes. Reads that needed no more than "no hard lane" stand; marks that carried the
     // assumption become arbitrary (weaken_vector_word_roots).
-    std::set<uint64_t> weak;
+    LoopRoots weak;
 };
 
 // `carried`/`confined`/`arbitrary` are LoopBlanketCheck's, keyed by carried word; `weak_allowed`
 // is loop_may_hold_weakly() for the loop. The scalar half of `carried` is never weak.
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
-                                    const std::map<int, std::set<uint64_t>>& carried,
+                                    const std::map<int, LoopRoots>& carried,
                                     const std::map<int, uint32_t>& confined,
                                     const std::set<int>& arbitrary, bool weak_allowed,
                                     const std::map<int, ScalarSourceMarks>& backedge = {});
 // A violated arbitrary-outside root (kArbitraryOutsideRootOffset) costs a mark its arbitrary
 // property, not its owner's proof: drop it before retire_vector_word_roots sees the rest.
-void strip_arbitrary_outside_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated);
+void strip_arbitrary_outside_roots(ScalarSourceMarks& marks, const LoopRoots& violated);
 // A vector mark that relied on a weakly held root: every lane it could miss is defined or
 // arbitrary, so it becomes an unconfined arbitrary mark that keeps its roots as obligations.
-void weaken_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& weak);
+void weaken_vector_word_roots(ScalarSourceMarks& marks, const LoopRoots& weak);
 // A weak hold is sound only while no vector value of the body reaches a scalar register: scalar
 // data carries no arbitrary property (#5185), so a root read through a scalar needs DEFINED.
 // V_READFIRSTLANE and V_READLANE are the vector-to-scalar data paths; a compare's mask carries no

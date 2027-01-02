@@ -43,7 +43,7 @@ bool relocated_global_read(const SpirvCompute& b, const Rdna2Inst& in) {
 // snapshot clears them, exactly as for a defined address.
 void admit_relocated_read(const RegState& rs, const Rdna2Inst& in, ScalarSourceMarks& source) {
     if (in.src[0].kind != OperandKind::VGPR) return;
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     for (int word = 0; word < 2; ++word) {
         const int reg = in.src[0].value + word;
         const auto found = rs.vreg_source_marks.find(reg);
@@ -54,7 +54,7 @@ void admit_relocated_read(const RegState& rs, const Rdna2Inst& in, ScalarSourceM
         const bool defined = vector_word_defined_in_exec(rs, marks, rs.exec) &&
                              value != rs.vreg.end() && value->second;
         if (!defined && !(marks.placeholder && marks.hard && marks.arbitrary)) return;
-        roots.insert(marks.blanket_roots.begin(), marks.blanket_roots.end());
+        roots.insert(marks.blanket_roots);
     }
     source.placeholder = source.hard = source.arbitrary = true;
     source.outside_exec = 0;
@@ -190,8 +190,7 @@ void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& i
         // value hardware could have loaded (#5193); a write or atomic at the wrong address changes
         // memory hardware did not. Those need the address DEFINED.
         if (!arbitrary_read_form(in) && !relocated)
-            b.loop_blanket_roots_strong.insert(source.blanket_roots.begin(),
-                                               source.blanket_roots.end());
+            b.loop_blanket_roots_strong.insert(source.blanket_roots);
         return;
     }
     if (in.fmt != Rdna2Format::DS || in.src[0].kind != OperandKind::VGPR) return;
@@ -212,9 +211,8 @@ void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& i
     if (b.lds_bounded && arbitrary_read_form(in)) return;
     // A loop assumption read through an unbounded LDS address: an arbitrary back edge would make
     // this access out of range, so the assumption must hold strictly (the address DEFINED).
-    b.loop_blanket_roots_strong.insert(address.blanket_roots.begin(), address.blanket_roots.end());
-    b.loop_blanket_roots_strong.insert(address.scoped_blanket_roots.begin(),
-                                       address.scoped_blanket_roots.end());
+    b.loop_blanket_roots_strong.insert(address.blanket_roots);
+    b.loop_blanket_roots_strong.insert(address.scoped_blanket_roots);
 }
 
 uint32_t lds_index_inside_if_noted(SpirvCompute& b, uint32_t index) {

@@ -289,6 +289,7 @@ VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
 namespace {
 RendererVolumePublisherFn g_publisher;
 RendererLayerWritebackFn g_layer_writeback;
+RendererMemoryReuseFn g_memory_reuse;
 }   // namespace
 
 void set_renderer_volume_publisher(RendererVolumePublisherFn fn) {
@@ -301,6 +302,14 @@ void set_renderer_layer_writeback(RendererLayerWritebackFn fn) {
 
 void write_back_renderer_layers(const ShaderResource& texture) {
     if (g_layer_writeback) g_layer_writeback(texture);
+}
+
+void set_renderer_memory_reuse(RendererMemoryReuseFn fn) {
+    g_memory_reuse = std::move(fn);
+}
+
+bool view_takes_memory_of_renderer_target(const ShaderResource& view, bool reads) {
+    return g_memory_reuse && g_memory_reuse(view, reads);
 }
 
 VolumePublication publish_renderer_volumes(uint64_t gpu_addr, uint64_t bytes) {

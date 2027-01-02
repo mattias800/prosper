@@ -127,7 +127,7 @@ struct ShaderResourceCompileKey {
     uint32_t stride = 0;
     uint32_t one_record_tail_semantic = 0;
     uint32_t atomic_x2_record_count = 0;
-    uint32_t scalar_buffer_dword_count = 0;
+    bool scalar_buffer_bounded = false;   // by the size of its binding, which the module asks for
     bool scalar_buffer_contract_valid = true;
     uint32_t srt_offset = 0;
     uint32_t user_data_bytes = 0;   // the shell loads the words the draw supplies, and no more
@@ -514,7 +514,7 @@ struct ShaderCompileKeyHash {
             field(resource.stride);
             field(resource.one_record_tail_semantic);
             field(resource.atomic_x2_record_count);
-            field(resource.scalar_buffer_dword_count);
+            field(resource.scalar_buffer_bounded);
             field(resource.scalar_buffer_contract_valid);
             field(resource.srt_offset);
             field(resource.sgpr_base);

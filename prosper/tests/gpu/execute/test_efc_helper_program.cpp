@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <string>
 #include <iterator>
+#include <memory>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -223,6 +224,32 @@ TEST(EfcHelperProgram, TheOperationWritesNoColourAndOrdinaryDrawsUnderAStaleMode
     const Realized normal = realize(state(kVs, kTriangleList, P::CB_COLOR_CONTROL_MODE_NORMAL));
     EXPECT_TRUE(normal.made);
     EXPECT_EQ(normal.mask, 0xFu);
+}
+
+// The helpers save the caller's context, set their own, draw and restore it. A submission that holds
+// nothing but such a draw ends in the caller's registers, which make a screen-filling draw of it with
+// the pixel program left from before (Silent Hill 2's cutscenes were black).
+TEST(EfcHelperProgram, TheOnlyDrawOfASubmissionHasTheRegistersItWasDrawnWith) {
+    std::copy(std::begin(kAgcEfcRectVertexA), std::end(kAgcEfcRectVertexA), kHelperBlock);
+    constexpr uint32_t kRectList = 7;
+    constexpr uint32_t kTriangleList = 4;
+    const auto submit = [](const GpuState& at_draw) {
+        GpuState end = state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_NORMAL);
+        end.draws[0].state = std::make_shared<const GpuState>(at_draw);
+        return end;
+    };
+    GpuState helper = state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_DISABLE);
+    helper.cx[P::DB_RENDER_CONTROL] = 0x60;
+    std::vector<OperationRealizationFailure> failures;
+    EXPECT_TRUE(realize_gpustate_draws(submit(helper), 0x10000u, 1.0f, 1.0f, &failures).empty());
+    ASSERT_EQ(failures.size(), 1u);
+    EXPECT_EQ(failures[0].reason, RealizationFailureReason::NoEffect);
+
+    GpuState ordinary = state(kVs, kTriangleList, P::CB_COLOR_CONTROL_MODE_NORMAL);
+    ordinary.cx[P::CB_TARGET_MASK] = 0x3;
+    const std::vector<DrawItem> items = realize_gpustate_draws(submit(ordinary));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].ps.color_write_mask, 0x3u);
 }
 
 // AGC's "Decompress Htile" helper draws the same rectangle with the colour block DISABLED, the

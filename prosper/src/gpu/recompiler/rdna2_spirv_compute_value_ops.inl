@@ -256,6 +256,9 @@
     bool ds_swizzle_source_lane(uint32_t offset, uint32_t* source_lane);
     uint32_t ds_bpermute_b32(uint32_t address, uint32_t value, uint32_t active, uint32_t offset,
                              uint32_t event = 0);
+    // The opposite way: each active lane sends its dword to the lane its address names.
+    uint32_t ds_permute_b32(uint32_t address, uint32_t value, uint32_t active, uint32_t offset,
+                            uint32_t event = 0);
     // Called only at the portable compute dispatcher's common Workgroup rendezvous.
     uint32_t portable_ds_bpermute_b32(uint32_t address, uint32_t value,
                                       uint32_t active, uint32_t offset,

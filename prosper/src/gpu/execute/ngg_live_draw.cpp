@@ -379,37 +379,40 @@ bool read_ngg_user_data_address(const GpuState& state, uint32_t words[2]) {
 }
 
 bool ngg_program_reads_user_data_address(const std::shared_ptr<const std::vector<uint32_t>>& linked,
-                                         uint32_t user_sgprs) {
+                                         uint32_t user_sgprs, bool wave32) {
     if (!linked || linked->empty()) return false;
     // Keyed by the shared program (ngg_linked_chain hands out one copy per content), which the
     // entry also owns, so an address is never reused for other words while it is cached.
     static std::mutex mutex;
-    static std::map<std::pair<std::shared_ptr<const std::vector<uint32_t>>, uint32_t>, bool> cache;
+    static std::map<std::tuple<std::shared_ptr<const std::vector<uint32_t>>, uint32_t, bool>, bool>
+        cache;
     {
         const std::lock_guard lock(mutex);
-        if (const auto found = cache.find({linked, user_sgprs}); found != cache.end())
+        if (const auto found = cache.find({linked, user_sgprs, wave32}); found != cache.end())
             return found->second;
     }
     std::vector<Rdna2Inst> ins;
     rdna2_walk(linked->data(), linked->size(), ins);
     NggSubgroupAbiLaunch launch;
     launch.user_sgprs = user_sgprs;
+    launch.wave32 = wave32;
     const bool reads = analyze_ngg_subgroup_abi(ins, launch).reason == "ngg-abi-read-s0-s1";
     const std::lock_guard lock(mutex);
     if (cache.size() >= 64u) cache.clear();
-    cache[{linked, user_sgprs}] = reads;
+    cache[{linked, user_sgprs, wave32}] = reads;
     return reads;
 }
 
 uint32_t ngg_program_user_sgprs(const std::shared_ptr<const std::vector<uint32_t>>& linked,
-                                uint32_t count, uint32_t range_end) {
+                                uint32_t count, uint32_t range_end, bool wave32) {
     if (!linked || linked->empty() || range_end <= count || range_end > kNggShellMaxPushWords)
         return count;
     static std::mutex mutex;
-    static std::map<std::tuple<std::shared_ptr<const std::vector<uint32_t>>, uint32_t, uint32_t>,
-                    uint32_t>
+    static std::map<
+        std::tuple<std::shared_ptr<const std::vector<uint32_t>>, uint32_t, uint32_t, bool>,
+        uint32_t>
         cache;
-    const auto key = std::make_tuple(linked, count, range_end);
+    const auto key = std::make_tuple(linked, count, range_end, wave32);
     {
         const std::lock_guard lock(mutex);
         if (const auto found = cache.find(key); found != cache.end()) return found->second;
@@ -418,6 +421,7 @@ uint32_t ngg_program_user_sgprs(const std::shared_ptr<const std::vector<uint32_t
     rdna2_walk(linked->data(), linked->size(), ins);
     NggSubgroupAbiLaunch launch;
     launch.user_sgprs = count;
+    launch.wave32 = wave32;
     // s0:s1 is supplied separately when known; assume it here so its refusal cannot hide a user
     // SGPR read that comes later.
     launch.user_data_address_known = true;
@@ -454,14 +458,16 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     if (!input.linked || input.linked->empty()) return refuse("ngg-program-unavailable");
     // The user SGPRs the program actually reads: the RSRC2_GS count, or its whole user-data range.
     const uint32_t user_sgprs =
-        ngg_program_user_sgprs(input.linked, admission.user_sgprs, input.facts.user_data_range_end);
+        ngg_program_user_sgprs(input.linked, admission.user_sgprs, input.facts.user_data_range_end,
+                               admission.limits.wave_lanes == 32u);
     const std::vector<uint32_t>& user_data =
         user_sgprs == admission.user_sgprs ? input.user_data : input.user_data_range;
     if (user_data.size() != user_sgprs) return refuse("ngg-user-data-unavailable");
     // s0:s1 costs two push words, so it is supplied only to a program that reads it (#4735
     // review): a program with 31-32 user SGPRs that never touches s0:s1 keeps its admission.
     const bool supply_address = input.user_data_address_known &&
-                                ngg_program_reads_user_data_address(input.linked, user_sgprs);
+                                ngg_program_reads_user_data_address(
+                                    input.linked, user_sgprs, admission.limits.wave_lanes == 32u);
     if (supply_address && user_sgprs + 2u > kNggShellMaxPushWords)
         return refuse("ngg-user-sgpr-count");
     // The geometry stage between the raster vertex stage and the pixel shader: explicit

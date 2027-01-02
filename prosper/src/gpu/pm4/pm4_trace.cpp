@@ -4,6 +4,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,8 @@ namespace prosper::gpu {
 namespace {
 struct Range {
     uint64_t first = 1, last = 0;
-    uint64_t after = 0;   // the first order that counts as a use of `word`
+    uint64_t after = 0;     // the first order that counts as a use of `word`
+    uint64_t after_ms = 0;  // and the first moment, from the first command on
     std::string word;     // " <hex>", as a command's text has it, or empty
 
     bool any() const { return first <= last || !word.empty(); }
@@ -31,9 +33,13 @@ Range traced_range() {
         Range found;
         const size_t from = asked.find('@');
         found.word = " " + std::string(asked.substr(5, from - 5));
-        // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage): the tail of a C string.
-        if (from != std::string_view::npos)
-            found.after = std::strtoull(asked.data() + from + 1, nullptr, 10);
+        // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage): the tail of a C string.
+        const std::string_view when = from == std::string_view::npos ? "" : asked.substr(from + 1);
+        if (when.starts_with("ms:"))
+            found.after_ms = std::strtoull(when.data() + 3, nullptr, 10);
+        else if (!when.empty())
+            found.after = std::strtoull(when.data(), nullptr, 10);
+        // NOLINTEND(bugprone-suspicious-stringview-data-usage)
         return found;
     }
     const uint64_t first = std::strtoull(text, &end, 10);
@@ -116,7 +122,10 @@ void trace_pm4_command(const Pm4Command& command, int depth) {
     static const Range range = traced_range();
     if (!range.any()) return;
     if (!range.word.empty()) {
-        if (command.stream_order >= range.after)
+        static const auto start = std::chrono::steady_clock::now();
+        if (command.stream_order >= range.after &&
+            (!range.after_ms ||
+             std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(range.after_ms)))
             trace_around_word(range.word, text_of(command, depth));
         return;
     }

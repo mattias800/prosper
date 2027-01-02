@@ -17,6 +17,10 @@ struct RegState;
 
 namespace prosper::gpu::dispatcher {
 
+// The SGPRs that no launch of this program loads and that nothing before `pc` writes: any word is a
+// possible one there. Empty except in the retry that lets a program read such words.
+std::set<int> unloaded_scalars_at(const RegState& initial, uint32_t pc);
+
 struct RegionEntry {
     std::array<ir::analysis::WordFact, ir::analysis::kWordIds> words{};
     ir::analysis::WordFactOptions options;
@@ -30,9 +34,11 @@ struct RegionEntry {
 };
 
 // A VGPR proved in the lanes of the current EXEC alone is stated in kEntryLanes.
-// `direct_descriptors` are the SGPRs the resource table binds; RegState does not list them.
+// `direct_descriptors` are the SGPRs the resource table binds; RegState does not list them. `unloaded`
+// is unloaded_scalars_at.
 RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
-                         const std::set<int>& direct_descriptors = {});
+                         const std::set<int>& direct_descriptors = {},
+                         const std::set<int>& unloaded = {});
 
 // Tells the word census, if one is listening, what the code from `pc` on starts from. `launch`: a
 // program begins, and what was seeded before no longer counts; else a phase of the same program.

@@ -55,7 +55,7 @@ ServiceKind select_lane_service(const DispatchEmission& e, const CrossLaneServic
     if (services.synchronized_lds_store_pcs.contains(in.pc)) return ServiceKind::LdsStore;
     if (services.lds_fminmax_pcs.contains(in.pc)) return ServiceKind::LdsFminmax;
     if (in.fmt == Rdna2Format::DS && in.opcode == 0x35) return ServiceKind::Swizzle;
-    if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32)
+    if (in.fmt == Rdna2Format::DS && ds_opcode_is_lane_permute(in.opcode))
         return ServiceKind::Bpermute;
     if (services.fragment_dpp_min_row_shr_pcs.contains(in.pc)) {
         if (diagnostics_enabled())

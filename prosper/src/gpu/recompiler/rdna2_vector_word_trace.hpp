@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gpu/recompiler/loop_roots.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -52,15 +53,15 @@ private:
 // "loop-carried v1 was read as lane bits" is about one of these reads.
 class LoopRootTrace {
 public:
-    LoopRootTrace(const std::set<uint64_t>& roots, const Rdna2Inst& in);
+    LoopRootTrace(const LoopRoots& roots, const Rdna2Inst& in);
     ~LoopRootTrace();
     LoopRootTrace(const LoopRootTrace&) = delete;
     LoopRootTrace& operator=(const LoopRootTrace&) = delete;
 
 private:
-    const std::set<uint64_t>& roots;
+    const LoopRoots& roots;
     const Rdna2Inst& in;
-    std::set<uint64_t> before;   // empty while the trace is off
+    LoopRoots before;   // empty while the trace is off
 };
 
 // One line where two paths meet and SGPR `reg` is known less well than before. `before` is what

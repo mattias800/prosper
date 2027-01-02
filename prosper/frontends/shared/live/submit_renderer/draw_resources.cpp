@@ -518,10 +518,9 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
       // the per-resource loop below, and the loop does not touch the map.
       const prosper::gpu::DescriptorValidationReport& reflected =
           memoized ? *memoized : computed;
-      for (auto& r : t->resources) {
+      for (const auto& listed : t->resources) {
           const prosper::gpu::SpirvDescriptorBinding* reflected_binding =
-              prosper::gpu::find_spirv_descriptor_binding(
-                  reflected, set, r.binding);
+              prosper::gpu::find_spirv_descriptor_binding(reflected, set, listed.binding);
           // The front half deliberately retains every descriptor candidate it can prove
           // while folding guest code. The final recompiler can use only a subset (for
           // example, pc-specific scalar loads supersede the original broad V#). Extra
@@ -529,6 +528,9 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
           // unused declaration can allocate and zero the 64 MiB safety ceiling per draw.
           // The generated SPIR-V is authoritative about which bindings the backend needs.
           if (!reflected_binding) continue;
+          prosper::gpu::ShaderResource as_buffer;
+          const auto& r =
+              tiled_image_as_buffer(listed, *reflected_binding, as_buffer) ? as_buffer : listed;
           const auto resource_timing_start = timing_enabled
               ? RenderClock::now() : RenderClock::time_point{};
           // #3891 ledger: count every texture reference, time one in 32.

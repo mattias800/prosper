@@ -1721,23 +1721,23 @@ inline const RenderVkCtx& render_vk_ctx() {
             add_native_storage_format(prosper::gpu::DataFormat::Uint8, 1, VK_FORMAT_R8_UINT);
             add_native_storage_format(prosper::gpu::DataFormat::Uint8, 4, VK_FORMAT_R8G8B8A8_UINT);
             add_native_storage_format(prosper::gpu::DataFormat::Uint16, 1, VK_FORMAT_R16_UINT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Unorm2_10_10_10, 4,
-                VK_FORMAT_A2B10G10R10_UNORM_PACK32);
-            add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
-                                      VK_FORMAT_A2B10G10R10_UINT_PACK32);
-            // One capability bit for several formats: all of them must work.
+            // One capability bit for several formats, 2D and 3D: all of them must work.
             const auto add_together = [&](uint32_t bit, std::initializer_list<VkFormat> formats) {
-                for (const VkFormat format : formats) {
-                    VkImageFormatProperties properties{};
-                    if (vkGetPhysicalDeviceImageFormatProperties(r.phys, format, VK_IMAGE_TYPE_2D,
-                                                                 VK_IMAGE_TILING_OPTIMAL, usage, 0,
-                                                                 &properties) != VK_SUCCESS)
-                        return;
-                }
+                for (const VkFormat format : formats)
+                    for (const VkImageType type : {VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D}) {
+                        VkImageFormatProperties properties{};
+                        if (vkGetPhysicalDeviceImageFormatProperties(r.phys, format, type,
+                                                                     VK_IMAGE_TILING_OPTIMAL, usage,
+                                                                     0, &properties) != VK_SUCCESS)
+                            return;
+                    }
                 shared.native_storage_format_support |= bit;
             };
             using prosper::gpu::DataFormat, prosper::gpu::native_storage_format_support_bit;
+            add_together(native_storage_format_support_bit(DataFormat::Unorm2_10_10_10, 4),
+                         {VK_FORMAT_A2B10G10R10_UNORM_PACK32});
+            add_together(native_storage_format_support_bit(DataFormat::Uint2_10_10_10, 4),
+                         {VK_FORMAT_A2B10G10R10_UINT_PACK32});
             add_together(
                 native_storage_format_support_bit(DataFormat::Unorm16, 4),
                 {VK_FORMAT_R16_UNORM, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16B16A16_UNORM});
@@ -7802,6 +7802,7 @@ inline uint64_t backend_pass_source_submit(std::span<const BackendDraw> draws) {
 #include "fixtures/owned_graphics_wave_gpu.h"
 #include "fixtures/ngg_launch_store.h"
 #include "fixtures/ngg_subgroup_gpu.h"
+#include "fixtures/draw_image_dump.h"
 
 inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> draws,
                                                   uint32_t W, uint32_t H,
@@ -9963,6 +9964,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     const VkDeviceSize range_residency_limit = resident_render_buffer_range_limit();
     std::vector<SharedTextureUpload> texture_uploads;
+    const bool dump_draw_images =
+        draw_image_dump().armed(color_target);   // PROSPER_DUMP_DRAW_IMAGES
+    std::vector<DrawImageDump::Image> draw_images;
     texture_uploads.reserve(std::min<size_t>(draws.size() * 2, 1024));
     std::unordered_map<TextureUploadKey, size_t, TextureUploadKeyHash> texture_upload_indices;
     texture_upload_indices.reserve(std::min<size_t>(draws.size() * 2, 1024));
@@ -11874,13 +11878,15 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                     tci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
                                 tci.samples = VK_SAMPLE_COUNT_1_BIT;
                                 tci.tiling = VK_IMAGE_TILING_OPTIMAL;
-                                tci.usage = (r.is_storage_image ? VK_IMAGE_USAGE_STORAGE_BIT
-                                                              : VK_IMAGE_USAGE_SAMPLED_BIT) |
-                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                            (r.is_storage_image
-                                                 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
-                                            (upload.key.mip_levels > 1 && !guest_mip_chain
-                                                 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+                                tci.usage =
+                                    (r.is_storage_image ? VK_IMAGE_USAGE_STORAGE_BIT
+                                                        : VK_IMAGE_USAGE_SAMPLED_BIT) |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                    (r.is_storage_image ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
+                                    ((upload.key.mip_levels > 1 && !guest_mip_chain) ||
+                                             draw_image_dump().wanted()
+                                         ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                                         : 0u);
                                 std::optional<prosper::gpu::SrgbViewsAllowed> srgb_views;
                                 if (!r.is_storage_image) srgb_views.emplace(tci);
                                 // #3045: the result used to be discarded here, so a device
@@ -12488,6 +12494,20 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         : descriptor_upload.borrowed_ds_feedback
                             ? self_depth_layout
                             : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    if (dump_draw_images && !r.is_storage_image && !descriptor_upload.borrowed_ds)
+                        draw_images.push_back({di,
+                                               r.set,
+                                               r.binding,
+                                               descriptor_upload.image,
+                                               backend_color_format(r.texture_format),
+                                               {r.tw, r.th, r.td},
+                                               image_layout,
+                                               descriptor_upload.borrowed_compute
+                                                   ? "a compute result"
+                                               : descriptor_upload.borrowed_target ? "a target"
+                                               : descriptor_upload.persistent_hit ? "a kept texture"
+                                                                                  : "an upload",
+                                               r.persistent_render_target_id});
                     draw_dii[i] = {shared_texture_bindings[binding_index].sampler,
                               shared_texture_bindings[binding_index].view, image_layout};
                     draw_wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; draw_wr[i].dstBinding = r.binding; draw_wr[i].descriptorCount = 1;
@@ -13226,8 +13246,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // without that it answers only for the few passes that happened to end a batch.
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
     const bool measures_every_pass = PROSPER_ENV_ON("PROSPER_DRAW_STATS");
+    if (dump_draw_images) draw_images = draw_image_dump().choose(draw_images, color_target);
+    const bool write_draw_images =
+        dump_draw_images && (!draw_images.empty() || draw_image_dump().follows(color_target));
     const bool flush_now = !submission_batch || synchronous_results_requested ||
-                           flush_submission_batch || measures_every_pass;
+                           flush_submission_batch || measures_every_pass || write_draw_images;
     if (fragment_draw_batch && flush_now)
         fragment_draw_batch->prepare_completed_observations(std::span<const DV>(dv));
     // Attributed in the same order the condition above evaluates, so exactly one bucket is charged
@@ -13958,6 +13981,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     };
     if (fragment_draw_batch) fragment_draw_batch->record(cmd, std::span<const DV>(dv));
     if (ngg_batch) ngg_batch->record(cmd, active_submission, std::span<DV>(dv));
+    if (write_draw_images) {
+        draw_image_dump().note_pass(draws, draw_images, color_target, {W, H}, FMT);
+        draw_image_dump().record(ctx, cmd, draw_images);
+    }
     if (stores_into_guest) record_guest_store_barrier(cmd, /*before*/ true);
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     for (size_t di = 0; di < dv.size(); di++) {
@@ -14819,6 +14846,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     if (fragment_draw_batch && flush_now && batch_completed)
         fragment_draw_batch->report_completed_observations();
 
+    if (draw_image_dump().pending()) draw_image_dump().write(ctx, batch_completed);
     if (cached_ds && flush_now && batch_completed)
         report_ds_values(ds_key, *cached_ds, "after a pass", depth_may_be_written);
     // Fragment-funnel readback (PROSPER_DRAW_STATS): one line per realized draw showing where its

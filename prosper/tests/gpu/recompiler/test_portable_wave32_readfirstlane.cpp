@@ -139,15 +139,15 @@ TEST(PortableWave32Readfirstlane, AnUnknownLaunchStaysRefused) {
     EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch).empty());
 }
 
-TEST(PortableWave32Readfirstlane, NumericVccPublicationDoesNotInventAMaskDomain) {
+// VCC_LO holds the number that the read-first gave, and a mask reader takes the lane's bit of it.
+TEST(PortableWave32Readfirstlane, ANumberInVccIsAMaskOfItsBits) {
     const Shape shape{.destination = 106};
+    auto want = expected(shape);
+    for (uint32_t lane = 0; lane < shape.local; ++lane) want[lane] = want[lane] >> (lane % 32) & 1u;
     for (bool implicit : {false, true}) {
         auto words = program(shape);
         replace_numeric_read(words, mask_reader(implicit, 106));
-        const auto result = compile(words, shape);
-        EXPECT_TRUE(result.module.empty()) << implicit;
-        EXPECT_NE(result.reason.find("missing-wave32-vcc-mask"), std::string::npos)
-            << result.reason;
+        EXPECT_EQ(execute(words, shape), want) << implicit;
     }
 }
 

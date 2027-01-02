@@ -1,6 +1,7 @@
 // Current scalar generations may retain a vector producer's existing EXEC-scoped proof.
 #pragma once
 
+#include "gpu/recompiler/loop_roots.hpp"
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -27,7 +28,7 @@ void scope_scalar_to_exec(RegState& rs, int reg);
 struct ScalarScopeJoin {
     int reg = 0;
     std::vector<uint32_t> owners;
-    std::set<uint64_t> roots;   // loop assumptions behind the word inside its owners
+    LoopRoots roots;   // loop assumptions behind the word inside its owners
 };
 // This edge's part for `reg`; false when the word is marked and nothing says where it is known.
 bool add_scalar_scope_edge(const RegState& rs, int reg, bool marked, ScalarScopeJoin& join);

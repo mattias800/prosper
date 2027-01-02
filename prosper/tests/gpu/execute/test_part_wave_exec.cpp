@@ -9,9 +9,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace fixture = prosper::test::arbitrary_placeholder;
@@ -36,6 +38,27 @@ constexpr std::array<uint32_t, 13> kElection{
     0xbf810000u,
 };
 
+// A reduction over the whole wave: the lanes that are not in EXEC are switched on and give zeros.
+constexpr std::array<uint32_t, 22> kReduction{
+    0xbe90047eu,   // s_mov_b64 s[16:17], exec
+    0xbeea2810u,   // s_orn2_saveexec_b64 vcc, s[16:17]
+    0x02040080u,   // v2 = vcc ? v0 : 0
+    0x7e060287u,   // v3 = 7
+    0xbefe046au,   // s_mov_b64 exec, vcc
+    0xd7600012u, 0x00013f02u,   // v_readlane_b32 s18, v2, 31
+    0xd7600013u, 0x00017f02u,   // v_readlane_b32 s19, v2, 63
+    0xd7600014u, 0x00017f03u,   // v_readlane_b32 s20, v3, 63
+    0x81121312u,   // s18 += s19
+    0x81121412u,   // s18 += s20
+    0x80ea1080u,   // s_sub_u32 vcc_lo, 0, s16
+    0x82eb1180u,   // s_subb_u32 vcc_hi, 0, s17
+    0x7e040212u,   // v2 = s18
+    0xbeea246au,   // s_and_saveexec_b64 vcc, vcc: its lowest lane
+    0x4a0404ffu, 1000u,   // v2 += 1000
+    0xbefe046au,   // s_mov_b64 exec, vcc
+    0xe0702000u, 0x80020200u,   // buffer_store_dword v2, v0, s[8:11] idxen
+};
+
 ComputeShaderConfig group_of(uint32_t threads, uint32_t local) {
     ComputeShaderConfig config = fixture::config();
     config.local_x = local;
@@ -44,12 +67,13 @@ ComputeShaderConfig group_of(uint32_t threads, uint32_t local) {
     return config;
 }
 
-std::vector<uint32_t> run(const ComputeShaderConfig& config, uint64_t address) {
+std::vector<uint32_t> run(const ComputeShaderConfig& config, uint64_t address,
+                          std::span<const uint32_t> code = kElection) {
     std::vector<uint32_t> output(64, kUntouched);
     const auto resources = fixture::table(reinterpret_cast<uint64_t>(output.data()));
     ComputeItem item;
     item.code_addr = address;
-    item.spirv = recompile_compute(kElection.data(), kElection.size(), &resources, config,
+    item.spirv = recompile_compute(code.data(), code.size(), &resources, config,
                                    {RecompileDiagnosticStage::Compute, address});
     EXPECT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(address);
     if (item.spirv.empty()) return {};
@@ -118,6 +142,36 @@ TEST(PartWave, ACountOfAnInvertedMaskIsRefused) {
     EXPECT_FALSE(accepted(32, true, 0x87807e00u, 0xbe80286au))
         << "s_orn2_saveexec_b64 s[0:1], vcc leaves the absent lanes in EXEC";
     EXPECT_TRUE(accepted(64, true)) << "a whole wave launches every lane";
+}
+
+// Such a program makes lanes work that were never launched, and its masks as numbers have their bits. Only
+// it gets a module in which they run (SpirvCompute::absent_lanes_run).
+TEST(PartWave, LanesThatWereNotLaunchedWorkWhenTheProgramSetsTheirExec) {
+    ASSERT_TRUE(prosper::test::render_vk_ctx().ok);
+    const auto shared = shared_vulkan_context();
+    ASSERT_TRUE(shared.valid());
+    if (select_native_compute_subgroup_size(shared, group_of(32, 32), true, false, true) != 64)
+        GTEST_SKIP() << "enabled exact subgroup contract unavailable";
+    live::execute_live_compute_items({});
+    std::vector<uint32_t> reduction(kReduction.begin(), kReduction.end());
+    reduction.push_back(0xbf810000u);
+    // v2 = the bits of s_not_b64 of (lane != 5)
+    const std::vector<uint32_t> inverted_count{0x7d8a0085u, 0xbe80086au, 0xbe8e1000u, 0x7e04020eu,
+                                               0xe0702000u, 0x80020200u, 0xbf810000u};
+    uint64_t address = 0x57970000ull;
+    for (const uint32_t threads : {32u, 20u}) {
+        SCOPED_TRACE(testing::Message() << threads << " threads");
+        ComputeShaderConfig config = group_of(threads, 32);
+        config.mask_words_retry = true;   // as the live backend asks for
+        std::vector<uint32_t> want(64, kUntouched);
+        // Lane 31 gives its number, or a zero when it is absent; lane 63 a zero, and 7 for having run.
+        for (uint32_t lane = 0; lane < threads; ++lane)
+            want[lane] = (threads == 32 ? 31u : 0u) + 7u + (lane ? 0u : 1000u);
+        EXPECT_EQ(run(config, address, reduction), want);
+        std::fill_n(want.begin(), threads, 64u - threads + 1u);
+        EXPECT_EQ(run(config, address + 0x100, inverted_count), want);
+        address += 0x200;
+    }
 }
 
 TEST(PartWave, IsOnlyChosenWhenAskedFor) {

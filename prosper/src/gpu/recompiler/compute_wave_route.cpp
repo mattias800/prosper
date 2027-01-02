@@ -219,7 +219,7 @@ ComputeWaveOpFacts analyze_compute_wave_ops(const std::vector<Rdna2Inst>& ins, c
             if (in.src[1].kind != OperandKind::InlineInt)
                 add(in, ComputeCrossLaneKind::WriteLane, 64);
         } else if (in.fmt == Rdna2Format::DS && !in.ds_gds) {
-            if (in.opcode == 0xb2) add(in, ComputeCrossLaneKind::DsPermute, 0);
+            if (in.opcode == kDsOpcodePermuteB32) add(in, ComputeCrossLaneKind::DsPermute, 0);
             // A returning atomic is both: it reads what an earlier lane stored, then writes.
             if (ds_opcode_is_lds_read(in.opcode) && lds_written_since_barrier)
                 add(in, ComputeCrossLaneKind::LdsWaveSync, 64);

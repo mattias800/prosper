@@ -206,12 +206,12 @@ TEST(RelativeBankSource, SelectedRootsKeepActiveAndInactiveGenerationsSeparate) 
     }
     EXPECT_FALSE(proof->source.hard);
     EXPECT_TRUE(proof->source.memory);
-    EXPECT_EQ(proof->source.blanket_roots, (std::set<uint64_t>{0x23450104ull}));
+    EXPECT_EQ(proof->source.blanket_roots, (LoopRoots{0x23450104ull}));
     publish_relative_bank_word(f.rs, f.relative, proof->source, proof->publication);
     const auto& result = f.rs.vreg_source_marks.at(37);
     EXPECT_TRUE(result.placeholder && result.hard && result.memory);
     EXPECT_FALSE(result.arbitrary);
-    EXPECT_EQ(result.blanket_roots, (std::set<uint64_t>{0x34560125ull}));
+    EXPECT_EQ(result.blanket_roots, (LoopRoots{0x34560125ull}));
     EXPECT_EQ(result.outside_exec, f.cohort);
     EXPECT_TRUE(result.scoped_complete_word);
     EXPECT_EQ(result.scoped_blanket_roots, proof->source.blanket_roots);

@@ -7,6 +7,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "shared/live/live_renderer_internal.hpp"
+#include "shared/live/volume_publisher.hpp"
 
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -196,6 +197,53 @@ TEST_F(VolumeMemoryReuse, TheDropLineNamesTheRenderersImages) {
 
 // Gollum takes the mapping of its fog volume away while other textures stay. The mapping table cannot
 // place the volume then, and every texture of the game counted as one that may touch it.
+// Silent Hill 2 draws a 2848x1600 target where a 64^3 volume was. A write past the volume's end took
+// the target's image and the volume with it, and every later sample of the volume was refused.
+TEST_F(VolumeMemoryReuse, AWriteBeyondTheVolumeCostsOnlyTheTargetDrawnOverIt) {
+    prosper::register_builtin_hle();
+    const auto call = [](const char* name) {
+        return prosper::Hle::lookup(prosper::nid_hash(name));
+    };
+    constexpr uint64_t kMapped = 0x400000, kAlign = 0x10000;
+    uint64_t physical = 0, base = 0;
+    const auto address_of = [](uint64_t& word) { return reinterpret_cast<uint64_t>(&word); };
+    ASSERT_EQ(call("sceKernelAllocateDirectMemory")(0, 0x200000000ull, kMapped, kAlign, 0,
+                                                    address_of(physical)),
+              0u);
+    ASSERT_EQ(call("sceKernelMapDirectMemory")(address_of(base), kMapped, 2, 0, physical, kAlign),
+              0u);
+    RttSurf& surface = cache_[base];
+    surface.w = surface.h = surface.volume_depth = 32;
+    surface.format = surface.guest_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    surface.volume_layout = {32, 32, 32, 27, 8};
+    surface.gpu_valid = true;
+    const uint64_t volume_bytes = prosper::gpu::tiled_volume_bytes(32, 32, 32, 27, 8);
+    settle_volume_guest_footprint(base, surface, true, volume_bytes, true);
+    const auto publication = [&] {
+        return prosper::gpu::plan_volume_publication(volume_publication_source(base, surface));
+    };
+    ASSERT_EQ(publication(), prosper::gpu::VolumePublication::Published);
+    EXPECT_TRUE(published_volume_serves_address(surface));
+
+    keep_overwritten_volume(base, surface, nullptr);
+    surface.w = surface.h = 1024;
+    surface.volume_depth = 0;
+    surface.format = surface.guest_format = VK_FORMAT_R8G8B8A8_UNORM;
+    surface.written_back = false;
+    const uint64_t target_bytes = uint64_t{1024} * 1024 * 4;
+    ASSERT_LT(volume_bytes, target_bytes);
+    EXPECT_FALSE(published_volume_serves_address(surface))
+        << "what was drawn there last is in no guest bytes";
+
+    invalidate_cpu_rtt_guest_write(cache_, base + target_bytes - 0x10000, 0x10000);
+    EXPECT_FALSE(surface.gpu_valid) << "the write is newer than the target";
+    EXPECT_EQ(publication(), prosper::gpu::VolumePublication::Published)
+        << "but it met none of the volume's bytes";
+    EXPECT_TRUE(published_volume_serves_address(surface));
+    call("sceKernelMunmap")(base, kMapped, 0, 0, 0, 0);
+    call("sceKernelReleaseDirectMemory")(physical, kMapped, 0, 0, 0, 0);
+}
+
 TEST_F(VolumeMemoryReuse, AnUnmappedVolumeKeepsOnlyItsOwnMemory) {
     prosper::register_builtin_hle();
     const auto call = [](const char* name) {

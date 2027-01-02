@@ -267,6 +267,7 @@ PROSPER_DUMP_COMPUTE_SPIRV  unclassified
 PROSPER_DUMP_CONTENT  unclassified
 PROSPER_DUMP_DISPATCH_SPIRV  unclassified
 PROSPER_DUMP_DRAWSTEPS  unclassified
+PROSPER_DUMP_DRAW_IMAGES  diagnostic  # writes every image that one draw samples, as the GPU has it right before the draw
 PROSPER_DUMP_PASS  unclassified
 PROSPER_DUMP_PASS_EVERY  unclassified
 PROSPER_DUMP_PERSISTENT  unclassified
@@ -319,7 +320,6 @@ PROSPER_FLICKER_TRACE  diagnostic  # #5152: per-presented-frame d1/d2 CSV; obser
 PROSPER_FLIP_FRONT_FACE  unclassified
 PROSPER_FLIP_GUEST_SCANOUT  unclassified
 PROSPER_FLIP_PACE_FPS  unclassified
-PROSPER_FOLDED  unclassified
 PROSPER_FOLD_CAPTURE_DIR  unclassified
 PROSPER_FOLD_CAPTURE_LIMIT  unclassified
 PROSPER_FOLD_CAPTURE_SKIP  unclassified
@@ -788,7 +788,6 @@ PROSPER_PASS_TIMING  unclassified
 PROSPER_PEEK  unclassified
 PROSPER_PEND_AGE  unclassified
 PROSPER_PEND_AGE_WARN_MS  unclassified
-PROSPER_PERDRAW  unclassified
 PROSPER_PERF_ALARM_LOG  unclassified
 PROSPER_PERF_ALARM_THRESHOLD_PCT  unclassified
 PROSPER_PERF_ALARM_WINDOW_MS  unclassified
@@ -1014,6 +1013,7 @@ PROSPER_WAIT_PRODUCER_TRACE  diagnostic  # bounded pending-writer attribution; d
 PROSPER_WAIT_TIMEOUT_MS  unclassified
 PROSPER_WATCH_ABS  unclassified
 PROSPER_WATCH_COMPANION  unclassified
+PROSPER_WATCH_CONSTANTS  diagnostic  # logs chosen pixel shader constants each time they change
 PROSPER_WATCH_FORCE_ALIAS_SCAN  unclassified
 PROSPER_WATCH_FORCE_PHYSICAL_SCAN  unclassified
 PROSPER_WATCH_HOT  unclassified

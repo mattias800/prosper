@@ -23,6 +23,7 @@
 #include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/smem_x16_descriptor_proof.hpp"
+#include "gpu/recompiler/slow_translation_note.hpp"
 #include "gpu/recompiler/structured/body_request.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
 
@@ -98,6 +99,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                size_t dwords, const std::unordered_set<uint32_t>* inherited_dead_masks,
                bool allow_cfg_dispatcher, uint32_t initial_dispatch_active,
                bool force_barrier_phases, bool force_lds_fminmax_dispatcher) {
+    SlowTranslationNote::pass(ins.size());
     if (!native_parameter_base_region(b, ins)) return false;
     // code/dwords: raw stream for forward-if target checks; inherited_dead_masks keeps
     // whole-shader liveness valid when a barrier-separated body is compiled in phases.

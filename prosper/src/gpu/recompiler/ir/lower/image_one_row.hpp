@@ -28,7 +28,7 @@ inline bool one_row_image_access(const Rdna2Inst& in, const ShaderResource& reso
     if (resource.height != 1u) return false;
     const uint32_t sample = rdna2_mimg_sample_opcode(in.opcode);
     const bool sampled = sample >= 0x20u && sample <= 0x4fu && (sample & 0x10u) == 0u;
-    const bool atomic = in.opcode == 0x0fu || (in.opcode >= 0x11u && in.opcode <= 0x1au);
+    const bool atomic = rdna2_mimg_opcode_is_atomic(in.opcode);
     return in.opcode == 0x00u || in.opcode == 0x08u || atomic || sampled;
 }
 

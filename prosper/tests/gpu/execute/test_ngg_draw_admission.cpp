@@ -772,7 +772,7 @@ TEST_F(NggLiveDraw, IndexedDrawsAreCachedByTheirIndexValues) {
 TEST_F(NggLiveDraw, TheUserDataAddressIsSuppliedOnlyToAProgramThatReadsIt) {
     const KenaProgram& p = kena_program();
     EXPECT_FALSE(ngg_program_reads_user_data_address(
-        ngg_linked_chain(p.prolog.data(), p.prefix, p.main.data(), p.main.size()), 31))
+        ngg_linked_chain(p.prolog.data(), p.prefix, p.main.data(), p.main.size()), 31, false))
         << "the LUT chain never reads s0:s1";
     auto in = kena_input();
     in.facts.user_data_range_end = 31;
@@ -795,7 +795,7 @@ TEST_F(NggLiveDraw, TheUserDataAddressIsSuppliedOnlyToAProgramThatReadsIt) {
         0xf8000941u, 0x00000009u,   // exp prim v9
         0xf80000cfu, 0x03020100u,   // exp pos0 v0..v3
         0xbf810000u});
-    EXPECT_TRUE(ngg_program_reads_user_data_address(reader, 31));
+    EXPECT_TRUE(ngg_program_reads_user_data_address(reader, 31, false));
     in.linked = reader;
     EXPECT_STREQ(realize_ngg_live_draw(in, radv()).refusal, "ngg-user-sgpr-count")
         << "31 user SGPRs + s0:s1 exceed the 32-word push budget";

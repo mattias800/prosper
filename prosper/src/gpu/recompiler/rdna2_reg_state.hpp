@@ -1,5 +1,6 @@
 // Register state and its mark helpers; private to the recompiler.
 #pragma once
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -104,7 +105,7 @@ struct RegState {
     // checked at the back edge (LoopBlanketCheck), which refuses the program when a word read as
     // lane bits on it was fabricated there (#4714, #4749 review). Each entry names the assumptions
     // (blanket_root: header pc and carried register) the word depends on.
-    std::map<int, std::set<uint64_t>> sreg_loop_blanket;
+    std::map<int, LoopRoots> sreg_loop_blanket;
     // A READFIRSTLANE/SALU generation's existing active-domain view. The global marks above
     // remain authoritative outside it; scalar writes and control-flow joins expire the view.
     struct ScalarExecScope {
@@ -114,7 +115,7 @@ struct RegState {
     std::map<int, ScalarExecScope> sreg_exec_scopes;
     std::set<std::pair<int, int>> lane_slot_merge_placeholder;
     // sreg_loop_blanket for the spill slots (rdna2_loop_blanket_words.hpp).
-    std::map<std::pair<int, int>, std::set<uint64_t>> lane_slot_loop_blanket;
+    std::map<std::pair<int, int>, LoopRoots> lane_slot_loop_blanket;
     // Whether a DATA read of an ordinary SGPR that holds nothing (absent from `sreg` and
     // `sreg_input`, no mask covering it) is the fabricated zero `operand_bits` reads it as. True in
     // every emitting shell: compute seeds its whole launch state, so absence is "never written";
@@ -150,7 +151,7 @@ struct RegState {
     // The SCC value that a compare voted from two lane masks. A mask that survives a join is
     // genuine, whatever is known of the numbers stored beside it, so this value needs no marks.
     uint32_t scc_from_lane_masks = 0;
-    std::set<uint64_t> scc_loop_blanket;
+    LoopRoots scc_loop_blanket;
     int max_vgpr = 0;   // highest statically referenced VGPR in this shader
     // Immutable raw user-data words for DIRECT descriptors. They stay absent from `sreg` so
     // descriptor provenance can still distinguish driver input from a shader overwrite, while

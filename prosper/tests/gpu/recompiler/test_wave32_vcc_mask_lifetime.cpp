@@ -93,14 +93,29 @@ TEST(Wave32VccMaskLifetime, AnActualOverwriteReplacesTheSavedHighExec) {
     interpreter(words, fixture::Words(32, 11u));   // only the preceding predicate store executes
 }
 
+// The word that was overwritten as a number is read as that number's bits, not as the older mask.
 TEST(Wave32VccMaskLifetime, NumericScratchDoesNotRetainItsOwnMask) {
+    constexpr uint32_t kNumber = 0x0badcafeu, kSource = 5;
+    auto launch = config();
+    launch.user_sgprs[kSource] = kNumber;
     for (bool writes_high : {false, true}) {
-        auto words = program(writes_high);
+        auto words = program(writes_high, kSource);
         words.erase(words.end() - 5, words.end() - 3);
         // Replace the final value producer with a read of the word just overwritten as DATA.
         const uint32_t mask = writes_high ? 107 : 106;
         words.insert(words.end() - 3, {0xd1010001u, 0x96u | (0x8bu << 9u) | (mask << 18u)});
-        EXPECT_TRUE(compile(words).module.empty()) << writes_high;
+        const auto result = compile(words, launch);
+        ASSERT_FALSE(result.module.empty()) << result.reason;
+        bpermute_oracle::Interpreter vm(result.module);
+        vm.native_subgroup_width = 64;
+        vm.supplied_push_constants = launch.user_sgprs;
+        const auto actual = vm.run(32, fixture::Words(32, 0xdeadbeefu));
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+            // EXEC is still the predicate at the second store.
+            EXPECT_EQ(actual[lane], lane < 5 || (kNumber << 4u >> lane & 1u) ? 11u : 22u)
+                << "lane " << lane << " high " << writes_high;
+        }
     }
 }
 

@@ -28,7 +28,7 @@
 #include "gpu/execute/native_graphics_source_lineage.hpp"
 #include "gpu/execute/registered_graphics_source_internal.hpp"
 #include "gpu/execute/srt_publication_dedupe.hpp"
-#include "gpu/execute/empty_scalar_buffer.hpp"
+#include "gpu/execute/empty_buffer.hpp"
 #include "gpu/execute/compute_dispatch_launch.hpp"
 #include "gpu/execute/scalar_buffer_bounds.hpp"
 #include "diagnostics/env_submit.hpp"
@@ -1188,7 +1188,10 @@ uint32_t draw_storage_formats(const ShaderResourceTable* resources) {
         env_gpu_capture_requires_portable_compute() || interactive_gpu_capture_armed() ||
         interactive_capture_bundle_active())
         return 0;
-    return device.native_storage_format_support & kDrawStorageFormats;
+    return (device.native_storage_format_support & kDrawStorageFormats) |
+           (device.guest_memory_import && device.storage_buffer_int64_atomics
+                ? kDrawImageAtomicsInGuestMemory
+                : 0u);
 }
 
 ShaderCompileKey make_shader_compile_key(
@@ -1622,7 +1625,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             resource.table_index_count == 0u;
         compiled.atomic_x2_record_count =
             atomic_x2_exact_admission ? resource.atomic_x2_record_count : 0u;
-        compiled.scalar_buffer_dword_count = resource.scalar_buffer_dword_count;
+        compiled.scalar_buffer_bounded = resource.scalar_buffer_dword_count != 0;
         compiled.scalar_buffer_contract_valid =
             !resource.scalar_buffer_dword_count ||
             shader_resource_buffer_binding_bytes(resource) != 0u;
@@ -2898,21 +2901,6 @@ static uint32_t validated_scalar_buffer_dword_count(
     const uint64_t backing_bytes =
         static_cast<uint64_t>(use.scalar_buffer_dword_count) * sizeof(uint32_t);
     return backing_bytes <= 0x10000000ull ? use.scalar_buffer_dword_count : 0u;
-}
-
-static bool zero_record_format_selectors_are_zero(const Rdna2Inst& in,
-                                                   const uint32_t descriptor_words[4]) {
-    if (in.fmt != Rdna2Format::MUBUF || in.opcode > 0x3u)
-        return false;
-    const uint32_t components = in.opcode + 1u;
-    for (uint32_t component = 0; component < components; ++component) {
-        const uint32_t selector = (descriptor_words[3] >> (component * 3u)) & 0x7u;
-        // SQ_SEL_0 and X/Y/Z/W all yield zero for an OOB record. SQ_SEL_1 yields one; 2/3 are
-        // reserved and stay fail-closed rather than acquiring an invented constant value.
-        if (selector != 0u && selector < 4u)
-            return false;
-    }
-    return true;
 }
 
 // For compute, whose buffer cache uploads what changed.
@@ -5290,8 +5278,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         // neither generalised. Opcodes verified with llvm-mc, positive control image_atomic_add ->
                         // word0 0xf0440128, byte-identical to the guest's own dword (#2275).
                         u.is_storage_image = in.opcode == 0x08 || in.opcode == 0x09 ||
-                                             in.opcode == 0x0f ||
-                                             (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
+                                             rdna2_mimg_opcode_is_atomic(in.opcode);
                         u.mimg_dim = in.mimg_dim;   // #3577: the shape the SPIR-V will declare
                         if (no_image_seed)
                             u.no_image_user_data_word = val_seed_origin[(size_t)tbase];
@@ -5543,7 +5530,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         // atomics, and an addr0 descriptor with nonzero records remain outside the
                         // marker contract.
                         const bool zero_record_format =
-                            format_load_use && zero_record_format_selectors_are_zero(in, u.v4.data());
+                            format_load_use && reads_zero_from_empty_buffer(in, u.v4[3]);
                         const bool zero_record_raw =
                             (zero_record_format || raw_buffer_use || atomic_buffer_use_32 ||
                              (format_store_use && !is_mtbuf)) &&
@@ -6841,37 +6828,8 @@ std::vector<SrtUse> add_compute_buffer_resources(
             continue;
         }
         if (u.zero_record_raw) {
-            // Re-check the producer's proof at materialization so a malformed/manually-constructed
-            // SrtUse cannot manufacture zero semantics. The resource deliberately carries only
-            // exact-PC identity; the emitter never accesses its assigned dummy binding.
-            if (u.instruction_format != UINT32_MAX || d.num_records != 0u ||
-                d.size_bytes != 0u || u.required_size != 0u)
-                continue;
-            if (u.use_pc >= dwords)
-                continue;
-            const Rdna2Inst marker_consumer =
-                rdna2_decode_one(code + u.use_pc, dwords - u.use_pc);
-            if (marker_consumer.fmt == Rdna2Format::SMEM) {
-                if (auto marker = empty_scalar_buffer_resource(u, code, dwords))
-                    table.resources.push_back(*marker);
-                continue;
-            }
-            if (marker_consumer.fmt == Rdna2Format::MUBUF && marker_consumer.opcode <= 0x3u &&
-                !zero_record_format_selectors_are_zero(marker_consumer, u.v4.data()))
-                continue;
-            ShaderResource r;
-            r.cls = ResourceClass::ConstantBuffer;
-            r.format = DataFormat::Unknown;
-            r.num_components = 0;
-            r.gpu_addr = 0;
-            r.size = 0;
-            r.stride = 0;
-            r.srt_offset = 0xFFFFFFFFu;
-            r.sgpr_base = 0xFFFFFFFFu;
-            r.fetch_pc = u.use_pc;
-            for (uint32_t component = 0; component < 4u; ++component)
-                r.swizzle[component] = (u.v4[3] >> (component * 3u)) & 0x7u;
-            table.resources.push_back(r);
+            if (auto marker = empty_buffer_resource(u, code, dwords))
+                table.resources.push_back(*marker);
             continue;
         }
         if (d.base <= 0x10000 || d.size_bytes > largest_buffer_bytes(u)) continue;
@@ -7762,9 +7720,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     continue;
                 }
                 if (u.kind == 1) {                       // constant buffer / structured-buffer V#
-                    // A genuine folded empty scalar load needs its exact-PC zero proof even when
-                    // the live V# has no backing address. Normalized null reflection is not proof.
-                    if (auto marker = empty_scalar_buffer_resource(u, code, shader_dwords)) {
+                    // A genuine folded empty buffer needs its exact-PC zero proof even when the live V#
+                    // has no backing address. Normalized null reflection is not proof.
+                    if (auto marker = empty_buffer_resource(u, code, shader_dwords)) {
                         t.resources.push_back(*marker);
                         continue;
                     }
@@ -10152,16 +10110,6 @@ struct RetainedSubmitOperation {
     uint64_t command_order;
 };
 
-bool use_per_draw_policy(const GpuState& st) {
-    static const bool force_perdraw = getenv("PROSPER_PERDRAW") != nullptr;
-    static const bool force_folded = getenv("PROSPER_FOLDED") != nullptr;
-    return force_perdraw || (!force_folded && (st.draws.size() > 1 || !st.dispatches.empty()));
-}
-
-bool retained_draw_selected(const GpuState& st, size_t index) {
-    return use_per_draw_policy(st) || index + 1 == st.draws.size();
-}
-
 enum class DispatchArgumentResolution : uint8_t { Ready, Noop, Invalid };
 
 // Indirect dispatch outcome census, reported once at teardown.
@@ -10328,8 +10276,7 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         // census is on, because extract_render_state is not free -- so an indirect operation's
         // destination is nameable.
         if (index < st.draws.size() && dropped_draw_census_enabled()) {
-            const RenderState rs = extract_render_state(
-                use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            const RenderState rs = extract_render_state(st.state_at_draw(index));
             report_dropped_draw_target(
                 rs.color0_base,
                 reason == RealizationFailureReason::RetainedDrawNotSelected ? "retained-not-selected"
@@ -10347,10 +10294,8 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         failure->reason = reason;
         return false;
     };
-    if (index >= st.draws.size() || !retained_draw_selected(st, index))
-        return note(RealizationFailureReason::RetainedDrawNotSelected);
-    const bool per_draw = use_per_draw_policy(st);
-    const GpuState& draw_state = per_draw ? st.state_at_draw(index) : st;
+    if (index >= st.draws.size()) return note(RealizationFailureReason::RetainedDrawNotSelected);
+    const GpuState& draw_state = st.state_at_draw(index);
     GpuState::Draw draw;
     const IndirectDrawResult arguments =
         resolve_indirect_draw_arguments(draw_state, st.draws[index], draw);
@@ -10996,8 +10941,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     const bool scalar_ordering =
         std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
             const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            return draw_requires_original_scalar_bank(
-                use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            return draw_requires_original_scalar_bank(st.state_at_draw(index));
         });
     // The ordered path reaches build_stage_table through realize_retained_draw rather than through
     // realize_gpustate_draws, so it needs its own sampling window or its per-draw switches fall
@@ -11019,8 +10963,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     executable.reserve(st.draws.size() + st.dispatches.size() + st.dma_copies.size() +
                        st.parser_stalls.size() + st.ordered_memory_effects.size());
     for (size_t i = 0; i < st.draws.size(); ++i)
-        if (retained_draw_selected(st, i))
-            executable.push_back({RetainedSubmitKind::Draw, i, st.draws[i].command_order});
+        executable.push_back({RetainedSubmitKind::Draw, i, st.draws[i].command_order});
     for (size_t i = 0; i < st.dispatches.size(); ++i)
         if (!direct_compute_dispatch_is_noop(st.dispatches[i]))
             executable.push_back({RetainedSubmitKind::Dispatch, i,
@@ -11136,7 +11079,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 end = std::max(at, first + 1);
                 break;
             }
-            const GpuState& state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
+            const GpuState& state = st.state_at_draw(index);
             const auto needs = owned_wave_needs(state, nullptr, executable[at].command_order);
             const bool flushes = needs.any() && !owned_waves_futile(state, needs);
             if (flushes || (scalar_ordering && draw_can_take_scalar_read_point(state))) {
@@ -11457,8 +11400,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     ComputeAuthorityBoundaryKind::Draw,
                     submit_no, operation.command_order);
                 DrawItem item;
-                const GpuState& read_state =
-                    use_per_draw_policy(st) ? st.state_at_draw(operation.index) : st;
+                const GpuState& read_state = st.state_at_draw(operation.index);
                 read_points.dependencies_ok = read_point_dependencies_ok && producer_epoch_ok &&
                                               graphics_epoch_ok && indirect_dependencies_ok;
                 // A batch that still runs would have this draw refused.
@@ -12745,7 +12687,7 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
     const auto any_draw = [&](const auto& test) {
         return std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
             const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            return test(use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+            return test(st.state_at_draw(index));
         });
     };
     // A code-free hint. The real source is classified at that later draw boundary, not here.

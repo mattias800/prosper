@@ -8603,6 +8603,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // on. Beast of Reincarnation reuses its memory for a flat image.
                 renderer_owned = is_live_render_target(r->gpu_addr);
             }
+            if (renderer_owned && !volume_seed && !dim_3d && r->depth <= 1u)
+                renderer_owned = !takes_target_memory(item, *r, bi.storage, image_descriptors[i]);
             // Exact write-only storage aliases already have a fully prepared canonical image.
             // Fold before requesting a second RTT snapshot: the owner supplies current inputs
             // and publishes the combined result, so the duplicate needs no separate preparation.

@@ -610,6 +610,52 @@ TEST(VolumeChainUpload, DepthOneChainIsStillAVolume) {
     EXPECT_FALSE(volume_layout_applies(r, 4)) << "an array is not a volume";
 }
 
+// Silent Hill 2's 64x64x64 BC1 volume with seven levels: 16x16 blocks fit the tail of a 64 KiB block,
+// which is sixteen slices deep, so the allocation is four blocks with a whole tail each.
+TEST(VolumeChainUpload, ADeepVolumeWhoseLevelZeroIsInTheTailHasATailPerSlab) {
+    const uint32_t words[8] = {0x62a97d00u, 0xca900000u, 0x000fc00fu, 0xa0960facu,
+                               0x0000003fu, 0x00700060u, 0u,          0u};
+    const DecodedImageDescriptor d = decode_image_descriptor(words);
+    ASSERT_TRUE(d.width == 64u && d.height == 64u && d.depth == 64u && d.last_level == 6u);
+    Gen5ImageFormatInfo format;
+    ASSERT_TRUE(gen5_image_format(d.format, &format));
+    const DecodedImageView view = image_base_level_view(d, format);
+    ASSERT_TRUE(view.supported);
+    EXPECT_TRUE(view.volume_chain);
+    EXPECT_FALSE(view.in_mip_tail);
+
+    ShaderResource r{};
+    r.cls = ResourceClass::Texture;
+    r.format = format.format;
+    r.img_dim = 2;
+    r.width = r.height = r.depth = 64;
+    r.tile_mode = d.tile_mode;
+    r.declared_mip_levels = 7;
+    r.mip_chain_element_width = view.chain_element_width;
+    r.mip_chain_element_height = view.chain_element_height;
+    r.mip_chain_bytes_per_block = view.chain_bytes_per_block;
+    r.mip_chain_max_level = view.chain_max_mip;
+    const MipChainPlan plan = shader_resource_block_mip_chain_plan(r, 8);
+    ASSERT_TRUE(plan.valid && mip_chain_plan_is_volume(plan));
+    EXPECT_EQ(plan.level_count, 7u);
+    EXPECT_EQ(plan.allocation_bytes, 4u * 65536u);
+
+    // Each slab in a colour of its own (equal BC1 endpoints): slice z of a level is that of slab z/16.
+    std::vector<uint8_t> guest(262144u);
+    for (size_t at = 0; at < guest.size(); at += 8) guest[at] = guest[at + 2] = at / 65536u + 1u;
+    for (uint32_t level = 0; level < 3; ++level) {
+        const size_t extent = size_t{64} >> level, slice = extent * extent * 4u;
+        std::vector<uint8_t> rgba(slice * extent);
+        ASSERT_TRUE(decode_volume_chain_level(rgba.data(), rgba.size(), plan, level, guest.data(),
+                                              guest.size(), r.tile_mode, r.format));
+        for (size_t z = 0; z < extent; ++z) {
+            const auto blue =
+                static_cast<uint32_t>(rgba[slice * z]) + static_cast<uint32_t>(rgba[slice * z + 2]);
+            EXPECT_EQ((blue * 31u + 127u) / 255u, z / 16u + 1u) << "level " << level << " z " << z;
+        }
+    }
+}
+
 // Kena's 256x256x256 BC1 cloud noise with nine levels: its layout is counted in blocks.
 TEST(VolumeChainUpload, ABlockCompressedChainIsPlacedInBlocks) {
     const uint32_t words[8] = {0x502d7e00u, 0xca900000u, 0x003fc03fu, 0xa0980facu,

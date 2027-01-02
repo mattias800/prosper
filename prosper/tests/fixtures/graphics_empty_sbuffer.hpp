@@ -2,7 +2,7 @@
 // and strict vertex/fragment SPIR-V validation. No resource is inferred from reflection defaults.
 #pragma once
 
-#include "gpu/execute/empty_scalar_buffer.hpp"
+#include "gpu/execute/empty_buffer.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 
 #include <cstdint>
@@ -37,8 +37,7 @@ inline prosper::gpu::ShaderResourceTable folded_resources(const std::vector<uint
     prosper::gpu::resolve_dynamic_fetch(words.data(), words.size(), nullptr, 0u, 0u, &uses);
     prosper::gpu::ShaderResourceTable table;
     for (const auto& use : uses)
-        if (auto marker =
-                prosper::gpu::empty_scalar_buffer_resource(use, words.data(), words.size()))
+        if (auto marker = prosper::gpu::empty_buffer_resource(use, words.data(), words.size()))
             table.resources.push_back(*marker);
     return table;
 }

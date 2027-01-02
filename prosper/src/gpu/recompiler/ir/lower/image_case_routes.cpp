@@ -98,8 +98,8 @@ bool ImageCaseRoutes::lower() {
     //
     // Opcodes verified by assembling each with llvm-mc, positive control image_atomic_add ->
     // word0 0xf0440128, byte-identical to the dword decoded from the guest here.
-    const bool storage_only_op = in.opcode == 0x08 || in.opcode == 0x09 || in.opcode == 0x0f ||
-                                 (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
+    const bool storage_only_op =
+        in.opcode == 0x08 || in.opcode == 0x09 || rdna2_mimg_opcode_is_atomic(in.opcode);
     const ImageResourceRequirement image_requirement =
         storage_only_op                            ? ImageResourceRequirement::StorageOnly
         : (in.opcode == 0x00 || in.opcode == 0x0e) ? ImageResourceRequirement::Either

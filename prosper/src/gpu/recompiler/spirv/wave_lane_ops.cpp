@@ -63,4 +63,36 @@ uint32_t SpirvCompute::ds_bpermute_b32(uint32_t address, uint32_t value, uint32_
     }
     return sel(valid, shuffled, uconst(0));
 }
+
+uint32_t SpirvCompute::ds_permute_b32(uint32_t address, uint32_t value, uint32_t active,
+                                      uint32_t offset, uint32_t event) {
+    // RDNA2 ISA 10.4.4: every active lane, in ascending order, writes DATA0 to the temporary of lane
+    // ((ADDR + OFFSET) >> 2) & 31 of its own 32-lane half, so the highest sender wins. The temporaries
+    // start at zero.
+    mark_subgroup_min32();
+    const uint32_t lane = subgroup_local_id();
+    const uint32_t receiver = ibin(Op_ShiftRightLogical, ibin(Op_IAdd, address, offset), uconst(2));
+    const uint32_t upper =
+        native_subgroup_size == 64 ? ucmp(Op_UGreaterThanEqual, lane, uconst(32)) : 0;
+    const auto lanes_where = [&](uint32_t condition) {
+        const uint32_t low = native_wave_ballot_half(condition, 0);
+        return upper ? sel(upper, native_wave_ballot_half(condition, 1), low) : low;
+    };
+    const auto bit_set = [&](uint32_t word, uint32_t bit) {
+        return ucmp(Op_INotEqual, ibin(Op_BitwiseAnd, word, uconst(1u << bit)), uconst(0));
+    };
+    // The lanes whose receiver is this lane: one ballot per bit of the number.
+    uint32_t senders = lanes_where(active);
+    for (uint32_t bit = 0; bit < 5; ++bit) {
+        const uint32_t set = lanes_where(bit_set(receiver, bit));
+        senders = ibin(Op_BitwiseAnd, senders, sel(bit_set(lane, bit), set, iun(Op_Not, set)));
+    }
+    uint32_t valid = ucmp(Op_INotEqual, senders, uconst(0));
+    // The highest set bit of zero is all ones. Keep the shuffle index a lane of the wave.
+    const uint32_t last = ibin(Op_BitwiseAnd, find_umsb(senders), uconst(31));
+    const uint32_t source_lane = ibin(Op_BitwiseOr, ibin(Op_BitwiseAnd, lane, uconst(~31u)), last);
+    const uint32_t sent = subgroup_shuffle(value, source_lane);
+    if (event) valid = land(valid, ucmp(Op_IEqual, subgroup_shuffle(event, source_lane), event));
+    return sel(valid, sent, uconst(0));
+}
 }   // namespace prosper::gpu

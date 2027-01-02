@@ -27,6 +27,7 @@ bool native_compute_launches_full_waves(const SpirvCompute& b) {
 }
 
 bool native_compute_knows_entry_exec(const SpirvCompute& b) {
+    if (b.absent_lanes_run) return false;   // the host's lanes are more than the launch's
     if (native_compute_launches_full_waves(b)) return true;
     // CONFIDENCE: HIGH -- the shell runs the program in no other invocation (guard_invocations), so
     // what the host subgroup has is what the guest wave starts with: in a dispatch sized in threads,
@@ -57,7 +58,9 @@ bool saved_mask_physical_launch_matches_original(const SpirvCompute& b) {
     if (b.is_fragment) return true;
     // Captured before any physical consumer and retained after Bool-copy revocation. A
     // compute-shaped builder relabelled into another entry domain cannot reuse these facts.
-    return !b.native_compute_physical_entry_expired && native_compute_has_complete_entry(b) &&
+    // Every lane of the wave takes part in both, whatever EXEC the launch gives it.
+    return !b.native_compute_physical_entry_expired &&
+           (native_compute_has_complete_entry(b) || b.absent_lanes_run) &&
            native_vcc_copy_execution_domain_matches(b) &&
            b.guest_compute_launch == b.saved_mask_original_compute_launch;
 }

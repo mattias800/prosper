@@ -149,10 +149,16 @@ TEST(AddtidSpillCases, APartialSpillInStructuredCodeIsNotEveryLanes) {
     accepted_structured(cat({kNarrow, kSpillV6, kReload, kRestore}));
 }
 
+// No launch loads s60, so the slot holds any word: the reload says that it does.
 TEST(AddtidSpillCases, AMissingWordIsNotReloadedAsGenuine) {
-    refused(cat({kV5Missing, kSpillV5, kNewCase, kReload}));
-    // It replaces a genuine one in its own lanes only, but the facts do not say in which.
-    refused(cat({kSpillV6, kNarrow, kV5Missing, kSpillV5, kNewCase, kRestore, kReload}));
+    // In the second it replaces a genuine one in some lanes; the others keep theirs (record_addtid_spill).
+    for (const Words& body :
+         {cat({kV5Missing, kSpillV5, kNewCase, kReload}),
+          cat({kSpillV6, kNarrow, kV5Missing, kSpillV5, kNewCase, kRestore, kReload})}) {
+        const auto result = compile(body);
+        ASSERT_FALSE(result.module.empty()) << result.reason;
+        EXPECT_GT(arbitrary_placeholder_reads(result.module).spill_reload, 0u);
+    }
 }
 
 TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {

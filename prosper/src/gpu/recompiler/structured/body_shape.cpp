@@ -110,7 +110,7 @@ bool compute_loops_admitted(const std::vector<Rdna2Inst>& ins, const std::vector
             const bool ds_wave_collective =
                 in.fmt == Rdna2Format::DS &&
                 (in.opcode == 0x35 || in.opcode == 0x3d || in.opcode == 0x3e ||
-                 in.opcode == kDsOpcodeBpermuteB32);
+                 ds_opcode_is_lane_permute(in.opcode));
             // SCC is architectural scalar control, so an SCC loop executes ordinary LDS
             // effects uniformly within each guest wave just like the existing CountedLoop
             // path. EXEC/VCC loops retain their per-invocation approximation: only ordinary

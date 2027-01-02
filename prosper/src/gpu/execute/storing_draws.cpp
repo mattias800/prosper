@@ -192,13 +192,13 @@ bool has_restart_index(const GpuState& state, const DrawIndexSource& indices, ui
 }
 
 // The user registers that the program starts with. More than it reads do no harm.
-uint32_t user_registers(const GpuState& state, const SourceProgram& source) {
+uint32_t user_registers(const GpuState& state, const SourceProgram& source, bool wave32) {
     const uint32_t count =
         gs_loaded_user_sgprs(reg(state.sh, P::SPI_SHADER_PGM_RSRC2_GS), source.user_data_end);
     const uint32_t all = std::max(count, source.user_data_end);
     return all <= Registers::kMostGuestUser
                ? all
-               : ngg_program_user_sgprs(source.words, count, source.user_data_end);
+               : ngg_program_user_sgprs(source.words, count, source.user_data_end, wave32);
 }
 
 Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgram& source) {
@@ -219,7 +219,7 @@ Converted convert(const GpuState::Draw& draw, const GpuState& state, SourceProgr
     VertexStoreLaunch launch;
     launch.indexed = draw.indexed;
     launch.wave32 = stages.gs_wave32();
-    launch.guest_user_registers = user_registers(state, source);
+    launch.guest_user_registers = user_registers(state, source, launch.wave32);
     uint32_t user_data[2] = {};
     if (!read_ngg_user_data_address(state, user_data))
         if (const auto pc = program_reads_user_data_address(*source.words)) {
@@ -304,12 +304,21 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
         if (pixel && pixel->stores && !pixel_shader_cannot_affect_draw(*draw.state, true)) {
             const bool both = vertex && vertex->stores;
             RenderState alone = render;
-            if (both || !draw_without_targets(alone))
+            if (both || !draw_without_targets(alone)) {
+                static std::atomic<int> reports{0};
+                if (!both && reports.fetch_add(1) < 16)
+                    std::fprintf(stderr,
+                                 "[storing-draw] ps=0x%llx has no target to take its size from: "
+                                 "scissor=%d (%d,%d)-(%d,%d)\n",
+                                 static_cast<unsigned long long>(render.ps_addr),
+                                 render.has_scissor, render.scissor_left, render.scissor_top,
+                                 render.scissor_right, render.scissor_bottom);
                 note_lost_draw_program("ps", render.ps_addr,
                                        both ? "stores-without-target:both-programs"
                                             : "stores-without-target:no-scissor");
-            else
+            } else {
                 draw.only_pixels_store = true;
+            }
         }
         if (!vertex || !vertex->stores) {
             stays();
@@ -334,8 +343,9 @@ void run_storing_draws_as_dispatches(GpuState& submit) {
 }
 
 bool draw_without_targets(RenderState& render) {
-    // The renderer makes an image of that size, which nobody sees.
-    constexpr int32_t kLargest = 4096;
+    // The pass has that size and no image at all. Nanite draws its virtual shadow maps, whose pages lie
+    // anywhere in a pool, with a scissor of 16384.
+    constexpr int32_t kLargest = 16384;   // maxFramebufferWidth of desktop devices
     if (!render.has_scissor || render.scissor_right <= 0 || render.scissor_bottom <= 0 ||
         render.scissor_right > kLargest || render.scissor_bottom > kLargest)
         return false;

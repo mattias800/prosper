@@ -175,9 +175,10 @@ struct GpuRetileParameters {
                    initialize_tail(r, bpe, limits);
         if (shader_resource_in_volume_chain(r)) return false;   // interleaved with its other levels
         if (volume) return initialize_volume(r.width, r.height, r.depth, bpe, r.tile_mode, limits);
-        if (!array && (r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw4KbS) ||
-                       (bpe < 4 && r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw64KbS))))
-            return initialize_standard_plane(r.width, r.height, bpe, r.tile_mode, limits);
+        if (r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw4KbS) ||
+            (!array && bpe < 4 && r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw64KbS)))
+            return initialize_standard_plane(r.width, r.height, array ? r.depth : 1u, bpe,
+                                             r.tile_mode, limits);
         if (bpe < 4)
             return initialize_packed_array(r.width, r.height, array ? r.depth : 1u, bpe,
                                            r.tile_mode, limits);
@@ -243,17 +244,17 @@ struct GpuRetileParameters {
         return initialize_blocks(width, height, depth, bpe, equation, {bw, bh, bd, bits}, packed,
                                  limits);
     }
-    bool initialize_standard_plane(uint32_t width, uint32_t height, uint32_t bpe, uint32_t mode,
-                                   const VkPhysicalDeviceLimits& limits) {
+    bool initialize_standard_plane(uint32_t width, uint32_t height, uint32_t layers, uint32_t bpe,
+                                   uint32_t mode, const VkPhysicalDeviceLimits& limits) {
         *this = {};
         std::array<uint32_t, 16> equation{};
         uint32_t bw = 0, bh = 0, bits = 0;
-        if (!width || !height ||
+        if (!width || !height || !layers ||
             !prosper::gpu::tile_plane_standard_equation(mode, bpe, equation, bw, bh, bits))
             return false;
         const bool packed = bpe < 4;   // the kernel stores whole words of horizontal neighbours
         if (packed && width % (4 / bpe)) return false;
-        return initialize_blocks(width, height, 1, bpe, equation, {bw, bh, 1, bits}, packed,
+        return initialize_blocks(width, height, layers, bpe, equation, {bw, bh, 1, bits}, packed,
                                  limits);
     }
     // The layers of an array of whole words: slices one texel deep, each tiled as a plane.

@@ -7,6 +7,7 @@
 //    256 ..   511  a vector register; + kArbitraryOutsideRootOffset for its arbitrary-outside root
 // 0x8000 .. 0xbfff a spill slot, VGPR * 64 + lane
 // 0xc000           SCC
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
@@ -20,7 +21,7 @@
 namespace prosper::gpu {
 
 using LaneSlotKey = std::pair<int, int>;   // VGPR, lane
-using LaneSlotBlankets = std::map<LaneSlotKey, std::set<uint64_t>>;
+using LaneSlotBlankets = std::map<LaneSlotKey, LoopRoots>;
 
 inline constexpr int kVectorBlanketBase = 256;
 // A confined arbitrary header word owes two things: its owner's lanes are defined (its ordinary
@@ -60,10 +61,9 @@ void join_lane_slot_marks(RegState& rs, const std::set<LaneSlotKey>& other,
 ScalarSourceMarks scc_marks(const RegState& rs);
 
 // Adds the slots and the SCC that are defined, or assumed defined, before a loop.
-void assume_carried_slots_and_scc(const RegState& preheader,
-                                  std::map<int, std::set<uint64_t>>& carried);
+void assume_carried_slots_and_scc(const RegState& preheader, std::map<int, LoopRoots>& carried);
 // The header's marks of SCC and of every slot the loop [lo, hi) writes.
 void mark_carried_slots_and_scc(RegState& rs, const std::vector<Rdna2Inst>& ins, uint32_t lo,
-                                uint32_t hi, const std::map<int, std::set<uint64_t>>& carried);
+                                uint32_t hi, const std::map<int, LoopRoots>& carried);
 
 }   // namespace prosper::gpu

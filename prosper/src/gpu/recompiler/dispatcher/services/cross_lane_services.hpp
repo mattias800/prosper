@@ -58,9 +58,10 @@ struct SwizzleService {
     void emit_phase(DispatchEmission& e) const;
 };
 
-// DS_BPERMUTE_B32: a case publishes its data, target address and event tag.
+// DS_BPERMUTE_B32 and DS_PERMUTE_B32: a case publishes its data, lane address and event tag.
 struct BpermuteService {
     bool present = false;
+    uint32_t scatter_var = 0;   // the pending one is DS_PERMUTE_B32; only where both are used
     uint32_t pending_var = 0;
     uint32_t active_var = 0;
     uint32_t address_var = 0;

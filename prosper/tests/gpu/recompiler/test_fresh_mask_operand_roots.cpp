@@ -201,8 +201,7 @@ struct DistinctOwners {
         compare = rdna2_decode_one(&word, 1);
     }
 };
-const std::set<uint64_t>& test_roots(const RegState&, const ScalarSourceMarks& marks,
-                                     uint32_t exec) {
+const LoopRoots& test_roots(const RegState&, const ScalarSourceMarks& marks, uint32_t exec) {
     return marks.scoped_complete_word && marks.outside_exec == exec ? marks.scoped_blanket_roots
                                                                     : marks.blanket_roots;
 }
@@ -255,7 +254,7 @@ TEST(FreshMaskOperandRoots, BothWordsOfBothWideOperandsRemainObserved) {
     const auto compare = rdna2_decode_one(&packet, 1);
     const auto roots = predicate_operand_roots(registers, compare, &test_roots);
     ASSERT_TRUE(roots.has_value());
-    const auto values = roots.value_or(std::set<uint64_t>{});
+    const auto values = roots.value_or(LoopRoots{});
     EXPECT_EQ(values.size(), 4u);
     for (int word = 2; word <= 5; ++word)
         EXPECT_TRUE(values.contains(blanket_root(5, 256 + word))) << word;

@@ -271,6 +271,7 @@ std::vector<uint32_t> recompile_once(const uint32_t* linked_code, size_t dwords,
             seed_placeholder_origins(rs, ins, &loaded, false);
             rs.vector_wave_size = width;
         }
+        configure_merged_ngg_placeholder_origins(rs);
         b.placeholder_origin_program =
             rs.placeholder_origin_program;   // for the dispatcher's cases
     }
@@ -393,6 +394,8 @@ std::vector<uint32_t> recompile_once(const uint32_t* linked_code, size_t dwords,
         std::string detail = emit_refusal.empty() ? std::string() : "cause=" + emit_refusal;
         if (diagnostic.program_address) {
             const std::string inner = pending_reject_reason(diagnostic.program_address);
+            // A pair that is a mask on one path and two dwords on the other: as dwords it has one form.
+            missing_mask_words |= inner.ends_with("wave64-ambiguous-mask-read");
             if (!inner.empty())
                 detail += (detail.empty() ? "" : " ") + std::string("inner=") + inner;
         }

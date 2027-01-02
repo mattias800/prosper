@@ -144,6 +144,13 @@ using RendererLayerWritebackFn = std::function<void(const ShaderResource& textur
 void set_renderer_layer_writeback(RendererLayerWritebackFn fn);
 void write_back_renderer_layers(const ShaderResource& texture);
 
+// The live renderer: whether `view` has to take guest memory although the renderer holds a target at
+// its address, because it sees that memory as other texels. Memory then has the target's bytes, unless
+// the program does not read them (shared/live/target_memory_reuse.hpp).
+using RendererMemoryReuseFn = std::function<bool(const ShaderResource& view, bool reads)>;
+void set_renderer_memory_reuse(RendererMemoryReuseFn fn);
+bool view_takes_memory_of_renderer_target(const ShaderResource& view, bool reads);
+
 // The compute binding gate. `guest_bytes_needed` is false only for a binding the renderer can serve
 // from its current 2D representation. Returns nullptr to admit the binding, else the skip reason.
 const char* compute_renderer_volume_refusal(uint64_t gpu_addr, uint64_t bytes,

@@ -319,6 +319,7 @@ static const std::vector<KnownGap> kKnownGaps = {};
 // deliberate entry here can exempt one, and it has to say why.
 struct NotAnEmitter { const char* name; const char* why; };
 static const NotAnEmitter kNotEmitters[] = {
+    {"changed", "constants that got a new value (gpu/diagnostics/draw_constant_watch.hpp)"},
     {"inline_shader_calls",
      "guest words (gpu/recompiler/shader_call_inline.hpp), translated later"},
     {"link_shader_calls", "guest words (gpu/execute/shader_call_link.hpp), translated later"},
@@ -1488,7 +1489,7 @@ int main(int argc, char** argv) {
         namespace empty = prosper::test::graphics_empty_sbuffer;
         const auto code = empty::program(pixel, 0xcu);
         const auto table = empty::folded_resources(code);
-        dump(dir, pixel ? "fragment_empty_scalar_buffer_x16" : "vertex_empty_scalar_buffer_x16",
+        dump(dir, pixel ? "fragment_empty_buffer_x16" : "vertex_empty_buffer_x16",
              pixel ? recompile_fragment(code.data(), code.size(), &table)
                    : recompile_vertex(code.data(), code.size(), &table));
     }

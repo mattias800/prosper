@@ -2,6 +2,8 @@
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
 namespace prosper::gpu::dispatcher {
@@ -13,12 +15,14 @@ namespace {
 // CONFIDENCE: HIGH -- a scalar without a value is stored as zero (RegisterVariables::initialize),
 // which hardware need not hold, and a placeholder mark says the same of one with a value. The words
 // of a bound descriptor are the launch's until something writes them.
-WordFact scalar_entry(const RegState& rs, int reg, const std::set<int>& direct_descriptors) {
+WordFact scalar_entry(const RegState& rs, int reg, const std::set<int>& direct_descriptors,
+                      const std::set<int>& unloaded) {
     const bool bound = direct_descriptors.contains(reg) && !rs.sreg_written.contains(reg);
     const bool held = rs.sreg.contains(reg) || rs.sreg_input.contains(reg);
-    WordFact fact =
-        uniform_fact(bound || (held && !sreg_word_may_be_fabricated(rs, reg)) ? Validity::Defined
-                                                                              : Validity::Hard);
+    const bool defined = bound || (held && !sreg_word_may_be_fabricated(rs, reg));
+    WordFact fact = uniform_fact(defined                  ? Validity::Defined
+                                 : unloaded.contains(reg) ? Validity::Arbitrary
+                                                          : Validity::Hard);
     fact.loaded = rs.sreg_memory_pattern.contains(reg);
     return fact;
 }
@@ -82,12 +86,23 @@ WordFactOptions region_options(const RegState& initial, uint32_t wave_size) {
 
 }   // namespace
 
+std::set<int> unloaded_scalars_at(const RegState& initial, uint32_t pc) {
+    std::set<int> unloaded;
+    if (!arbitrary_placeholder_retry_active() || !initial.placeholder_origin_program)
+        return unloaded;
+    for (int reg = 0; reg <= kVccWord + 1; ++reg)
+        if (placeholder_roots_are_unloaded(placeholder_roots_before(
+                *initial.placeholder_origin_program, pc, {{PlaceholderFile::Scalar, reg}})))
+            unloaded.insert(reg);
+    return unloaded;
+}
+
 RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
-                         const std::set<int>& direct_descriptors) {
+                         const std::set<int>& direct_descriptors, const std::set<int>& unloaded) {
     RegionEntry entry;
     entry.options = region_options(initial, wave_size);
     for (int reg = 0; reg <= kM0Word; ++reg)
-        entry.words[scalar_word(reg)] = scalar_entry(initial, reg, direct_descriptors);
+        entry.words[scalar_word(reg)] = scalar_entry(initial, reg, direct_descriptors, unloaded);
     add_masks(initial, wave_size, entry);
     // CONFIDENCE: HIGH -- every shell starts with a false VCC mask and SCC of its own making, which
     // no launch provides, and RegState does not say whether an id is that false, was merged with it

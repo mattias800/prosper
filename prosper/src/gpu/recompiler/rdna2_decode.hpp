@@ -263,7 +263,12 @@ inline constexpr uint32_t kVop3OpcodeBfmB32 = 0x363;
 // literals.
 inline constexpr uint32_t kDsOpcodeWriteAddtidB32 = 0xb0;
 inline constexpr uint32_t kDsOpcodeReadAddtidB32 = 0xb1;
+inline constexpr uint32_t kDsOpcodePermuteB32 = 0xb2;
 inline constexpr uint32_t kDsOpcodeBpermuteB32 = 0xb3;
+// The two that move a dword between the lanes of a wave by an address in a VGPR: to it, and from it.
+inline constexpr bool ds_opcode_is_lane_permute(uint32_t opcode) {
+    return opcode == kDsOpcodePermuteB32 || opcode == kDsOpcodeBpermuteB32;
+}
 inline constexpr uint32_t kDsOpcodeSwizzleB32 = 0x35;
 inline constexpr uint32_t kDsOpcodeMinF32 = 0x12;
 inline constexpr uint32_t kDsOpcodeMaxF32 = 0x13;
@@ -360,6 +365,12 @@ bool rdna2_instruction_may_write_memory(const Rdna2Inst& in);
 // register number must not be taken for a read. FAIL-CLOSED for opcodes it does not know: they are
 // reported as sampled. Non-MIMG instructions return false.
 bool rdna2_mimg_reads_sampler(const Rdna2Inst& in);
+inline constexpr uint32_t kMimgOpcodeAtomicCmpSwap = 0x10;
+// IMAGE_ATOMIC_*: the integer forms that prosper translates. One list for whoever must tell such an
+// image from a sampled one.
+constexpr bool rdna2_mimg_opcode_is_atomic(uint32_t opcode) {
+    return opcode >= 0x0fu && opcode <= 0x1au && opcode != 0x13u;
+}
 // `full` is a `rdna2_walk` prefix ending at its first s_endpgm. Compilers place a divergent early-out
 // (discard, kill) AFTER that end and branch to it from the body, so a branch target can name code the
 // walk never decoded. Decode every block reachable through such a target and append it to `full`.

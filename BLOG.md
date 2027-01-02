@@ -19,6 +19,22 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2027-01-02
+
+### Silent Hill 2 draws its opening cutscene
+
+James, the car park and the lake are there now where the cutscene was black, but the fog is far too thick and hides most of it ([tracker](https://github.com/mattias800/prosper/issues/4024)).
+
+![Silent Hill 2, James in the car park](assets/screenshots/silent-hill-2-cutscene-car-park-20270102.webp)
+![Silent Hill 2, looking out over the lake](assets/screenshots/silent-hill-2-cutscene-lake-20270102.webp)
+![Silent Hill 2, James in the fog](assets/screenshots/silent-hill-2-cutscene-james-20270102.webp)
+
+### 007 First Light is at its title screen after three minutes
+
+It used to spend most of its time with prosper translating its shaders; that now takes 25 seconds instead of 91 ([tracker](https://github.com/mattias800/prosper/issues/4021)).
+
+![007 First Light, title screen](assets/screenshots/007-first-light-title-20270102.webp)
+
 ## 2027-01-01
 
 ### Ninja Gaiden 4 shows its first fight

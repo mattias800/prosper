@@ -243,9 +243,6 @@ TEST(IrVectorCarryExecution, Wave32CarryInFromVccHiReadsItsOneWord) {
 // The carry-in route must not read a Wave32 VCC_HI that holds scalar DATA through VCC_LO's
 // predicate. VCC_HI = -1 is a carry-in of 1 in every lane, while VCC_LO holds a carry that is 0 in
 // some active lanes, so reading rs.vcc for VCC_HI gives a different D there (the positive control).
-// The route has no data-to-mask projection, so it refuses; before #5202 the fresh-mask proof
-// refused first, on the never-written word above VCC_HI, which hid the fallback. A lowering that
-// learns the projection must replace this with a check against lane_d(..., 1).
 TEST(IrVectorCarryExecution, Wave32CarryInFromVccHiDataIsNotReadAsVccLo) {
     constexpr uint32_t kSMovVccHiAllOnes = 0xbeeb03c1u;   // s_mov_b32 vcc_hi, -1
     for (const VectorCarryDef* def : vop3_carry_in_defs()) {
@@ -260,7 +257,11 @@ TEST(IrVectorCarryExecution, Wave32CarryInFromVccHiDataIsNotReadAsVccLo) {
         }
         ASSERT_GT(visible, 0u);
         const auto run = run_vector_op_per_lane(program, in, 32);
-        EXPECT_FALSE(run.error.empty()) << "VCC_HI data was lowered as a lane mask";
+        ASSERT_TRUE(run.error.empty()) << run.error;
+        ASSERT_EQ(run.d.size(), in.lanes());
+        for (size_t lane = 0; lane < in.lanes(); ++lane)
+            ASSERT_EQ(run.d[lane], lane_d(*def, in, lane, 1u))
+                << "lane " << lane << " active " << in.active[lane];
     }
 }
 

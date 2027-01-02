@@ -31,6 +31,7 @@ bool ImageStorageRoutes::lower() {
     uint16_t spirv_atomic = 0;
     switch (in.opcode) {
         case 0x0f: spirv_atomic = Op_AtomicExchange; break;
+        case kMimgOpcodeAtomicCmpSwap: spirv_atomic = Op_AtomicCompareExchange; break;
         case 0x11: spirv_atomic = Op_AtomicIAdd; break;
         case 0x12: spirv_atomic = Op_AtomicISub; break;
         case 0x14: spirv_atomic = Op_AtomicSMin; break;
@@ -43,6 +44,7 @@ bool ImageStorageRoutes::lower() {
         default: break;
     }
     const bool is_atomic = spirv_atomic != 0;
+    const bool compare_swap = spirv_atomic == Op_AtomicCompareExchange;
     if (!is_ld && !is_st && !is_atomic) { return refuse_here(); }
     uint32_t dim, ncoord;
     bool arrayed = false, ms = false;
@@ -93,9 +95,9 @@ bool ImageStorageRoutes::lower() {
     // load/store siblings had already been generalised over the layer while the atomic
     // had not. `res->depth` is the layer COUNT for an arrayed view, so it is required to
     // be exactly 1 only in the non-arrayed case.
-    // A volume is indexed the same way, slice by slice; only the compute backend stages one.
+    // A volume is indexed the same way, slice by slice.
     const bool atomic_layered = (in.mimg_dim == SQ_DIM_2D_ARRAY && arrayed && !ms) ||
-                                (in.mimg_dim == SQ_DIM_3D && res->img_dim == 2u && b.is_compute);
+                                (in.mimg_dim == SQ_DIM_3D && res->img_dim == 2u);
     // #2265: the RESOURCE half is now shader_resource_supports_atomic_image_buffer,
     // shared with the descriptor validator and the backend materialization. Those three
     // had drifted -- #2272 widened this gate over the array layer and left the other
@@ -105,14 +107,21 @@ bool ImageStorageRoutes::lower() {
     // A 64-bit texel is one operand: VDATA holds its low word and the next VGPR its high word. Unreal's
     // Nanite rasterizes into such an image with IMAGE_ATOMIC_UMAX, depth in the high word.
     const bool wide_atomic = is_atomic && shader_resource_atomic_texel_bytes(*res) == 8;
-    if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
-                      in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic ? 3u : 1u) ||
-                      (wide_atomic && !(b.is_compute && b.storage_buffer_int64_atomics)) ||
-                      arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
-                      (res->img_dim == SQ_DIM_3D) != (in.mimg_dim == SQ_DIM_3D) ||
-                      // Only the compute backend marks the metadata uncompressed afterwards.
-                      (res->compression_enabled && !b.is_compute) ||
-                      !shader_resource_supports_atomic_image_buffer(*res))) {
+    // A draw does so only in the guest's own bytes, and only with 64-bit texels: an image of 32-bit ones
+    // is copied home where the guest's memory cannot be bound, and is loaded and stored as well.
+    const bool atomic_buffer =
+        is_atomic && (b.is_compute || (wide_atomic && b.draw_atomics_in_guest_memory &&
+                                       atomic_image_guest_layout(*res).has_value()));
+    if (is_atomic &&
+        ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
+         in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic || compare_swap ? 3u : 1u) ||
+         (wide_atomic && compare_swap) ||   // four words of data
+         (wide_atomic && !(atomic_buffer && b.storage_buffer_int64_atomics)) ||
+         arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
+         (res->img_dim == SQ_DIM_3D) != (in.mimg_dim == SQ_DIM_3D) ||
+         // Only the compute backend marks the metadata uncompressed afterwards.
+         (res->compression_enabled && !b.is_compute) ||
+         !shader_resource_supports_atomic_image_buffer(*res))) {
         log_recompile_diagnostic(
             b.diagnostic, "atomic-image-refused", "alu",
             "pc=%u instruction{dim=%u dmask=0x%x unorm=%d d16=%d len=%u} image{addr=0x%llx "
@@ -162,9 +171,8 @@ bool ImageStorageRoutes::lower() {
                              native_uint_storage_image_supported(
                                  res->format, components, res->srgb,
                                  (b.native_storage_format_support & native_support_bit) != 0);
-    const bool compute_atomic_buffer = is_atomic && b.is_compute;
-    if (compute_atomic_buffer) {
-        if (!b.declare_compute_atomic_image_buffer(res->binding)) { return refuse_here(); }
+    if (atomic_buffer) {
+        if (!b.declare_atomic_image_buffer(res->binding)) { return refuse_here(); }
     } else {
         const bool native_r32ui = is_atomic;
         b.declare_storage_image(res->binding, dim, arrayed, ms, native_float,
@@ -226,6 +234,8 @@ bool ImageStorageRoutes::lower() {
         const int vd = in.dst.value;
         const uint32_t old = vreg_old(b, rs, vd);
         const uint16_t atomic_op = spirv_atomic;
+        // The next VGPR holds what a compare-and-swap expects to find.
+        const uint32_t expected = compare_swap ? vread(vd + 1) : 0;
         uint32_t result;
         if (wide_atomic) {
             const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
@@ -242,7 +252,7 @@ bool ImageStorageRoutes::lower() {
             }
             return true;
         }
-        if (compute_atomic_buffer) {
+        if (atomic_buffer) {
             // The buffer holds the guest bytes (atomic_image_guest_layout), or layers tightly packed
             // in layer-major order. The layer MUST be in the bound as well as the
             // index: Vulkan leaves an out-of-bounds image atomic undefined, robust
@@ -262,11 +272,13 @@ bool ImageStorageRoutes::lower() {
                                                  atomic_image_guest_layout(*res));
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
-            result = b.cbuf_atomic_rtn(atomic_op, texel.index, vread(vd), res->binding, true,
-                                       active, old);
+            result = compare_swap ? b.cbuf_atomic_compare_swap_rtn(texel.index, vread(vd), expected,
+                                                                   res->binding, true, active, old)
+                                  : b.cbuf_atomic_rtn(atomic_op, texel.index, vread(vd),
+                                                      res->binding, true, active, old);
         } else {
             result = b.image_atomic_u32(atomic_op, res->binding, ncoord, coords, vread(vd),
-                                        rs.exec_narrowed, rs.exec, old);
+                                        rs.exec_narrowed, rs.exec, old, expected);
         }
         if (in.mimg_glc) rs.vreg[vd] = result;
     }

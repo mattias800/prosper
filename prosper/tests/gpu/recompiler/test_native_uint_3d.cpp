@@ -86,11 +86,17 @@ TEST(NativeUint3dContract, CapabilitiesPreserveCaptureBitsAndSeparateDimensions)
         EXPECT_EQ(actual & seen, 0u);
         seen |= actual;
     }
-    // The packed 10-bit unsigned format is 2D only.
+    // No bits were left for the others: theirs stand for 2D and 3D.
+    for (const auto* formats : {&fixture::shared_bit_formats, &fixture::copied_formats})
+        for (const auto& format : *formats) {
+            EXPECT_EQ(native_storage_format_support_bit(format.format, format.components),
+                      format.capability);
+            EXPECT_EQ(native_storage_3d_format_support_bit(format.format, format.components),
+                      format.capability);
+        }
     const uint32_t packed = native_storage_format_support_bit(DataFormat::Uint2_10_10_10, 4);
     EXPECT_EQ(packed, 1u << 29);
     EXPECT_EQ(packed & seen, 0u);
-    EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint2_10_10_10, 4), 0u);
     const uint32_t unorm16 = native_storage_format_support_bit(DataFormat::Unorm16, 4);
     EXPECT_EQ(unorm16, 1u << 30);
     const uint32_t wide = native_storage_format_support_bit(DataFormat::Uint8, 2);
@@ -100,10 +106,6 @@ TEST(NativeUint3dContract, CapabilitiesPreserveCaptureBitsAndSeparateDimensions)
     EXPECT_EQ(seen | packed | unorm16 | wide, kNativeStorageFormatSupportMask);
     EXPECT_EQ(native_storage_format_support_bit(DataFormat::Unorm2_10_10_10, 4), 1u << 24);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Float16, 4), 1u << 15);
-    EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint16, 4), 0u);
-    EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint8, 2), 0u);
-    EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Unorm2_10_10_10, 4), 0u);
-    EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Unorm16, 4), 0u);
 }
 
 TEST(NativeUint3dContract, InstructionsReallyUseThreeCoordinates) {

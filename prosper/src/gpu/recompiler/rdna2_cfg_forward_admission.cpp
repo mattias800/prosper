@@ -205,7 +205,7 @@ bool wave_vcc_region_admissible(const std::vector<Rdna2Inst>& ins, uint32_t bran
         if (r.pc <= branch_pc) continue;
         const bool ds_wave_collective =
             r.fmt == Rdna2Format::DS && (r.opcode == 0x35 || r.opcode == 0x3d || r.opcode == 0x3e ||
-                                         r.opcode == kDsOpcodeBpermuteB32);
+                                         ds_opcode_is_lane_permute(r.opcode));
         if ((r.fmt == Rdna2Format::SOPP && r.opcode == 0x0a) || ds_wave_collective ||
             (r.fmt == Rdna2Format::VOP3 && (r.opcode == 0x365 || r.opcode == 0x366))) {
             forward_if_refuse(why, "vcc branch pc=%u contains synchronized op pc=%u fmt=%d op=0x%x",

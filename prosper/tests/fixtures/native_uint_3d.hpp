@@ -26,6 +26,22 @@ inline constexpr std::array<Format, 4> formats{{
     {DataFormat::Uint16, 1, 2, kSpirvImageFormatR16ui, 1u << 27, "r16ui"},
     {DataFormat::Uint8, 4, 4, kSpirvImageFormatRgba8ui, 1u << 28, "rgba8ui"},
 }};
+// Their bits say that 2D and 3D both work.
+inline constexpr std::array<Format, 5> shared_bit_formats{{
+    {DataFormat::Uint8, 2, 2, kSpirvImageFormatRg8ui, 1u << 31, "rg8ui"},
+    {DataFormat::Uint16, 2, 4, kSpirvImageFormatRg16ui, 1u << 31, "rg16ui"},
+    {DataFormat::Uint16, 4, 8, kSpirvImageFormatRgba16ui, 1u << 31, "rgba16ui"},
+    {DataFormat::Uint32, 2, 8, kSpirvImageFormatRg32ui, 1u << 31, "rg32ui"},
+    {DataFormat::Uint32, 4, 16, kSpirvImageFormatRgba32ui, 1u << 31, "rgba32ui"},
+}};
+// A float image declares no format.
+inline constexpr std::array<Format, 5> copied_formats{{
+    {DataFormat::Unorm16, 1, 2, 0, 1u << 30, "r16"},
+    {DataFormat::Unorm16, 2, 4, 0, 1u << 30, "rg16"},
+    {DataFormat::Unorm16, 4, 8, 0, 1u << 30, "rgba16"},
+    {DataFormat::Unorm2_10_10_10, 4, 4, 0, 1u << 24, "rgb10a2"},
+    {DataFormat::Uint2_10_10_10, 4, 4, kSpirvImageFormatRgb10a2ui, 1u << 29, "rgb10a2ui"},
+}};
 
 inline std::vector<uint32_t> copy_row(uint32_t y = 0, uint32_t z = 0) {
     // v4=x, v5=y, v6=z; LOAD s[0:7] -> v[0:3]; STORE s[8:15] <- v[0:3].

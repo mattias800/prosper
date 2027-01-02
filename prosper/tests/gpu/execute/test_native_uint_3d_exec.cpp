@@ -66,8 +66,7 @@ protected:
     }
 };
 
-TEST_P(NativeUint3dExecution, CopySelectedRowsAndRetainUntouchedTexels) {
-    const auto format = GetParam();
+void copies_selected_rows(const fixture::Format& format) {
     const size_t bytes = static_cast<size_t>(width) * height * depth * format.bytes;
     const size_t tiled = tiled_volume_bytes(width, height, depth, mode, format.bytes);
     ASSERT_GT(tiled, 0u);
@@ -99,8 +98,10 @@ TEST_P(NativeUint3dExecution, CopySelectedRowsAndRetainUntouchedTexels) {
                         expected.data() + offset);
             ASSERT_TRUE(tile_volume(oracle.data(), tiled, expected.data(), width, height, depth,
                                     mode, format.bytes));
-            const auto item = compile(format, fixture::copy_row(row[0], row[1]), resources, native);
+            const auto code = fixture::copy_row(row[0], row[1]);
+            const auto item = compile(format, code, resources, native);
             expect_declarations(item, native ? format.spirv_format : 0u, 2);
+            EXPECT_EQ(item.spirv != compile(format, code, resources, false).spirv, native);
             ASSERT_TRUE(live::execute_live_compute_items({item}));
             EXPECT_TRUE(std::equal(oracle.begin(), oracle.end(), destination.begin()))
                 << "all physical bytes, native=" << native << " y=" << row[0] << " z=" << row[1];
@@ -108,6 +109,15 @@ TEST_P(NativeUint3dExecution, CopySelectedRowsAndRetainUntouchedTexels) {
                                     [](uint8_t value) { return value == 0xa5; }));
         }
     }
+}
+
+TEST_P(NativeUint3dExecution, CopySelectedRowsAndRetainUntouchedTexels) {
+    ASSERT_NO_FATAL_FAILURE(copies_selected_rows(GetParam()));
+}
+// Formats whose channels are not plain unsigned bytes.
+class CopiedVolumeExecution : public NativeUint3dExecution {};
+TEST_P(CopiedVolumeExecution, CopySelectedRowsAndRetainUntouchedTexels) {
+    ASSERT_NO_FATAL_FAILURE(copies_selected_rows(GetParam()));
 }
 
 TEST_P(NativeUint3dExecution, StoresDiscardHighBitsInEveryWrittenChannel) {
@@ -149,6 +159,15 @@ TEST_P(NativeUint3dExecution, StoresDiscardHighBitsInEveryWrittenChannel) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats, NativeUint3dExecution, testing::ValuesIn(fixture::formats),
+                         [](const testing::TestParamInfo<fixture::Format>& info) {
+                             return std::string(info.param.name);
+                         });
+INSTANTIATE_TEST_SUITE_P(SharedBit, NativeUint3dExecution,
+                         testing::ValuesIn(fixture::shared_bit_formats),
+                         [](const testing::TestParamInfo<fixture::Format>& info) {
+                             return std::string(info.param.name);
+                         });
+INSTANTIATE_TEST_SUITE_P(Formats, CopiedVolumeExecution, testing::ValuesIn(fixture::copied_formats),
                          [](const testing::TestParamInfo<fixture::Format>& info) {
                              return std::string(info.param.name);
                          });

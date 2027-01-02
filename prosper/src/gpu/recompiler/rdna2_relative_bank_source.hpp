@@ -1,5 +1,6 @@
 // Current-cohort result proof for an authenticated, closed local-index packet.
 #pragma once
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 
 #include <cstdint>
@@ -23,8 +24,8 @@ struct RelativeBankSourceProof {
     ScalarSourceMarks source;
     RelativeBankPublication publication;
 };
-using RelativeBankRootReader = const std::set<uint64_t>& (*)(const RegState&,
-                                                             const ScalarSourceMarks&, uint32_t);
+using RelativeBankRootReader = const LoopRoots& (*)(const RegState&, const ScalarSourceMarks&,
+                                                    uint32_t);
 
 std::optional<RelativeBankSourceProof> prove_relative_bank_source(const SpirvCompute& b,
                                                                   const RegState& rs,

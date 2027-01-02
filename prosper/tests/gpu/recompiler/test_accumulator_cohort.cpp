@@ -155,7 +155,7 @@ TEST(AccumulatorCohort, ANarrowerAccumulationKeepsTheWiderOwner) {
     const auto& after = f.rs.vreg_source_marks.at(2);
     EXPECT_EQ(after.outside_exec, 10u);
     EXPECT_TRUE(after.scoped_complete_word);
-    EXPECT_EQ(after.scoped_blanket_roots, (std::set<uint64_t>{f.old_active, f.input_active}));
+    EXPECT_EQ(after.scoped_blanket_roots, (LoopRoots{f.old_active, f.input_active}));
     EXPECT_TRUE(after.blanket_roots.contains(f.old_inactive)) << "owed by the untouched lanes";
     EXPECT_FALSE(after.blanket_roots.contains(f.input_inactive)) << "no lane of it was read";
 }

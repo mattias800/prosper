@@ -18,7 +18,8 @@ constexpr int kFirstSpecialSgpr = 106, kExecLo = 126, kExecHi = 127;
 constexpr uint32_t kSop1MovB32 = 0x03, kSop2LshlB32 = 0x1e;
 constexpr uint32_t kVop1MovB32 = 0x01, kVop2LshlrevB32 = 0x1a, kVop2AddNcU32 = 0x25;
 constexpr uint32_t kVop3LshlAddU32 = 0x346;
-constexpr uint32_t kMimgStore = 0x08, kMimgStoreMip = 0x09, kMimgDim3d = 2;
+constexpr uint32_t kMimgStore = 0x08, kMimgStoreMip = 0x09;
+constexpr uint32_t kMimgDim2d = 1, kMimgDim3d = 2, kMimgDim2dArray = 5;
 // The widest result any memory instruction returns, status word included, rounded up.
 constexpr int kWidestMemoryResult = 8;
 
@@ -181,10 +182,20 @@ const ShaderResource* store_target(const Rdna2Inst& in, const Registers& regs,
 }
 
 const char* store_shape_gap(const Rdna2Inst& in) {
-    if (in.opcode != kMimgStore || in.mimg_dim != kMimgDim3d || in.mimg_dmask != 0xfu ||
-        in.mimg_a16 || in.mimg_d16 || in.mimg_r128 || in.mimg_tfe || in.mimg_lwe ||
-        in.mimg_reserved)
-        return "the store is not a plain four-component 3D store";
+    if (in.opcode != kMimgStore || (in.mimg_dim != kMimgDim3d && in.mimg_dim != kMimgDim2d) ||
+        in.mimg_dmask != 0xfu || in.mimg_a16 || in.mimg_d16 || in.mimg_r128 || in.mimg_tfe ||
+        in.mimg_lwe || in.mimg_reserved)
+        return "the store is not a plain four-component 2D or 3D store";
+    return nullptr;
+}
+
+// Whether a store with two or three coordinates can reach all of the image.
+const char* image_shape_gap(const Rdna2Inst& in, const ShaderResource& image) {
+    const bool flat =
+        (image.img_dim == kMimgDim2d || image.img_dim == kMimgDim2dArray) && image.depth <= 1;
+    if ((in.mimg_dim == kMimgDim3d ? image.img_dim != kMimgDim3d : !flat) ||
+        image.declared_mip_levels != 1 || image.in_mip_tail || image.sample_count > 1)
+        return "the image is not one complete level";
     return nullptr;
 }
 
@@ -194,7 +205,7 @@ const char* coordinate_gap(const Rdna2Inst& in, const Registers& regs,
     const uint32_t extent[3] = {image.width, image.height, image.depth};
     const auto& groups = config.dispatch_launch.dimensions;
     bool axis_used[3] = {};
-    for (uint32_t c = 0; c < 3; ++c) {
+    for (uint32_t c = 0; c < (in.mimg_dim == kMimgDim3d ? 3u : 2u); ++c) {
         const Value coordinate = regs.vector(rdna2_mimg_address_vgpr(in, c));
         if (!coordinate || coordinate->constant)
             return "a coordinate is not the thread's own position";
@@ -229,9 +240,7 @@ const char* compute_full_image_store_gap(std::span<const Rdna2Inst> program,
             const ShaderResource* image = store_target(in, regs, resources);
             if (!image || image->binding != binding) continue;
             const char* gap = store_shape_gap(in);
-            if (!gap && (image->img_dim != kMimgDim3d || image->declared_mip_levels != 1 ||
-                         image->in_mip_tail || image->sample_count > 1))
-                gap = "the image is not one complete 3D level";
+            if (!gap) gap = image_shape_gap(in, *image);
             if (!gap) gap = coordinate_gap(in, regs, config, *image);
             if (!gap) return nullptr;
             store_gap = gap;

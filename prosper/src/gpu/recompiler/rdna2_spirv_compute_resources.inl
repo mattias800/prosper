@@ -317,7 +317,8 @@
     // branch. A skipped lane leaves VDATA unchanged, matching the no-operation EXEC fallback.
     uint32_t image_atomic_u32(uint16_t opcode, uint32_t binding, uint32_t ncoord,
                               const uint32_t* coords, uint32_t value, bool predicated,
-                              uint32_t pred, uint32_t fallback);
+                              uint32_t pred, uint32_t fallback,
+                              uint32_t compare = 0);   // for OpAtomicCompareExchange
 
     // buffer element pointer: base[ gid.x*stride + k ]
     uint32_t elem_ptr(uint32_t bufvar, uint32_t k);
@@ -370,6 +371,9 @@
     uint32_t cbuf_load_impl(uint32_t idx, uint32_t binding, bool coherent_access);
     // A guest load. In the relocation carrier's binding it ends where the guest's records end.
     uint32_t cbuf_load(uint32_t idx, uint32_t binding = 2, bool coherent_access = false);
+    // The dwords that are bound to `binding`, asked at run time. For a guest buffer that is its size: both
+    // renderers bind what the descriptor says, or the part of it that the guest has mapped.
+    uint32_t cbuf_dwords(uint32_t binding);
     // A load of the carrier's own directories and copied bytes, at any index in its binding.
     uint32_t relocation_carrier_load(uint32_t idx);
     struct U64PairAdd {
@@ -467,7 +471,7 @@
     // ConstantBuffer/VertexBuffer resource is still refused: the types happen to match, which is
     // exactly what would make aliasing onto someone else's buffer silent rather than loud.
     std::set<uint32_t> atomic_img_buf_bindings;
-    bool declare_compute_atomic_image_buffer(uint32_t binding);
+    bool declare_atomic_image_buffer(uint32_t binding);
 // clang-format on
 #endif
 #endif

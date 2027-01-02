@@ -10,9 +10,6 @@ bool buffer_atomic(uint32_t opcode) {
     return (opcode >= 0x30 && opcode <= 0x33) || (opcode >= 0x35 && opcode <= 0x3b) ||
            opcode == 0x3f || opcode == 0x40 || opcode == 0x50 || opcode == 0x5a;
 }
-bool image_atomic(uint32_t opcode) {
-    return opcode == 0x0f || opcode == 0x11 || opcode == 0x12 || (opcode >= 0x14 && opcode <= 0x1a);
-}
 } // namespace
 
 uint32_t vector_provenance_source_span(const Rdna2Inst& in, uint32_t source) {
@@ -30,6 +27,7 @@ uint32_t vector_provenance_source_span(const Rdna2Inst& in, uint32_t source) {
         case 0x78:
         case 0xfe:
         case 0xff: return source == 0 ? 1 : 0;
+        case kDsOpcodePermuteB32:
         case kDsOpcodeBpermuteB32:
         case 0x00:
         case 0x05:
@@ -73,7 +71,7 @@ bool vector_write_leaves_old_word(const Rdna2Inst& in, bool native_interpolation
     return (in.fmt == Rdna2Format::VOP1 && in.opcode == 0) ||
            (native_interpolation && in.fmt == Rdna2Format::VINTRP && in.opcode == 0) ||
            (in.fmt == Rdna2Format::MUBUF && buffer_atomic(in.opcode) && !in.mubuf_glc) ||
-           (in.fmt == Rdna2Format::MIMG && image_atomic(in.opcode) && !in.mimg_glc);
+           (in.fmt == Rdna2Format::MIMG && rdna2_mimg_opcode_is_atomic(in.opcode) && !in.mimg_glc);
 }
 
 bool vector_exec_is_full_after_write(const Rdna2Inst& in, bool full_before, uint32_t wave_size) {
@@ -127,7 +125,7 @@ bool vector_write_depends_on_old_word(const Rdna2Inst& in, bool full_exec) {
         case Rdna2Format::MIMG:
             // The compute image-atomic service preserves VDST for out-of-bounds coordinates.
             // Keeping its old-word dependency is conservative for the native fragment service.
-            return image_atomic(in.opcode);
+            return rdna2_mimg_opcode_is_atomic(in.opcode);
         default: return false;
     }
 }

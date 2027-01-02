@@ -64,7 +64,9 @@ reads or overwrites it. A half that one path never wrote is an unwritten registe
 `shader_fuzz --target compute-ballot64` runs random programs through that attempt alone.
 
 **What the validity analysis answers** (`ir/analysis`, plan step 9). The question behind each part,
-asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_entry`:
+asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_entry`. In the
+retry that lets a program read words no launch loads, those scalars enter as Arbitrary, not Hard
+(`unloaded_scalars_at`), so a lane mask made of one still chooses among the program's own values:
 
 | part | question, or what it is instead |
 | --- | --- |

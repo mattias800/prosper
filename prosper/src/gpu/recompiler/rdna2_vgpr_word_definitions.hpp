@@ -25,6 +25,7 @@ inline uint32_t ordinary_vgpr_consumed_source_words(const Rdna2Inst& in, uint32_
             case 0xb1u: return 0; // append/consume and ADDTID read use M0, not VGPR fields.
             case 0x20u:
             case 0x2du: // WRXCHG return consumes ADDR/DATA0; DATA1 is reserved.
+            case kDsOpcodePermuteB32:
             case kDsOpcodeBpermuteB32: return source_index <= 1u ? 1u : 0u;
             default: break;
         }
@@ -112,6 +113,7 @@ inline uint32_t ordinary_vgpr_complete_results(const Rdna2Inst& in) {
                 case 0x3du:
                 case 0x3eu:
                 case 0xb1u:
+                case kDsOpcodePermuteB32:
                 case kDsOpcodeBpermuteB32: return 1;
                 case 0x37u:
                 case 0x38u:

@@ -3509,6 +3509,11 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
 
   # One load must supply a chosen buffer's descriptor words on every path to the read.
+  prosper_add_gtest(test_loop_roots SOURCES tests/gpu/recompiler/test_loop_roots.cpp INCLUDES src)
+  prosper_add_gtest(test_slow_translation_note
+    SOURCES tests/gpu/recompiler/test_slow_translation_note.cpp
+            src/gpu/recompiler/slow_translation_note.cpp
+    INCLUDES src)
   prosper_add_gtest(test_table_load_reach
     SOURCES tests/gpu/recompiler/test_table_load_reach.cpp
     INCLUDES src
@@ -3844,6 +3849,7 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_workgroup_uniformity
     SOURCES tests/gpu/test_workgroup_uniformity.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
             src/gpu/recompiler/rdna2_scalar_source_words.cpp
             src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
             src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
@@ -4008,6 +4014,11 @@ if(TARGET prosper_core)
   # the live renderer is pinned separately by draw_program_skip_render below.
   prosper_add_gtest(test_draw_program_skip
     SOURCES tests/gpu/diagnostics/test_draw_program_skip.cpp
+    LIBRARIES prosper_core)
+
+  # PROSPER_WATCH_CONSTANTS: a pixel shader's constants over time.
+  prosper_add_gtest(test_draw_constant_watch
+    SOURCES tests/gpu/diagnostics/test_draw_constant_watch.cpp
     LIBRARIES prosper_core)
 
   # PROSPER_DRAW_LINKSCAN: the CPU-side census of the linked lists a draw's scalar buffers contain
@@ -4309,6 +4320,7 @@ if(TARGET prosper_core)
           ir_smem_index_values
           ir_lower_smem_index
           ir_ds_shuffle_execution
+          lane_permute_execution
           ir_buffer_address
           ir_buffer_address_execution
           ir_lower_buffer_address
@@ -4404,24 +4416,33 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_rdna2_closed_tail
     SOURCES tests/gpu/recompiler/test_rdna2_closed_tail.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # SOP2 destination widths are decoder-only facts checked against LLVM's SOP2 classes.
+  prosper_add_gtest(test_far_jump
+    SOURCES tests/gpu/recompiler/test_far_jump.cpp src/gpu/recompiler/rdna2_decode.cpp
+            src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
+    INCLUDES src)
   prosper_add_gtest(test_sop2_dest_width
     SOURCES tests/gpu/recompiler/test_sop2_dest_width.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Mandatory-literal capture is a decoder-only fact: K/data must be captured, not just counted.
   prosper_add_gtest(test_rdna2_literal_capture
     SOURCES tests/gpu/recompiler/test_rdna2_literal_capture.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Memory-writer classification is a decoder-only predicate checked against the ISA tables.
   prosper_add_gtest(test_may_write_memory
     SOURCES tests/gpu/recompiler/test_may_write_memory.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Structural RDNA2->SPIR-V validation that does not require Vulkan runtime support.
@@ -7374,6 +7395,14 @@ endif()
         SOURCES tests/render/test_mip_assembly_barrier.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
+
+      prosper_add_gtest(test_draw_image_dump
+        SOURCES tests/render/test_draw_image_dump.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        ENVIRONMENT PROSPER_DUMP_DRAW_IMAGES=2x2x1:0
+                    PROSPER_FRAME_DIR=${CMAKE_CURRENT_BINARY_DIR}/draw_image_dump)
+      file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/draw_image_dump)
 
       # The address-watch matcher's edge cases (exclusive end, empty range, UINT64_MAX wrap).
       prosper_add_gtest(test_compute_address_watch
