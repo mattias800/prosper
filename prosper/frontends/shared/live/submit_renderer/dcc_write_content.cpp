@@ -59,4 +59,9 @@ void track_rtt_dcc_write_plane(uint64_t target, const RttSurf& surface) {
     if (surface.dcc_metadata_addr && surface.dcc_metadata_bytes)
         planes.push_back({target, surface.dcc_metadata_addr, surface.dcc_metadata_bytes});
 }
+bool writes_a_tracked_dcc_plane(uint64_t address, uint64_t bytes) {
+    auto& pending = pending_guest_gpu_writes();
+    const std::lock_guard<std::mutex> lock(pending.mutex);
+    return !capture_dcc_write_facts(pending.dcc_planes, address, bytes, {}).empty();
+}
 } // namespace prosper::frontend::submit_renderer

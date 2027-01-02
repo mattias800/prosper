@@ -52,6 +52,7 @@
     X(depth)                                                                                       \
     X(img_dim)                                                                                     \
     X(one_row)                                                                                     \
+    X(beside_atomics)                                                                              \
     X(sample_count)                                                                                \
     X(declared_mip_levels) X(atomic_guest_tile_mode) X(materialized_mip_levels) X(in_mip_tail) X(compression_enabled) X(     \
         proven_zero_mip) X(cube_image) X(cube_array) X(binding) X(stride) X(one_record_tail_semantic)                          \

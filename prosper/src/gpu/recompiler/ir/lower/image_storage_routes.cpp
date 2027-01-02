@@ -98,6 +98,12 @@ bool ImageStorageRoutes::lower() {
     // A volume is indexed the same way, slice by slice.
     const bool atomic_layered = (in.mimg_dim == SQ_DIM_2D_ARRAY && arrayed && !ms) ||
                                 (in.mimg_dim == SQ_DIM_3D && res->img_dim == 2u);
+    // A load or store of an image that the program also counts in is an atomic one of the same buffer,
+    // which orders them among each other.
+    const bool beside_atomics = !is_atomic && !ms &&
+                                (in.mimg_dim == SQ_DIM_2D || atomic_layered) &&
+                                arrayed == (res->img_dim == SQ_DIM_2D_ARRAY) &&
+                                b.images_beside_atomics.contains(res->binding);
     // #2265: the RESOURCE half is now shader_resource_supports_atomic_image_buffer,
     // shared with the descriptor validator and the backend materialization. Those three
     // had drifted -- #2272 widened this gate over the array layer and left the other
@@ -110,8 +116,9 @@ bool ImageStorageRoutes::lower() {
     // A draw does so only in the guest's own bytes, and only with 64-bit texels: an image of 32-bit ones
     // is copied home where the guest's memory cannot be bound, and is loaded and stored as well.
     const bool atomic_buffer =
-        is_atomic && (b.is_compute || (wide_atomic && b.draw_atomics_in_guest_memory &&
-                                       atomic_image_guest_layout(*res).has_value()));
+        beside_atomics ||
+        (is_atomic && (b.is_compute || (wide_atomic && b.draw_atomics_in_guest_memory &&
+                                        atomic_image_guest_layout(*res).has_value())));
     if (is_atomic &&
         ((in.mimg_dim != SQ_DIM_2D && !atomic_layered) || ms || in.len_dwords < 2 ||
          in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic || compare_swap ? 3u : 1u) ||
@@ -197,9 +204,20 @@ bool ImageStorageRoutes::lower() {
     for (uint32_t k = 0; k < ncoord; k++) coords[k] = address(k);
     const uint32_t sample =
         ms ? address(ncoord) : 0;   // MSAA sample index = coord after the spatial ones
+    const auto buffer_texel = [&] {
+        return emit_linear_texel(
+            b, coords, {res->width, res->height, ncoord != 3 ? 0u : res->depth ? res->depth : 1u},
+            atomic_image_guest_layout(*res));
+    };
     if (is_ld) {
-        uint32_t out[4];
-        b.image_read(res->binding, dim, arrayed, ncoord, coords, out, ms, sample);
+        uint32_t out[4] = {0, b.uconst(0), b.uconst(0), b.uconst(1)};
+        if (beside_atomics) {
+            const auto texel = buffer_texel();
+            out[0] = b.cbuf_atomic_rtn(Op_AtomicOr, texel.index, b.uconst(0), res->binding, true,
+                                       texel.in_bounds, b.uconst(0));
+        } else {
+            b.image_read(res->binding, dim, arrayed, ncoord, coords, out, ms, sample);
+        }
         // T# DST_SEL, forward (#4274): see storage_dst_sel.hpp.
         int channel[4];
         uint32_t constant[4];
@@ -225,6 +243,13 @@ bool ImageStorageRoutes::lower() {
         }
         uint32_t routed[4];
         ir::lower_image_storage_store_selects(b, vals, source, routed);
+        if (beside_atomics) {
+            const auto texel = buffer_texel();
+            b.cbuf_atomic_rtn(Op_AtomicExchange, texel.index, routed[0], res->binding, true,
+                              rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds,
+                              b.uconst(0));
+            return true;
+        }
         b.image_write(res->binding, dim, arrayed, ncoord, coords, routed, rs.exec_narrowed,
                       rs.exec);
     } else {
@@ -238,9 +263,7 @@ bool ImageStorageRoutes::lower() {
         const uint32_t expected = compare_swap ? vread(vd + 1) : 0;
         uint32_t result;
         if (wide_atomic) {
-            const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
-            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers},
-                                                 atomic_image_guest_layout(*res));
+            const auto texel = buffer_texel();
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
             const uint32_t before = b.cbuf_atomic_x2_rtn(
@@ -267,9 +290,7 @@ bool ImageStorageRoutes::lower() {
             // this case) and `compiled.depth`/`img_dim` under `storage_image`, and
             // `ShaderResourceCompileKey` has a defaulted member-wise `operator==`. Check
             // that still holds before baking a fourth quantity in here.
-            const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
-            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers},
-                                                 atomic_image_guest_layout(*res));
+            const auto texel = buffer_texel();
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
             result = compare_swap ? b.cbuf_atomic_compare_swap_rtn(texel.index, vread(vd), expected,

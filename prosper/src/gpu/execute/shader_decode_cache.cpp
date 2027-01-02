@@ -4,6 +4,7 @@
 #include "diagnostics/exit_reports.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/recompiler/images_beside_atomics.hpp"
 #include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 
 #include <algorithm>
@@ -202,6 +203,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         result->loads_at_mip = std::ranges::any_of(decoded, [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::MIMG && in.opcode == kMimgOpcodeLoadMip;
         });
+        result->image_atomic_pcs = image_atomic_pcs(decoded);
         result->raw_data_load_pcs = rdna2_raw_data_loads(decoded);
         result->raw_x2_data_load_pcs = rdna2_proven_raw_x2_data_loads(decoded);
         result->raw_immediate_wide_data_load_pcs =

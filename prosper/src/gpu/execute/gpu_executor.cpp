@@ -4,6 +4,7 @@
 // ONLY place the executor touches process-global state; execute_gpustate() itself (gpu_execute.hpp) stays
 // pure. No Vulkan here — the backend is a std::function injected by whoever owns a device (the runtime
 // binary at startup, or a test via render_runner.h), so prosper_core links this without Vulkan.
+#include "gpu/recompiler/images_beside_atomics.hpp"
 #include "gpu/recompiler/rdna2_address_loads.hpp"
 #include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
@@ -1574,6 +1575,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
     // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
     const bool no_normalize = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_UNNORMALIZED_COORD_NORMALIZE");
     std::optional<bool> loads_at_mip;   // asked once, and only for a texture it matters to
+    std::optional<std::set<uint32_t>> beside_atomics;   // likewise, for an image of that kind
     for (const auto& resource : resources.resources) {
         const bool texture = resource.cls == ResourceClass::Texture;
         const bool storage_image = resource.cls == ResourceClass::StorageImage;
@@ -1603,6 +1605,12 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             compiled.set_mip_shape(resource, texture && loads_at_mip.value_or(false));
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;
         compiled.proven_zero_mip = (texture || storage_image) && resource.proven_zero_mip;
+        if (stage == ShaderProgramStage::Compute && atomic_extent && code && !code->empty()) {
+            if (!beside_atomics)
+                beside_atomics = images_beside_atomics(
+                    decode_shader_cached(code->data(), code->size())->image_atomic_pcs, resources);
+            compiled.beside_atomics = beside_atomics->contains(resource.binding);
+        }
         compiled.cube_image = draw_samples_cube_image(resource);
         compiled.cube_array = draw_samples_cube_array(resource);
         compiled.binding = resource.binding;

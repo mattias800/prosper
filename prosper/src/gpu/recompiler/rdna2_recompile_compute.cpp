@@ -46,6 +46,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
+#include "gpu/recompiler/images_beside_atomics.hpp"
 #include "gpu/recompiler/rdna2_entry_exec_constants.hpp"
 #include "gpu/recompiler/rdna2_whole_quad_masks.hpp"
 
@@ -1217,6 +1218,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.begin(1, rt, local_x, local_y, local_z, wave_size,
             static_cast<uint32_t>(config.user_sgprs.size()));
     b.allow_b32_masks = wave_size == 32;
+    if (const auto atomics = image_atomic_pcs(ins); rt && !atomics.empty())
+        b.images_beside_atomics = images_beside_atomics(atomics, *rt);
     if (const uint32_t last_wave = b.local_count % 64u; wave_size == 64 && last_wave)
         b.masks_name_launched_lanes = dispatcher::masks_name_launched_lanes_only(
             ins, part_wave && has_partial_workgroup ? 1u : last_wave);

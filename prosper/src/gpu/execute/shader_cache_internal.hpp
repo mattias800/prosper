@@ -112,6 +112,7 @@ struct ShaderResourceCompileKey {
     uint32_t depth = 0;
     uint32_t img_dim = 0;
     bool one_row = false;   // only for a program that addresses 1D images
+    bool beside_atomics = false;   // images_beside_atomics
     uint32_t sample_count = 1;
     uint32_t declared_mip_levels = 1;   // set_mip_shape
     uint32_t atomic_guest_tile_mode = 0;   // of an atomic image's texel index in the module
@@ -502,6 +503,7 @@ struct ShaderCompileKeyHash {
             field(resource.depth);
             field(resource.img_dim);
             field(resource.one_row);
+            field(resource.beside_atomics);
             field(resource.sample_count);
             field(resource.declared_mip_levels);
             field(resource.materialized_mip_levels);
@@ -714,6 +716,7 @@ struct DecodedShader {
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
     bool addresses_1d = false;   // has an image instruction of a 1D image or 1D array
     bool loads_at_mip = false;   // issues IMAGE_LOAD_MIP
+    std::vector<uint32_t> image_atomic_pcs;
     bool terminated = false;
     uint64_t bytes = 0;
 };

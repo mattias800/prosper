@@ -22,5 +22,7 @@ void refresh_dcc_write_planes(std::vector<DccWritePlane>&,
                               const std::unordered_map<uint64_t, RttSurf>&);
 void apply_dcc_write_facts(std::unordered_map<uint64_t, RttSurf>&, std::span<const DccWriteFact>);
 void track_rtt_dcc_write_plane(uint64_t target, const RttSurf&);
+// Whether a write there changes the DCC metadata of a target that the renderer keeps.
+bool writes_a_tracked_dcc_plane(uint64_t address, uint64_t bytes);
 } // namespace submit_renderer
 } // namespace prosper::frontend

@@ -160,12 +160,18 @@ void cached_fills(uint32_t* guest, uint32_t* alias, uint32_t extent) {
         const auto reused = live_compute_cached_fill_dispatches();
         const auto submitted = live_compute_queue_submit_attempts();
         const auto cpu = live_compute_cpu_fill_dispatches();
+        const auto in_place = live_compute_in_place_buffers();
         check(execute_live_compute_items({item}) == success, "full-buffer dispatch completion agrees");
+        // A fill that writes guest memory itself has no kept result to compare with, and nobody waits
+        // for it. cached_compute_fill_copied has every fill keep one.
+        const bool copied = live_compute_in_place_buffers() == in_place;
+        expect_reuse &= copied;
         check(live_compute_cpu_fill_dispatches() == cpu, "cache test does not take CPU store shortcut");
         check(live_compute_cached_fill_dispatches() == reused + expect_reuse,
               "only a currently proven complete pattern can skip dispatch");
         check(live_compute_queue_submit_attempts() == submitted + !expect_reuse,
               "cached fill avoids a real queue submission");
+        return copied;
     };
     auto equal = [&](const std::array<uint32_t, 4>& pattern) {
         for (size_t i = 0; i < extent / 4; ++i)
@@ -175,9 +181,9 @@ void cached_fills(uint32_t* guest, uint32_t* alias, uint32_t extent) {
     run(full_a, false);
     check(equal(a), "first completed fill publishes every exact pattern bit");
     run(full_a, false); // Exact source refresh establishes the owner's own watch.
-    run(full_a, true);
+    const bool kept = run(full_a, true);
     check(equal(a), "reused complete fill preserves all bytes");
-    check(external_watch.query() == GuestWriteWatchQuery::Unchanged,
+    check(!kept || external_watch.query() == GuestWriteWatchQuery::Unchanged,
           "proven unchanged fill preserves guest-byte watch authority");
 
     run(full_b, false);
@@ -221,8 +227,8 @@ void cached_fills(uint32_t* guest, uint32_t* alias, uint32_t extent) {
     run(full_a, true);
 
     live_compute_fail_next_buffer_readback_for_test();
-    run(full_b, false, false);
-    check(equal(a), "failed result publication leaves previous guest bytes intact");
+    const bool kept_back = run(full_b, false, false);
+    check(!kept_back || equal(a), "failed result publication leaves previous guest bytes intact");
     run(full_b, false);
     check(equal(b), "failed completed result must not authorize a later cached fill");
     run(full_b, true);
@@ -234,6 +240,7 @@ void cached_fills(uint32_t* guest, uint32_t* alias, uint32_t extent) {
     // An unrecognised fill may write guest memory itself; then there is no result to compare with.
     const bool copied = prosper::frontend::live_compute_in_place_buffers() == in_place;
     depth_clear(guest, extent, false, ClearCoverage::Full, copied);   // GPU comparator: unchanged.
+    if (!copied) depth_clear(guest, extent);   // the first one that has a kept result
     depth_clear(guest, extent, true);  // Existing complete pattern bypasses submission.
     depth_clear(guest, extent, false, ClearCoverage::UntouchedTail);
     depth_clear(guest, extent, false, ClearCoverage::PartialPrefix);
@@ -316,6 +323,8 @@ int main(int argc, char** argv) {
     if (sigaltstack(&stack, nullptr) || sigaction(SIGSEGV, &action, nullptr)) return 2;
     guest_write_watch_set_fault_onstack(true);
     prosper::register_builtin_hle();
+    // As the live renderer does: a fill of metadata it keeps is a clear.
+    set_retained_depth_metadata_query(prosper::test::retained_depth_metadata_in);
     const auto allocate = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
     const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
     const auto unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"));

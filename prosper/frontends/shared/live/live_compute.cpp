@@ -41,6 +41,7 @@
 #include "shared/compute/compute_phase_attribution.hpp"
 #include "shared/compute/linear_image_pitch.hpp"
 #include "shared/live/borrowed_seed_copy.hpp"
+#include "shared/live/submit_renderer/dcc_write_content.hpp"
 #include "shared/live/submit_renderer/texture_heap_binding.hpp"
 #include "shared/live/layered_image_sources.hpp"
 #include "shared/live/compute_alias_census.hpp"
@@ -7790,15 +7791,22 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             alias_keys[k] = {r.gpu_addr, r.size, reinterpret_cast<uintptr_t>(r.host_data),
                              r.host_data_size, descriptors[buffers[k].descriptor_index].writable};
         }
-        // A recognised fill (a depth or metadata clear) keeps its own buffer: the proof of what it
-        // holds is what tells the renderer to clear, and what skips the fill next time.
+        // A recognised fill keeps its own buffer where it clears the metadata of a surface the renderer
+        // holds: what it writes is what tells the renderer to clear. in_place_binding asks about depth.
+        // Any other fill is a program like all others, and nobody waits for it.
+        const bool clears_a_surface =
+            known_fill &&
+            std::ranges::any_of(buffer_resources, [](const ShaderResource& r) {
+                return prosper::frontend::submit_renderer::writes_a_tracked_dcc_plane(r.gpu_addr,
+                                                                                      r.size);
+            });
         const bool reads_all_memory =
             std::ranges::any_of(buffer_resources, [](const ShaderResource& r) {
                 return prosper::gpu::guest_table_element(r).has_value();
             });
         const bool choose_windows = ctx.guest_memory.copies_only() && !reads_all_memory;
         std::vector<InPlaceBinding> in_place(
-            (trace || known_fill) && !reads_all_memory ? 0 : buffers.size());
+            (trace || clears_a_surface) && !reads_all_memory ? 0 : buffers.size());
         for (size_t k = 0; k < in_place.size(); ++k)
             in_place[k] =
                 in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],

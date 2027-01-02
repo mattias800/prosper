@@ -153,6 +153,77 @@ TEST(ImageAtomic64, NeedsTheDeviceFeatureAndBothWords) {
     EXPECT_FALSE(compiles(kProgram, narrow, true)) << "two words into a 32-bit texel";
 }
 
+// Lane i stores i + 5 into texel (i & 31, i >> 5), adds 100 to it and loads it, through three
+// descriptors, and returns what the last two got.
+std::vector<uint32_t> count_and_load_program(bool d16) {
+    return {0x3604009fu, 0x2c060085u, 0x4a080085u,
+            0xf0200108u, d16 ? 0x80020402u : 0x00020402u,   // image_store v4, v[2:3], s[8:15]
+            0x7e0a02ffu, 0x00000064u,
+            0xf0442108u, 0x00020502u,   // image_atomic_add v5, v[2:3], s[8:15] glc
+            0xbf8c3f70u,
+            0xf0000108u, 0x00020602u,   // image_load v6, v[2:3], s[8:15]
+            0xbf8c3f70u, 0x4a0e00c0u, 0xe0702000u, 0x80000500u, 0xe0702000u, 0x80000607u,
+            0xbf810000u};
+}
+
+TEST(ImageAtomic32, LoadsAndStoresOfTheSameImageSeeTheAtomics) {
+    constexpr uint32_t width = 24;   // lanes 24..31 and 56..63 are outside
+    for (const uint32_t tile_mode : {0u, 27u})
+        for (const bool d16 : {false, true}) {
+            SCOPED_TRACE(tile_mode + d16);
+            static std::vector<std::unique_ptr<std::vector<uint8_t>>> alive;   // no address reuse
+            const size_t bytes = tile_mode ? tiled_surface_bytes(width, kHeight, tile_mode, 0, 4)
+                                           : size_t{256} * kHeight;
+            std::vector<uint8_t>& guest =
+                *alive.emplace_back(std::make_unique<std::vector<uint8_t>>(bytes, uint8_t{0x11}));
+            std::vector<uint32_t> returned(size_t{2} * kLanes, 0xdeadbeefu);
+            ShaderResourceTable resources = table(guest, tile_mode, returned);
+            ShaderResource image = resources.resources.back();
+            image.width = width;
+            image.num_components = 1;
+            image.size = width * kHeight * 4;
+            image.linear_row_pitch_bytes = tile_mode ? 0 : 256;
+            resources.resources.pop_back();
+            for (const uint32_t pc : {3u, 7u, 10u}) {
+                image.fetch_pc = pc;
+                image.binding = 5u + pc;
+                resources.resources.push_back(image);
+            }
+            const ComputeShaderConfig launch = config(false);
+            const std::vector<uint32_t> program = count_and_load_program(d16);
+            ComputeItem item;
+            item.spirv = recompile_compute(program.data(), program.size(), &resources, launch);
+            ASSERT_FALSE(item.spirv.empty());
+            item.user_sgprs = launch.user_sgprs;
+            item.resources = std::make_shared<ShaderResourceTable>(resources);
+            item.code_addr = 0x30650000u + tile_mode * 0x100u + d16;
+            item.launch.threads_x = item.launch.local_x = kLanes;
+            item.launch.threads_y = item.launch.threads_z = 1;
+            item.launch.local_y = item.launch.local_z = 1;
+            item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+            ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+
+            std::vector<uint32_t> texels(size_t{width} * kHeight);
+            if (tile_mode)
+                detile_surface(reinterpret_cast<uint8_t*>(texels.data()), guest.data(), width,
+                               kHeight, tile_mode, 0, 4);
+            else
+                for (uint32_t y = 0; y < kHeight; ++y)
+                    std::memcpy(&texels[size_t{y} * width], guest.data() + size_t{y} * 256,
+                                size_t{width} * 4);
+            for (uint32_t lane = 0; lane < kLanes; ++lane) {
+                const uint32_t x = lane & 31u, y = lane >> 5u;
+                if (x >= width) {
+                    EXPECT_EQ(returned[lane + kLanes], 0u) << lane;
+                    continue;
+                }
+                EXPECT_EQ(returned[lane], lane + 5u) << lane;
+                EXPECT_EQ(returned[lane + kLanes], lane + 105u) << lane;
+                EXPECT_EQ(texels[size_t{y} * width + x], lane + 105u) << lane;
+            }
+        }
+}
+
 // Lane i ORs 1 << (i & 31) into texel (i & 3, (i >> 2) & 1, i >> 3) and stores what it got back.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization): runs before main, single-threaded
 const std::vector<uint32_t> kVolumeProgram = {
