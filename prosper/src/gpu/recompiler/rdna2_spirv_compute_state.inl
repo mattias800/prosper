@@ -114,7 +114,7 @@
     // rdna2_cfg_use_proofs.hpp. The first is cleared once the emitter loses track of a slot.
     bool separate_addtid_spills = false;
     std::set<uint32_t> looped_addtid_offsets;
-    std::unordered_set<uint32_t> wave_minimum_pcs;   // fragment_wave_minimum.hpp
+    std::unordered_map<uint32_t, WaveFoldOp> wave_folds;   // WaveFolds::pcs
     std::unordered_set<uint32_t> active_lane_reads;   // RegState::active_lane_reads
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;

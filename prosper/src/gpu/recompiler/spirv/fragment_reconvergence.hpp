@@ -1,4 +1,5 @@
 #pragma once
+#include "gpu/recompiler/fragment_wave_fold.hpp"
 #include <cstdint>
 #include <vector>
 
@@ -12,6 +13,6 @@ struct SpirvCompute;
 uint32_t fragment_collective_entry_exec(SpirvCompute&);
 uint32_t fragment_collective_wqm(SpirvCompute&, uint32_t active);
 uint32_t fragment_readfirst_value(SpirvCompute&, uint32_t source, uint32_t exec_mask);
-// The smallest source of the invocations in `lanes`, all ones when there is none. Any subgroup size.
-uint32_t fragment_wave_minimum_value(SpirvCompute&, uint32_t source, uint32_t lanes);
+// The sources of the invocations in `lanes` joined, as WaveFolds::pcs has it. Any subgroup size.
+uint32_t fragment_wave_fold_value(SpirvCompute&, WaveFoldOp op, uint32_t source, uint32_t lanes);
 } // namespace prosper::gpu

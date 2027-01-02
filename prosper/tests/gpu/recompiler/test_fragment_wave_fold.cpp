@@ -1,11 +1,11 @@
 // The guest's WaveActiveMin reads lanes 31 and 63 of a fold over every lane. In a wave the draw does
 // not fill, prosper has no such lanes: the fold's two reads become a minimum over the lanes that are
-// on (fragment_wave_minimum.hpp).
-#include "fixtures/fragment_wave_minimum.hpp"
+// on (fragment_wave_fold.hpp).
+#include "fixtures/fragment_wave_fold.hpp"
 #include "fixtures/native_fragment_lane_values.hpp"
 #include "fixtures/native_fragment_readfirst.hpp"
 #include "fixtures/native_pixel_parameter.hpp"
-#include "gpu/recompiler/fragment_wave_minimum.hpp"
+#include "gpu/recompiler/fragment_wave_fold.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
@@ -15,19 +15,20 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 
-namespace fixture = prosper::test::fragment_wave_minimum;
+namespace fixture = prosper::test::fragment_wave_fold;
 namespace input = prosper::test::native_pixel_parameter;
 using fixture::Words;
-using prosper::gpu::rewrite_wave_minimums;
+using prosper::gpu::rewrite_wave_folds;
 
-bool rewritten(const Words& code) {
-    return !rewrite_wave_minimums(code.data(), code.size()).pcs.empty();
+bool rewritten(const Words& code, uint32_t wave_size = 64) {
+    return !rewrite_wave_folds(code.data(), code.size(), wave_size).pcs.empty();
 }
 
 Words with(size_t at, uint32_t word) {
@@ -46,20 +47,21 @@ auto compile(const Words& code) {
     return input::compile(code, prosper::test::native_fragment_readfirst::mapping());
 }
 
-TEST(FragmentWaveMinimum, TheReadsBecomeAReadUnderTheMask) {
+TEST(FragmentWaveFold, TheReadsBecomeAReadUnderTheMask) {
     const Words code = fixture::program();
-    const auto result = rewrite_wave_minimums(code.data(), code.size());
+    const auto result = rewrite_wave_folds(code.data(), code.size(), 64);
     Words expected = code;
     expected[fixture::kReadlane] = 0xbefe0404u;   // s_mov_b64 exec, s[4:5]
     expected[fixture::kReadlane + 1] = 0x7e100501u;   // v_readfirstlane_b32 s8, v1
     expected[fixture::kReadlane + 2] = 0xbefe0406u;   // s_mov_b64 exec, s[6:7]
-    expected[fixture::kReadlane + 3] = expected[fixture::kMin] = 0xbf800000u;
+    expected[fixture::kReadlane + 3] = 0xbf800000u;
+    expected[fixture::kMin] = 0x83880808u;   // s_min_u32 s8, s8, s8
     EXPECT_EQ(result.code, expected);
     EXPECT_EQ(result.pcs.size(), 1u);
-    EXPECT_TRUE(result.pcs.contains(fixture::kReadlane + 1));
+    EXPECT_EQ(result.pcs.at(fixture::kReadlane + 1), prosper::gpu::WaveFoldOp::Min);
 }
 
-TEST(FragmentWaveMinimum, OnlyTheWholeFoldIsOne) {
+TEST(FragmentWaveFold, OnlyTheWholeFoldIsOne) {
     ASSERT_TRUE(rewritten(fixture::program()));
     // The wait states a compiler puts between them do not count.
     EXPECT_TRUE(rewritten(inserted(fixture::kFold, {0xbf8cffffu})));
@@ -78,7 +80,7 @@ TEST(FragmentWaveMinimum, OnlyTheWholeFoldIsOne) {
     for (const auto& [what, code] : others) EXPECT_FALSE(rewritten(code)) << what;
 }
 
-TEST(FragmentWaveMinimum, TheMaskHasToBeWithinExec) {
+TEST(FragmentWaveFold, TheMaskHasToBeWithinExec) {
     EXPECT_FALSE(rewritten(with(fixture::kMaskWrite, 0xbe84046au)));   // s_mov_b64 s[4:5], vcc
     EXPECT_FALSE(rewritten(with(fixture::kMaskWrite, 0x8784086au)));   // vcc & s[8:9]
     // EXEC changes between the mask and the fold.
@@ -88,7 +90,7 @@ TEST(FragmentWaveMinimum, TheMaskHasToBeWithinExec) {
     EXPECT_TRUE(rewritten(inserted(0, {0xbf850002u}))) << "to before the mask is written";
 }
 
-TEST(FragmentWaveMinimum, WhatTheFoldAlsoLeavesBehindMustNotBeRead) {
+TEST(FragmentWaveFold, WhatTheFoldAlsoLeavesBehindMustNotBeRead) {
     EXPECT_FALSE(rewritten(inserted(fixture::kMin + 1, {0x7e0e0209u})));   // v_mov_b32 v7, s9
     EXPECT_FALSE(rewritten(inserted(fixture::kMin + 1, {0x85070808u})));   // s_cselect_b32 on SCC
     EXPECT_TRUE(rewritten(inserted(fixture::kMin + 1, {0xbe890380u, 0x7e0e0209u})))
@@ -96,7 +98,7 @@ TEST(FragmentWaveMinimum, WhatTheFoldAlsoLeavesBehindMustNotBeRead) {
 }
 
 // Lanes 31 and 63 hold what the fold needs in a full wave; helper lanes are not in EXEC.
-TEST(FragmentWaveMinimum, TheLeastValueOfTheLanesUnderTheMask) {
+TEST(FragmentWaveFold, TheLeastValueOfTheLanesUnderTheMask) {
     std::vector<float> x(64);
     for (size_t lane = 0; lane < 64; ++lane) x[lane] = static_cast<float>(63 - lane) + 0.5f;
     std::vector<bool> helpers(64);
@@ -113,6 +115,80 @@ TEST(FragmentWaveMinimum, TheLeastValueOfTheLanesUnderTheMask) {
             if (!with_helpers || !helpers[lane])
                 EXPECT_EQ(pixels[lane], (std::array<uint32_t, 4>{bits, bits, bits, 0x3f800000u}));
     }
+}
+
+// The pixels of lanes that are off: helpers, in the last lanes, which the guest's fold reads.
+std::array<uint32_t, 4> colour_without(const Words& code, std::initializer_list<size_t> off,
+                                       bool is_wave32 = false) {
+    const size_t lanes = is_wave32 ? 32 : 64;
+    std::vector<float> x(lanes);
+    for (size_t lane = 0; lane < lanes; ++lane) x[lane] = static_cast<float>(lanes - 1 - lane) + 0.5f;
+    std::vector<bool> helpers(lanes);
+    for (const size_t lane : off) helpers[lane] = true;
+    const auto result =
+        input::compile(code, prosper::test::native_fragment_readfirst::mapping(), is_wave32);
+    EXPECT_FALSE(result.module.empty()) << result.reason;
+    if (result.module.empty()) return {};
+    const auto pixels = prosper::test::native_fragment_lane_values(result.module, x, helpers);
+    const size_t first = off.size() && *off.begin() == 0 ? off.size() : 0;
+    for (size_t lane = first; lane < lanes; ++lane)
+        if (!helpers[lane]) EXPECT_EQ(pixels[lane], pixels[first]) << lane;
+    return pixels[first];
+}
+std::array<uint32_t, 4> colour(float folded) {
+    const auto bits = std::bit_cast<uint32_t>(folded / 8.0f);
+    return {bits, bits, bits, 0x3f800000u};
+}
+
+TEST(FragmentWaveFold, TheLeastValueOfTheLanesThatAreOn) {
+    const Words code = fixture::over_exec();
+    EXPECT_TRUE(rewritten(code));
+    Words elsewhere = code;
+    elsewhere[fixture::kRestore] = 0xbefe0406u;   // EXEC from s[6:7]
+    EXPECT_FALSE(rewritten(elsewhere));
+    Words jump = code;
+    jump.insert(jump.begin(), 0xbf850005u);   // s_cbranch_scc1 into the fold
+    EXPECT_FALSE(rewritten(jump));
+    EXPECT_EQ(colour_without(code, {62, 63}), colour(2));
+}
+
+TEST(FragmentWaveFold, TheBitsOfTheLanes) {
+    EXPECT_TRUE(rewritten(fixture::bits_or()));
+    Words mixed = fixture::bits_or();
+    mixed[fixture::kMin] = 0x83880908u;   // s_min_u32
+    EXPECT_FALSE(rewritten(mixed));
+    // SCC says whether any bit is set, before and after.
+    Words tested = fixture::bits_or();
+    tested.insert(tested.begin() + fixture::kMin + 1, 0x85078081u);   // s_cselect_b32 s7, 1, 0
+    EXPECT_TRUE(rewritten(tested));
+    EXPECT_EQ(colour_without(fixture::bits_or(0, 0x36020c84u), {}),   // v_and_b32 v1, 4, v6
+              colour(4));
+    EXPECT_EQ(colour_without(fixture::bits_or(61), {0, 1}), colour(61));
+}
+
+TEST(FragmentWaveFold, AWaveOf32WithOtherWorkInBetween) {
+    const Words code = fixture::wave32();
+    EXPECT_TRUE(rewritten(code, 32));
+    EXPECT_FALSE(rewritten(code, 64));
+    EXPECT_EQ(colour_without(code, {31}, true), colour(1));
+    EXPECT_EQ(colour_without(fixture::wave32(7), {}, true), colour(7));
+    const auto with_at = [&](size_t at, uint32_t word) {
+        Words other = code;
+        other.at(at) = word;
+        return other;
+    };
+    EXPECT_FALSE(rewritten(with_at(17, 0x7e020280u), 32)) << "v1 written before the reads";
+    EXPECT_FALSE(rewritten(with_at(17, 0xbe840380u), 32)) << "s4, the mask";
+    EXPECT_FALSE(rewritten(with_at(17, 0xbeea0380u), 32)) << "vcc_lo, the saved EXEC";
+    EXPECT_FALSE(rewritten(with_at(17, 0xbefe0380u), 32)) << "EXEC";
+    EXPECT_FALSE(rewritten(with_at(22, 0xbe850380u), 32)) << "s5 before the join";
+    EXPECT_FALSE(rewritten(with_at(22, 0x7e120205u), 32)) << "s5 read before the join";
+    EXPECT_FALSE(rewritten(with_at(4, 0xbe840380u), 32)) << "another mask";
+    // v_cmp_le_u32_e64 s4, 0, v6: a compare gives no lane that is off.
+    Words compared = code;
+    compared[3] = 0xd4c30004u;
+    compared[4] = 0x00020c80u;
+    EXPECT_TRUE(rewritten(compared, 32));
 }
 
 // v10 holds a spilled scalar and is an ordinary register again under a narrower EXEC. The lanes that

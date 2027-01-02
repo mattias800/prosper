@@ -208,7 +208,7 @@ SavedB64MaskSnapshot snapshot_saved_b64_masks(SpirvCompute& b, const RegState& r
                                 ir::native_fragment_takes_first_lane(b, in.pc);
     // The smallest word of a wave is known for an empty EXEC too (all ones), so nothing but the
     // loop assumptions behind the enabled lanes stays on it.
-    if (auto& marks = snapshot.source_marks; b.wave_minimum_pcs.contains(in.pc) &&
+    if (auto& marks = snapshot.source_marks; b.wave_folds.contains(in.pc) &&
                                              marks.placeholder && snapshot.scalar_broadcast &&
                                              vector_word_defined_in_exec(rs, marks, rs.exec)) {
         ScalarSourceMarks minimum;

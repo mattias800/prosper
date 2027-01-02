@@ -18,7 +18,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_launch_word_use.hpp"
-#include "gpu/recompiler/fragment_wave_minimum.hpp"
+#include "gpu/recompiler/fragment_wave_fold.hpp"
 #include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/rdna2_populated_exec.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
@@ -451,12 +451,12 @@ std::vector<uint32_t> recompile_fragment_impl(
     const uint64_t program_hash = shader_program_hash(code, program_dwords);
     const uint32_t effective_wave_size =
         effective_fragment_wave_size(wave_size, program_dwords, program_hash);
-    const WaveMinimums minimums = effective_wave_size == 64 && pcrel_dispatch_target == UINT32_MAX
-                                      ? rewrite_wave_minimums(code, dwords)
-                                      : WaveMinimums{};
-    if (!minimums.pcs.empty() && skip_to_native_fragment_collectives()) return {};
-    if (!minimums.code.empty()) {
-        code = minimums.code.data();
+    const WaveFolds folds = pcrel_dispatch_target == UINT32_MAX
+                                ? rewrite_wave_folds(code, dwords, effective_wave_size)
+                                : WaveFolds{};
+    if (!folds.pcs.empty() && skip_to_native_fragment_collectives()) return {};
+    if (!folds.code.empty()) {
+        code = folds.code.data();
         ins.clear();
         rdna2_walk(code, dwords, ins);
     }
@@ -576,7 +576,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
     b.fragment_program_hash = program_hash;
-    b.wave_minimum_pcs = minimums.pcs;
+    b.wave_folds = folds.pcs;
     b.wave_size = effective_wave_size;
     const char* unbounded = nullptr;
     b.allocated_vgprs =
@@ -813,7 +813,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     // is handled by EXEC predication like compute, and the export is guarded above. Memory ops need a
     // resource table. Loops (if any) are reconstructed by emit_body.
     b.active_lane_reads = readfirst_with_a_lane_on(ins, /*at_entry=*/true);
-    b.active_lane_reads.insert(b.wave_minimum_pcs.begin(), b.wave_minimum_pcs.end());
+    for (const auto& [pc, op] : b.wave_folds) b.active_lane_reads.insert(pc);
     rs.active_lane_reads = &b.active_lane_reads;
     seed_vector_word_definedness(
         rs, ins, /*native_interpolation=*/true, b.wave_size,

@@ -13,7 +13,7 @@ constexpr int kM0 = 124;
 bool native_fragment_takes_first_lane(const SpirvCompute& b, uint32_t pc) {
     if (!b.is_fragment || b.is_fragment_packet() || !native_fragment_collective_retry_active())
         return false;
-    if (b.wave_minimum_pcs.contains(pc)) return true;
+    if (b.wave_folds.contains(pc)) return true;
     if (b.linearized_waterfall_reads.contains(pc)) return false;
     if (!b.local_waterfall_reads) {
         b.local_waterfall_reads.emplace();
@@ -38,10 +38,10 @@ uint32_t native_fragment_readfirst(SpirvCompute& b, const RegState& rs, const Rd
         (in.dst.value > 107 && in.dst.value != kM0) || in.has_modifier || in.has_sdwa ||
         in.has_dpp || in.src_abs[0] || in.src_neg[0] || in.clamp || in.omod)
         return 0;
-    if (b.wave_minimum_pcs.contains(in.pc)) {
+    if (const auto fold = b.wave_folds.find(in.pc); fold != b.wave_folds.end()) {
         require_native_fragment_collectives();
         return native_fragment_collective_retry_active()
-                   ? fragment_wave_minimum_value(b, source, rs.exec)
+                   ? fragment_wave_fold_value(b, fold->second, source, rs.exec)
                    : 0;
     }
     // The existing closed local-index waterfall already has an exact lane-local lowering.

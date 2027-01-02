@@ -50,7 +50,7 @@ struct RegState {
     uint32_t populated_exec = 0;
     uint32_t vector_wave_size = 64;
     // The v_readfirstlane_b32 whose word is one of a lane EXEC has on, or defined without any
-    // (rdna2_populated_exec.hpp, fragment_wave_minimum.hpp).
+    // (rdna2_populated_exec.hpp, fragment_wave_fold.hpp).
     const std::unordered_set<uint32_t>* active_lane_reads = nullptr;
     // The latest VCC SSA value proved identical in every guest lane. A fragment VCCZ branch over
     // that exact value is already scalar and needs no subgroup vote. Tying the proof to the SSA id

@@ -1,3 +1,4 @@
+#include "gpu/recompiler/fragment_wave_fold.hpp"
 #include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -374,6 +375,7 @@ enum : uint32_t {
     Op_GroupNonUniformShuffle = 345,
     Op_GroupNonUniformIAdd = 349,
     Op_GroupNonUniformUMin = 354,
+    Op_GroupNonUniformBitwiseOr = 360,
 };
 // GLSL.std.450 extended-instruction numbers.
 enum : uint32_t {

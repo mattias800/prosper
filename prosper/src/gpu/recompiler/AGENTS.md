@@ -679,10 +679,11 @@ refusal. It changes no other successful module.
 Its entry EXEC excludes helpers; full quads and maximal reconvergence make helper participation
 explicit, and native WQM widens the existing mask without adding SCC or physical-word authority.
 
-`fragment_wave_minimum` recognises the guest's WaveActiveMin (a fold over all lanes, then reads of lanes
-31 and 63) before a pixel program is decoded for emission, and turns the two reads into one
-V_READFIRSTLANE that `spirv/fragment_readfirst` emits as a minimum over the active lanes. A draw need not
-fill the wave, and then those two lanes do not exist here.
+`fragment_wave_fold` recognises the guest's WaveActiveMin and WaveActiveBitOr (a fold over all lanes,
+then reads of lanes 31 and 63, or 15 and 31) before a pixel program is decoded for emission, and turns the
+two reads into one V_READFIRSTLANE that `spirv/fragment_readfirst` emits as a reduction over the active
+lanes. A draw need not fill the wave, and then those two lanes do not exist here: a program that reads them
+gets what is left there, and a loop over the lights of a pixel may never end.
 
 `rdna2_proved_words` is where the structured emitter's own word marks meet the validity analysis: before
 each instruction of the arbitrary-placeholder retry it clears the marks the analysis refutes. It never

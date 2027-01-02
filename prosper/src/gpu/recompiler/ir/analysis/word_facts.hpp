@@ -79,7 +79,7 @@ struct WordFactOptions {
     // value instead of the first active lane's (rdna2_readfirst_route.hpp): what it writes is Hard.
     std::vector<uint32_t> own_lane_readfirsts;
     // The pcs, ascending, of each other one that leaves a number whatever EXEC is: some lane is always
-    // on, or the emitter's form of it says what no lane gives (fragment_wave_minimum.hpp).
+    // on, or the emitter's form of it says what no lane gives (fragment_wave_fold.hpp).
     std::vector<uint32_t> never_empty_readfirsts;
     // The pcs, ascending, of each load from a buffer the program chooses among those of a table
     // (SpirvCompute::chosen_buffer_reads): its descriptor words are no hazard.
