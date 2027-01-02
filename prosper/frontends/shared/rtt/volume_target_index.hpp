@@ -29,7 +29,7 @@ namespace prosper::frontend {
 
 class VolumeTargetIndex {
 public:
-    // `generation` is that of the guest's mappings: it says which memory the bytes are.
+    // `generation` is that of the guest's mappings when the volume's memory was looked up.
     void note(uint64_t base, uint64_t bytes = 0, uint64_t generation = 0) {
         if (!base) return;
         const auto known = std::ranges::find(volumes_, base, &Volume::base);

@@ -89,7 +89,8 @@ inline void native_fragment_subgroup(bpermute_oracle::Interpreter& vm,
             }
             continue;
         }
-        if (collective.op == 354 || collective.op == 360) {   // OpGroupNonUniformUMin/BitwiseOr, Reduce
+        if (collective.op == 354 ||
+            collective.op == 360) {   // OpGroupNonUniformUMin/BitwiseOr, Reduce
             if (a.size() != 5 || !vm.uint_type(a[0]) || a[3] != 0)
                 throw std::runtime_error("unsupported native fragment minimum");
             const bool minimum = collective.op == 354;

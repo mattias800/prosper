@@ -214,8 +214,7 @@ bool joins_halves(std::span<const Rdna2Inst> ins, const Writes& writes, const Wi
             fold.result = in.words[0] >> 16 & 0x7fu;
             return true;
         }
-        const ScalarWords read =
-            scalar_reads(in, writes.program(), writes.program().steps[at]);
+        const ScalarWords read = scalar_reads(in, writes.program(), writes.program().steps[at]);
         if (is_branch(in) || read.test(fold.low) || read.test(fold.high) ||
             writes.writes(at, static_cast<WordId>(fold.low)) ||
             writes.writes(at, static_cast<WordId>(fold.high)))

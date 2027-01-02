@@ -18,7 +18,7 @@ EmptyWaitSpin::Clock::time_point spin_for(EmptyWaitSpin& spin, uint32_t count,
                                           std::chrono::microseconds gap) {
     auto now = kStart;
     for (uint32_t i = 0; i < count; ++i, now += gap) {
-        EXPECT_EQ(spin.lasts(0, now), 0u) << i;
+        EXPECT_EQ(spin.lasts(1, 0, now), 0u) << i;
         EXPECT_EQ(spin.ended(true, now), i + 1 == EmptyWaitSpin::kInARow) << i;
     }
     return now;
@@ -31,27 +31,27 @@ uint64_t address(const void* p) {
 TEST(EmptyWaitSpin, AThreadThatDoesNothingElseIsPaused) {
     EmptyWaitSpin spin;
     const auto now = spin_for(spin, EmptyWaitSpin::kInARow, 1us);
-    EXPECT_EQ(spin.lasts(0, now), EmptyWaitSpin::kPauseUs);
+    EXPECT_EQ(spin.lasts(1, 0, now), EmptyWaitSpin::kPauseUs);
     EXPECT_FALSE(spin.ended(true, now + 100us));
-    EXPECT_EQ(spin.lasts(0, now + 101us), EmptyWaitSpin::kPauseUs) << "it goes on";
-    EXPECT_EQ(spin.lasts(7, now + 101us), 7u) << "a wait with a time is the guest's own";
-    EXPECT_EQ(spin.lasts(0, now + 101us), 0u) << "and begins anew";
+    EXPECT_EQ(spin.lasts(1, 0, now + 101us), EmptyWaitSpin::kPauseUs) << "it goes on";
+    EXPECT_EQ(spin.lasts(1, 7, now + 101us), 7u) << "a wait with a time is the guest's own";
+    EXPECT_EQ(spin.lasts(1, 0, now + 101us), 0u) << "and begins anew";
 }
 
 TEST(EmptyWaitSpin, AMatchOrOtherWorkEndsIt) {
     EmptyWaitSpin spin;
     auto now = spin_for(spin, EmptyWaitSpin::kInARow, 1us);
     EXPECT_FALSE(spin.ended(false, now));
-    EXPECT_EQ(spin.lasts(0, now), 0u);
+    EXPECT_EQ(spin.lasts(1, 0, now), 0u);
 
     EmptyWaitSpin busy;
     now = spin_for(busy, EmptyWaitSpin::kInARow, 1us);
-    EXPECT_EQ(busy.lasts(0, now + EmptyWaitSpin::kGap), 0u) << "51 us since the last one";
+    EXPECT_EQ(busy.lasts(1, 0, now + EmptyWaitSpin::kGap), 0u) << "51 us since the last one";
 
     // Once a frame, say: never in a row.
     EmptyWaitSpin poll;
     for (uint32_t i = 0; i < 4 * EmptyWaitSpin::kInARow; ++i) {
-        EXPECT_EQ(poll.lasts(0, kStart + i * 1ms), 0u);
+        EXPECT_EQ(poll.lasts(1, 0, kStart + i * 1ms), 0u);
         EXPECT_FALSE(poll.ended(true, kStart + i * 1ms));
     }
 }
@@ -75,4 +75,13 @@ TEST(EmptyWaitSpin, TheEventFlagWaitKeepsItsAnswers) {
     set(ef, 1, 0, 0, 0, 0);
     uint32_t timeout = 0;
     EXPECT_EQ(wait(ef, 1, 0x12, 0, address(&timeout), 0), 0u) << "the flag is set: no wait at all";
+}
+
+TEST(EmptyWaitSpin, OneWhoLooksAtManyThingsInTurnIsNotWaiting) {
+    EmptyWaitSpin spin;
+    const EmptyWaitSpin::Clock::time_point now{std::chrono::seconds(1)};
+    for (uint64_t i = 0; i < 1000; ++i) {
+        EXPECT_EQ(spin.lasts(i % 2, 0, now), 0u) << i;
+        EXPECT_FALSE(spin.ended(true, now));
+    }
 }

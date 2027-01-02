@@ -512,8 +512,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
           entry.set = set;
           entry.stage = stage;
           entry.index_bindings();
-          memoized = &reflect_memo.emplace(shader_identity, std::move(entry))
-                         .first->second;
+          memoized = &reflect_memo.emplace(shader_identity, std::move(entry)).first->second;
       }
       // Bound to the memo entry when there is one and to the local otherwise. Both outlive
       // the per-resource loop below, and the loop does not touch the map.

@@ -59,7 +59,8 @@ inline Words over_exec(uint32_t value = 0x7e020f00u) {
 inline Words bits_or(uint32_t from = 0, uint32_t value = 0x7e020f00u) {
     Words code = program(from, value);
     for (uint32_t& word : code)
-        if ((word & 0xfe000000u) == 0x26000000u) word = word - 0x26000000u + 0x38000000u;   // v_or_b32
+        if ((word & 0xfe000000u) == 0x26000000u)
+            word = word - 0x26000000u + 0x38000000u;   // v_or_b32
     code[kFold + 2] = 0x00120280u;   // 0 for the lanes that are off
     code[kMin] = 0x88080908u;   // s_or_b32
     return code;

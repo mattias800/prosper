@@ -131,9 +131,9 @@ ScalarLoadOffsets::ScalarLoadOffsets(std::span<const Rdna2Inst> ins) {
         for (; next != blocks.end() && *next <= ins[at].pc; ++next) first = at;
         const int reg = load_offset_register(ins[at]);
         if (reg < 0) continue;
-        const Load load{static_cast<uint32_t>(at),
-                        {Search{ins, first, false}.reg(reg, at, 0),
-                         Search{ins, first, true}.reg(reg, at, 0)}};
+        const Load load{
+            static_cast<uint32_t>(at),
+            {Search{ins, first, false}.reg(reg, at, 0), Search{ins, first, true}.reg(reg, at, 0)}};
         if (load.forms != decltype(load.forms){}) loads_.push_back(load);
     }
 }

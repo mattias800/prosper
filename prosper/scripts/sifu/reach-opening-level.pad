@@ -1,0 +1,45 @@
+# Sifu (PPSA03001): from a fresh save through the title screen and its first questions to the opening level.
+# Cross every 9 s, held 2 s because the title may run at 2 frames per second. In the level after about 90 s.
+# Use: PROSPER_PAD_SCRIPT=@prosper/scripts/sifu/reach-opening-level.pad
+50-52:cross
+59-61:cross
+68-70:cross
+77-79:cross
+86-88:cross
+95-97:cross
+104-106:cross
+113-115:cross
+122-124:cross
+131-133:cross
+140-142:cross
+149-151:cross
+158-160:cross
+167-169:cross
+176-178:cross
+185-187:cross
+194-196:cross
+203-205:cross
+212-214:cross
+221-223:cross
+230-232:cross
+239-241:cross
+248-250:cross
+257-259:cross
+266-268:cross
+275-277:cross
+284-286:cross
+293-295:cross
+302-304:cross
+311-313:cross
+320-322:cross
+329-331:cross
+338-340:cross
+347-349:cross
+356-358:cross
+365-367:cross
+374-376:cross
+383-385:cross
+392-394:cross
+401-403:cross
+410-412:cross
+419-421:cross

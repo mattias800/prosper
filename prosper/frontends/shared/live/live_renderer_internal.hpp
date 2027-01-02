@@ -427,9 +427,14 @@ RttCache& graphics_raw_source_rtt();   // the one of the run
 // same binary. PROSPER_AUDIT_VOLUME_RTT_INDEX=1 additionally walks the whole cache on every query and
 // reports (loudly, unconditionally) any volume entry the index does not hold and any disagreement --
 // the superset invariant, checked directly rather than inferred from matching answers.
+inline bool volume_targets_are_indexed() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool indexed = PROSPER_ENV_VALUE("PROSPER_NO_VOLUME_RTT_INDEX") == nullptr;
+    return indexed;
+}
 template <class Visit>
 bool any_volume_target(RttCache& cache, Visit&& visit) {
-    static const bool indexed = PROSPER_ENV_VALUE("PROSPER_NO_VOLUME_RTT_INDEX") == nullptr;
+    const bool indexed = volume_targets_are_indexed();
     static const bool audit = PROSPER_ENV_VALUE("PROSPER_AUDIT_VOLUME_RTT_INDEX") != nullptr;
     if (!indexed) return prosper::frontend::any_volume_target_full_scan(cache, visit);
     const bool answer = g_volume_targets.any_of(cache, visit);
@@ -1450,7 +1455,7 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
     }
     if (surface.volume_guest_bytes)
         g_volume_targets.note(base, surface.volume_guest_bytes,
-                              prosper_renderer_tracked_mapping_generation());
+                              surface.volume_memory.mapping_generation);
 }
 
 // A 2D colour target was just written at `base`. A volume that claimed those bytes earlier no longer

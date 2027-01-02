@@ -21,6 +21,12 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2027-01-02
 
+### Sifu reaches its opening level
+
+It used to show one flat colour; now it is night, it rains, and we stand in front of the dojo, at two frames per second ([tracker](https://github.com/mattias800/prosper/issues/2885)).
+
+![Sifu, in front of the dojo in the rain](assets/screenshots/sifu-opening-level-20270102.webp)
+
 ### Silent Hill 2 draws its opening cutscene
 
 James, the car park and the lake are there now where the cutscene was black, but the fog is far too thick and hides most of it ([tracker](https://github.com/mattias800/prosper/issues/4024)).

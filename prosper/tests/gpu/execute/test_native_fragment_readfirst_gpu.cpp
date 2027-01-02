@@ -115,7 +115,6 @@ TEST(NativeFragmentWaveFoldGpu, AWaveTheDrawDoesNotFillHasItsMinimum) {
         ASSERT_FALSE(result.module.empty()) << result.reason;
         const auto pixels = prosper::test::render_triangle_rgba(triangle(), result.module, 4, 4);
         ASSERT_EQ(pixels.size(), 4u * 4u * 4u);
-        for (size_t pixel = 0; pixel < 16; ++pixel)
-            EXPECT_NEAR(pixels[pixel * 4], 159, 1) << pixel;
+        for (size_t pixel = 0; pixel < 16; ++pixel) EXPECT_NEAR(pixels[pixel * 4], 159, 1) << pixel;
     }
 }

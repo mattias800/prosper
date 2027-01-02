@@ -4370,8 +4370,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 };
                 // Or one known for the first pass of a loop only. The table serves every index.
                 if (soff_ok && n == 8u &&
-                    texture_table_shape(
-                        in, control_plan->load_offsets.at(instruction_index, wave32)) &&
+                    texture_table_shape(in,
+                                        control_plan->load_offsets.at(instruction_index, wave32)) &&
                     (names_no_element() ||
                      std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc)))
                     soff_ok = false;

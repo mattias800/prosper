@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <utility>
 
 namespace prosper {
 class EmptyWaitSpin {
@@ -19,21 +20,26 @@ public:
     // With more time than this between two waits, the thread does something else as well.
     static constexpr std::chrono::microseconds kGap{50};
 
-    // How long a wait of `usec` that begins now lasts.
-    uint32_t lasts(uint32_t usec, Clock::time_point now) {
-        if (usec || now - last_end_ > kGap) in_a_row_ = 0;
+    // How long a wait of `usec` for `what` that begins now lasts. One who looks at many things in turn
+    // does not wait.
+    uint32_t lasts(uint64_t what, uint32_t usec, Clock::time_point now) {
+        if (usec || std::exchange(what_, what) != what || now - last_end_ > kGap) in_a_row_ = 0;
         return usec || in_a_row_ < kInARow ? usec : kPauseUs;
     }
     // True once: this is where the pauses begin.
     bool ended(bool timed_out, Clock::time_point now) {
         last_end_ = now;
-        if (!timed_out) in_a_row_ = 0;
-        else if (in_a_row_ < kInARow && ++in_a_row_ == kInARow && !told_) return told_ = true;
-        return false;
+        if (!timed_out) {
+            in_a_row_ = 0;
+            return false;
+        }
+        if (in_a_row_ < kInARow) ++in_a_row_;
+        return in_a_row_ == kInARow && !std::exchange(told_, true);
     }
 
 private:
     Clock::time_point last_end_{};
+    uint64_t what_ = 0;
     uint32_t in_a_row_ = 0;
     bool told_ = false;
 };

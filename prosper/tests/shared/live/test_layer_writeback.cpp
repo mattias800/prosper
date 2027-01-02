@@ -1109,7 +1109,9 @@ TEST_F(LayerWriteback, TheMetadataCodeOfAnImageIsReadOncePerSpan) {
     uint8_t* const plane = reinterpret_cast<uint8_t*>(image.metadata_addr);
     std::memset(plane, 0xff, kPlane);
     SampledMetadataCodes codes;
-    const auto ask = [&](uint64_t span, uint64_t epoch) { return codes.at(image, kPlane, span, epoch); };
+    const auto ask = [&](uint64_t span, uint64_t epoch) {
+        return codes.at(image, kPlane, span, epoch);
+    };
     const auto in_a_submission = [&] {
         EXPECT_EQ(ask(1, 1).everywhere, 0xff);
         plane[7] = 0x40;   // nobody was told: what the draws of a span read is one and the same

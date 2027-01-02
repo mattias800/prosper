@@ -110,10 +110,10 @@ TEST(ScalarOffsetForm, TheLoadsOfAProgramEachSeeTheirOwnBlock) {
     const auto load = [](uint32_t op) { return 0xf4000200u | op << 18; };   // s_load_* s8, s[0:1]
     constexpr uint32_t kOffset = 4u << 25;   // s4
     const auto multiple = [](uint32_t shift) { return sop2(kShift, 4, 20, number(shift)); };
-    const std::vector<uint32_t> words{multiple(5), load(3),     kOffset,              // pc 1
-                                      0xbf840001u, multiple(7),                       // scc0: pc 5
+    const std::vector<uint32_t> words{multiple(5), load(3),     kOffset,   // pc 1
+                                      0xbf840001u, multiple(7),   // scc0: pc 5
                                       load(3),     kOffset,     multiple(6), load(2),   // pc 5, 8
-                                      kOffset,     load(0),     kOffset,     kEnd};     // pc 10
+                                      kOffset,     load(0),     kOffset,     kEnd};   // pc 10
     std::vector<Rdna2Inst> ins;
     ASSERT_EQ(rdna2_walk(words.data(), words.size(), ins), words.size());
     const ScalarLoadOffsets offsets(ins);

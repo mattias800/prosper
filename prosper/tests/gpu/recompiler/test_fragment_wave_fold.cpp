@@ -122,7 +122,8 @@ std::array<uint32_t, 4> colour_without(const Words& code, std::initializer_list<
                                        bool is_wave32 = false) {
     const size_t lanes = is_wave32 ? 32 : 64;
     std::vector<float> x(lanes);
-    for (size_t lane = 0; lane < lanes; ++lane) x[lane] = static_cast<float>(lanes - 1 - lane) + 0.5f;
+    for (size_t lane = 0; lane < lanes; ++lane)
+        x[lane] = static_cast<float>(lanes - 1 - lane) + 0.5f;
     std::vector<bool> helpers(lanes);
     for (const size_t lane : off) helpers[lane] = true;
     const auto result =

@@ -1757,9 +1757,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                                 : decoded_texture_format);
               const bool persistent_dcc_fast_clear =
                   r.compression_enabled && dcc_admitted && sampled_dcc_code.everywhere &&
-                  prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                      dcc_clear_pixel.data(), 1, &*sampled_dcc_code.everywhere, 1,
-                      r.num_components, r.alpha_is_on_msb);
+                  prosper::gpu::gfx10_dcc_fast_clear_rgba8(dcc_clear_pixel.data(), 1,
+                                                           &*sampled_dcc_code.everywhere, 1,
+                                                           r.num_components, r.alpha_is_on_msb);
               // A packed chain's pixels depend on every level, so the cache validates
               // (and watches) the whole allocation, not level 0 alone.
               const bool persistent_chain_source = packed_plan && persistent_base_source_size != 0;

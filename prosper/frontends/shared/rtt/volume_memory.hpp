@@ -7,6 +7,7 @@
 // in each frame that way. What was mapped at the time of the write still tells.
 #pragma once
 
+#include "hle/memory/renderer_tracked_mapping.hpp"
 #include "host/memory/guest_memory_topology.hpp"
 
 #include <algorithm>
@@ -20,9 +21,11 @@ namespace prosper::frontend {
 struct VolumeMemory {
     // Offsets are from the volume's address. Empty when nothing there was mapped by the guest.
     std::vector<GuestMemoryMappingSlice> slices;
+    uint64_t mapping_generation = 0;   // when the slices were looked up, or just before
 
     static VolumeMemory of(uint64_t address, uint64_t bytes) {
         VolumeMemory memory;
+        memory.mapping_generation = prosper_renderer_tracked_mapping_generation();
         if (guest_memory_mapping_slices_now(address, bytes, memory.slices, nullptr)) return memory;
         // A footprint is an upper bound and may run past what the guest mapped.
         constexpr uint64_t kGranule = 0x4000;   // the guest's page

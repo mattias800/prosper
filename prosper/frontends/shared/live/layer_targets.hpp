@@ -29,7 +29,8 @@ public:
     bool empty() const { return targets_.empty(); }
     // `keep(base)` for each that has bytes of [begin, begin + bytes), by address. Where it says no, the
     // target is forgotten.
-    template <typename Keep> void visit(uint64_t begin, uint64_t bytes, Keep&& keep) {
+    template <typename Keep>
+    void visit(uint64_t begin, uint64_t bytes, Keep&& keep) {
         const uint64_t end = begin + std::min(bytes, UINT64_MAX - begin);
         for (size_t i = 0; i < targets_.size();) {
             const Target& target = targets_[i];

@@ -171,7 +171,8 @@ inline bool volume_drops_draw(RttCache& cache, bool invalidate_ds, uint64_t addr
             return unpublished_volume_may_overlap(base, surface.volume_guest_bytes, surface, addr,
                                                   bytes);
         })) {
-        elsewhere.add(addr, bytes);
+        // Without the index nothing notices a volume that went away and came back.
+        if (volume_targets_are_indexed()) elsewhere.add(addr, bytes);
         return false;
     }
     uint64_t owner = 0;

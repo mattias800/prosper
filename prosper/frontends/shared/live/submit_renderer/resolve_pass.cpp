@@ -264,7 +264,7 @@ void resolve_pass(ResolvePassContext& ctx) {
                                                     pass.front()->color_targets[1].layer_layout);
         // The one whole-entry copy into the cache: it may carry a footprint.
         if (const uint64_t bytes = g_rtt[rdst].volume_guest_bytes)
-            g_volume_targets.note(rdst, bytes, prosper_renderer_tracked_mapping_generation());
+            g_volume_targets.note(rdst, bytes, g_rtt[rdst].volume_memory.mapping_generation);
         if (producer_attempt.accepted) note_2d_target_over_volumes(g_rtt, rdst, destination_bytes);
         if (batched_copy_recorded) {
             const VkFormat resolved_format = g_rtt[rdst].format;

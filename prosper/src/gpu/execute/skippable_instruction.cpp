@@ -187,7 +187,8 @@ public:
         // More than a game draws with; past it the programs that are gone make room first.
         constexpr size_t kMaxPrograms = 4096;
         if (programs_.size() >= kMaxPrograms && !programs_.contains(owner.get())) {
-            std::erase_if(programs_, [](const auto& entry) { return entry.second.owner.expired(); });
+            std::erase_if(programs_,
+                          [](const auto& entry) { return entry.second.owner.expired(); });
             if (programs_.size() >= kMaxPrograms) programs_.clear();
         }
         Program& program = programs_[owner.get()];
