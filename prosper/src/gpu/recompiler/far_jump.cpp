@@ -70,8 +70,12 @@ std::optional<FarJump> far_jump_at(std::span<const Rdna2Inst> ins, size_t at) {
     return FarJump{at, pair, *target};
 }
 
-// What an instruction does with the two words, as bits: what it reads, as far as can be told, and what
-// it overwrites afterwards.
+// What the jump leaves behind, as bits: the two words of the address, and the carry of the addition.
+constexpr uint32_t kCarry = 4, kLeft = 7;
+constexpr int kScc = 253;
+
+// What an instruction does with these: what it reads, as far as can be told, and what it overwrites
+// afterwards.
 struct Touch {
     uint32_t reads = 0;
     uint32_t kills = 0;
@@ -94,13 +98,17 @@ Touch touch(const Rdna2Inst& in, int pair) {
         effects.m0_relative != Rdna2M0Relative::None ||
         effects.control == Rdna2ControlFlow::Indirect ||
         effects.control == Rdna2ControlFlow::IndirectCall ||
-        effects.control == Rdna2ControlFlow::Call ||
-        (effects.status != Rdna2EffectsStatus::Valu && reaches(in.sdst)) ||
-        (pair == kVcc && (effects.implicit_reads & kRdna2ImplicitVcc))) {
-        out.reads = 3;
+        effects.control == Rdna2ControlFlow::Call) {
+        out.reads = kLeft;
         return out;
     }
+    if (effects.implicit_reads & kRdna2ImplicitScc) out.reads = kCarry;
+    if (effects.implicit_writes & kRdna2ImplicitScc) out.kills = kCarry;
+    if ((effects.status != Rdna2EffectsStatus::Valu && reaches(in.sdst)) ||
+        (pair == kVcc && (effects.implicit_reads & kRdna2ImplicitVcc)))
+        out.reads |= 3;
     for (size_t i = 0; i < std::size(in.src); ++i) {
+        if (names(in.src[i], kScc)) out.reads |= kCarry;
         if (!reaches(in.src[i])) continue;
         const uint32_t dwords = i < std::size(effects.ssrc_dwords) ? effects.ssrc_dwords[i] : 0u;
         out.reads |= words_of(in.src[i].value, dwords ? dwords : 16u);   // 0: not described
@@ -110,13 +118,13 @@ Touch touch(const Rdna2Inst& in, int pair) {
         // means the address by the other.
         switch (effects.scalar_result.destination) {
             case Rdna2ScalarDestination::Dst:
-                out.kills = words_of(in.dst.value, effects.scalar_result.dwords);
+                out.kills |= words_of(in.dst.value, effects.scalar_result.dwords);
                 break;
             case Rdna2ScalarDestination::Sdst:
-                out.kills = words_of(in.sdst.value, effects.scalar_result.dwords);
+                out.kills |= words_of(in.sdst.value, effects.scalar_result.dwords);
                 break;
             case Rdna2ScalarDestination::Vcc:
-                out.kills = words_of(kVcc, effects.scalar_result.dwords);
+                out.kills |= words_of(kVcc, effects.scalar_result.dwords);
                 break;
             case Rdna2ScalarDestination::Exec:
             case Rdna2ScalarDestination::None: break;
@@ -133,15 +141,15 @@ Touch touch(const Rdna2Inst& in, int pair) {
     if (effects.sdst_dwords && !modifies)
         out.kills |= words_of(in.dst.value, effects.sdst_dwords);
     else
-        out.reads = 3;   // a source in the place of a destination, or something not described
+        out.reads |= 3;   // a source in the place of a destination, or something not described
     return out;
 }
 
-// Whether any path from `from` reads the address before it is overwritten.
-bool address_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> jumps, size_t from,
+// Whether any path from `from` reads the address or the carry before it is overwritten.
+bool left_behind_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> jumps, size_t from,
                        int pair) {
     std::vector<uint8_t> seen(ins.size());   // bit n: was here with the words of mask n
-    std::vector<std::pair<size_t, uint32_t>> open{{from, 3u}};
+    std::vector<std::pair<size_t, uint32_t>> open{{from, kLeft}};
     const auto go = [&](size_t to, uint32_t left) {
         if (to < ins.size() && !(seen[to] & 1u << left)) open.emplace_back(to, left);
     };
@@ -152,7 +160,7 @@ bool address_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> 
         seen[at] |= static_cast<uint8_t>(1u << held);
         const auto jump = std::ranges::find(jumps, at, &FarJump::at);
         if (jump != jumps.end()) {
-            if (jump->pair + 1 < pair || jump->pair > pair + 1) go(jump->target, held);
+            if (jump->pair + 1 < pair || jump->pair > pair + 1) go(jump->target, held & ~kCarry);
             else if (jump->pair != pair) return true;
             continue;   // one that makes its own address in the pair ends this one
         }
@@ -204,7 +212,7 @@ void resolve_far_jumps(std::vector<Rdna2Inst>& all, size_t first) {
     std::erase_if(jumps, entered);
     std::vector<FarJump> dead;
     for (const FarJump& jump : jumps)
-        if (!address_read_from(ins, jumps, jump.target, jump.pair)) dead.push_back(jump);
+        if (!left_behind_read_from(ins, jumps, jump.target, jump.pair)) dead.push_back(jump);
     for (const FarJump& jump : dead) {
         const int64_t distance = int64_t{ins[jump.target].pc} -
                                  (int64_t{ins[jump.at + 3].pc} + ins[jump.at + 3].len_dwords);

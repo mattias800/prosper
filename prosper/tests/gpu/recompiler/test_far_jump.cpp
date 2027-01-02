@@ -72,7 +72,12 @@ TEST(FarJump, StaysWhenTheAddressIsReadAfterwards) {
     EXPECT_EQ(branch_from(forward(2, {0x7d8a0280u, kReadVccLo, kEnd}), 4), 7)
         << "v_cmp_ne_u32_e32 vcc, 0, v1 overwrites it";
     // s_cbranch_scc0 over the write: one path still has the address at its read.
-    EXPECT_EQ(branch_from(forward(2, {0xbf840001u, kMovVccExec, kReadVccLo, kEnd}), 4), -1);
+    EXPECT_EQ(branch_from(forward(2, {0xbf068080u, 0xbf840001u, kMovVccExec, kReadVccLo, kEnd}), 4),
+              -1);
+    // The carry of the addition is left behind as well.
+    EXPECT_EQ(branch_from(forward(2, {kMovVccExec, 0xbf840001u, kEnd, kEnd}), 4), -1);
+    EXPECT_EQ(branch_from(forward(2, {kMovVccExec, 0xbf068080u, 0xbf840001u, kEnd, kEnd}), 4), 7)
+        << "s_cmp_eq_u32 0, 0 makes another";
 }
 
 TEST(FarJump, StaysWhenItIsNoPlainJump) {

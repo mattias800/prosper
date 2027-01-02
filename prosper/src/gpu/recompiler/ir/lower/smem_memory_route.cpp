@@ -323,7 +323,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
             return mine != rs.smem_launch_bases.end() && other != rs.smem_launch_bases.end() &&
                    mine->second == other->second && !resource.raw_register_snapshot &&
                    !rs.smem_raw_offset_scalar_source_pcs.contains(resource.fetch_pc) &&
-                   (soff_dyn || shader_resource_buffer_binding_bytes(resource) >=
+                   // (a buffer load asks the binding for its bound, so its size decides nothing here)
+                   (soff_dyn || (in.opcode >= 0x8u && resource.scalar_buffer_dword_count) ||
+                    shader_resource_buffer_binding_bytes(resource) >=
                                     static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t));
         };
         const auto fallback = std::find_if(
