@@ -241,17 +241,17 @@ static BuiltFrameResources build(FixtureState& state, const std::vector<Input>& 
     ShaderResourceTable vrt, prt;
     auto seed = [&](const std::vector<Input>& inputs, uint32_t set, SpirvShaderStage stage,
                     uint64_t identity, ShaderResourceTable& table) {
-        ReflectMemoEntry entry;
-        entry.set = set; entry.stage = stage;
+        DescriptorValidationReport report;
         for (const Input& input : inputs) {
             if (input.resource.cls == ResourceClass::Texture)
                 ++state.expected_texture_references;
             table.resources.push_back(input.resource);
             auto descriptor = input.descriptor;
-            descriptor.set = set; descriptor.stage = stage;
-            entry.report.descriptors.push_back(descriptor);
+            descriptor.set = set;
+            descriptor.stage = stage;
+            report.descriptors.push_back(descriptor);
         }
-        state.reflect_memo.emplace(identity, std::move(entry));
+        state.reflect_memo.try_emplace(identity, std::move(report), set, stage);
     };
     seed(vertex, 0, SpirvShaderStage::Vertex, 1, vrt);
     seed(fragment, 1, SpirvShaderStage::Fragment, 2, prt);
@@ -332,18 +332,13 @@ static void ngg_arms(FixtureState& state) {
     }();
     auto vrt = std::make_shared<ShaderResourceTable>();
     vrt->resources.push_back(buffer.resource);
-    ReflectMemoEntry shell_entry;
-    shell_entry.set = 0;
-    shell_entry.stage = SpirvShaderStage::Compute;
     auto descriptor = buffer.descriptor;
     descriptor.set = 0;
     descriptor.stage = SpirvShaderStage::Compute;
-    shell_entry.report.descriptors.push_back(descriptor);
-    state.reflect_memo.emplace(kShellHash | (1ull << 63), std::move(shell_entry));
-    ReflectMemoEntry empty_vertex;
-    empty_vertex.set = 0;
-    empty_vertex.stage = SpirvShaderStage::Vertex;
-    state.reflect_memo.emplace(1, std::move(empty_vertex));
+    DescriptorValidationReport shell;
+    shell.descriptors.push_back(descriptor);
+    state.reflect_memo.try_emplace(kShellHash | (1ull << 63), shell, 0u, SpirvShaderStage::Compute);
+    state.reflect_memo.try_emplace(1, DescriptorValidationReport{}, 0u, SpirvShaderStage::Vertex);
 
     DrawItem draw;
     draw.vs_identity = 1;
@@ -357,13 +352,7 @@ static void ngg_arms(FixtureState& state) {
 
     arm = "ngg-frontend-copy";
     state.reset();
-    state.reflect_memo.emplace(kShellHash | (1ull << 63), [&] {
-        ReflectMemoEntry entry;
-        entry.set = 0;
-        entry.stage = SpirvShaderStage::Compute;
-        entry.report.descriptors.push_back(descriptor);
-        return entry;
-    }());
+    state.reflect_memo.try_emplace(kShellHash | (1ull << 63), shell, 0u, SpirvShaderStage::Compute);
     const prosper::gpu::FragmentWavePolicy policy{};
     const prosper::gpu::LiveRenderPhase phase{};
     const bool off = false;

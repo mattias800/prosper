@@ -268,15 +268,13 @@ struct ValidationCensusLog {
     }
 };
 struct ReflectMemoEntry {
-    prosper::gpu::DescriptorValidationReport report;
-    uint32_t set = 0;
-    prosper::gpu::SpirvShaderStage stage = prosper::gpu::SpirvShaderStage::Unknown;
-    // One past the place in report.descriptors for each binding of `set`, or 0. Programs number theirs
-    // from 0; a wild number is left to the search.
-    static constexpr uint32_t kIndexedBindings = 4096;
-    std::vector<uint32_t> places;
+    const prosper::gpu::DescriptorValidationReport report;
+    const uint32_t set;
+    const prosper::gpu::SpirvShaderStage stage;
 
-    void index_bindings() {
+    ReflectMemoEntry(prosper::gpu::DescriptorValidationReport reflected, uint32_t descriptor_set,
+                     prosper::gpu::SpirvShaderStage shader_stage)
+        : report(std::move(reflected)), set(descriptor_set), stage(shader_stage) {
         for (size_t i = report.descriptors.size(); i-- > 0;) {
             const auto& descriptor = report.descriptors[i];
             if (descriptor.set != set || descriptor.binding >= kIndexedBindings) continue;
@@ -284,12 +282,19 @@ struct ReflectMemoEntry {
             places[descriptor.binding] = static_cast<uint32_t>(i + 1u);
         }
     }
+    // What the program declares as `binding` of its set, or null.
     const prosper::gpu::SpirvDescriptorBinding* at(uint32_t binding) const {
         if (binding >= kIndexedBindings)
             return prosper::gpu::find_spirv_descriptor_binding(report, set, binding);
         const uint32_t place = binding < places.size() ? places[binding] : 0u;
         return place ? &report.descriptors[place - 1u] : nullptr;
     }
+
+private:
+    // One past the place in report.descriptors for each binding of `set`, or 0. Programs number theirs
+    // from 0; a wild number is left to the search.
+    static constexpr uint32_t kIndexedBindings = 4096;
+    std::vector<uint32_t> places;
 };
 constexpr size_t kReflectMemoMaxEntries = 4096;
 using prosper::diagnostics::perf::DropReason;
