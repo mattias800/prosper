@@ -1043,6 +1043,24 @@ TEST_F(LayerWriteback, ALargerTargetStaysWithTheRenderer) {
     expect_colour(guest_texel(0, 0), {0xee, 0xee});
 }
 
+// The game reuses the target's memory for an image with other texels, which a compute program reads.
+TEST_F(LayerWriteback, AViewOfOtherTexelsReadsTheBytesOfTheTarget) {
+    (void)render_submit_items({small_draw(64, 64, kTile, {77, 88})}, 64, 64);
+    expect_colour(guest_texel(0, 0), {0xee, 0xee});   // the renderer alone has it
+    ShaderResource halves = faces(0, 0, 1);
+    halves.num_components = 2;
+    halves.size /= 2;
+    halves.swizzle[2] = 0;
+    halves.swizzle[3] = 1;
+    halves.layer_stride_bytes = 0;
+    expect_colour(computed(0, halves, 2), {77, 88});
+    expect_colour(computed(0, halves, 3), {0, 255});   // blue and alpha
+    expect_colour(guest_texel(5, 6), {77, 88});
+    // What is drawn next is read next.
+    (void)render_submit_items({small_draw(64, 64, kTile, {5, 6})}, 64, 64);
+    expect_colour(computed(0, halves, 2), {5, 6});
+}
+
 TEST_F(LayerWriteback, ASmallTargetUnderALaterOneIsNotWritten) {
     const DrawItem small = small_draw(9, 1, kTile, {77, 88});
     const DrawItem over = small_draw(kSize, kSize, kTile, {1, 2});

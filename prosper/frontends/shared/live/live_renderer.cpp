@@ -34,6 +34,7 @@
 #include "shared/live/decode_scratch.hpp"     // pooled full-surface decode intermediates
 #include "shared/live/claimed_volume_image.hpp"
 #include "shared/live/layer_writeback.hpp"
+#include "shared/live/target_memory_reuse.hpp"
 #include "shared/live/small_target_writeback.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "shared/live/live_target_format.hpp"       // the one LiveTargetPixelFormat mapping (exhaustive)
@@ -973,6 +974,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         [invalidate_ds](const prosper::gpu::ShaderResource& texture) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             prosper::frontend::write_back_layers(g_rtt, texture);
+        });
+    prosper::gpu::set_renderer_memory_reuse(
+        [invalidate_ds](const prosper::gpu::ShaderResource& view, bool reads) {
+            drain_guest_gpu_writes(g_rtt, invalidate_ds);
+            return prosper::frontend::view_takes_memory_of_target(g_rtt, view, reads);
         });
     prosper::gpu::set_live_target_reader(
         [invalidate_ds](uint64_t addr, prosper::gpu::LiveTargetSnapshot& snapshot,

@@ -119,6 +119,9 @@ found Vulkan.
 - `live_compute_storage_codec.{hpp,cpp}` — live compute's storage texel codec: guest storage-image texels
   to and from the RGBA32 words a dispatch operates on, with the AVX2/F16C fast paths. Lifted out
   of `live_compute.cpp`'s anonymous namespace; only live compute includes it.
+- `target_memory_reuse.hpp` — a compute program that sees the memory of a target as an image with other
+  texels: the target's bytes go to guest memory, unless every texel is stored, and the program takes
+  them from there. `[target-reuse]` names each.
 - `folded_target_bits.{hpp,cpp}` — the guest's texels of a target the renderer folded into RGBA8, for
   a compute view that reads bits.
 - `chain_level_sources.{hpp,cpp}` — where levels 1.. of a sampled mip chain come from (guest memory
