@@ -11878,13 +11878,15 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                     tci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
                                 tci.samples = VK_SAMPLE_COUNT_1_BIT;
                                 tci.tiling = VK_IMAGE_TILING_OPTIMAL;
-                                tci.usage = (r.is_storage_image ? VK_IMAGE_USAGE_STORAGE_BIT
-                                                              : VK_IMAGE_USAGE_SAMPLED_BIT) |
-                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                            (r.is_storage_image
-                                                 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
-                                            (upload.key.mip_levels > 1 && !guest_mip_chain
-                                                 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+                                tci.usage =
+                                    (r.is_storage_image ? VK_IMAGE_USAGE_STORAGE_BIT
+                                                        : VK_IMAGE_USAGE_SAMPLED_BIT) |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                    (r.is_storage_image ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
+                                    ((upload.key.mip_levels > 1 && !guest_mip_chain) ||
+                                             draw_image_dump().wanted()
+                                         ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                                         : 0u);
                                 std::optional<prosper::gpu::SrgbViewsAllowed> srgb_views;
                                 if (!r.is_storage_image) srgb_views.emplace(tci);
                                 // #3045: the result used to be discarded here, so a device

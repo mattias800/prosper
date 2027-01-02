@@ -153,7 +153,8 @@ inline bool publish_volumes_for_draw(RttCache& cache, bool invalidate_ds, uint64
 }
 
 // Whether a texture that the image at a claimed volume's own address cannot serve may be read from
-// guest memory once the volume is published. A newer 2D target there has to be in memory already.
+// guest memory once the volume is published. A newer 2D target there has to have
+// lost its image to memory already: like one without a claim, it is then read as memory has it.
 inline bool published_volume_serves_address(const RttSurf& surface) {
     return surface.volume_guest_bytes && (surface.volume_depth || surface.written_back);
 }

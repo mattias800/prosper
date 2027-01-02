@@ -1,6 +1,6 @@
 // draw_image_dump.h -- PROSPER_DUMP_DRAW_IMAGES=<w>x<h>x<d>:<milliseconds>: what the GPU really hands a
 // draw. From that time on, the first draw that samples an image of that extent has every image it samples
-// copied in its own command buffer, right before its pass, and written to PROSPER_FRAME_DIR as raw texels,
+// copied in its own command buffer (level 0, layer 0), right before its pass, and written to PROSPER_FRAME_DIR as raw texels,
 // with the draw's buffers and with its target after the pass; three draws, at least five seconds apart.
 // The next four passes into the same target are written too, with all their draws: a good picture that is
 // black on the screen was painted over by one of them.
@@ -48,6 +48,9 @@ public:
         // NOLINTNEXTLINE(concurrency-mt-unsafe): process-lifetime read of a diagnostic switch
         : selector_(parse_draw_image_dump(PROSPER_ENV_VALUE("PROSPER_DUMP_DRAW_IMAGES"))),
           start_(std::chrono::steady_clock::now()) {}
+
+    // Whether the switch is set: images made before the chosen draw are copied from as well.
+    bool wanted() const { return selector_.has_value(); }
 
     // A pass into the target that the last chosen draw wrote.
     bool follows(const BackendColorTarget* target) const {

@@ -261,9 +261,7 @@ struct GpuState {
     // so the state a draw actually uses is the register values when its packet executes — NOT the
     // end-of-submit fold. `state` is a snapshot captured at the draw (shared between consecutive draws
     // with no register write in between); it is null for draws pushed without apply() (hand-built test
-    // states), and callers fall back to the folded end state. Foundational for a future multi-draw
-    // executor (a reference consumer exists in the sibling PR #31); the default renderer still uses the
-    // folded state, so this field is inert until that executor lands. (Snapshot infra ported from #31.)
+    // states), and only then do callers fall back to the folded end state (`state_at_draw`).
     // Indexed draws (sceAgcDcbDrawIndex): `indexed` is set only when the packet carried the full
     // operand set; `index_addr` is the guest address of the index buffer (1:1-mapped, so directly
     // readable). Both DrawIndex and DrawIndexAuto retain their raw 64-bit `modifier`. The index

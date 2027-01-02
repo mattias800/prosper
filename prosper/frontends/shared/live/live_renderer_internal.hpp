@@ -674,8 +674,10 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             bool by_address = prosper::frontend::live_rtt_ranges_overlap(
                 it->first, it->second.volume_guest_bytes, addr, size);
             if (!by_address)
-                if (const auto shared = volume_parts_aliased_by(it->second, addr, size)) {
+                if (const auto shared = volume_parts_aliased_by(it->second, addr, size);
+                    shared && (!shared->empty() || !it->second.volume_depth)) {
                     // None: the write met a 2D target in the volume's place beyond the volume's end.
+                    // Under the volume itself it means that its addresses name other memory by now.
                     by_address = true;
                     for (const auto& [offset, bytes] : *shared)
                         it->second.volume_superseded.add(it->first + offset, bytes);

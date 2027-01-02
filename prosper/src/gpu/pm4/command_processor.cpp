@@ -4720,8 +4720,7 @@ void GpuState::apply(const Pm4Command& c) {
         case K::DrawIndexAuto:
         case K::DrawIndex: {
             // Snapshot the register state AT THE DRAW (shared with consecutive draws until a register
-            // write dirties it), so a future per-draw executor can render each draw under its own
-            // shaders/mask/blend instead of the end-of-submit fold. Inert for the current renderer.
+            // write dirties it): each draw is rendered under its own shaders, mask and blend.
             // The snapshot also carries index_type — the index element size a DrawIndex needs (#64).
             // #305: bind-vs-work sequence in stream order. Cached — this runs per draw/dispatch,
             // and a per-item environ scan is measurable at this title's ~876k items per route.
