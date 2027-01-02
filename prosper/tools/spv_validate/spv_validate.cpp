@@ -1489,7 +1489,7 @@ int main(int argc, char** argv) {
         namespace empty = prosper::test::graphics_empty_sbuffer;
         const auto code = empty::program(pixel, 0xcu);
         const auto table = empty::folded_resources(code);
-        dump(dir, pixel ? "fragment_empty_scalar_buffer_x16" : "vertex_empty_scalar_buffer_x16",
+        dump(dir, pixel ? "fragment_empty_buffer_x16" : "vertex_empty_buffer_x16",
              pixel ? recompile_fragment(code.data(), code.size(), &table)
                    : recompile_vertex(code.data(), code.size(), &table));
     }

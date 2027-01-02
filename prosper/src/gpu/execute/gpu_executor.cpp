@@ -28,7 +28,7 @@
 #include "gpu/execute/native_graphics_source_lineage.hpp"
 #include "gpu/execute/registered_graphics_source_internal.hpp"
 #include "gpu/execute/srt_publication_dedupe.hpp"
-#include "gpu/execute/empty_scalar_buffer.hpp"
+#include "gpu/execute/empty_buffer.hpp"
 #include "gpu/execute/compute_dispatch_launch.hpp"
 #include "gpu/execute/scalar_buffer_bounds.hpp"
 #include "diagnostics/env_submit.hpp"
@@ -2903,21 +2903,6 @@ static uint32_t validated_scalar_buffer_dword_count(
     return backing_bytes <= 0x10000000ull ? use.scalar_buffer_dword_count : 0u;
 }
 
-static bool zero_record_format_selectors_are_zero(const Rdna2Inst& in,
-                                                   const uint32_t descriptor_words[4]) {
-    if (in.fmt != Rdna2Format::MUBUF || in.opcode > 0x3u)
-        return false;
-    const uint32_t components = in.opcode + 1u;
-    for (uint32_t component = 0; component < components; ++component) {
-        const uint32_t selector = (descriptor_words[3] >> (component * 3u)) & 0x7u;
-        // SQ_SEL_0 and X/Y/Z/W all yield zero for an OOB record. SQ_SEL_1 yields one; 2/3 are
-        // reserved and stay fail-closed rather than acquiring an invented constant value.
-        if (selector != 0u && selector < 4u)
-            return false;
-    }
-    return true;
-}
-
 // For compute, whose buffer cache uploads what changed.
 static uint64_t largest_buffer_bytes(const SrtUse& use) {
     return use.large_window ? kLargestRawBufferBytes : kPlainBufferBytes;
@@ -5293,8 +5278,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         // neither generalised. Opcodes verified with llvm-mc, positive control image_atomic_add ->
                         // word0 0xf0440128, byte-identical to the guest's own dword (#2275).
                         u.is_storage_image = in.opcode == 0x08 || in.opcode == 0x09 ||
-                                             in.opcode == 0x0f ||
-                                             (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
+                                             rdna2_mimg_opcode_is_atomic(in.opcode);
                         u.mimg_dim = in.mimg_dim;   // #3577: the shape the SPIR-V will declare
                         if (no_image_seed)
                             u.no_image_user_data_word = val_seed_origin[(size_t)tbase];
@@ -5546,7 +5530,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         // atomics, and an addr0 descriptor with nonzero records remain outside the
                         // marker contract.
                         const bool zero_record_format =
-                            format_load_use && zero_record_format_selectors_are_zero(in, u.v4.data());
+                            format_load_use && reads_zero_from_empty_buffer(in, u.v4[3]);
                         const bool zero_record_raw =
                             (zero_record_format || raw_buffer_use || atomic_buffer_use_32 ||
                              (format_store_use && !is_mtbuf)) &&
@@ -6844,37 +6828,8 @@ std::vector<SrtUse> add_compute_buffer_resources(
             continue;
         }
         if (u.zero_record_raw) {
-            // Re-check the producer's proof at materialization so a malformed/manually-constructed
-            // SrtUse cannot manufacture zero semantics. The resource deliberately carries only
-            // exact-PC identity; the emitter never accesses its assigned dummy binding.
-            if (u.instruction_format != UINT32_MAX || d.num_records != 0u ||
-                d.size_bytes != 0u || u.required_size != 0u)
-                continue;
-            if (u.use_pc >= dwords)
-                continue;
-            const Rdna2Inst marker_consumer =
-                rdna2_decode_one(code + u.use_pc, dwords - u.use_pc);
-            if (marker_consumer.fmt == Rdna2Format::SMEM) {
-                if (auto marker = empty_scalar_buffer_resource(u, code, dwords))
-                    table.resources.push_back(*marker);
-                continue;
-            }
-            if (marker_consumer.fmt == Rdna2Format::MUBUF && marker_consumer.opcode <= 0x3u &&
-                !zero_record_format_selectors_are_zero(marker_consumer, u.v4.data()))
-                continue;
-            ShaderResource r;
-            r.cls = ResourceClass::ConstantBuffer;
-            r.format = DataFormat::Unknown;
-            r.num_components = 0;
-            r.gpu_addr = 0;
-            r.size = 0;
-            r.stride = 0;
-            r.srt_offset = 0xFFFFFFFFu;
-            r.sgpr_base = 0xFFFFFFFFu;
-            r.fetch_pc = u.use_pc;
-            for (uint32_t component = 0; component < 4u; ++component)
-                r.swizzle[component] = (u.v4[3] >> (component * 3u)) & 0x7u;
-            table.resources.push_back(r);
+            if (auto marker = empty_buffer_resource(u, code, dwords))
+                table.resources.push_back(*marker);
             continue;
         }
         if (d.base <= 0x10000 || d.size_bytes > largest_buffer_bytes(u)) continue;
@@ -7765,9 +7720,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     continue;
                 }
                 if (u.kind == 1) {                       // constant buffer / structured-buffer V#
-                    // A genuine folded empty scalar load needs its exact-PC zero proof even when
-                    // the live V# has no backing address. Normalized null reflection is not proof.
-                    if (auto marker = empty_scalar_buffer_resource(u, code, shader_dwords)) {
+                    // A genuine folded empty buffer needs its exact-PC zero proof even when the live V#
+                    // has no backing address. Normalized null reflection is not proof.
+                    if (auto marker = empty_buffer_resource(u, code, shader_dwords)) {
                         t.resources.push_back(*marker);
                         continue;
                     }

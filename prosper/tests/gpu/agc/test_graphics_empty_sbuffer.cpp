@@ -2,7 +2,7 @@
 // constant-zero resource, rather than refusing a load whose architectural result needs no backing.
 // All fixtures use actual AGC registration, folding, stage materialization and stage compilation.
 #include "gpu/agc/agc_shader_layout.hpp"
-#include "gpu/execute/empty_scalar_buffer.hpp"
+#include "gpu/execute/empty_buffer.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -238,10 +238,36 @@ TEST(GraphicsEmptyScalarBuffer, KnownSoffsetCarriesItsExactOobProof) {
         EXPECT_FALSE(compile(source, table.get()).empty());
         auto bad = uses[0];
         bad.scalar_oob_byte_offset = 0u;
-        EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
+        EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
         bad = uses[0];
         bad.scalar_oob_offset_known = false;
-        EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
+        EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
+    }
+}
+
+// 007 First Light's vertex programs read a structured buffer that a draw without it leaves empty.
+TEST(GraphicsEmptyVectorBuffer, LoadsAndStoresOfADrawAreAnswered) {
+    struct Access {
+        const char* name;
+        uint32_t word0;
+    };
+    for (const bool pixel : {false, true}) {
+        for (const Access access :
+             {Access{"buffer_load_dword", 0xe0302000u}, Access{"buffer_load_dwordx4", 0xe0382000u},
+              Access{"buffer_store_dword", 0xe0702000u}}) {
+            SCOPED_TRACE(testing::Message() << access.name << (pixel ? " pixel" : " vertex"));
+            auto& source = make_stage(pixel);
+            const uint32_t pc = source.load_pcs[0];
+            source.words[pc] = access.word0;
+            source.words[pc + 1] = 0x80100000u;   // v0, v0, s[64:67], 0 idxen
+            source.words[pc + 2] = 0xbf800000u;   // instead of the move of the scalar result
+            const auto table = stage_table(source);
+            ASSERT_NE(table, nullptr);
+            const auto* marker = table->by_fetch_pc(pc);
+            ASSERT_NE(marker, nullptr);
+            EXPECT_TRUE(is_zero_record_raw_buffer(*marker));
+            EXPECT_FALSE(compile(source, table.get()).empty());
+        }
     }
 }
 
@@ -268,21 +294,20 @@ TEST(GraphicsEmptyScalarBuffer, MaterializerRechecksObservationAndConsumer) {
     const auto& source = make_stage(true);
     const auto uses = folded_uses(source);
     ASSERT_EQ(uses.size(), 1u);
-    ASSERT_TRUE(empty_scalar_buffer_resource(uses[0], source.words.data(), source.words.size()));
+    ASSERT_TRUE(empty_buffer_resource(uses[0], source.words.data(), source.words.size()));
     auto bad = uses[0];
     bad.zero_record_raw = false;
-    EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
+    EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
     bad = uses[0];
     bad.v4[2] = 16u;
-    EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
+    EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
     bad = uses[0];
     bad.required_size = 4u;
-    EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
+    EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
     bad = uses[0];
     bad.use_pc = 0u;   // S_MOV does not supply a scalar-buffer marker's authority.
-    EXPECT_FALSE(empty_scalar_buffer_resource(bad, source.words.data(), source.words.size()));
-    EXPECT_FALSE(
-        empty_scalar_buffer_resource(uses[0], source.words.data(), source.load_pcs[0] + 1u));
+    EXPECT_FALSE(empty_buffer_resource(bad, source.words.data(), source.words.size()));
+    EXPECT_FALSE(empty_buffer_resource(uses[0], source.words.data(), source.load_pcs[0] + 1u));
 }
 }   // namespace
 }   // namespace prosper::gpu
