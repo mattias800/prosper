@@ -246,6 +246,17 @@ JSONL log, alarm and window records included. Under
 `prosper-app --fps` the HUD adds one `! alarm: <rules>` line while a rule is active in the latest
 window.
 
+**Lines that name what one thing cost**, also without a flag:
+- `[slow-translation] program 0x… (N instructions): T s in P passes, started at …` while the run goes:
+  the recompiler held a thread up for half a second or more. Many passes mean that routes were tried
+  and given up.
+- `[shader-compiles]` at exit: compiles against programs, and the programs that cost a second or more
+  with the key fields that differed between their compiles. A field that changes from frame to frame
+  (a buffer's size was one) means a translation per value.
+- `[renderer-cpu-copies]`, `[image-compares]`, `[guest-reads]` at exit: images the renderer converted
+  on the CPU, results compared on the GPU before they were copied home, and waits because the guest's
+  memory was read.
+
 **Correctness rules carry the SITE, not just a count.** `dropped-draws` names the drop site per
 window (`reasons=render-array-reject/depth-unavailable:276`) from `perf::DropReason`: one code per
 `built.reject(...)` site in the live renderer's resource builder, `contract-mismatch`,
