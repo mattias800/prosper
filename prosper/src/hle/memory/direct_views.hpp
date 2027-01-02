@@ -31,6 +31,21 @@ std::vector<DirectView> direct_views_in(const Mappings& mappings, uint64_t base,
     return views;
 }
 
+// The other way round: every view, or part of one, that shows [phys, phys + len).
+template <class Mappings>
+std::vector<DirectView> views_of_physical(const Mappings& mappings, uint64_t phys, uint64_t len,
+                                          uint32_t direct) {
+    std::vector<DirectView> views;
+    for (const auto& mapping : mappings) {
+        if (!mapping.committed || !(mapping.query_flags & direct)) continue;
+        const uint64_t lo = std::max(phys, mapping.offset);
+        const uint64_t hi = std::min(phys + len, mapping.offset + mapping.size);
+        if (lo < hi)
+            views.push_back({mapping.base + (lo - mapping.offset), hi - lo, lo, mapping.prot});
+    }
+    return views;
+}
+
 // The owners of page protection are told that a view goes BEFORE it goes. When the host then refuses,
 // the view still shows its memory: a result that is not hidden from it would leave old bytes there,
 // and a store through it would be missed. So it is entered again. errno stays the host's answer.

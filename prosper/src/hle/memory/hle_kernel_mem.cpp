@@ -1207,6 +1207,10 @@ namespace {
         std::lock_guard<std::mutex> lk(g_mx);
         return direct_views_in(g_maps, base, len, kVirtualQueryDirect);
     }
+    std::vector<DirectView> tracked_views_of_physical(uint64_t phys, uint64_t len) {
+        std::lock_guard<std::mutex> lk(g_mx);
+        return views_of_physical(g_maps, phys, len, kVirtualQueryDirect);
+    }
     bool unmap_guest_memory(uint64_t base, uint64_t len) {
         return unmap_guest_range(tracked_direct_views(base, len), base, len,
                                  [&] { return munmap((void*)(uintptr_t)base, len) == 0; });
@@ -2403,6 +2407,7 @@ HLE(k_munmap) {
     // or reused mapping. Harmless for non-dmem ranges (no matching alias).
     if (!unmap_guest_memory(a0, a1)) return 0x80020016ull;
     untrack(a0, a1);
+    MLOG("munmap va=0x%llx len=0x%llx\n", (unsigned long long)a0, (unsigned long long)a1);
     return 0;
 }
 static uint64_t sce_mprotect_error(int error) {
@@ -3438,11 +3443,19 @@ HLE(k_ampr_get_buffer_base) {
     return ampr_cb_buffer_base(a0);
 }
 
-// sceKernelReleaseDirectMemory(off_t start, size_t len) — return a range to the pool. Any VA still
-// mapped to it is the guest's problem (same as the real kernel); UE4 releases only unmapped probe
-// allocations here.
+// sceKernelReleaseDirectMemory(off_t start, size_t len): a range goes back to the pool and every
+// address that still maps it goes with it. STAR WARS: Galactic Racer never unmaps what it releases:
+// it asks VirtualQuery for the physical offset of a block, releases that, and later maps something
+// else at the address. With the old mapping left in place the next owner of the memory shared it
+// with that address, and the title's own allocator reported corruption in 15 of 15 starts.
+// CONFIDENCE: HIGH that a release must not leave the address mapped.
 HLE(k_release_dmem) {
     GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
+    for (const DirectView& view : tracked_views_of_physical(a0, a1)) {
+        MLOG("release_dmem unmaps va=0x%llx len=0x%llx\n", (unsigned long long)view.base,
+             (unsigned long long)view.size);
+        if (unmap_guest_memory(view.base, view.size)) untrack(view.base, view.size);
+    }
     dmem_release(a0, a1);
     memory_pool().release(a0, a1);
     MLOG("release_dmem [0x%llx,0x%llx)\n", (unsigned long long)a0, (unsigned long long)(a0 + a1));
@@ -5765,6 +5778,10 @@ namespace {
         return false;
     }
 
+    std::vector<DirectView> tracked_views_of_physical(uint64_t phys, uint64_t len) {
+        const std::lock_guard<std::mutex> lk(g_mx);
+        return views_of_physical(g_maps, phys, len, kVirtualQueryDirect);
+    }
     bool win_unmap(uint64_t addr, uint64_t len);   // defined below
     bool range_direct_views_replaceable(uint64_t base, uint64_t len);   // defined below
 
@@ -7443,6 +7460,9 @@ HLE(k_release_dmem) {
     GuestMappingMutationScope mapping_transaction(guest_mapping_lifetime_mutex());
     MLOG("release_dmem phys=0x%llx len=0x%llx\n",
          (unsigned long long)a0, (unsigned long long)a1);
+    // The addresses go first, as in the POSIX arm.
+    for (const DirectView& view : tracked_views_of_physical(a0, a1))
+        if (win_unmap(view.base, view.size)) untrack(view.base, view.size);
     dmem_release(a0, a1);
     return 0;
 }

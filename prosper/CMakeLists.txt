@@ -3545,6 +3545,10 @@ if(TARGET prosper_core)
     SOURCES tests/hle/memory/test_dmem_fixed_remap.cpp
     INCLUDES src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_dmem_release_unmaps
+    SOURCES tests/hle/memory/test_dmem_release_unmaps.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     prosper_add_gtest(test_kept_result_host_calls
