@@ -20,6 +20,7 @@
 #include "shared/live/submit_renderer/native_texel_format.hpp"
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
+#include "shared/live/submit_renderer/sampled_metadata.hpp"
 #include "shared/live/layer_writeback.hpp"
 #include "shared/live/storage_dcc_plane.hpp"
 #include "shared/live/volume_publisher.hpp"
@@ -1740,32 +1741,25 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                     (has_gpu_live_rtt || has_uniform_live_rtt))
                   ? prosper::gpu::gpu_capture_dcc_metadata_footprint(r)
                   : 0u;
-              std::vector<uint8_t> sampled_dcc_metadata(
-                  static_cast<size_t>(sampled_dcc_metadata_size), 0);
-              const size_t sampled_dcc_metadata_got = sampled_dcc_metadata_size
-                  ? copy_dcc_metadata(sampled_dcc_metadata.data(),
-                                      sampled_dcc_metadata.size())
-                  : 0u;
-              if (sampled_dcc_metadata_size) {
+              static thread_local SampledMetadataCodes sampled_metadata_codes;
+              const auto sampled_dcc_code = sampled_metadata_codes.at(
+                  r, sampled_dcc_metadata_size, decode_span_ordinal,
+                  guest_gpu_write_drain_epoch().load(std::memory_order_relaxed));
+              if (sampled_dcc_code.bytes_read) {
                   ++g_texture_decode_scope.dcc_metadata_read_attempts;
-                  g_texture_decode_scope.dcc_metadata_read_bytes += sampled_dcc_metadata_got;
+                  g_texture_decode_scope.dcc_metadata_read_bytes += sampled_dcc_code.bytes_read;
               }
               const bool persistent_dcc_uncompressed =
-                  r.compression_enabled &&
-                  sampled_dcc_metadata_got == sampled_dcc_metadata.size() &&
-                  !sampled_dcc_metadata.empty() &&
-                  prosper::gpu::every_byte_is(sampled_dcc_metadata.data(),
-                                              sampled_dcc_metadata.size(), 0xff);
+                  r.compression_enabled && sampled_dcc_code.everywhere == 0xff;
               std::array<uint8_t, 4> dcc_clear_pixel{};
               const bool dcc_admitted = dcc_fast_clear_admitted(
                   r, native_uint_sampled || native_texel_upload ? kDecodedRgba8Format
                                                                 : decoded_texture_format);
               const bool persistent_dcc_fast_clear =
-                  r.compression_enabled && dcc_admitted &&
-                  sampled_dcc_metadata_got == sampled_dcc_metadata.size() &&
+                  r.compression_enabled && dcc_admitted && sampled_dcc_code.everywhere &&
                   prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                      dcc_clear_pixel.data(), 1, sampled_dcc_metadata.data(),
-                      sampled_dcc_metadata.size(), r.num_components, r.alpha_is_on_msb);
+                      dcc_clear_pixel.data(), 1, &*sampled_dcc_code.everywhere, 1,
+                      r.num_components, r.alpha_is_on_msb);
               // A packed chain's pixels depend on every level, so the cache validates
               // (and watches) the whole allocation, not level 0 alone.
               const bool persistent_chain_source = packed_plan && persistent_base_source_size != 0;
@@ -1775,7 +1769,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       : (persistent_chain_source ? packed_chain_base : sampled_source_addr);
               const size_t persistent_source_size =
                   persistent_dcc_fast_clear
-                      ? sampled_dcc_metadata.size()
+                      ? static_cast<size_t>(sampled_dcc_metadata_size)
                       : (persistent_chain_source
                              ? static_cast<size_t>(packed_plan->allocation_bytes)
                              : persistent_base_source_size);
@@ -3475,10 +3469,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               bool dcc_uncompressed = false;
               if (r.compression_enabled && !rtt_hit && !fr.is_storage_image) {
                   const uint64_t metadata_bytes = sampled_dcc_metadata_size;
-                  const std::vector<uint8_t>& metadata = sampled_dcc_metadata;
-                  const size_t metadata_got = sampled_dcc_metadata_got;
                   uint8_t clear_code = 0;
                   dcc_uncompressed = persistent_dcc_uncompressed;
+                  std::vector<uint8_t> metadata(
+                      dcc_uncompressed ? 0u : static_cast<size_t>(metadata_bytes));
+                  const size_t metadata_got = copy_dcc_metadata(metadata.data(), metadata.size());
                   // Not in the persistent cache: its value depends on the plane AND the base.
                   const auto cleared_from_base = [&] {
                       if (!dcc_clear_from_base_shape(r, decoded_texture_format, metadata))

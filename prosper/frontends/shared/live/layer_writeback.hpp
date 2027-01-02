@@ -9,6 +9,7 @@
 #include "gpu/resources/cube_sampling.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/folded_target_bits.hpp"
+#include "shared/live/layer_targets.hpp"
 #include "shared/live/live_renderer_internal.hpp"
 #include "shared/live/retired_watches.hpp"
 #include "shared/live/storage_dcc_plane.hpp"
@@ -46,7 +47,7 @@ struct DrawnTarget {
     }
 };
 // Targets that were ever one layer or level of several. An entry may have been replaced since.
-inline std::set<uint64_t> g_layer_targets;
+inline LayerTargets g_layer_targets;
 
 // Pools that games stream into reuse the memory of small targets. A larger one has no watch: with
 // watches up to 64 MiB, three games were 3 to 11 % slower.
@@ -57,7 +58,7 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
                                      const prosper::gpu::TargetGuestLayout& layout) {
     surface.guest_layout = layout;
     if (layout.one_of_several)
-        g_layer_targets.insert(base);
+        g_layer_targets.insert(base, layer_guest_bytes(layout));
     else
         g_layer_targets.erase(base);
     if (!layout.block) {
@@ -409,7 +410,7 @@ inline void take_faces_drawn_as_plain_targets(RttCache& cache,
         target.was_a_face = true;
         if (!target.since_drawn && prosper::gpu::present_count() - target.present > 1u) continue;
         layout.one_of_several = true;
-        g_layer_targets.insert(base);
+        g_layer_targets.insert(base, layer_guest_bytes(layout));
     }
 }
 
@@ -429,25 +430,20 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
     };
     std::vector<Layer> layers;
     // All of them are judged before the first write, which the watches of its neighbours may see.
-    for (auto it = g_layer_targets.begin(); it != g_layer_targets.end();) {
-        const auto entry = cache.find(*it);
+    g_layer_targets.visit(texture.gpu_addr, bytes, [&](uint64_t base) {
+        const auto entry = cache.find(base);
         if (entry == cache.end() || !entry->second.guest_layout.one_of_several ||
-            !entry->second.drawn) {
-            it = g_layer_targets.erase(it);
-            continue;
-        }
-        const uint64_t base = *it++;
+            !entry->second.drawn)
+            return false;
         RttSurf& surface = entry->second;
-        if (!may_be_written_back(surface)) continue;
+        if (!may_be_written_back(surface)) return true;
         const LayerBytes range = layer_guest_bytes(surface.guest_layout);
-        if (!range.bytes ||
-            !live_rtt_ranges_overlap(range.begin, range.bytes, texture.gpu_addr, bytes))
-            continue;
         if (const char* why_not = why_memory_keeps_its_bytes(cache, surface, range))
             report_layer(base, surface, why_not);
         else
             layers.push_back({base, &surface, range});
-    }
+        return true;
+    });
     bool written = false;
     for (const Layer& layer : layers) {
         const char* why_not =

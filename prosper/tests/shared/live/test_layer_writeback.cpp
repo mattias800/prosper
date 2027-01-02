@@ -21,6 +21,7 @@
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/small_target_writeback.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
+#include "shared/live/submit_renderer/sampled_metadata.hpp"
 
 #include <gtest/gtest.h>
 
@@ -1097,5 +1098,62 @@ TEST_F(LayerWriteback, ASmallTargetUnderALaterOneIsNotWritten) {
     shape_ = {.width = 9, .height = 1, .max_mip = 0, .layers = 1, .tile = kTile};
     (void)render_submit_items({small, over}, kSize, kSize);
     expect_colour(guest_texel(0, 0), {0xee, 0xee});
+}
+
+// Two draws of a submission that sample one compressed image, and what may happen between them.
+TEST_F(LayerWriteback, TheMetadataCodeOfAnImageIsReadOncePerSpan) {
+    using prosper::frontend::submit_renderer::SampledMetadataCodes;
+    constexpr uint64_t kPlane = 0x3000;
+    ShaderResource image;
+    image.metadata_addr = guest_ + 0x8000;
+    uint8_t* const plane = reinterpret_cast<uint8_t*>(image.metadata_addr);
+    std::memset(plane, 0xff, kPlane);
+    SampledMetadataCodes codes;
+    const auto ask = [&](uint64_t span, uint64_t epoch) { return codes.at(image, kPlane, span, epoch); };
+    const auto in_a_submission = [&] {
+        EXPECT_EQ(ask(1, 1).everywhere, 0xff);
+        plane[7] = 0x40;   // nobody was told: what the draws of a span read is one and the same
+        const auto again = ask(1, 1);
+        EXPECT_EQ(again.everywhere, 0xff);
+        EXPECT_TRUE(again.complete);
+        EXPECT_EQ(again.bytes_read, 0u);
+        EXPECT_EQ(codes.at(image, kPlane - 0x1000, 1, 1).bytes_read, kPlane - 0x1000) << "a part";
+        EXPECT_EQ(ask(1, 1).everywhere, std::nullopt);
+        EXPECT_EQ(ask(1, 1).bytes_read, 0u);
+
+        std::memset(plane, 0, kPlane);
+        notify_guest_gpu_write(image.metadata_addr + kPlane, 64);
+        EXPECT_EQ(ask(1, 1).bytes_read, 0u) << "a write beside it";
+        notify_guest_gpu_write(image.metadata_addr + kPlane - 4, 4);
+        EXPECT_EQ(ask(1, 1).everywhere, 0x00);
+        std::memset(plane, 0xc0, kPlane);
+        EXPECT_EQ(ask(2, 1).everywhere, 0xc0) << "the next span";
+        std::memset(plane, 0x80, kPlane);
+        EXPECT_EQ(ask(2, 2).everywhere, 0x80) << "the renderer wrote to guest memory";
+
+        std::vector<uint8_t> captured(kPlane, 0x40);
+        image.dcc_metadata_host_data = captured.data();
+        image.dcc_metadata_host_data_size = captured.size();
+        EXPECT_EQ(ask(2, 2).everywhere, 0x40);
+        image.dcc_metadata_host_data_size = kPlane - 1;
+        EXPECT_FALSE(ask(2, 2).complete);
+        EXPECT_EQ(ask(2, 2).everywhere, std::nullopt);
+        image.dcc_metadata_host_data = nullptr;
+        EXPECT_FALSE(codes.at(image, 0, 2, 2).complete) << "no metadata";
+    };
+    size_t submissions = 0;
+    const std::vector<SubmitOperation> operations = {{SubmitOperationKind::Draw, 0, 100}};
+    DrawItem item;
+    const LiveRenderFn render = [&](const std::vector<DrawItem>&, uint32_t, uint32_t) {
+        ++submissions;
+        in_a_submission();
+        return std::vector<uint8_t>(4, 0);
+    };
+    (void)execute_ordered_items(operations, {item}, {}, render, {}, 1, 1);
+    EXPECT_EQ(submissions, 1u);
+
+    // Outside of one nobody notes the writes.
+    EXPECT_EQ(ask(2, 2).bytes_read, kPlane);
+    EXPECT_EQ(ask(2, 2).bytes_read, kPlane);
 }
 }   // namespace

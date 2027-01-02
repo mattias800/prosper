@@ -828,13 +828,17 @@ bool spirv_descriptor_reflection_complete(const DescriptorValidationReport& repo
 }
 
 const SpirvDescriptorBinding* find_spirv_descriptor_binding(
-    const DescriptorValidationReport& report, uint32_t set, uint32_t binding) {
-    const auto found = std::find_if(
-        report.descriptors.begin(), report.descriptors.end(),
-        [&](const SpirvDescriptorBinding& descriptor) {
-            return descriptor.set == set && descriptor.binding == binding;
-        });
-    return found == report.descriptors.end() ? nullptr : &*found;
+    const DescriptorValidationReport& report, uint32_t set, uint32_t binding, size_t* next) {
+    const size_t count = report.descriptors.size();
+    const size_t first = next && *next < count ? *next : 0;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t at = first + i < count ? first + i : first + i - count;
+        const SpirvDescriptorBinding& descriptor = report.descriptors[at];
+        if (descriptor.set != set || descriptor.binding != binding) continue;
+        if (next) *next = at + 1;
+        return &descriptor;
+    }
+    return nullptr;
 }
 
 const char* spirv_descriptor_kind_name(SpirvDescriptorKind kind) {

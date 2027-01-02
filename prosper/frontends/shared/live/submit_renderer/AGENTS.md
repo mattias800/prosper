@@ -30,6 +30,8 @@ reference binding sites.
 - `integer_sampled_upload.{hpp,cpp}` — a pixel or vertex shader's unsigned integer texture: its
   Vulkan format, its level-zero read, its DCC clear value, and the one log line for a sampled
   image whose numeric class is not the one the shader declares.
+- `sampled_metadata.{hpp,cpp}` — whether the compression metadata of a sampled image is one code all over,
+  remembered for the draws of a span.
 - `changing_textures.{hpp,cpp}` — which textures have new texels at every use (movie planes, simulated
   surfaces). The GPU copies or untiles those from the guest's own pages (`fixtures/guest_page_detile.h`)
   and the kept decode is left behind. `PROSPER_NO_CHANGING_TEXTURE_DETILE=1` is the A/B arm.

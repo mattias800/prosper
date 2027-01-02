@@ -518,9 +518,11 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
       // the per-resource loop below, and the loop does not touch the map.
       const prosper::gpu::DescriptorValidationReport& reflected =
           memoized ? *memoized : computed;
+      size_t next_binding = 0;
       for (const auto& listed : t->resources) {
           const prosper::gpu::SpirvDescriptorBinding* reflected_binding =
-              prosper::gpu::find_spirv_descriptor_binding(reflected, set, listed.binding);
+              prosper::gpu::find_spirv_descriptor_binding(reflected, set, listed.binding,
+                                                          &next_binding);
           // The front half deliberately retains every descriptor candidate it can prove
           // while folding guest code. The final recompiler can use only a subset (for
           // example, pc-specific scalar loads supersede the original broad V#). Extra

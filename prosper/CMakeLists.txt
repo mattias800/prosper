@@ -6209,6 +6209,7 @@ endif()
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
+                                               frontends/shared/live/submit_renderer/sampled_metadata.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
                                                frontends/shared/live/submit_renderer/timing_report.cpp
                                                frontends/shared/live/submit_renderer/backend_draws.cpp
@@ -6658,6 +6659,7 @@ endif()
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
+                                               frontends/shared/live/submit_renderer/sampled_metadata.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
                                                frontends/shared/live/submit_renderer/timing_report.cpp
                                                frontends/shared/live/submit_renderer/backend_draws.cpp
@@ -8769,6 +8771,10 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     set_tests_properties(test_graphics_pipeline_batch_${arm} PROPERTIES
       ENVIRONMENT PROSPER_${arm}=1)
   endforeach()
+  prosper_add_gtest(test_layer_targets
+    SOURCES tests/shared/live/test_layer_targets.cpp
+    INCLUDES frontends src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_layer_writeback
     SOURCES tests/shared/live/test_layer_writeback.cpp
     INCLUDES frontends src tests
