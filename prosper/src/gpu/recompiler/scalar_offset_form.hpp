@@ -4,9 +4,11 @@
 // place of the wanted field in the record. The index is only known on the GPU; the rest is in code.
 #pragma once
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace prosper::gpu {
 struct ScalarOffsetForm {
@@ -24,4 +26,22 @@ struct ScalarOffsetForm {
 // writes only VCC_LO.
 ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg,
                                     bool wave32);
+
+// The forms of the offsets of a program's scalar loads of four and eight dwords. Finding one takes a
+// search, and the register walk asks again for every draw and dispatch: work them out once.
+class ScalarLoadOffsets {
+public:
+    ScalarLoadOffsets() = default;
+    explicit ScalarLoadOffsets(std::span<const Rdna2Inst> ins);
+    // Any value, {1, 0}, for an instruction that is no such load.
+    ScalarOffsetForm at(size_t instruction, bool wave32) const;
+    uint64_t allocated_bytes() const { return loads_.capacity() * sizeof(Load); }
+
+private:
+    struct Load {
+        uint32_t instruction = 0;
+        std::array<ScalarOffsetForm, 2> forms;   // in a wave of 64, of 32
+    };
+    std::vector<Load> loads_;   // in program order, without those of any value
+};
 }   // namespace prosper::gpu

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <numeric>
+#include <iterator>
 #include <optional>
 
 namespace prosper::gpu {
@@ -12,16 +13,25 @@ constexpr uint32_t kMulI32 = 0x26, kLshlB32 = 0x1e, kAndB32 = 0x0e, kLshl1AddU32
                    kLshl4AddU32 = 0x31;   // SOP2
 constexpr uint32_t kAddkI32 = 0x0f, kMulkI32 = 0x10;   // SOPK
 
-size_t block_start(std::span<const Rdna2Inst> ins, size_t at) {
-    uint32_t first_pc = 0;
+// Where a basic block may begin, in order.
+std::vector<uint32_t> block_pcs(std::span<const Rdna2Inst> ins) {
+    std::vector<uint32_t> pcs;
     for (const Rdna2Inst& in : ins)
         if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
-            const uint32_t next = in.pc + in.len_dwords, target = branch_target(in);
-            if (target <= ins[at].pc) first_pc = std::max(first_pc, target);
-            if (next <= ins[at].pc) first_pc = std::max(first_pc, next);
+            pcs.push_back(in.pc + in.len_dwords);
+            pcs.push_back(branch_target(in));
         }
-    while (at && ins[at - 1].pc >= first_pc) --at;
-    return at;
+    std::ranges::sort(pcs);
+    return pcs;
+}
+
+// The offset register of a scalar load of four or eight dwords, or -1.
+int load_offset_register(const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::SMEM ||
+        (in.opcode != 0x02 && in.opcode != 0x03 && in.opcode != 0x0a && in.opcode != 0x0b) ||
+        (in.src[1].kind != OperandKind::SGPR && in.src[1].kind != OperandKind::Special))
+        return -1;
+    return in.src[1].value;
 }
 
 // Whether `in` writes VCC's word `number` as a mask. A wave of 32 has a mask in one word.
@@ -106,6 +116,31 @@ struct Search {
 
 ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg,
                                     bool wave32) {
-    return Search{ins, block_start(ins, at), wave32}.reg(reg, at, 0);
+    const std::vector<uint32_t> blocks = block_pcs(ins);
+    const auto after = std::ranges::upper_bound(blocks, ins[at].pc);
+    size_t first = at;
+    while (first && (after == blocks.begin() || ins[first - 1].pc >= *std::prev(after))) --first;
+    return Search{ins, first, wave32}.reg(reg, at, 0);
+}
+
+ScalarLoadOffsets::ScalarLoadOffsets(std::span<const Rdna2Inst> ins) {
+    const std::vector<uint32_t> blocks = block_pcs(ins);
+    auto next = blocks.begin();
+    size_t first = 0;
+    for (size_t at = 0; at < ins.size(); ++at) {
+        for (; next != blocks.end() && *next <= ins[at].pc; ++next) first = at;
+        const int reg = load_offset_register(ins[at]);
+        if (reg < 0) continue;
+        const Load load{static_cast<uint32_t>(at),
+                        {Search{ins, first, false}.reg(reg, at, 0),
+                         Search{ins, first, true}.reg(reg, at, 0)}};
+        if (load.forms != decltype(load.forms){}) loads_.push_back(load);
+    }
+}
+
+ScalarOffsetForm ScalarLoadOffsets::at(size_t instruction, bool wave32) const {
+    const auto load = std::ranges::lower_bound(loads_, instruction, {}, &Load::instruction);
+    return load != loads_.end() && load->instruction == instruction ? load->forms[wave32 ? 1 : 0]
+                                                                    : ScalarOffsetForm{};
 }
 }   // namespace prosper::gpu

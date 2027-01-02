@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/scalar_offset_form.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -25,8 +26,10 @@ struct FoldControlPlan {
     std::vector<FoldControlStep> steps;
     uint32_t snapshot_count = 0;
     bool cfg_known = true;
+    ScalarLoadOffsets load_offsets;
     uint64_t allocated_bytes() const {
-        return sizeof(*this) + steps.capacity() * sizeof(FoldControlStep);
+        return sizeof(*this) + steps.capacity() * sizeof(FoldControlStep) +
+               load_offsets.allocated_bytes();
     }
 };
 
@@ -66,6 +69,7 @@ inline FoldControlPlan build_fold_control_plan(const std::vector<Rdna2Inst>& ins
     fold_control_plan_builds.fetch_add(1, std::memory_order_relaxed);
     FoldControlPlan plan;
     plan.steps.resize(ins.size());
+    plan.load_offsets = ScalarLoadOffsets(ins);
     // Instruction-only facts are valid even when the stream has an indirect CFG. Derive them
     // before that conservative early return; the live zero-value/EXEC proof stays per invocation.
     for (size_t k = 0; k < ins.size(); ++k) {

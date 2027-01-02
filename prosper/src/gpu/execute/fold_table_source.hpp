@@ -1,11 +1,11 @@
 // A table of descriptors of which a scalar load takes one, at an offset only the GPU knows.
 #pragma once
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/scalar_offset_form.hpp"
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,15 +23,15 @@ struct FoldTableSource {
     bool counted = true;   // `records` is the guest's own bound
     uint32_t whole_records = 0;   // T#s: how many the guest's own bound allows; 0 without one
 };
-// A V# table that the four-dword load `ins[at]` reads through the bounded buffer `outer`.
-std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,
-                                                 const DecodedBufferDescriptor& outer, bool wave32);
-// A T# table that the eight-dword load `ins[at]` reads, through `outer` or else from the raw
-// pointer `base`, which bounds nothing.
-std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins, size_t at,
+// A V# table that the four-dword load `in` reads through the bounded buffer `outer`, at a register
+// offset of this `form`.
+std::optional<FoldTableSource> fold_buffer_table(const Rdna2Inst& in, const ScalarOffsetForm& form,
+                                                 const DecodedBufferDescriptor& outer);
+// A T# table that the eight-dword load `in` reads, through `outer` or else from the raw pointer `base`,
+// which bounds nothing.
+std::optional<FoldTableSource> fold_texture_table(const Rdna2Inst& in, const ScalarOffsetForm& form,
                                                   uint64_t base,
-                                                  const DecodedBufferDescriptor* outer,
-                                                  bool wave32);
+                                                  const DecodedBufferDescriptor* outer);
 
 using TextureWords = std::array<uint32_t, 8>;
 struct TextureTableContents {

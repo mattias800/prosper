@@ -9,6 +9,7 @@
 // used and switches among those textures at the image instruction.
 #pragma once
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/scalar_offset_form.hpp"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -28,10 +29,11 @@ struct TextureTableShape {
     int64_t first = 0;
     bool operator==(const TextureTableShape&) const = default;
 };
-// The shape for the scalar load of eight dwords at `at`, whose register offset is unknown. Nullopt
-// for another instruction or an offset that is not a whole number of T#s apart.
-std::optional<TextureTableShape> texture_table_shape(std::span<const Rdna2Inst> ins, size_t at,
-                                                     bool wave32);
+// The shape for a scalar load of eight dwords whose register offset is unknown but for its `form`
+// (ScalarLoadOffsets). Nullopt for another instruction or an offset that is not a whole number of T#s
+// apart.
+std::optional<TextureTableShape> texture_table_shape(const Rdna2Inst& in,
+                                                     const ScalarOffsetForm& form);
 
 // No program is 2^20 dwords long, so these name no instruction.
 constexpr uint32_t texture_table_element_pc(uint32_t use_pc, uint32_t element) {

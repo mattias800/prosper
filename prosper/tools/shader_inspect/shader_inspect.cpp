@@ -454,6 +454,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
             std::printf(" chain=%ux%u/%u+%u of %u", r.mip_chain_element_width,
                         r.mip_chain_element_height, r.mip_chain_bytes_per_block,
                         r.mip_chain_base_level, r.mip_chain_max_level + 1u);
+        if (r.gpu_addr)
+            std::printf(" at=0x%llx", static_cast<unsigned long long>(r.gpu_addr));
         std::printf("\n");
     }
     const auto line = [](const char* label, const RefusedShaderReplay& r) {

@@ -395,7 +395,9 @@ TEST(TextureTableShape, NeedsWholeTexturesBetweenTheElements) {
         std::vector<Rdna2Inst> ins;
         rdna2_walk(code.data(), code.size(), ins);
         for (size_t at = 0; at < ins.size(); ++at)
-            if (ins[at].pc == kLoadPc) return texture_table_shape(ins, at, /*wave32*/ false);
+            if (ins[at].pc == kLoadPc)
+                return texture_table_shape(ins[at],
+                                           ScalarLoadOffsets(ins).at(at, /*wave32*/ false));
         return std::optional<TextureTableShape>{};
     };
     EXPECT_EQ(shape(), (TextureTableShape{.stride = 32, .first = 0}));

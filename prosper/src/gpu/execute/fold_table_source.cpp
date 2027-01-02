@@ -11,12 +11,9 @@
 #include <set>
 
 namespace prosper::gpu {
-std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins, size_t at,
-                                                 const DecodedBufferDescriptor& outer,
-                                                 bool wave32) {
-    const Rdna2Inst& in = ins[at];
+std::optional<FoldTableSource> fold_buffer_table(const Rdna2Inst& in, const ScalarOffsetForm& form,
+                                                 const DecodedBufferDescriptor& outer) {
     // The register holds record * stride, and may add the V#'s place in the record.
-    const ScalarOffsetForm form = scalar_offset_form(ins, at, in.src[1].value, wave32);
     // The emitter picks record SOFFSET / stride, so only the rest is a place in it.
     const bool whole_records = outer.stride && form.multiple % outer.stride == 0u;
     const uint32_t element = in.literal + (whole_records ? form.constant_in(outer.stride) : 0u);
@@ -34,15 +31,14 @@ std::optional<FoldTableSource> fold_buffer_table(std::span<const Rdna2Inst> ins,
                            .element_offset = element};
 }
 
-std::optional<FoldTableSource> fold_texture_table(std::span<const Rdna2Inst> ins, size_t at,
+std::optional<FoldTableSource> fold_texture_table(const Rdna2Inst& in, const ScalarOffsetForm& form,
                                                   uint64_t base,
-                                                  const DecodedBufferDescriptor* outer,
-                                                  bool wave32) {
-    const auto shape = texture_table_shape(ins, at, wave32);
+                                                  const DecodedBufferDescriptor* outer) {
+    const auto shape = texture_table_shape(in, form);
     if (!shape) return {};
-    const int64_t first = shape->first + static_cast<int32_t>(ins[at].literal);
+    const int64_t first = shape->first + static_cast<int32_t>(in.literal);
     if (first < 0 || first % 4 != 0 || base <= 0x10000u || base % 4u != 0u) return {};
-    FoldTableSource table{.load_pc = ins[at].pc,
+    FoldTableSource table{.load_pc = in.pc,
                           .base = base + static_cast<uint64_t>(first),
                           .stride = shape->stride,
                           .records = kMaxTextureTableElements,

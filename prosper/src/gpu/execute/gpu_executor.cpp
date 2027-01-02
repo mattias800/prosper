@@ -4369,7 +4369,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     return words != 0u && (soff_val + in.literal) >> 2u >= words;
                 };
                 // Or one known for the first pass of a loop only. The table serves every index.
-                if (soff_ok && n == 8u && texture_table_shape(ins, instruction_index, wave32) &&
+                if (soff_ok && n == 8u &&
+                    texture_table_shape(
+                        in, control_plan->load_offsets.at(instruction_index, wave32)) &&
                     (names_no_element() ||
                      std::ranges::binary_search(decoded->looped_descriptor_loads, in.pc)))
                     soff_ok = false;
@@ -4516,11 +4518,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     const DecodedBufferDescriptor* outer =
                         is_buffer && live_sbase_vsharp_known ? &live_sbase_descriptor : nullptr;
                     std::optional<FoldTableSource> selected;
+                    const auto form = control_plan->load_offsets.at(instruction_index, wave32);
                     if (n == 4u && outer)
-                        selected = fold_buffer_table(ins, instruction_index, *outer, wave32);
+                        selected = fold_buffer_table(in, form, *outer);
                     else if (n == 8u && base_ok && (outer || !is_buffer))
-                        selected = fold_texture_table(ins, instruction_index,
-                                                      outer ? outer->base : base, outer, wave32);
+                        selected = fold_texture_table(in, form, outer ? outer->base : base, outer);
                     if (selected && valid_reg(sdst) && valid_reg(sdst + static_cast<int>(n) - 1)) {
                         table_source[(size_t)sdst] = *selected;
                         table_source_known.set((size_t)sdst);
@@ -4810,8 +4812,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     for (uint32_t k = 0; k < n; ++k) words[k] = val[(size_t)sdst + k];
                     const auto heap =
                         image_descriptor_reject_reason(decode_image_descriptor(words.data()))
-                            ? fold_texture_table(ins, instruction_index, live_sbase_descriptor.base,
-                                                 &live_sbase_descriptor, wave32)
+                            ? fold_texture_table(
+                                  in, control_plan->load_offsets.at(instruction_index, wave32),
+                                  live_sbase_descriptor.base, &live_sbase_descriptor)
                             : std::nullopt;
                     if (heap && heap->whole_records > kMaxTextureTableElements) {
                         table_source[(size_t)sdst] = *heap;
