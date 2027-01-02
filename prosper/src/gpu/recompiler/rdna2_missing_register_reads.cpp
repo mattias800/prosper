@@ -1,4 +1,5 @@
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder_observation.hpp"
 
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
@@ -11,6 +12,7 @@
 namespace prosper::gpu {
 namespace {
 thread_local MissingRegisterReadSelection* selection = nullptr;
+thread_local TranslationReportCapture* report_capture = nullptr;
 thread_local MissingRegisterReadCapture* capture = nullptr;
 
 // Whether some path to the instruction at `pc` passes a write of `word`.
@@ -124,12 +126,30 @@ bool refuse_launch_system_read(const SpirvCompute& b, const std::vector<Rdna2Ins
     return false;
 }
 
+TranslationReportCapture::TranslationReportCapture()
+    : previous_(std::exchange(report_capture, this)) {}
+
+TranslationReportCapture::~TranslationReportCapture() {
+    report_capture = previous_;
+}
+
+void report_translation(uint64_t program_address, const TranslationReport& report) {
+    if (report_capture) report_capture->reports_.push_back(report);
+    if (capture)
+        capture->reads_.insert(capture->reads_.end(), report.reads.begin(), report.reads.end());
+    if (report.admits_placeholders)
+        observe_arbitrary_placeholder_admission(program_address, report.fresh_mask,
+                                                report.loop_carry);
+    const char* const stage = stage_name(report.stage);
+    report_readfirst_sites(report.readfirst);
+    observe_readfirst_sites(stage, program_address, report.wave_size, report.readfirst);
+    observe_float_mode(stage, program_address, report.float_mode);
+    observe_missing_register_reads(stage, program_address, report.reads);
+}
+
 struct MissingRegisterReadSelection::Retained {
     std::vector<uint32_t> module;
-    std::vector<MissingRegisterRead> reads;
-    std::vector<ReadfirstSite> readfirst;
-    uint32_t wave_size = 0;
-    FloatModeVerdict float_mode;
+    TranslationReport report;
 };
 
 MissingRegisterReadSelection::MissingRegisterReadSelection()
@@ -150,10 +170,11 @@ void retain_missing_register_reads(const SpirvCompute& b, const std::vector<Rdna
     auto readfirst = explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, b.is_compute);
     if (!reads.empty() || !readfirst.empty() || float_mode_missing)
         selection->retained_.push_back({{module.begin(), module.end()},
-                                        std::move(reads),
-                                        std::move(readfirst),
-                                        b.wave_size,
-                                        b.float_mode_verdict});
+                                        {.stage = b.diagnostic.stage,
+                                         .wave_size = b.wave_size,
+                                         .reads = std::move(reads),
+                                         .readfirst = std::move(readfirst),
+                                         .float_mode = b.float_mode_verdict}});
 }
 
 MissingRegisterReadCapture::MissingRegisterReadCapture()
@@ -166,18 +187,11 @@ MissingRegisterReadCapture::~MissingRegisterReadCapture() {
 void MissingRegisterReadSelection::selected(const RecompileDiagnosticContext& diagnostic,
                                             std::span<const uint32_t> module) const {
     // Two attempts with the same words performed the same reads.
-    for (const auto& attempt : retained_)
+    for (const Retained& attempt : retained_)
         if (std::ranges::equal(attempt.module, module)) {
-            if (capture)
-                capture->reads_.insert(capture->reads_.end(), attempt.reads.begin(),
-                                       attempt.reads.end());
-            report_readfirst_sites(attempt.readfirst);
-            observe_readfirst_sites(stage_name(diagnostic.stage), diagnostic.program_address,
-                                    attempt.wave_size, attempt.readfirst);
-            observe_float_mode(stage_name(diagnostic.stage), diagnostic.program_address,
-                               attempt.float_mode);
-            observe_missing_register_reads(stage_name(diagnostic.stage), diagnostic.program_address,
-                                           attempt.reads);
+            TranslationReport report = attempt.report;
+            report.stage = diagnostic.stage;
+            report_translation(diagnostic.program_address, report);
             return;
         }
 }

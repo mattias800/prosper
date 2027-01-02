@@ -5,26 +5,36 @@
 #include <fstream>
 #include <mutex>
 #include <system_error>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
 namespace prosper::gpu {
 namespace {
 
-constexpr uint64_t kFileMagic = 0x3130524c534e5254ull;   // "TRNSLR01"
+constexpr uint64_t kFileMagic = 0x3230524c534e5254ull;   // "TRNSLR02"
 constexpr uint32_t kEntryMagic = 0x59544e45u;            // "ENTY"
-constexpr uint32_t kMostKeyBytes = 64u << 20;
-constexpr uint32_t kMostWords = 64u << 20;
+constexpr size_t kMostBytes = 64u << 20;   // of a key, and of reports
+constexpr size_t kMostWords = 64u << 20;
 
 struct EntryHeader {
     uint32_t magic = kEntryMagic;
     uint32_t key_bytes = 0;
     uint32_t words = 0;
+    uint32_t report_bytes = 0;
     uint32_t translate_us = 0;
+    uint32_t unused_word = 0;
     uint64_t key_hash = 0;
     uint64_t content_hash = 0;
+    uint64_t unused = 0;   // for a later version
+
+    bool plausible() const {
+        return magic == kEntryMagic && key_bytes <= kMostBytes && report_bytes <= kMostBytes &&
+               words <= kMostWords;
+    }
+    uint64_t size() const { return sizeof *this + key_bytes + words * 4ull + report_bytes; }
 };
-static_assert(sizeof(EntryHeader) == 32);
+static_assert(sizeof(EntryHeader) == 48 && std::has_unique_object_representations_v<EntryHeader>);
 
 uint64_t hash_bytes(std::span<const uint8_t> bytes, uint64_t hash) {
     constexpr uint64_t kPrime = 0x9e3779b97f4a7c15ull;
@@ -49,10 +59,11 @@ uint64_t key_hash(std::span<const uint8_t> key) {
     return hash_bytes(key, 0x243f6a8885a308d3ull);
 }
 
-uint64_t content_hash(std::span<const uint8_t> key, std::span<const uint32_t> module) {
+uint64_t content_hash(std::span<const uint8_t> key, std::span<const uint32_t> module,
+                      std::span<const uint8_t> reports) {
     const auto words = std::as_bytes(module);
     return hash_bytes({reinterpret_cast<const uint8_t*>(words.data()), words.size()},
-                      hash_bytes(key, 0x13198a2e03707344ull));
+                      hash_bytes(reports, hash_bytes(key, 0x13198a2e03707344ull)));
 }
 
 template <typename T>
@@ -100,12 +111,9 @@ std::unique_ptr<TranslationStore> TranslationStore::open(const std::filesystem::
             good = head.size();
             EntryHeader entry;
             while (good + sizeof entry <= size && in.seekg(static_cast<std::streamoff>(good)) &&
-                   read_value(in, entry) && entry.magic == kEntryMagic &&
-                   entry.key_bytes <= kMostKeyBytes && entry.words <= kMostWords) {
-                const uint64_t end = good + sizeof entry + entry.key_bytes + entry.words * 4ull;
-                if (end > size) break;
+                   read_value(in, entry) && entry.plausible() && good + entry.size() <= size) {
                 state->offsets.emplace(entry.key_hash, good);
-                good = end;
+                good += entry.size();
             }
         }
     }
@@ -132,39 +140,44 @@ std::optional<TranslationStore::Entry> TranslationStore::find(std::span<const ui
         state_->in.clear();
         EntryHeader entry;
         if (!state_->in.seekg(static_cast<std::streamoff>(at->second)) ||
-            !read_value(state_->in, entry) || entry.magic != kEntryMagic ||
-            entry.key_bytes != key.size() || entry.words > kMostWords)
+            !read_value(state_->in, entry) || !entry.plausible() || entry.key_bytes != key.size())
             continue;
         std::vector<uint8_t> written(entry.key_bytes);
-        Entry result{std::vector<uint32_t>(entry.words), entry.translate_us / 1000.0};
+        Entry result{std::vector<uint32_t>(entry.words), std::vector<uint8_t>(entry.report_bytes),
+                     entry.translate_us / 1000.0};
         if (!state_->in.read(reinterpret_cast<char*>(written.data()),
                              static_cast<std::streamsize>(written.size())) ||
             !state_->in.read(reinterpret_cast<char*>(result.module.data()),
-                             static_cast<std::streamsize>(entry.words * 4ull)))
+                             static_cast<std::streamsize>(entry.words * 4ull)) ||
+            !state_->in.read(reinterpret_cast<char*>(result.reports.data()),
+                             static_cast<std::streamsize>(entry.report_bytes)))
             continue;
         if (std::ranges::equal(written, key) &&
-            content_hash(written, result.module) == entry.content_hash)
+            content_hash(written, result.module, result.reports) == entry.content_hash)
             return result;
     }
     return std::nullopt;
 }
 
 void TranslationStore::add(std::span<const uint8_t> key, std::span<const uint32_t> module,
-                           double translate_ms) {
-    if (key.empty() || module.empty() || key.size() > kMostKeyBytes || module.size() > kMostWords)
+                           std::span<const uint8_t> reports, double translate_ms) {
+    if (key.empty() || module.empty() || key.size() > kMostBytes || module.size() > kMostWords ||
+        reports.size() > kMostBytes)
         return;
     const EntryHeader entry{.key_bytes = static_cast<uint32_t>(key.size()),
                             .words = static_cast<uint32_t>(module.size()),
+                            .report_bytes = static_cast<uint32_t>(reports.size()),
                             .translate_us = static_cast<uint32_t>(translate_ms * 1000.0),
                             .key_hash = key_hash(key),
-                            .content_hash = content_hash(key, module)};
+                            .content_hash = content_hash(key, module, reports)};
     std::vector<char> bytes;
-    bytes.reserve(sizeof entry + key.size() + module.size_bytes());
+    bytes.reserve(entry.size());
     append_value(bytes, entry);
     bytes.insert(bytes.end(), key.begin(), key.end());
     const auto words = std::as_bytes(module);
     bytes.insert(bytes.end(), reinterpret_cast<const char*>(words.data()),
                  reinterpret_cast<const char*>(words.data()) + words.size());
+    bytes.insert(bytes.end(), reports.begin(), reports.end());
     const std::scoped_lock lock(state_->mutex);
     if (!state_->out) return;   // a full disk: what is there stays good
     state_->out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));

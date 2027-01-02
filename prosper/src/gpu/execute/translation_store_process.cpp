@@ -5,8 +5,8 @@
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/exit_census.hpp"
 #include "gpu/recompiler/float64_support.hpp"
-#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder_observation.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "host/platform/cache_directory.hpp"
 
 #include <algorithm>
@@ -121,7 +121,8 @@ void open_translation_store(const std::string& title) {
         }
     const auto base = host::cache_directory();
     const std::string source = embedded_build_source_identity();
-    if (base.empty() || source.empty()) {
+    const bool unnamed = source.empty() || source == "unknown";   // another build would share it
+    if (base.empty() || unnamed) {
         std::fprintf(stderr, "[translations] not kept: no %s\n",
                      base.empty() ? "cache directory" : "build identity");
         return;
@@ -140,8 +141,12 @@ void open_translation_store(const std::string& title) {
         std::fprintf(stderr, "[translations] not kept: the file cannot be written\n");
         return;
     }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): launch-environment read
     state.verify = PROSPER_ENV_ON("PROSPER_VERIFY_TRANSLATIONS");
     state.at_start = state.store->entries();
+    // By this the files of titles that nobody starts any more are found.
+    std::error_code ignored;
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ignored);
     std::fprintf(stderr, "[translations] %zu kept from earlier runs\n", state.at_start);
     diagnostics::register_census(nullptr, print_report);
 }
@@ -160,11 +165,10 @@ take_stored(const ShaderCompileKey& key, uint64_t program_address, std::vector<u
     state.read.fetch_add(1, std::memory_order_relaxed);
     state.saved_us.fetch_add(static_cast<uint64_t>(entry->translate_ms * 1000.0),
                              std::memory_order_relaxed);
-    // The translator says this of a program it admits; so does the module.
-    const auto reads = arbitrary_placeholder_reads(entry->module);
-    if (reads.total())
-        observe_arbitrary_placeholder_admission(program_address, reads.fresh_mask,
-                                                reads.loop_carry);
+    observe_arbitrary_placeholder_check();
+    if (!state.verify)
+        for (const TranslationReport& report : translation_reports(entry->reports))
+            report_translation(program_address, report);
     return std::move(entry->module);
 }
 
@@ -185,10 +189,10 @@ void compare_stored(uint64_t program_address, std::span<const uint32_t> stored,
 }
 
 void keep_translation(std::span<const uint8_t> bytes, std::span<const uint32_t> module,
-                      double translate_ms) {
+                      const TranslationReportCapture& said, double translate_ms) {
     Process& state = process();
     if (!state.store || bytes.empty() || module.empty()) return;
-    state.store->add(bytes, module, translate_ms);
+    state.store->add(bytes, module, translation_report_bytes(said.reports()), translate_ms);
     state.added.fetch_add(1, std::memory_order_relaxed);
 }
 

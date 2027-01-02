@@ -3,8 +3,10 @@
 // Such a read emits the constant 0. This records each one and, once the compiler has selected a
 // module, reports the reads of that module. It observes only: no emitted word depends on it.
 #pragma once
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 
 #include <compare>
 #include <cstdint>
@@ -14,6 +16,7 @@
 namespace prosper::gpu {
 struct SpirvCompute;
 struct RecompileDiagnosticContext;
+enum class RecompileDiagnosticStage : uint8_t;
 
 enum class MissingReadCause : uint8_t {
     NeverLoaded,   // hardware does not load the register either: any value is a possible one
@@ -73,6 +76,35 @@ private:
     MissingRegisterReadSelection* previous_;
 };
 
+// What the compiler has to say about a module it returns. The store of translated shaders keeps it
+// beside the module and says it again when it brings the module back.
+struct TranslationReport {
+    RecompileDiagnosticStage stage{};
+    uint32_t wave_size = 0;
+    std::vector<MissingRegisterRead> reads;
+    std::vector<ReadfirstSite> readfirst;
+    FloatModeVerdict float_mode;
+    // Arbitrary values stand in for words that no path wrote, here read at so many named sites.
+    bool admits_placeholders = false;
+    uint64_t fresh_mask = 0, loop_carry = 0;
+};
+void report_translation(uint64_t program_address, const TranslationReport&);
+
+// Collects the reports made on this thread while it exists.
+class TranslationReportCapture {
+public:
+    TranslationReportCapture();
+    ~TranslationReportCapture();
+    TranslationReportCapture(const TranslationReportCapture&) = delete;
+    TranslationReportCapture& operator=(const TranslationReportCapture&) = delete;
+    const std::vector<TranslationReport>& reports() const { return reports_; }
+
+private:
+    friend void report_translation(uint64_t, const TranslationReport&);
+    std::vector<TranslationReport> reports_;
+    TranslationReportCapture* previous_;
+};
+
 // Collects what the outermost compiler requests on this thread report while it exists.
 class MissingRegisterReadCapture {
 public:
@@ -83,7 +115,7 @@ public:
     const std::vector<MissingRegisterRead>& reads() const { return reads_; }
 
 private:
-    friend class MissingRegisterReadSelection;
+    friend void report_translation(uint64_t, const TranslationReport&);
     std::vector<MissingRegisterRead> reads_;
     MissingRegisterReadCapture* previous_;
 };

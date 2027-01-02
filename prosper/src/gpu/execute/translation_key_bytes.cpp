@@ -2,19 +2,19 @@
 // member does not compile until somebody decides here whether the module depends on it.
 #include "gpu/execute/translation_store.hpp"
 
+#include "gpu/execute/compact_bytes.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 
 #include <array>
 #include <bit>
-#include <concepts>
-#include <type_traits>
 
 namespace prosper::gpu {
 namespace {
 
-class KeyBytes {
+class KeyBytes : private ByteWriter {
 public:
-    std::vector<uint8_t> take() { return std::move(bytes_); }
+    using ByteWriter::one;
+    using ByteWriter::take;
 
     template <typename... Values>
     void all(const Values&... values) {
@@ -25,21 +25,10 @@ public:
         one(code != nullptr);
         if (!code) return;
         one(code->size());
-        const auto raw = std::as_bytes(std::span(*code));
-        const auto* const first = reinterpret_cast<const uint8_t*>(raw.data());
-        bytes_.insert(bytes_.end(), first, first + raw.size());
+        const auto bytes = std::as_bytes(std::span(*code));
+        raw({reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
     }
 
-    template <typename T>
-        requires std::integral<T> || std::is_enum_v<T>
-    void one(T value) {
-        auto rest = static_cast<uint64_t>(value);
-        // Most fields are small: seven bits at a time, like LEB128.
-        do {
-            bytes_.push_back(static_cast<uint8_t>((rest & 0x7fu) | (rest > 0x7fu ? 0x80u : 0u)));
-            rest >>= 7;
-        } while (rest);
-    }
     void one(float value) { one(std::bit_cast<uint32_t>(value)); }
     template <typename T, size_t N>
     void one(const std::array<T, N>& values) {
@@ -147,9 +136,6 @@ public:
             depth_compare_func, mag_filter, addr_u, addr_v, border_color_type, gather_lod,
             normalize_unnormalized_coordinates, emitted_dst_sel);
     }
-
-private:
-    std::vector<uint8_t> bytes_;
 };
 
 }   // namespace

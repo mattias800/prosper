@@ -923,18 +923,27 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs) &&
             retry("kept-barycentrics", InterpolationWordUse::Kept, BranchRoute::Usual))
             return module;
-        const auto misses_a_value = [&] {
+        constexpr const char* kLoopCarry = "fabricated on the back edge";
+        const auto last_reason = [&] {
             std::string why = pending_reject_reason(diagnostic.program_address);
             // Of the last attempt only: the reasons of the failed ones stand behind each other.
             if (const size_t last = why.rfind("retry="); last != std::string::npos)
                 why.erase(0, last);
+            return why;
+        };
+        const auto misses_a_value = [&] {
+            const std::string why = last_reason();
             return why.find("fabricated-fresh-mask-source") != std::string::npos ||
-                   why.find("fabricated on the back edge") != std::string::npos ||
+                   why.find(kLoopCarry) != std::string::npos ||
                    why.find("hard-placeholder") != std::string::npos ||
                    why.find("launch-system-word") != std::string::npos;
         };
-        // No other layout of the same program supplies a value that it never wrote.
-        if (module.empty() && misses_a_value() && defer_other_routes()) return module;
+        // Every layout reads a word that no path wrote, and one without the unused scalars leaves out
+        // only reads that decide nothing: the others wait for the retry. What a loop carries is a
+        // matter of its layout.
+        if (module.empty() && misses_a_value() &&
+            last_reason().find(kLoopCarry) == std::string::npos && defer_other_routes())
+            return module;
         if (module.empty() && !wave32 && has_nested_execz_ifs(code, dwords) &&
             retry("nested-ifs", InterpolationWordUse::Observed, BranchRoute::NestedIfs))
             return module;

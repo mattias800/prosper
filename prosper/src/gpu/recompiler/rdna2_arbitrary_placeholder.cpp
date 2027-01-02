@@ -208,8 +208,10 @@ std::vector<uint32_t> attempt(const RecompileDiagnosticContext& diagnostic,
     }
     original.replace_with(retry);
     const auto reads = arbitrary_placeholder_reads(module);
-    observe_arbitrary_placeholder_admission(diagnostic.program_address, reads.fresh_mask,
-                                            reads.loop_carry);
+    report_translation(diagnostic.program_address, {.stage = diagnostic.stage,
+                                                    .admits_placeholders = true,
+                                                    .fresh_mask = reads.fresh_mask,
+                                                    .loop_carry = reads.loop_carry});
     missing_reads.selected(diagnostic, module);
     return module;
 }

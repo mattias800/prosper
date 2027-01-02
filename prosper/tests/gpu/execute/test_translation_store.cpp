@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -23,6 +24,8 @@ namespace {
 constexpr std::array<uint8_t, 4> kBuild{1, 2, 3, 4}, kOtherBuild{1, 2, 3, 5};
 constexpr std::array<uint8_t, 3> kKeyA{10, 11, 12}, kKeyB{10, 11, 13};
 constexpr std::array<uint32_t, 4> kModuleA{0x07230203u, 1, 2, 3}, kModuleB{0x07230203u, 7, 8, 9};
+
+constexpr std::array<uint8_t, 2> kReports{77, 78};
 
 using Module = std::vector<uint32_t>;
 Module words(std::span<const uint32_t> module) {
@@ -57,8 +60,8 @@ protected:
     void write_both() const {
         const auto store = TranslationStore::open(file_, kBuild);
         ASSERT_TRUE(store);
-        store->add(kKeyA, kModuleA, 12.5);
-        store->add(kKeyB, kModuleB, 1);
+        store->add(kKeyA, kModuleA, kReports, 12.5);
+        store->add(kKeyB, kModuleB, {}, 1);
     }
 
     std::filesystem::path directory_, file_;
@@ -69,9 +72,9 @@ TEST_F(StoredTranslations, AnotherRunReadsWhatThisOneMade) {
         const auto store = TranslationStore::open(file_, kBuild);
         ASSERT_TRUE(store);
         EXPECT_TRUE(module_of(*store, kKeyA).empty());
-        store->add(kKeyA, kModuleA, 12.5);
+        store->add(kKeyA, kModuleA, kReports, 12.5);
         EXPECT_EQ(module_of(*store, kKeyA), words(kModuleA));   // without opening it again
-        store->add(kKeyB, kModuleB, 1);
+        store->add(kKeyB, kModuleB, {}, 1);
     }
     const auto store = TranslationStore::open(file_, kBuild);
     ASSERT_TRUE(store);
@@ -81,6 +84,7 @@ TEST_F(StoredTranslations, AnotherRunReadsWhatThisOneMade) {
     const auto entry = store->find(kKeyA);
     if (!entry) FAIL() << "the first entry is gone";
     EXPECT_EQ(entry->module, words(kModuleA));
+    EXPECT_TRUE(std::ranges::equal(entry->reports, kReports));
     EXPECT_DOUBLE_EQ(entry->translate_ms, 12.5);
 }
 
@@ -96,7 +100,7 @@ TEST_F(StoredTranslations, HalfAnEntryIsDropped) {
     std::filesystem::resize_file(file_, std::filesystem::file_size(file_) - 3);
     EXPECT_EQ(read(kKeyA), words(kModuleA));
     EXPECT_TRUE(read(kKeyB).empty());
-    TranslationStore::open(file_, kBuild)->add(kKeyB, kModuleB, 1);
+    TranslationStore::open(file_, kBuild)->add(kKeyB, kModuleB, {}, 1);
     EXPECT_EQ(read(kKeyA), words(kModuleA));
     EXPECT_EQ(read(kKeyB), words(kModuleB));
 }
@@ -214,6 +218,70 @@ TEST(TranslationKey, EverySettingTheTranslatorReadsIsKnown) {
         }
     }
     EXPECT_GE(found, 20u);
+}
+
+TEST(TranslationReports, ComeBackAsTheyWere) {
+    const std::vector<TranslationReport> written{
+        {.stage = RecompileDiagnosticStage::Fragment,
+         .wave_size = 64,
+         .reads = {{.pc = 300,
+                    .file = PlaceholderFile::Vector,
+                    .reg = 7,
+                    .cause = MissingReadCause::LostWrite},
+                   {.pc = 301}},
+         .readfirst = {{.pc = 9, .dst = -1, .src = 255, .route = ReadfirstRoute::Wave}},
+         .float_mode = {.available = true, .mode = 0xf0, .missing = "one,two"},
+         .admits_placeholders = true,
+         .fresh_mask = 3,
+         .loop_carry = 400},
+        {}};
+    const auto bytes = translation_report_bytes(written);
+    const auto read = translation_reports(bytes);
+    ASSERT_EQ(read.size(), 2u);
+    EXPECT_EQ(read[0].stage, written[0].stage);
+    EXPECT_EQ(read[0].wave_size, 64u);
+    EXPECT_EQ(read[0].reads, written[0].reads);
+    EXPECT_EQ(read[0].readfirst, written[0].readfirst);
+    EXPECT_TRUE(read[0].float_mode.available);
+    EXPECT_EQ(read[0].float_mode.mode, 0xf0);
+    EXPECT_EQ(read[0].float_mode.missing, "one,two");
+    EXPECT_TRUE(read[0].admits_placeholders);
+    EXPECT_EQ(read[0].fresh_mask, 3u);
+    EXPECT_EQ(read[0].loop_carry, 400u);
+    EXPECT_TRUE(read[1].reads.empty());
+    EXPECT_TRUE(translation_reports(std::span(bytes).first(bytes.size() - 1)).empty());
+    EXPECT_TRUE(translation_report_bytes({}).empty());
+}
+
+// Last, because the store stays open: what a run translates is not translated by a later launch,
+// and what the translator said about it is said again.
+TEST(TranslationProcess, KeepsAModuleAndWhatWasSaidAboutIt) {
+    const auto directory = std::filesystem::path(::testing::TempDir()) / "prosper-translation-run";
+    std::filesystem::remove_all(directory);
+#ifdef _WIN32
+    _putenv_s("LOCALAPPDATA", directory.string().c_str());
+#else
+    setenv("XDG_CACHE_HOME", directory.c_str(), 1);   // NOLINT(concurrency-mt-unsafe): one thread
+#endif
+    open_translation_store("TEST00001");
+    // Nothing loads s60, which the translator reports: v_mov_b32 v0, s60
+    const std::array<uint32_t, 2> reads_s60{0x7e00023cu, 0xbf810000u};
+    int translated = 0;
+    Module first;
+    for (int i = 0; i < 2; ++i) {
+        const MissingRegisterReadCapture heard;
+        const auto module = stored_translation(some_key(), 0x1000, [&] {
+            ++translated;
+            return recompile_compute(reads_s60.data(), reads_s60.size(), nullptr,
+                                     ComputeShaderConfig{});
+        });
+        ASSERT_EQ(heard.reads().size(), 1u) << i;
+        EXPECT_EQ(heard.reads()[0].reg, 60);
+        if (i == 0) first = module;
+        EXPECT_FALSE(module.empty());
+        EXPECT_EQ(module, first);
+    }
+    EXPECT_EQ(translated, 1);
 }
 
 }   // namespace

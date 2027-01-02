@@ -7,6 +7,8 @@
 // Nothing is opened until a frontend asks for it, so tests and tools translate for themselves.
 #pragma once
 
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -31,11 +33,13 @@ public:
 
     struct Entry {
         std::vector<uint32_t> module;
+        std::vector<uint8_t> reports;   // translation_report_bytes
         double translate_ms = 0;   // what it took when it was made
     };
     // Nothing for a key that is not there, and for an entry whose bytes are not what was written.
     std::optional<Entry> find(std::span<const uint8_t> key);
-    void add(std::span<const uint8_t> key, std::span<const uint32_t> module, double translate_ms);
+    void add(std::span<const uint8_t> key, std::span<const uint32_t> module,
+             std::span<const uint8_t> reports, double translate_ms);
     size_t entries() const;
 
 private:
@@ -47,6 +51,10 @@ private:
 // Every field of the key that the module depends on, with the code. Empty for a key that is armed
 // with a diagnostic the store does not know how to keep.
 std::vector<uint8_t> translation_key_bytes(const ShaderCompileKey& key);
+
+// What the translator said about the module, and back.
+std::vector<uint8_t> translation_report_bytes(std::span<const TranslationReport> reports);
+std::vector<TranslationReport> translation_reports(std::span<const uint8_t> written);
 
 // The environment settings with which a run keeps nothing and reads nothing.
 std::span<const char* const> settings_read_by_translations();
@@ -67,7 +75,7 @@ bool verifies_stored();
 void compare_stored(uint64_t program_address, std::span<const uint32_t> stored,
                     std::span<const uint32_t> made);
 void keep_translation(std::span<const uint8_t> bytes, std::span<const uint32_t> module,
-                      double translate_ms);
+                      const TranslationReportCapture& said, double translate_ms);
 double milliseconds_now();
 }   // namespace detail
 
@@ -78,11 +86,12 @@ std::vector<uint32_t> stored_translation(const ShaderCompileKey& key, uint64_t p
     auto stored = detail::take_stored(key, program_address, bytes);
     if (stored && !detail::verifies_stored()) return std::move(*stored);
     const double begin = detail::milliseconds_now();
+    const TranslationReportCapture said;
     std::vector<uint32_t> made = translate();
     if (stored)
         detail::compare_stored(program_address, *stored, made);
     else
-        detail::keep_translation(bytes, made, detail::milliseconds_now() - begin);
+        detail::keep_translation(bytes, made, said, detail::milliseconds_now() - begin);
     return made;
 }
 
