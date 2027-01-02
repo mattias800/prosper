@@ -19,30 +19,45 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace prosper::frontend {
 
 class VolumeTargetIndex {
 public:
-    void note(uint64_t base) {
+    // `generation` is that of the guest's mappings: it says which memory the bytes are.
+    void note(uint64_t base, uint64_t bytes = 0, uint64_t generation = 0) {
         if (!base) return;
-        if (std::find(bases_.begin(), bases_.end(), base) == bases_.end()) bases_.push_back(base);
+        const auto known = std::ranges::find(volumes_, base, &Volume::base);
+        const Volume noted{base, bytes, generation};
+        if (known == volumes_.end())
+            volumes_.push_back(noted);
+        else if (*known == noted)
+            return;
+        else
+            *known = noted;
+        ++changes_;
     }
+
+    // Grows when memory that no volume had may have become one's. Until then a range that none of
+    // them has any byte of stays such a range.
+    uint64_t changes() const { return changes_; }
 
     // `visit(base, surface)` returns true to stop (an overlap was found). Only entries that exist in
     // `cache` with a nonzero `volume_guest_bytes` are visited. `lookups`, when given, counts cache
     // lookups -- the cost this index exists to bound.
     template <class Cache, class Visit>
     bool any_of(Cache& cache, Visit&& visit, size_t* lookups = nullptr) {
-        for (size_t i = 0; i < bases_.size();) {
+        for (size_t i = 0; i < volumes_.size();) {
             if (lookups) ++*lookups;
-            const auto it = cache.find(bases_[i]);
+            const auto it = cache.find(volumes_[i].base);
             if (it == cache.end() || !it->second.volume_guest_bytes) {
-                bases_[i] = bases_.back();
-                bases_.pop_back();
+                volumes_[i] = volumes_.back();
+                volumes_.pop_back();
                 continue;
             }
             if (visit(it->first, it->second)) return true;
@@ -52,13 +67,45 @@ public:
     }
 
     bool contains(uint64_t base) const {
-        return std::find(bases_.begin(), bases_.end(), base) != bases_.end();
+        return std::ranges::find(volumes_, base, &Volume::base) != volumes_.end();
     }
-    size_t candidates() const { return bases_.size(); }
-    void clear() { bases_.clear(); }
+    size_t candidates() const { return volumes_.size(); }
+    void clear() { volumes_.clear(); }
 
 private:
-    std::vector<uint64_t> bases_;
+    struct Volume {
+        uint64_t base, bytes, generation;
+        bool operator==(const Volume&) const = default;
+    };
+    std::vector<Volume> volumes_;
+    uint64_t changes_ = 0;
+};
+
+// Ranges that were found to have no byte of any volume, which is nearly every texture of a game.
+class RangesWithoutVolume {
+public:
+    bool has(uint64_t begin, uint64_t bytes, const VolumeTargetIndex& volumes,
+             uint64_t generation) {
+        if (std::exchange(changes_, volumes.changes()) != volumes.changes() ||
+            generation_ != generation) {
+            generation_ = generation;
+            ranges_.fill({});
+        }
+        return ranges_[slot(begin, bytes)] == Range{begin, bytes};
+    }
+    // After has() said no, and the volumes were looked at since.
+    void add(uint64_t begin, uint64_t bytes) { ranges_[slot(begin, bytes)] = {begin, bytes}; }
+
+private:
+    struct Range {
+        uint64_t begin = 0, bytes = 0;
+        bool operator==(const Range&) const = default;
+    };
+    static size_t slot(uint64_t begin, uint64_t bytes) {
+        return static_cast<size_t>(((begin >> 8u) ^ bytes) * 0x9e3779b97f4a7c15ull >> 52u);
+    }
+    std::array<Range, 4096> ranges_{};
+    uint64_t changes_ = 0, generation_ = 0;
 };
 
 // The reference answer the index must reproduce: the full cache walk it replaces. Kept beside it so

@@ -95,3 +95,30 @@ TEST(VolumeTargetIndex, Contract) {
     check(!index.contains(0), "address zero is never indexed");
 
 }
+
+TEST(VolumeTargetIndex, ARangeWithoutVolumeStaysOneUntilAVolumeChanges) {
+    using prosper::frontend::RangesWithoutVolume;
+    using prosper::frontend::VolumeTargetIndex;
+    VolumeTargetIndex volumes;
+    RangesWithoutVolume ranges;
+    const auto known = [&](uint64_t generation = 1) {
+        const bool before = ranges.has(0x5000, 0x100, volumes, generation);
+        ranges.add(0x5000, 0x100);
+        return before;
+    };
+    EXPECT_FALSE(known());
+    EXPECT_TRUE(known());
+    EXPECT_FALSE(ranges.has(0x5000, 0x200, volumes, 1)) << "a longer range";
+    EXPECT_FALSE(ranges.has(0x6000, 0x100, volumes, 1));
+
+    volumes.note(0x9000, 64, 1);
+    EXPECT_FALSE(known()) << "a new volume";
+    volumes.note(0x9000, 64, 1);
+    EXPECT_TRUE(known()) << "drawn again, as in every frame";
+    volumes.note(0x9000, 128, 1);
+    EXPECT_FALSE(known()) << "larger";
+    EXPECT_FALSE(known(2)) << "other memory at the same addresses";
+    EXPECT_TRUE(known(2));
+    volumes.note(0x9000, 128, 2);
+    EXPECT_FALSE(known(2)) << "the volume has that memory too now";
+}

@@ -448,7 +448,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
       // faith. `distinct` is the memo's CEILING and is deliberately UNCAPPED -- the last
       // attempt on this path (#2239) died because its justifying probe hit a 4,096-entry
       // cap on precisely this count, and a truncated ceiling reads as a small one.
-      const prosper::gpu::DescriptorValidationReport* memoized = nullptr;
+      const ReflectMemoEntry* memoized = nullptr;
       if (shader_identity) {
           const auto found = reflect_memo.find(shader_identity);
           // set/stage are checked rather than assumed. They are fixed per module on this
@@ -458,7 +458,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
           // real call and is counted.
           if (found != reflect_memo.end() &&
               found->second.set == set && found->second.stage == stage)
-              memoized = &found->second.report;
+              memoized = &found->second;
           else if (found != reflect_memo.end()) {
               ++pending_timing.build_reflect_memo_mismatch;
               // Loud and unconditional on first occurrence, NOT gated on timing: this
@@ -511,18 +511,16 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
           entry.report = computed;
           entry.set = set;
           entry.stage = stage;
+          entry.index_bindings();
           memoized = &reflect_memo.emplace(shader_identity, std::move(entry))
-                         .first->second.report;
+                         .first->second;
       }
       // Bound to the memo entry when there is one and to the local otherwise. Both outlive
       // the per-resource loop below, and the loop does not touch the map.
-      const prosper::gpu::DescriptorValidationReport& reflected =
-          memoized ? *memoized : computed;
-      size_t next_binding = 0;
       for (const auto& listed : t->resources) {
           const prosper::gpu::SpirvDescriptorBinding* reflected_binding =
-              prosper::gpu::find_spirv_descriptor_binding(reflected, set, listed.binding,
-                                                          &next_binding);
+              memoized ? memoized->at(listed.binding)
+                       : prosper::gpu::find_spirv_descriptor_binding(computed, set, listed.binding);
           // The front half deliberately retains every descriptor candidate it can prove
           // while folding guest code. The final recompiler can use only a subset (for
           // example, pc-specific scalar loads supersede the original broad V#). Extra

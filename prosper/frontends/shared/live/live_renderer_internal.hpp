@@ -1448,7 +1448,9 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
                                                          bytes == surface.volume_guest_bytes);
         }
     }
-    if (surface.volume_guest_bytes) g_volume_targets.note(base);
+    if (surface.volume_guest_bytes)
+        g_volume_targets.note(base, surface.volume_guest_bytes,
+                              prosper_renderer_tracked_mapping_generation());
 }
 
 // A 2D colour target was just written at `base`. A volume that claimed those bytes earlier no longer

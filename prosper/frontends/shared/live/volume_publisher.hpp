@@ -164,6 +164,16 @@ inline bool published_volume_serves_address(const RttSurf& surface) {
 inline bool volume_drops_draw(RttCache& cache, bool invalidate_ds, uint64_t addr, uint64_t bytes,
                               const RendererImageReader& reader,
                               const prosper::gpu::ShaderResource& texture, SubmissionBatch* batch) {
+    static thread_local RangesWithoutVolume elsewhere;
+    if (elsewhere.has(addr, bytes, g_volume_targets, prosper_renderer_tracked_mapping_generation()))
+        return false;
+    if (!any_volume_target(cache, [&](uint64_t base, const RttSurf& surface) {
+            return unpublished_volume_may_overlap(base, surface.volume_guest_bytes, surface, addr,
+                                                  bytes);
+        })) {
+        elsewhere.add(addr, bytes);
+        return false;
+    }
     uint64_t owner = 0;
     const auto blocked = [&] {
         return any_volume_target(cache, [&](uint64_t base, const RttSurf& surface) {
