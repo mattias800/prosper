@@ -97,7 +97,8 @@ bool masks_name_launched_lanes_only(const std::vector<Rdna2Inst>& ins, uint32_t 
 }
 
 bool mask_counts_exact(const SpirvCompute& b) {
-    return b.local_count && (b.local_count % 64u == 0 || b.masks_name_launched_lanes);
+    return b.local_count &&
+           (b.local_count % 64u == 0 || b.masks_name_launched_lanes || b.absent_lanes_run);
 }
 
 }   // namespace prosper::gpu::dispatcher

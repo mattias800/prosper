@@ -658,9 +658,14 @@ struct ComputeAttempt {
     bool portable_wave32_readfirstlane = false;
     bool through_dispatcher = false;
     bool mask_words_by_ballot = false;
+    bool absent_lanes_run = false;   // SpirvCompute::absent_lanes_run
 };
 constexpr ComputeAttempt kMaskWordsByBallot{
     .fold_constants = false, .through_dispatcher = true, .mask_words_by_ballot = true};
+constexpr ComputeAttempt kAbsentLanesRun{.fold_constants = false,
+                                         .through_dispatcher = true,
+                                         .mask_words_by_ballot = true,
+                                         .absent_lanes_run = true};
 struct ComputeConstantFoldAttempt {
     bool changed = false;
     bool missing_mask_words = false;
@@ -746,6 +751,22 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
             refusal.discard();
             log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
                                      "the dispatcher takes the dwords of its masks by ballot");
+        }
+    }
+    // Every lane of the wave costs its work, launched or not. Same rule, only for a refused program.
+    const uint64_t group = uint64_t{config.local_x} * config.local_y * config.local_z;
+    if (module.empty() && config.dispatcher_retry && config.mask_words_retry &&
+        config.wave_size == 64 && config.native_subgroup_size == 64 && group && group < 64u &&
+        !config.force_exchange_dispatcher) {
+        RecompileDiagnosticAttempt retry;
+        module =
+            recompile_compute_once(code, dwords, rt, config, diagnostic, entry, kAbsentLanesRun);
+        if (module.empty()) refusal.note_failed_retry("absent-lanes-run", retry);
+        retry.discard();
+        if (!module.empty()) {
+            refusal.discard();
+            log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
+                                     "the lanes its groups lack run as well, without EXEC");
         }
     }
     // Only for a refused program, so no accepted module changes.
@@ -1101,6 +1122,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     // operations cannot be entered by only the real prefix of the final host subgroup.
     if (partial_barrier_phases || exact_partial_dispatcher)
         b.native_subgroup_size = 0;
+    b.absent_lanes_run = attempt.absent_lanes_run && part_wave && b.native_subgroup_size;
+    if (attempt.absent_lanes_run && !b.absent_lanes_run) return {};
     if (part_wave && native_requested && !b.native_subgroup_size) {
         // The pipeline would still ask for whole subgroups, which this group cannot fill.
         log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
@@ -1205,7 +1228,14 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     initialize_native_entry_exec_words(b, compute_dispatch_launch_profile(config), ins, code,
                                        dwords);
     uint32_t initial_dispatch_active = 0;
-    if (partial_barrier_phases || exact_partial_dispatcher)
+    uint32_t launched_lanes = 0;
+    if (b.absent_lanes_run) {
+        launched_lanes = b.ucmp(Op_ULessThan, b.linear_localid, b.uconst(b.local_count));
+        if (config.exact_thread_extent && has_partial_workgroup)
+            launched_lanes = b.land(
+                launched_lanes,
+                b.invocation_within_extent(config.threads_x, config.threads_y, config.threads_z));
+    } else if (partial_barrier_phases || exact_partial_dispatcher)
         initial_dispatch_active = b.invocation_within_extent(
             config.threads_x, config.threads_y, config.threads_z);
     else if (const bool extent = config.exact_thread_extent && has_partial_workgroup;
@@ -1227,7 +1257,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     RegState rs;
     rs.vcc = b.bfalse();
     rs.scc = b.bfalse();
-    rs.exec = b.btrue();
+    rs.exec = launched_lanes ? launched_lanes : b.btrue();
+    if (launched_lanes) rs.exec_narrowed = true;
     seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) {
         log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
@@ -1495,7 +1526,7 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                     if (i.opcode == 0x01u || i.opcode == 0x09u)
                         return rdna2_mimg_zero_mip_shape(i);
                     if (i.opcode == 0x08u) return st_dim;                       // image_store (no per-sample MSAA store)
-                    if (i.opcode == 0x0fu || i.opcode == 0x11u)   // image_atomic_swap/add R32_UINT 2D / 2D_ARRAY
+                    if (rdna2_mimg_opcode_is_atomic(i.opcode))   // R32_UINT 2D / 3D / 2D_ARRAY
                         // #2265: 2D_ARRAY (dim 5) admitted alongside 2D. This is the COVERAGE
                         // predicate -- it decides whether the instruction counts as supported for
                         // the census, and it was the last of the four sites still reporting the
@@ -1505,7 +1536,8 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                         // `len_dwords` is the NSA-vs-packed encoding length and pinning it to 3 for
                         // dim 5 would reject exactly the instruction this admits. Matches the
                         // lowering gate, which rejects only `len_dwords < 2`.
-                        return (i.mimg_dim == 1u || i.mimg_dim == 5u) && i.mimg_dmask == 1u &&
+                        return (i.mimg_dim == 1u || i.mimg_dim == 2u || i.mimg_dim == 5u) &&
+                               i.mimg_dmask == (i.opcode == kMimgOpcodeAtomicCmpSwap ? 3u : 1u) &&
                                !i.mimg_unorm && i.len_dwords >= 2u;
                     // image_get_resinfo 1D/2D/3D/CUBE, plus 2D_ARRAY (dim 5), which lowers as Dim_2D with
                     // Arrayed and reports the layer count as its third result (#2790). CUBE (dim 3)

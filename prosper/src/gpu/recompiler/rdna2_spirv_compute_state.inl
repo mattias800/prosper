@@ -284,6 +284,10 @@
     // The group is part of one wave, and the lanes it lacks have left (guard_invocations). A barrier
     // has nobody to wait for, and Vulkan has none that some invocations of the group do not reach.
     bool part_wave_guard = false;
+    // Instead: the group is part of one wave, and the lanes it lacks run too, with their EXEC bit clear.
+    // A program may set it: S_ORN2_SAVEEXEC and S_BFM do for a reduction over the whole wave, whose
+    // tree needs the absent lanes' zeros and whose numbers count their bits (007 First Light).
+    bool absent_lanes_run = false;
     bool     uses_barrier=0;                          // guest or synthesized workgroup barrier emitted
     // Ordinary LDS writes that feed a synthesized float-atomic publication boundary are emitted as
     // atomic exchanges. RDNA serializes indexed same-bank conflicts, while Vulkan ordinary stores
