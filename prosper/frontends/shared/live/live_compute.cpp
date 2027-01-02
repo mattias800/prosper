@@ -2483,15 +2483,14 @@ struct VulkanComputeContext : DispatchObjects {
         seeds.assign(layers->count, {});
         bool complete = true;
         std::string words;
+        const auto stored_layers = prosper::frontend::images_that_store_layers(
+            image_cache, consumer, *layers, static_cast<uint32_t>(native_format));
         for (uint32_t l = 0; l < layers->count; ++l) {
-            const uint64_t address = consumer.gpu_addr + l * layers->stride;
             ComputeTransferBorrowResult result = ComputeTransferBorrowResult::NoCache;
-            for (const auto& [stored, unused] : image_cache) {
-                if (!prosper::frontend::stores_layer_of(stored, consumer, address,
-                                                        static_cast<uint32_t>(native_format)))
-                    continue;
-                seeds[l].key = stored;
-                if (borrow_cached_image_for_compute_transfer(stored, consumer, seeds[l].image,
+            for (const auto& [layer, stored] : stored_layers) {
+                if (layer != l) continue;
+                seeds[l].key = *stored;
+                if (borrow_cached_image_for_compute_transfer(*stored, consumer, seeds[l].image,
                                                              false, &result))
                     break;
             }

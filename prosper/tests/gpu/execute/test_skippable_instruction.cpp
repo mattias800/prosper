@@ -11,8 +11,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -164,6 +167,26 @@ TEST(SkippableInstruction, CachedAnswersFollowTheOwner) {
     owner.reset();
     auto fresh = std::make_shared<int>(2);
     EXPECT_FALSE(SkippableInstructionQuery(fresh, always, nullptr, 0).may_skip(2));
+}
+
+TEST(SkippableInstruction, AGameWithManyProgramsKeepsItsAnswersOnEveryThread) {
+    const std::vector<uint32_t> skip = {kCmpS0Zero, sopp(kScc1, 2), kSample0, kSample1, kEnd};
+    const std::vector<uint32_t> always = {kSample0, kSample1, kNop, kNop, kEnd};
+    std::vector<std::shared_ptr<int>> owners;
+    for (int i = 0; i < 1000; ++i) {
+        owners.push_back(std::make_shared<int>(i));
+        EXPECT_TRUE(SkippableInstructionQuery(owners.back(), skip, nullptr, 0).may_skip(2));
+    }
+    // Other words for the same owner show whether the answer was kept or worked out again.
+    const auto kept = [&] {
+        return std::ranges::count_if(owners, [&](const auto& owner) {
+            return SkippableInstructionQuery(owner, always, nullptr, 0).may_skip(2);
+        });
+    };
+    EXPECT_EQ(kept(), 1000);
+    std::ptrdiff_t elsewhere = 0;
+    std::thread([&] { elsewhere = kept(); }).join();
+    EXPECT_EQ(elsewhere, 1000);
 }
 
 TEST(SkippableInstruction, AStreamThatNeverEndsAnswersFalse) {

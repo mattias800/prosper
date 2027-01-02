@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace prosper::frontend {
@@ -41,6 +42,22 @@ bool stores_layer_of(const Key& key, const prosper::gpu::ShaderResource& r, uint
            key.components == (r.num_components ? r.num_components : 1u) &&
            key.linear_row_pitch == r.linear_row_pitch_bytes && key.srgb == r.srgb &&
            !key.in_mip_tail && !key.depth_compare && key.vk_format == native_format;
+}
+
+// The images of `cache`, which a key finds, that store a layer of `r`, with the number of that layer.
+// There are thousands of images and tens of layers, so the images are gone through once.
+template <class Cache>
+auto images_that_store_layers(const Cache& cache, const prosper::gpu::ShaderResource& r,
+                              const ImageLayers& layers, uint32_t native_format) {
+    std::vector<std::pair<uint32_t, const typename Cache::key_type*>> found;
+    for (const auto& [key, unused] : cache) {
+        const uint64_t offset = key.gpu_addr - r.gpu_addr;   // a lower address wraps round
+        if (!layers.stride || offset % layers.stride || offset / layers.stride >= layers.count)
+            continue;
+        if (stores_layer_of(key, r, key.gpu_addr, native_format))
+            found.emplace_back(static_cast<uint32_t>(offset / layers.stride), &key);
+    }
+    return found;
 }
 
 // The same for one level of `r`'s mip chain. Levels of the packed tail share an address and differ in

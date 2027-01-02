@@ -4,6 +4,7 @@
 #include "shared/live/submit_renderer/texture_heap_contents.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -34,7 +35,7 @@ void report() {
     }
     std::fprintf(stderr,
                  "[texture-heap] stale: %zu targets were in a heap while guest memory did not have "
-                 "them, %llu times; most often (%llu) %s\n",
+                 "them, seen %llu times in the draws looked at; most often (%llu) %s\n",
                  seen().size(), static_cast<unsigned long long>(draws),
                  static_cast<unsigned long long>(worst->draws), worst->what.c_str());
 }
@@ -63,6 +64,11 @@ void note(uint64_t address, bool depth, uint32_t width, uint32_t height, uint64_
 }   // namespace
 
 void note_stale_heap_textures(const TextureHeapContents& contents) {
+    // It goes through every target, and a frame binds its heap for hundreds of draws: sample them.
+    static std::atomic<uint32_t> calls{0};
+    constexpr uint32_t kAll = 256, kOneOf = 16;
+    const uint32_t call = calls.fetch_add(1, std::memory_order_relaxed);
+    if (call >= kAll && call % kOneOf) return;
     for (const auto& [base, surface] : graphics_raw_source_rtt())
         if (may_be_written_back(surface) && contents.reads(base) &&
             !surface.drawn->overwritten_by_game())

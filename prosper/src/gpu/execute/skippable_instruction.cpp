@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <mutex>
 #include <unordered_map>
 
 namespace prosper::gpu {
@@ -170,30 +171,52 @@ bool program_may_skip_by_scalar_branch(const std::vector<Rdna2Inst>& instruction
     return win[at[0]] != 0;
 }
 
-bool SkippableInstructionQuery::may_skip(uint32_t use_pc) {
-    // Per-thread answer cache: draw realization runs on several workers, and a process-global lock
-    // here would be a P4 hot-path lock. Bounded, and keyed by the owner's identity with a weak
-    // reference so an address reused by a later program is never served a stale answer.
-    struct Entry {
+namespace {
+// What is known about the programs, by the identity of their owner. The weak reference sees to it that
+// an address reused by a later program is never served a stale answer.
+class AnswerCache {
+public:
+    using Owner = std::shared_ptr<const void>;
+    const bool* find(const Owner& owner, uint32_t use_pc) const {
+        const auto program = programs_.find(owner.get());
+        if (program == programs_.end() || program->second.owner.lock() != owner) return nullptr;
+        const auto answer = program->second.answers.find(use_pc);
+        return answer == program->second.answers.end() ? nullptr : &answer->second;
+    }
+    void add(const Owner& owner, uint32_t use_pc, bool answer) {
+        // More than a game draws with; past it the programs that are gone make room first.
+        constexpr size_t kMaxPrograms = 4096;
+        if (programs_.size() >= kMaxPrograms && !programs_.contains(owner.get())) {
+            std::erase_if(programs_, [](const auto& entry) { return entry.second.owner.expired(); });
+            if (programs_.size() >= kMaxPrograms) programs_.clear();
+        }
+        Program& program = programs_[owner.get()];
+        if (program.owner.lock() != owner) program = {owner, {}};
+        program.answers[use_pc] = answer;
+    }
+
+private:
+    struct Program {
         std::weak_ptr<const void> owner;
         std::unordered_map<uint32_t, bool> answers;
     };
-    thread_local std::unordered_map<const void*, Entry> cache;
-    constexpr size_t kMaxPrograms = 256;
-    Entry* entry = nullptr;
+    std::unordered_map<const void*, Program> programs_;
+};
+}   // namespace
+
+bool SkippableInstructionQuery::may_skip(uint32_t use_pc) {
+    // Draws are realized by several workers. Each keeps the answers it has used, so that a hit takes no
+    // lock (P4), and looks among those of the others before it walks the program itself.
+    thread_local AnswerCache mine;
+    static AnswerCache& all = *new AnswerCache;
+    static std::mutex& all_mutex = *new std::mutex;
     if (owner_) {
-        auto it = cache.find(owner_.get());
-        if (it != cache.end() && it->second.owner.lock() != owner_) {
-            cache.erase(it);
-            it = cache.end();
+        if (const bool* known = mine.find(owner_, use_pc)) return *known;
+        const std::scoped_lock lock(all_mutex);
+        if (const bool* known = all.find(owner_, use_pc)) {
+            mine.add(owner_, use_pc, *known);
+            return *known;
         }
-        if (it == cache.end()) {
-            if (cache.size() >= kMaxPrograms) cache.clear();
-            it = cache.emplace(owner_.get(), Entry{owner_, {}}).first;
-        }
-        entry = &it->second;
-        if (const auto hit = entry->answers.find(use_pc); hit != entry->answers.end())
-            return hit->second;
     }
     if (!decoded_) {
         decoded_ = true;
@@ -201,7 +224,11 @@ bool SkippableInstructionQuery::may_skip(uint32_t use_pc) {
         if (live_) (void)rdna2_append_closed_tail_blocks(live_, live_dwords_, instructions_);
     }
     const bool answer = program_may_skip_by_scalar_branch(instructions_, use_pc);
-    if (entry) entry->answers.emplace(use_pc, answer);
+    if (owner_) {
+        mine.add(owner_, use_pc, answer);
+        const std::scoped_lock lock(all_mutex);
+        all.add(owner_, use_pc, answer);
+    }
     return answer;
 }
 

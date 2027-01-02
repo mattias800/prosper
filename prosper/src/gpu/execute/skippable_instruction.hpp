@@ -51,8 +51,8 @@ bool program_may_skip_by_scalar_branch(const std::vector<Rdna2Inst>& instruction
 // names undecoded code and the answer is false. The decode cache's fold stream cannot be used: it
 // keeps only the instructions the scalar fold reads, so its fallthrough edges are not the program's.
 //
-// Answers are cached per (decoded program, pc) in a bounded per-thread table keyed by `owner`, whose
-// expiry invalidates its entries, so a draw that hits the same unusable slot every frame pays a
+// Answers are cached per (decoded program, pc), for each thread and behind that for all of them, in
+// bounded tables keyed by `owner`, whose expiry invalidates its entries, so a draw that hits the same unusable slot every frame pays a
 // lookup, not a re-walk (P5). Pass the decoded-program owner the words belong to.
 class SkippableInstructionQuery {
 public:
