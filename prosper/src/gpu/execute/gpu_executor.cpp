@@ -87,6 +87,7 @@
 #include "host/platform/gpu_submit_gate.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/shader_variants.hpp"
+#include "gpu/execute/translation_store.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/execute/graphics_shader_compile.hpp"
@@ -1503,8 +1504,10 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     lock.unlock();
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<const FragmentCompileCase> producer;
-    auto spirv = std::make_shared<const std::vector<uint32_t>>(
-        compile_graphics_shader(stage, key, resources, program_address, &producer));
+    auto spirv =
+        std::make_shared<const std::vector<uint32_t>>(stored_translation(key, program_address, [&] {
+            return compile_graphics_shader(stage, key, resources, program_address, &producer);
+        }));
     const auto end = std::chrono::steady_clock::now();
     lock.lock();
     turn.finish();
@@ -2166,7 +2169,7 @@ SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
                                                                      key);
     lock.unlock();
     const auto start = std::chrono::steady_clock::now();
-    const SpirvModule module(compile());
+    const SpirvModule module(stored_translation(key, diagnostic.program_address, compile));
     const SharedShaderWords spirv = module.shared_words();
     // Retain the derived fact with its immutable module, including when this caller
     // did not request it. Later callers may request metadata on the same cache hit.

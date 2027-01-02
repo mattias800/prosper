@@ -19,6 +19,7 @@
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/exit_reports.hpp"         // flush_exit_reports before std::_Exit (#3353)
+#include "gpu/execute/translation_store.hpp"
 #include "gpu/present/videoout_present.hpp"   // present_acquire_rendered_frame / present_write_frame
 #include "gpu/execute/gpu_execute.hpp"         // shared_vulkan_context / gpu-present activation (#1270)
 #include "gpu/execute/queue_submitter_vk.hpp"
@@ -2349,6 +2350,7 @@ int main(int argc, char** argv) {
     CaptureTitle activeCaptureTitle = capture_title_for(dump);
     {
         grabNamer.set_title(activeCaptureTitle.id, activeCaptureTitle.label);
+        prosper::gpu::open_translation_store(activeCaptureTitle.id);
     }
     // ---- Human-authored render snapshots (F6 "correct" / F7 "wrong") -------------------------
     // The person playing is the oracle. Each press writes the presented frame plus a manifest
@@ -3470,6 +3472,7 @@ int main(int argc, char** argv) {
             {
                 activeCaptureTitle = capture_title_for(root);
                 grabNamer.set_title(activeCaptureTitle.id, activeCaptureTitle.label);
+                prosper::gpu::open_translation_store(activeCaptureTitle.id);
             }
 #ifdef PROSPER_HAVE_LIBRARY_UI
             // Hand the swapchain back before the guest's first frame: from here the game present path

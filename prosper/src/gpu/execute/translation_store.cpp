@@ -1,0 +1,182 @@
+#include "gpu/execute/translation_store.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <system_error>
+#include <unordered_map>
+#include <utility>
+
+namespace prosper::gpu {
+namespace {
+
+constexpr uint64_t kFileMagic = 0x3130524c534e5254ull;   // "TRNSLR01"
+constexpr uint32_t kEntryMagic = 0x59544e45u;            // "ENTY"
+constexpr uint32_t kMostKeyBytes = 64u << 20;
+constexpr uint32_t kMostWords = 64u << 20;
+
+struct EntryHeader {
+    uint32_t magic = kEntryMagic;
+    uint32_t key_bytes = 0;
+    uint32_t words = 0;
+    uint32_t translate_us = 0;
+    uint64_t key_hash = 0;
+    uint64_t content_hash = 0;
+};
+static_assert(sizeof(EntryHeader) == 32);
+
+uint64_t hash_bytes(std::span<const uint8_t> bytes, uint64_t hash) {
+    constexpr uint64_t kPrime = 0x9e3779b97f4a7c15ull;
+    const auto mix = [&](uint64_t value) {
+        hash = (hash ^ value) * kPrime;
+        hash ^= hash >> 29;
+    };
+    size_t at = 0;
+    for (; at + 8 <= bytes.size(); at += 8) {
+        uint64_t value = 0;
+        std::memcpy(&value, bytes.data() + at, 8);
+        mix(value);
+    }
+    uint64_t rest = 0;
+    if (at < bytes.size()) std::memcpy(&rest, bytes.data() + at, bytes.size() - at);
+    mix(rest);
+    mix(bytes.size());
+    return hash;
+}
+
+uint64_t key_hash(std::span<const uint8_t> key) {
+    return hash_bytes(key, 0x243f6a8885a308d3ull);
+}
+
+uint64_t content_hash(std::span<const uint8_t> key, std::span<const uint32_t> module) {
+    const auto words = std::as_bytes(module);
+    return hash_bytes({reinterpret_cast<const uint8_t*>(words.data()), words.size()},
+                      hash_bytes(key, 0x13198a2e03707344ull));
+}
+
+template <typename T>
+void append_value(std::vector<char>& out, const T& value) {
+    const char* const bytes = reinterpret_cast<const char*>(&value);
+    out.insert(out.end(), bytes, bytes + sizeof value);
+}
+
+template <typename T>
+bool read_value(std::istream& in, T& value) {
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(&value), sizeof value));
+}
+
+}   // namespace
+
+struct TranslationStore::State {
+    std::mutex mutex;
+    std::filesystem::path path;
+    std::ifstream in;
+    std::ofstream out;   // append only, one write per entry
+    std::unordered_multimap<uint64_t, uint64_t> offsets;   // key hash -> where the entry begins
+};
+
+TranslationStore::TranslationStore(std::unique_ptr<State> state) : state_(std::move(state)) {}
+TranslationStore::~TranslationStore() = default;
+
+std::unique_ptr<TranslationStore> TranslationStore::open(const std::filesystem::path& file,
+                                                         std::span<const uint8_t> identity) {
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    auto state = std::make_unique<State>();
+    state->path = file;
+    std::vector<char> head;
+    append_value(head, kFileMagic);
+    append_value(head, static_cast<uint64_t>(identity.size()));
+    head.insert(head.end(), identity.begin(), identity.end());
+
+    // Up to the first entry that is not whole: a run that was killed may have left half of one.
+    uint64_t good = 0;
+    const uint64_t size = std::filesystem::file_size(file, error);
+    if (!error && size >= head.size()) {
+        std::ifstream in(file, std::ios::binary);
+        std::vector<char> found(head.size());
+        if (in.read(found.data(), static_cast<std::streamsize>(found.size())) && found == head) {
+            good = head.size();
+            EntryHeader entry;
+            while (good + sizeof entry <= size && in.seekg(static_cast<std::streamoff>(good)) &&
+                   read_value(in, entry) && entry.magic == kEntryMagic &&
+                   entry.key_bytes <= kMostKeyBytes && entry.words <= kMostWords) {
+                const uint64_t end = good + sizeof entry + entry.key_bytes + entry.words * 4ull;
+                if (end > size) break;
+                state->offsets.emplace(entry.key_hash, good);
+                good = end;
+            }
+        }
+    }
+    error.clear();
+    if (good) {
+        if (good < size) std::filesystem::resize_file(file, good, error);
+        state->out.open(file, std::ios::binary | std::ios::app);
+    } else {
+        state->out.open(file, std::ios::binary | std::ios::trunc);
+        state->out.write(head.data(), static_cast<std::streamsize>(head.size()));
+        state->out.flush();
+        state->out.close();
+        state->out.open(file, std::ios::binary | std::ios::app);
+    }
+    state->in.open(file, std::ios::binary);
+    if (error || !state->out || !state->in) return nullptr;
+    return std::unique_ptr<TranslationStore>(new TranslationStore(std::move(state)));
+}
+
+std::optional<TranslationStore::Entry> TranslationStore::find(std::span<const uint8_t> key) {
+    const std::scoped_lock lock(state_->mutex);
+    const auto [first, last] = state_->offsets.equal_range(key_hash(key));
+    for (auto at = first; at != last; ++at) {
+        state_->in.clear();
+        EntryHeader entry;
+        if (!state_->in.seekg(static_cast<std::streamoff>(at->second)) ||
+            !read_value(state_->in, entry) || entry.magic != kEntryMagic ||
+            entry.key_bytes != key.size() || entry.words > kMostWords)
+            continue;
+        std::vector<uint8_t> written(entry.key_bytes);
+        Entry result{std::vector<uint32_t>(entry.words), entry.translate_us / 1000.0};
+        if (!state_->in.read(reinterpret_cast<char*>(written.data()),
+                             static_cast<std::streamsize>(written.size())) ||
+            !state_->in.read(reinterpret_cast<char*>(result.module.data()),
+                             static_cast<std::streamsize>(entry.words * 4ull)))
+            continue;
+        if (std::ranges::equal(written, key) &&
+            content_hash(written, result.module) == entry.content_hash)
+            return result;
+    }
+    return std::nullopt;
+}
+
+void TranslationStore::add(std::span<const uint8_t> key, std::span<const uint32_t> module,
+                           double translate_ms) {
+    if (key.empty() || module.empty() || key.size() > kMostKeyBytes || module.size() > kMostWords)
+        return;
+    const EntryHeader entry{.key_bytes = static_cast<uint32_t>(key.size()),
+                            .words = static_cast<uint32_t>(module.size()),
+                            .translate_us = static_cast<uint32_t>(translate_ms * 1000.0),
+                            .key_hash = key_hash(key),
+                            .content_hash = content_hash(key, module)};
+    std::vector<char> bytes;
+    bytes.reserve(sizeof entry + key.size() + module.size_bytes());
+    append_value(bytes, entry);
+    bytes.insert(bytes.end(), key.begin(), key.end());
+    const auto words = std::as_bytes(module);
+    bytes.insert(bytes.end(), reinterpret_cast<const char*>(words.data()),
+                 reinterpret_cast<const char*>(words.data()) + words.size());
+    const std::scoped_lock lock(state_->mutex);
+    if (!state_->out) return;   // a full disk: what is there stays good
+    state_->out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!state_->out.flush()) return;
+    // Where this write ended, also if another prosper appends to the same file.
+    const auto end = static_cast<uint64_t>(std::streamoff(state_->out.tellp()));
+    state_->offsets.emplace(entry.key_hash, end - bytes.size());
+}
+
+size_t TranslationStore::entries() const {
+    const std::scoped_lock lock(state_->mutex);
+    return state_->offsets.size();
+}
+
+}   // namespace prosper::gpu

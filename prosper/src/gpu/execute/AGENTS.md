@@ -24,6 +24,11 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
 - `draw_realization_pool` — the worker threads that realize draws in parallel, and the switches that
   turn them off. Which draws may be realized together is decided in `gpu_executor`: in an ordered
   submit only draws with nothing between them that writes guest memory.
+- `translation_store`, `translation_key_bytes`, `translation_store_process` — translated shaders kept on
+  disk, one file per title and build, so a second launch does not translate again (Sifu: 19.7 s → 0.7 s
+  on the submit thread). An entry is found by the whole compile key; refusals are never kept; a run with
+  a setting the translator reads keeps and reads nothing. `PROSPER_VERIFY_TRANSLATIONS=1` translates
+  anyway and raises `stored-translation-differs` where the key did not say everything.
 - `graphics_shader_compile` — the cache's actual direct/chained vertex and fragment compiler calls,
   moved out of the oversized executor without changing their inputs.
 - `refused_graphics_compile` — cold producing-boundary observation for those calls and the NGG

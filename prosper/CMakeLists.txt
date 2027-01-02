@@ -5161,6 +5161,14 @@ endif()
     SOURCES tests/gpu/execute/test_skippable_instruction.cpp
     LIBRARIES prosper_core)
 
+  # Translated shaders kept on disk between runs (gpu/execute/translation_store.hpp).
+  prosper_add_gtest(test_translation_store
+    SOURCES tests/gpu/execute/test_translation_store.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
+  target_compile_definitions(test_translation_store PRIVATE
+    PROSPER_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
   # #3579: a refused buffer instruction must not print the same census word as an emitted one.
   prosper_add_gtest(test_buf_op_census_disposition
     SOURCES tests/gpu/recompiler/test_buf_op_census_disposition.cpp
@@ -8273,8 +8281,9 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 
-      add_executable(test_pipeline_cache_file frontends/shared/tests/test_pipeline_cache_file.cpp)
-      target_include_directories(test_pipeline_cache_file PRIVATE frontends)
+      add_executable(test_pipeline_cache_file frontends/shared/tests/test_pipeline_cache_file.cpp
+        src/host/platform/cache_directory.cpp)
+      target_include_directories(test_pipeline_cache_file PRIVATE frontends src)
       target_link_libraries(test_pipeline_cache_file PRIVATE Vulkan::Vulkan Threads::Threads)
       if(Python3_Interpreter_FOUND)
         add_test(NAME pipeline_cache_file COMMAND ${Python3_EXECUTABLE}

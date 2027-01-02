@@ -141,7 +141,7 @@ TEST(ArbitraryPlaceholderPolicy, TheSecondRoundSkipsAPassThatWasRefusedForGood) 
         }
         if (defer_dispatcher_retry()) return std::vector<uint32_t>{};
         order += 'D';
-        return dispatcher;
+        return std::vector<uint32_t>(dispatcher);
     });
     EXPECT_EQ(result, dispatcher);
     EXPECT_EQ(order, "sdSSD");
@@ -149,7 +149,7 @@ TEST(ArbitraryPlaceholderPolicy, TheSecondRoundSkipsAPassThatWasRefusedForGood) 
 
 // Another layout of a pixel program does not supply a word that no path wrote.
 TEST(ArbitraryPlaceholderPolicy, OtherLayoutsWaitForTheRetry) {
-    const std::vector<uint32_t> retried{1}, layout{2};
+    std::vector<uint32_t> retried{1}, layout{2};
     for (const bool retry_works : {true, false}) {
         std::string order;
         const auto result = recompile_with_arbitrary_placeholders({}, [&] {
@@ -157,7 +157,7 @@ TEST(ArbitraryPlaceholderPolicy, OtherLayoutsWaitForTheRetry) {
             const bool allowed = admit_arbitrary_placeholder_read(
                 b, 7, ArbitraryPlaceholderRead::FreshMask, roots(PlaceholderOrigin::Unloaded));
             order += allowed ? 'U' : 'u';
-            if (allowed && retry_works) return retried;
+            if (allowed && retry_works) return std::vector<uint32_t>(retried);
             if (defer_other_routes()) return std::vector<uint32_t>{};
             order += allowed ? 'L' : 'l';
             return allowed ? std::vector<uint32_t>{} : layout;

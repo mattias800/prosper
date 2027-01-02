@@ -1,4 +1,6 @@
 #pragma once
+#include "host/platform/cache_directory.hpp"
+
 #include <vulkan/vulkan.h>
 #include <array>
 #include <atomic>
@@ -81,20 +83,8 @@ struct PipelineCacheFile {
             return file;
         }
         if (!std::getenv("PROSPER_DISK_PIPELINE_CACHE")) return file;
-#ifdef _WIN32
-        const char* base = std::getenv("LOCALAPPDATA");
-        if (!base || !*base) return file;
-        std::filesystem::path directory(base);
-#else
-        const char* base = std::getenv("XDG_CACHE_HOME");
-        std::filesystem::path directory;
-        if (base && *base) directory = base;
-        else {
-            base = std::getenv("HOME");
-            if (!base || !*base) return file;
-            directory = std::filesystem::path(base) / ".cache";
-        }
-#endif
+        const std::filesystem::path directory = prosper::host::cache_directory();
+        if (directory.empty()) return file;
         char name[192];
         if (std::snprintf(name, sizeof(name), "%s-%08x-%08x-%08x-", stage_prefix,
                           properties.vendorID, properties.deviceID,
@@ -104,7 +94,7 @@ struct PipelineCacheFile {
         for (uint8_t b : properties.pipelineCacheUUID) {
             char hex[3]; std::snprintf(hex, sizeof(hex), "%02x", b); identity += hex;
         }
-        file.path = directory / "prosper" / identity;
+        file.path = directory / identity;
         return file;
     }
     static PipelineCacheFile graphics(const VkPhysicalDeviceProperties& properties) {

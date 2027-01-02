@@ -33,6 +33,9 @@ on a POSIX host at all, let alone driven through its saturating and out-of-range
 `constexpr`, platform-neutral, and exercised by `tests/host/platform/test_precise_sleep.cpp` with a
 fake clock on every platform. Put the next one here too rather than inline at a call site.
 
+**`cache_directory.hpp`** names the one place for files that only save time on a later launch: the driver's
+pipelines, translated shaders.
+
 **`allocator_tuning.hpp`** makes glibc keep freed memory, so that per-frame buffers do not page-fault
 every frame. The frontends that render call it first in `main`.
 

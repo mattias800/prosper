@@ -998,6 +998,7 @@ PROSPER_VDEC2_MF_SOFTWARE  unclassified
 PROSPER_VDEC2_NO_DECODE  unclassified
 PROSPER_VEHLOG  unclassified
 PROSPER_VERIFY_PACK  unclassified
+PROSPER_VERIFY_TRANSLATIONS  diagnostic  # translates again what the store holds and compares
 PROSPER_VERIFY_UNPACK  unclassified
 PROSPER_VK_VALIDATION  unclassified
 PROSPER_VOLUME_OUTPUT_LOG  unclassified
