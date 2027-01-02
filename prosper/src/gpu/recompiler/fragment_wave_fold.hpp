@@ -29,8 +29,8 @@ struct WaveFolds {
 };
 
 // Only folds whose mask lies within EXEC, that nothing jumps into, and whose two lanes nobody reads
-// apart from the join. Not one whose source is gone by then: the compiler may take its register for the
-// rows it swaps (Demon's Souls, Resident Evil Village, Astro Bot).
+// apart from the join. Where the rows that the fold swaps take the source's register (Demon's Souls,
+// Resident Evil Village, Astro Bot), the swap is left out, if nobody reads that or the folded register.
 WaveFolds rewrite_wave_folds(const uint32_t* code, size_t dwords, uint32_t wave_size);
 
 }   // namespace prosper::gpu

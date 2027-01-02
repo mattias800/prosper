@@ -41,6 +41,8 @@ constexpr Width kWave32{0xbe80407eu, 0xbefe0300u, 1, 15, 31};
 struct Fold {
     size_t first = 0, restore = 0;   // s_orn2_saveexec and s_mov exec, D
     size_t read = 0, join = 0;   // the first v_readlane_b32, and the SOP2
+    // The v_permlanex16_b32 and the VOP2 after it, where the rows it swaps take the source's register.
+    std::optional<size_t> swap, swap_join;
     const Operation* operation = nullptr;
     uint32_t saved = 0, mask = 0, source = 0, folded = 0;
     uint32_t low = 0, high = 0, result = 0;
@@ -114,15 +116,16 @@ bool folds_lanes(std::span<const Rdna2Inst> ins, const Width& width, Fold& fold)
             ins[read.at()].words[1] != (256u | t | 193u << 9 | 193u << 18))
             return false;
         u = ins[read.at()].words[0] & 0xffu;
+        const size_t swap = read.at();
         if (u == t) return false;
         Reader swapped = read;
         if (!read.next(fold.operation->vector | t << 17 | u << 9 | 256u | t)) {
             if (!swapped.next(joined | 256u | u)) return false;
             read = swapped;
         }
+        if (u == fold.source) fold.swap = swap, fold.swap_join = read.at();
     }
-    if (fold.source == t || fold.source == u || !read.next(width.to_exec | fold.saved))
-        return false;
+    if (fold.source == t || !read.next(width.to_exec | fold.saved)) return false;
     fold.restore = read.at();
     return true;
 }
@@ -223,6 +226,37 @@ bool joins_halves(std::span<const Rdna2Inst> ins, const Writes& writes, const Wi
     return false;
 }
 
+// Whether what VGPR `reg` holds after `at` is overwritten before anyone reads it.
+bool is_dead_after(std::span<const Rdna2Inst> ins, const Writes& writes, size_t at, uint32_t reg) {
+    const WordId word = vgpr_word(static_cast<int>(reg));
+    const StepProgram& program = writes.program();
+    std::vector<bool> seen(ins.size());
+    std::vector<size_t> next{at + 1};
+    while (!next.empty()) {
+        at = next.back();
+        next.pop_back();
+        if (at >= ins.size()) return false;   // where this goes on is not known
+        if (seen[at]) continue;
+        seen[at] = true;
+        const Step& step = program.steps[at];
+        if (step.unknown || std::ranges::any_of(program.reads_of(step), [&](const WordRead& read) {
+                return read.word == word || read.whole == word || read.pair_hi == word;
+            }))
+            return false;
+        if (writes.writes(at, word)) continue;
+        const Rdna2ControlFlow control = rdna2_instruction_effects(ins[at]).control;
+        if (control == Rdna2ControlFlow::End) continue;
+        if (is_branch(ins[at])) {
+            const auto target =
+                std::ranges::find(ins, scalar_branch_target(ins[at]), &Rdna2Inst::pc);
+            next.push_back(static_cast<size_t>(target - ins.begin()));
+            if (control == Rdna2ControlFlow::Jump) continue;
+        }
+        next.push_back(at + 1);
+    }
+    return true;
+}
+
 bool registers_fit(const Width& width, const Fold& fold) {
     const auto is_word = [](uint32_t reg) { return reg <= 105; };
     const auto is_mask = [&](uint32_t reg) { return reg <= kVcc && reg % width.words == 0; };
@@ -270,6 +304,10 @@ WaveFolds rewrite_wave_folds(const uint32_t* code, size_t dwords, uint32_t wave_
                                                ? std::optional(fold.first)
                                                : mask_write(ins, writes, width, fold);
         if (!from || entered_midway(ins, *from, fold.join)) continue;
+        // The rows are then not swapped, so that the source is still there.
+        if (fold.swap && (!is_dead_after(ins, writes, *fold.swap_join, fold.source) ||
+                          !is_dead_after(ins, writes, fold.read + 1, fold.folded)))
+            continue;
         const ScalarWords& read = uses.live_after(static_cast<uint32_t>(fold.join));
         if ((fold.operation->op == WaveFoldOp::Min && read.test(kSccWord)) ||
             (fold.low != fold.result && read.test(fold.low)) ||
@@ -284,6 +322,10 @@ WaveFolds rewrite_wave_folds(const uint32_t* code, size_t dwords, uint32_t wave_
         out.code[ins[fold.join].pc] =
             fold.operation->scalar | fold.result << 16 | fold.low << 8 | fold.low;
         out.pcs.emplace(pc + 1, fold.operation->op);
+        if (fold.swap) {
+            const uint32_t swap = ins[*fold.swap].pc;
+            out.code[swap] = out.code[swap + 1] = out.code[ins[*fold.swap_join].pc] = kNop;
+        }
     }
     return out;
 }

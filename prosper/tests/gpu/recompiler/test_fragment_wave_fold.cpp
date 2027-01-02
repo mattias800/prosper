@@ -167,6 +167,26 @@ TEST(FragmentWaveFold, TheBitsOfTheLanes) {
     EXPECT_EQ(colour_without(fixture::bits_or(61), {0, 1}), colour(61));
 }
 
+TEST(FragmentWaveFold, TheSwappedRowsMayTakeTheSourcesRegister) {
+    Words code = fixture::bits_or(61);
+    code[fixture::kSwap] = 0xd7781001u;   // v_permlanex16_b32 v1, v2, -1, -1
+    code[fixture::kSwap + 2] = 0x38040302u;   // v_or_b32 v2, v2, v1
+    EXPECT_TRUE(rewritten(code));
+    EXPECT_EQ(colour_without(code, {0, 1}), colour(61));
+    for (const uint32_t reader : {0x7e0e0301u, 0x7e0e0302u}) {   // v_mov_b32 v7, v1 or v2
+        Words read_later = code;
+        read_later.insert(read_later.begin() + fixture::kMin + 1, reader);
+        EXPECT_FALSE(rewritten(read_later));
+        // Written again first, or past the end.
+        read_later.insert(read_later.begin() + fixture::kMin + 1,
+                          0x7e000280u | (reader & 3u) << 17);   // v_mov_b32 v1 or v2, 0
+        EXPECT_TRUE(rewritten(read_later));
+        // s_cbranch_scc0 over that write.
+        read_later.insert(read_later.begin() + fixture::kMin + 1, 0xbf840001u);
+        EXPECT_FALSE(rewritten(read_later));
+    }
+}
+
 TEST(FragmentWaveFold, AWaveOf32WithOtherWorkInBetween) {
     const Words code = fixture::wave32();
     EXPECT_TRUE(rewritten(code, 32));
