@@ -1943,6 +1943,16 @@ if(TARGET prosper_core)
     SOURCES tests/hle/net/test_net_socket.cpp
     LIBRARIES prosper_core)
 
+  # libScePosix's sockets, which reach this machine only.
+  prosper_add_gtest(test_posix_socket
+    SOURCES tests/hle/net/test_posix_socket.cpp
+    LIBRARIES prosper_core)
+
+  # Calls whose answer is what they write: PlayGo masks, certificate lists, flock.
+  prosper_add_gtest(test_calls_that_answer_through_memory
+    SOURCES tests/hle/dispatch/test_calls_that_answer_through_memory.cpp
+    LIBRARIES prosper_core)
+
   prosper_add_gtest(test_guard_recursion
     SOURCES tests/hle/test_guard_recursion.cpp
     INCLUDES tests

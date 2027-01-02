@@ -13,6 +13,7 @@
 #include "hle/net/hle_http.hpp"
 #include "hle/net/sce_net_errors.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "hle/dispatch/nid.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1012,9 +1013,72 @@ HLE(h_https_disable_option) {
     if (!http_live_any(a0)) return http_err(http::kErrorInvalidId);
     return 0;
 }
+// (out, u64* required, size, text): percent-encoding of everything but letters, digits and "-_.~"
+// (CONFIDENCE: MED on those four; the rest is the console's own answers in
+// tests/data/console_oracle/nethttp.golden.tsv). `required` counts the terminator and is written on
+// success only; a null `out` asks for it. Too small a buffer keeps the whole characters that fit.
+HLE(h_http_uri_escape) {
+    (void)a4;
+    (void)a5;
+    if (!a3 || (!a0 && !a1)) return http_err(http::kErrorInvalidValue);
+    const auto* text = reinterpret_cast<const unsigned char*>(a3);
+    auto* out = reinterpret_cast<char*>(a0);
+    uint64_t used = 0;
+    const auto put = [&](const char* bytes, uint64_t count) {
+        if (out && used + count > a2) return false;
+        if (out) std::memcpy(out + used, bytes, count);
+        used += count;
+        return true;
+    };
+    for (; *text; ++text) {
+        const unsigned char c = *text;
+        const bool plain = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                           (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.' || c == '~';
+        const char* hex = "0123456789ABCDEF";
+        const char escaped[3] = {'%', hex[c >> 4], hex[c & 15]};
+        const char same = static_cast<char>(c);
+        if (!put(plain ? &same : escaped, plain ? 1 : 3)) return http_err(http::kErrorOutOfMemory);
+    }
+    if (!put("", 1)) return http_err(http::kErrorOutOfMemory);
+    if (a1) *reinterpret_cast<uint64_t*>(a1) = used;
+    return 0;
+}
+// The way back. A '%' without two hex digits is an invalid URL and nothing is written.
+HLE(h_http_uri_unescape) {
+    (void)a4;
+    (void)a5;
+    if (!a3 || (!a0 && !a1)) return http_err(http::kErrorInvalidValue);
+    const auto* text = reinterpret_cast<const char*>(a3);
+    const auto digit = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string plain;
+    for (; *text; ++text) {
+        if (*text != '%') {
+            plain += *text;
+            continue;
+        }
+        const int high = digit(text[1]);
+        const int low = high < 0 ? -1 : digit(text[2]);
+        if (low < 0) return http_err(http::kErrorInvalidUrl);
+        plain += static_cast<char>(high * 16 + low);
+        text += 2;
+    }
+    const uint64_t required = plain.size() + 1;
+    if (a0 && required > a2) return http_err(http::kErrorOutOfMemory);
+    if (a0) std::memcpy(reinterpret_cast<void*>(a0), plain.c_str(), required);
+    if (a1) *reinterpret_cast<uint64_t*>(a1) = required;
+    return 0;
+}
 } // namespace
 
 void register_http_hle() {
+    Hle::register_fn(nid_hash("sceHttpUriEscape"), (HleFn)h_http_uri_escape, "sceHttpUriEscape");
+    Hle::register_fn(nid_hash("sceHttpUriUnescape"), (HleFn)h_http_uri_unescape,
+                     "sceHttpUriUnescape");
     Hle::register_fn("IWalAn-guFs", (HleFn)h_http_uri_parse, "sceHttpUriParse");
     // Id lifecycle (#2930): an id-returning contract must never answer the dispatcher's 0.
     Hle::register_fn("A9cVMUtEp4Y", (HleFn)h_http_init, "sceHttpInit");

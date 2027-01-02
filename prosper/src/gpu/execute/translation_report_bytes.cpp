@@ -25,8 +25,8 @@ void walk_list(ByteReader& bytes, auto& list, const auto& each) {
 void walk(auto& bytes, auto& reports) {
     const auto all = [&](auto&... values) { (walk_number(bytes, values), ...); };
     walk_list(bytes, reports, [&](auto& report) {
-        auto& [stage, wave_size, reads, readfirst, float_mode, admits_placeholders, fresh_mask, loop_carry] =
-            report;
+        auto& [stage, wave_size, reads, readfirst, float_mode, admits_placeholders, fresh_mask,
+               loop_carry] = report;
         all(stage, wave_size, admits_placeholders, fresh_mask, loop_carry);
         walk_list(bytes, reads, [&](auto& read) {
             auto& [pc, file, reg, cause] = read;

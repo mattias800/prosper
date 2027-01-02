@@ -1571,6 +1571,20 @@ HLE(k_pthread_self) {
 }
 HLE(k_pthread_equal){ return (uint64_t)(a0 == a1); }
 HLE(k_pthread_yield){ sched_yield(); return 0; }
+// The range is 256..767 for SCHED_FIFO (1) and SCHED_RR (3); every other policy is refused. Measured
+// on a console: tests/data/console_oracle/posix.golden.tsv.
+static uint64_t sched_priority_limit(uint64_t policy, uint64_t limit) {
+    const auto wanted = static_cast<int32_t>(policy);
+    if (wanted == 1 || wanted == 3) return limit;
+    hle::set_guest_errno(EINVAL);
+    return ~uint64_t{0};
+}
+HLE(k_sched_get_priority_min) {
+    return sched_priority_limit(a0, 256);
+}
+HLE(k_sched_get_priority_max) {
+    return sched_priority_limit(a0, 767);
+}
 
 // --- thread attributes ---
 struct GuestPthreadAttr {
@@ -5207,6 +5221,8 @@ void register_kernel_hle() {
     R("pthread_create_name_np", k_pthread_create);
     R("pthread_detach", k_pthread_detach);    R("pthread_exit", k_pthread_exit);
     R("pthread_yield", k_pthread_yield);      R("sched_yield", k_pthread_yield);
+    R("sched_get_priority_min", k_sched_get_priority_min);
+    R("sched_get_priority_max", k_sched_get_priority_max);
     R("pthread_mutex_init", k_mutex_init);    R("pthread_mutex_destroy", k_mutex_destroy);
     R("pthread_mutex_lock", k_mutex_lock);    R("pthread_mutex_trylock", k_mutex_trylock);
     R("pthread_mutex_unlock", k_mutex_unlock);

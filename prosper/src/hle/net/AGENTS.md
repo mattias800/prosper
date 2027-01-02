@@ -13,6 +13,9 @@ also covers the epoll set (local ids; a wait answers 0 events after a bounded sl
 (local ids with a real create/destroy lifecycle; a lookup fails with ENETUNREACH), and the hardware
 introspection calls (refused rather than fabricated). **libSceRudp** (`hle_rudp.cpp`): the
 reliable-UDP setup calls, acknowledged with nothing stored; `sceRudpInit` is not yet modelled.
+**libScePosix's BSD sockets** (`hle_posix_socket.cpp`) are real descriptors that reach this machine only:
+a guest that connects to itself gets a working pair (that is how libcurl and libevent wake a thread),
+and another address answers ENETUNREACH.
 
 ## The policy this folder exists to hold
 

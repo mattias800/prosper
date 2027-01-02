@@ -2,6 +2,7 @@
 // libkernel stubs the engine needs during init. Cross-platform (chrono + pthread).
 #include "diagnostics/exit_reports.hpp"
 #include "diagnostics/native_host_wait.hpp"
+#include "hle/net/hle_posix_socket.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/hle_kernel_time.hpp"
@@ -1062,42 +1063,23 @@ void sleep_full_ns(uint64_t ns) { guest_sleep_ns(ns); }
 // report a 1.00 ratio for a wait that has no guest-supplied duration at all.
 void sleep_forever() { for (;;) sleep_full_ns(1000000000ull); }
 
-uint64_t select_unsupported(const char* fn, uint64_t nfds,
-                            uint64_t readfds, uint64_t writefds, uint64_t exceptfds) {
-    static std::atomic<int> logged{0};
-    const int n = logged.fetch_add(1);
-    // Distinguish the two ways a call can miss the implemented shape, because they mean very
-    // different things. A real descriptor set genuinely cannot be answered without socket backing.
-    // `nfds > 0` with every set NULL examines no descriptor either, so it is *probably* also a
-    // sleep — but no title has been observed doing it, so it is refused rather than assumed, and
-    // called out here so the first title that does hit it is immediately visible instead of
-    // silently inheriting a widened contract. See #1660 before extending the shape.
-    const bool no_sets = (readfds == 0 && writefds == 0 && exceptfds == 0);
-    if (n < 8)
-        fprintf(stderr, "[posix] %s: %s is UNIMPLEMENTED (no socket backing) "
-                        "nfds=%lld readfds=%#llx writefds=%#llx exceptfds=%#llx -> -1 ENOSYS "
-                        "(#%d; only the nfds<=0 + all-NULL pure-sleep shape is supported, see #1660)%s\n",
-                fn, no_sets ? "descriptor-free call with nfds>0" : "descriptor-set query",
-                (long long)(int64_t)nfds, (unsigned long long)readfds,
-                (unsigned long long)writefds, (unsigned long long)exceptfds, n,
-                no_sets ? "  <- examines no descriptor; likely a sleep, but unobserved: report it"
-                        : "");
-    // Follows the existing libScePosix wrapper convention in hle_file.cpp: set the errno that
-    // __error()/h_errno_location hands back and return -1. The number must be FREEBSD's, because
-    // that is what the guest compares against: host ENOSYS is 38 on Linux and 40 on MinGW, while
-    // the guest tests for 78, so an untranslated write sends it down a generic-error path instead
-    // of the fallback branch its author wrote (#2296). Nothing re-converts this slot -- k_select
-    // and k_pselect return this value straight through -- so publishing FreeBSD's here is the
-    // whole fix for this call. (This comment used to cite #1612; that issue is closed and was
-    // about the `0x80020000|errno` RETURN encoding, a different slot with the same trap.)
-    hle::set_guest_errno(ENOSYS);
-    return (uint64_t)(int64_t)-1;
-}
 } // namespace
 
 // select(int nfds, fd_set* r, fd_set* w, fd_set* e, struct timeval* timeout)
 HLE(k_select) {
-    if (!select_is_pure_sleep(a0, a1, a2, a3)) return select_unsupported("select", a0, a1, a2, a3);
+    if (!select_is_pure_sleep(a0, a1, a2, a3)) {
+        int64_t microseconds = -1;
+        if (a4) {
+            const auto* const limit = reinterpret_cast<const int64_t*>(a4);
+            const auto want = prosper::host::guest_interval_from_timeval(limit[0], limit[1]);
+            if (!want.valid) {
+                hle::set_guest_errno(EINVAL);
+                return ~uint64_t{0};
+            }
+            microseconds = static_cast<int64_t>((want.ns + 999) / 1000);
+        }
+        return net::select_descriptors(static_cast<int32_t>(a0), a1, a2, a3, microseconds);
+    }
     if (!a4) sleep_forever();
     else {
         // Indexed as two int64s and converted in 64 bits, never assembled into a HOST timespec:
@@ -1124,7 +1106,19 @@ HLE(k_select) {
 // pselect(int nfds, fd_set* r, fd_set* w, fd_set* e, const struct timespec* timeout,
 //         const sigset_t* sigmask). Same rule; the timeout is a timespec, not a timeval.
 HLE(k_pselect) {
-    if (!select_is_pure_sleep(a0, a1, a2, a3)) return select_unsupported("pselect", a0, a1, a2, a3);
+    if (!select_is_pure_sleep(a0, a1, a2, a3)) {
+        int64_t microseconds = -1;
+        if (a4) {
+            const auto* const limit = reinterpret_cast<const int64_t*>(a4);
+            const auto want = prosper::host::guest_interval_from_timespec(limit[0], limit[1]);
+            if (!want.valid) {
+                hle::set_guest_errno(EINVAL);
+                return ~uint64_t{0};
+            }
+            microseconds = static_cast<int64_t>((want.ns + 999) / 1000);
+        }
+        return net::select_descriptors(static_cast<int32_t>(a0), a1, a2, a3, microseconds);
+    }
     if (!a4) sleep_forever();
     else {
         // struct timespec { int64 tv_sec; int64 tv_nsec; }
@@ -1142,6 +1136,9 @@ HLE(k_pselect) {
 // special pid 0; shadPS4 uses the same 0xBAD1 compatibility pid. Returning generic-stub success
 // (zero) violates POSIX and can collapse per-process paths/ownership keys. CONFIDENCE: HIGH.
 HLE(k_getpid)   { return 0xbad1; }
+HLE(k_getpagesize) {
+    return 0x4000;
+}
 
 // sceKernelGettimezone(struct timezone* tz) = { int tz_minuteswest; int tz_dsttime }. Was MISSING -> the
 // generic stub left the out-struct uninitialized (the #82/#190 uninit-out class). We present a UTC clock
@@ -2821,6 +2818,7 @@ void register_kernel_time_hle() {
     R("sceKernelUsleep", k_usleep);   R("usleep", k_usleep);
     R("sceKernelSleep", k_sleep_s);   R("sleep", k_sleep_s);
     R("sceKernelNanosleep", k_nanosleep);  R("nanosleep", k_nanosleep);  R("_nanosleep", k_nanosleep);
+    R("getpagesize", k_getpagesize);
     R("getpid", k_getpid);
     R("sceKernelGettimezone", k_gettimezone);   // was MISSING -> uninitialized tz out-struct
     R("sceKernelClockGetres", k_clock_getres);  R("clock_getres", k_clock_getres);

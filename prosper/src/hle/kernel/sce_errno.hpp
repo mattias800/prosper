@@ -48,78 +48,82 @@ namespace prosper::hle {
 // FreeBSD <sys/errno.h> numbering. Deliberately spelled as an enum rather than macros so it can
 // never be confused with the host's EINVAL/EAGAIN/... macros in the same translation unit.
 enum class FreeBsdErrno : uint32_t {
-    EPerm           = 1,
-    ENoEnt          = 2,
-    ESrch           = 3,
-    EIntr           = 4,
-    EIo             = 5,
-    ENxIo           = 6,
-    E2Big           = 7,
-    ENoExec         = 8,
-    EBadF           = 9,
-    EChild          = 10,
-    EDeadlk         = 11,   // Linux calls 11 EAGAIN
-    ENoMem          = 12,
-    EAcces          = 13,
-    EFault          = 14,
-    EBusy           = 16,
-    EExist          = 17,
-    EXDev           = 18,
-    ENoDev          = 19,
-    ENotDir         = 20,
-    EIsDir          = 21,
-    EInval          = 22,
-    ENFile          = 23,
-    EMFile          = 24,
-    ENotTty         = 25,
-    ETxtBsy         = 26,
-    EFBig           = 27,
-    ENoSpc          = 28,
-    ESPipe          = 29,
-    ERoFs           = 30,
-    EMLink          = 31,
-    EPipe           = 32,
-    EDom            = 33,
-    ERange          = 34,
-    EAgain          = 35,   // Linux calls 35 EDEADLK
-    EInProgress     = 36,
-    EAlready        = 37,
-    ENotSock        = 38,   // Linux calls 38 ENOSYS
-    EDestAddrReq    = 39,
-    EMsgSize        = 40,
-    EOpNotSupp      = 45,
-    EAfNoSupport    = 47,
-    EAddrInUse      = 48,
-    ENetDown        = 50,
-    ENetUnreach     = 51,
-    EConnAborted    = 53,
-    EConnReset      = 54,
-    ENoBufs         = 55,
-    EIsConn         = 56,
-    ENotConn        = 57,
-    ETimedOut       = 60,   // Linux calls 60 ENOTCONN; Linux ETIMEDOUT is 110
-    EConnRefused    = 61,
-    ELoop           = 62,
-    ENameTooLong    = 63,
-    EHostDown       = 64,
-    EHostUnreach    = 65,
-    ENotEmpty       = 66,
-    EDQuot          = 69,
-    EStale          = 70,
-    ENoLck          = 77,
-    ENoSys          = 78,   // Linux calls 78 EBADFD
-    EIdRm           = 82,
-    ENoMsg          = 83,
-    EOverflow       = 84,
-    ECanceled       = 85,
-    EIlSeq          = 86,
-    ENoAttr         = 87,
-    EBadMsg         = 89,
-    EMultiHop       = 90,
-    ENoLink         = 91,
-    EProto          = 92,
+    EPerm = 1,
+    ENoEnt = 2,
+    ESrch = 3,
+    EIntr = 4,
+    EIo = 5,
+    ENxIo = 6,
+    E2Big = 7,
+    ENoExec = 8,
+    EBadF = 9,
+    EChild = 10,
+    EDeadlk = 11,   // Linux calls 11 EAGAIN
+    ENoMem = 12,
+    EAcces = 13,
+    EFault = 14,
+    EBusy = 16,
+    EExist = 17,
+    EXDev = 18,
+    ENoDev = 19,
+    ENotDir = 20,
+    EIsDir = 21,
+    EInval = 22,
+    ENFile = 23,
+    EMFile = 24,
+    ENotTty = 25,
+    ETxtBsy = 26,
+    EFBig = 27,
+    ENoSpc = 28,
+    ESPipe = 29,
+    ERoFs = 30,
+    EMLink = 31,
+    EPipe = 32,
+    EDom = 33,
+    ERange = 34,
+    EAgain = 35,   // Linux calls 35 EDEADLK
+    EInProgress = 36,
+    EAlready = 37,
+    ENotSock = 38,   // Linux calls 38 ENOSYS
+    EDestAddrReq = 39,
+    EMsgSize = 40,
+    EOpNotSupp = 45,
+    EAfNoSupport = 47,
+    EAddrInUse = 48,
+    ENetDown = 50,
+    EProtoType = 41,
+    ENoProtoOpt = 42,
+    EProtoNoSupport = 43,
+    EAddrNotAvail = 49,
+    ENetUnreach = 51,
+    EConnAborted = 53,
+    EConnReset = 54,
+    ENoBufs = 55,
+    EIsConn = 56,
+    ENotConn = 57,
+    ETimedOut = 60,   // Linux calls 60 ENOTCONN; Linux ETIMEDOUT is 110
+    EConnRefused = 61,
+    ELoop = 62,
+    ENameTooLong = 63,
+    EHostDown = 64,
+    EHostUnreach = 65,
+    ENotEmpty = 66,
+    EDQuot = 69,
+    EStale = 70,
+    ENoLck = 77,
+    ENoSys = 78,   // Linux calls 78 EBADFD
+    EIdRm = 82,
+    ENoMsg = 83,
+    EOverflow = 84,
+    ECanceled = 85,
+    EIlSeq = 86,
+    ENoAttr = 87,
+    EBadMsg = 89,
+    EMultiHop = 90,
+    ENoLink = 91,
+    EProto = 92,
     ENotRecoverable = 95,
-    EOwnerDead      = 96,
+    EOwnerDead = 96,
 };
 
 // The libkernel encoding. Guests test the result as a signed 32-bit value, where 0x8002xxxx is
@@ -294,6 +298,18 @@ inline FreeBsdErrno freebsd_errno_from_host(int host_errno,
 #endif
 #ifdef ENETDOWN
     case ENETDOWN: return FreeBsdErrno::ENetDown;
+#endif
+#ifdef EPROTOTYPE
+    case EPROTOTYPE: return FreeBsdErrno::EProtoType;
+#endif
+#ifdef ENOPROTOOPT
+    case ENOPROTOOPT: return FreeBsdErrno::ENoProtoOpt;
+#endif
+#ifdef EPROTONOSUPPORT
+    case EPROTONOSUPPORT: return FreeBsdErrno::EProtoNoSupport;
+#endif
+#ifdef EADDRNOTAVAIL
+    case EADDRNOTAVAIL: return FreeBsdErrno::EAddrNotAvail;
 #endif
 #ifdef ENETUNREACH
     case ENETUNREACH: return FreeBsdErrno::ENetUnreach;
@@ -519,6 +535,18 @@ inline int host_errno_from_freebsd(FreeBsdErrno e) {
 #endif
 #ifdef ENETDOWN
     case FreeBsdErrno::ENetDown: return ENETDOWN;
+#endif
+#ifdef EPROTOTYPE
+    case FreeBsdErrno::EProtoType: return EPROTOTYPE;
+#endif
+#ifdef ENOPROTOOPT
+    case FreeBsdErrno::ENoProtoOpt: return ENOPROTOOPT;
+#endif
+#ifdef EPROTONOSUPPORT
+    case FreeBsdErrno::EProtoNoSupport: return EPROTONOSUPPORT;
+#endif
+#ifdef EADDRNOTAVAIL
+    case FreeBsdErrno::EAddrNotAvail: return EADDRNOTAVAIL;
 #endif
 #ifdef ENETUNREACH
     case FreeBsdErrno::ENetUnreach: return ENETUNREACH;

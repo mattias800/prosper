@@ -65,6 +65,7 @@
 #endif
 #include <windows.h>   // ReadFile/WriteFile + OVERLAPPED for positioned IO (pread/pwrite equivalents)
 #endif
+#include "host/platform/file_lock.hpp"
 #include "host/platform/posix_shim.hpp"   // Darwin: process_vm_*, pthread_getattr_np, st_*tim, prosper_mincore
 
 // #2371: a 64-bit stat, portably. MinGW's `struct stat::st_size` is FOUR BYTES and `::stat()`
@@ -1719,6 +1720,8 @@ static int64_t read_full(int fd, void* buf, size_t count, bool positioned, off_t
         if (r < 0) { if (errno == EINTR) continue; return done ? (int64_t)done : (int64_t)-1; }
         if (r == 0) break;   // EOF — return the partial count the file actually had
         done += (size_t)r;
+        // A socket or a pipe hands over what it has; asking it for the rest would wait for more.
+        if (done < count && !positioned && ::lseek(fd, 0, SEEK_CUR) < 0) break;
     }
     return (int64_t)done;
 }
@@ -2325,6 +2328,19 @@ HLE(k_sync) {
     return 0;
 }
 #endif
+// flock(fd, op): FreeBSD's numbers, 1 shared, 2 exclusive, 8 release, 4 "do not wait". Titles take a
+// save file's lock before they write it; the dispatcher's 0 said that two of them both had it.
+HLE(f_flock) {
+    const auto operation = static_cast<uint32_t>(a1);
+    const uint32_t kind = operation & ~4u;
+    if (kind != 1 && kind != 2 && kind != 8) return refuse_errno(EINVAL);
+    const host::FileLock lock = kind == 1   ? host::FileLock::Shared
+                                : kind == 2 ? host::FileLock::Exclusive
+                                            : host::FileLock::Release;
+    const int result = host::lock_open_file((int)a0, lock, (operation & 4) == 0);
+    if (result < 0) hle::set_guest_errno(errno);
+    return (uint64_t)(int64_t)result;
+}
 
 // These file APIs have signed 32-bit results. Kernel exports return the translated SCE error
 // directly, while the libc names retain -1 plus errno. Keep the base host operation shared so
@@ -4889,6 +4905,7 @@ void register_file_hle() {
     R("sceKernelWrite", k_write); R("sceKernelLseek", k_lseek); R("sceKernelStat", k_stat);
     R("sceKernelFtruncate", k_ftruncate);   // real resize (was fake-success -> corrupt saves)
     R("lstat", f_lstat);   R("sceKernelLstat", k_lstat);     // was MISSING -> uninitialized stat buffer
+    R("flock", f_flock);
     R("fsync", f_fsync);       R("sceKernelFsync", k_fsync);       // real descriptor durability
     R("fdatasync", f_fdatasync); R("sceKernelFdatasync", k_fdatasync); // data-only durability
     R("sceKernelSync", k_sync); // guest-storage filesystem/process-stdio barrier

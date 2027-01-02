@@ -264,6 +264,24 @@ HLE(s_net_pool_create) {
         return prosper::net::kNetErrorInval;   // errno 22 (EINVAL); see sce_net_errors.hpp
     return (uint64_t)(uint32_t)g_net_pool_id.fetch_add(1);
 }
+// sceSslGetCaCerts(context, out): out is { const SceSslData* { const void* data; u64 size }; u64
+// count; void* pool }, the shape Star Wars: Galactic Racer sums and copies (eboot+0x30be077).
+// prosper reaches no server and ships no certificates, so the list is empty.
+struct GuestCaCerts {
+    uint64_t certificates;
+    uint64_t count;
+    uint64_t pool;
+};
+HLE(s_ssl_get_ca_certs) {
+    svc_log("sceSslGetCaCerts", a0, a1, a2, a3, a4, a5);
+    if (!svc_ptrish(a1)) return 0x8095f00cull;   // an SSL error; the console's code is not known
+    *reinterpret_cast<GuestCaCerts*>(PW(a1)) = {};
+    return 0;
+}
+HLE(s_ssl_free_ca_certs) {
+    svc_log("sceSslFreeCaCerts", a0, a1, a2, a3, a4, a5);
+    return 0;
+}
 HLE(s_ssl_init) {
     svc_log("sceSslInit", a0,a1,a2,a3,a4,a5);
     if (!a0) return 0x8094000cull; // SCE_SSL_ERROR_OUT_OF_SIZE
@@ -1123,6 +1141,17 @@ HLE(s_playgo_getspeed) { if (!a1) return PLAYGO_ERR_BAD_POINTER; *(int32_t*)PW(a
 // are per-language bits; all-ones = every language's chunks installed).
 HLE(s_playgo_getlang) { if (!a1) return PLAYGO_ERR_BAD_POINTER;
                         *(uint64_t*)PW(a1) = ~0ull; return 0; }
+// scePlayGoGetOptionalChunk(h, 0, u64* out) and scePlayGoGetSupportedOptionalChunk(h, int, u64*
+// out): one bit per optional chunk. Titles look up their own chunk's bit and, where it is clear,
+// take the chunk for missing (eboot+0x23daa60 in The Blood of Dawnwalker, +0x26b2215 in Star Wars:
+// Galactic Racer). A dump holds everything it has, so every bit is set, as in the language mask.
+// CONFIDENCE: MED on the layout (both titles agree), LOW on what the middle argument selects.
+HLE(s_playgo_getoptional) {
+    svc_log("scePlayGoGet[Supported]OptionalChunk", a0, a1, a2, a3, a4, a5);
+    if (!a2) return PLAYGO_ERR_BAD_POINTER;
+    *(uint64_t*)PW(a2) = ~0ull;
+    return 0;
+}
 HLE(s_live_streaming_init) {
     svc_log("sceGameLiveStreamingInitialize", a0,a1,a2,a3,a4,a5);
     return 0;
@@ -1664,6 +1693,9 @@ void register_service_hle() {
     register_json2_hle();
     #define R(str, fn) Hle::register_fn(nid_hash(str), (HleFn)(fn), str)
     Hle::register_fn("dgJBaeJnGpo", (HleFn)s_net_pool_create, "sceNetPoolCreate");
+    Hle::register_fn(nid_hash("sceSslGetCaCerts"), (HleFn)s_ssl_get_ca_certs, "sceSslGetCaCerts");
+    Hle::register_fn(nid_hash("sceSslFreeCaCerts"), (HleFn)s_ssl_free_ca_certs,
+                     "sceSslFreeCaCerts");
     Hle::register_fn("hdpVEUDFW3s", (HleFn)s_ssl_init, "sceSslInit");
     // libSceRandom's only export — see the block comment above s_random_get_random_number.
     Hle::register_fn("PI7jIZj4pcE", (HleFn)s_random_get_random_number, "sceRandomGetRandomNumber");
@@ -1771,6 +1803,13 @@ void register_service_hle() {
     Hle::register_fn("-RJWNMK3fC8", (HleFn)s_playgo_getprogress, "scePlayGoGetProgress");
     Hle::register_fn("Nn7zKwnA5q0", (HleFn)s_playgo_gettodo,     "scePlayGoGetToDoList");
     Hle::register_fn("gUPGiOQ1tmQ", (HleFn)s_playgo_settodo,     "scePlayGoSetToDoList");
+    // The same four arguments and the same count-then-fill use (Dawnwalker, eboot+0x12f4382).
+    Hle::register_fn(nid_hash("scePlayGoGetInstallChunkId"), (HleFn)s_playgo_getchunkid,
+                     "scePlayGoGetInstallChunkId");
+    Hle::register_fn(nid_hash("scePlayGoGetOptionalChunk"), (HleFn)s_playgo_getoptional,
+                     "scePlayGoGetOptionalChunk");
+    Hle::register_fn(nid_hash("scePlayGoGetSupportedOptionalChunk"), (HleFn)s_playgo_getoptional,
+                     "scePlayGoGetSupportedOptionalChunk");
     Hle::register_fn("73fF1MFU8hA", (HleFn)s_playgo_getchunkid,  "scePlayGoGetChunkId");
     Hle::register_fn("v6EZ-YWRdMs", (HleFn)s_playgo_geteta,      "scePlayGoGetEta");
     Hle::register_fn("rvBSfTimejE", (HleFn)s_playgo_getspeed,    "scePlayGoGetInstallSpeed");

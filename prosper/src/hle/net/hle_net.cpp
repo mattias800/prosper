@@ -36,10 +36,13 @@
 // KytyPS5 (src/libs/network.cpp), shadPS4 (src/core/libraries/network/) and sharpemu
 // (SharpEmu.Libs/Network/) were also read as hypotheses; no code was copied (CONTRIBUTING.md).
 #include "hle/net/hle_net.hpp"
+#include "hle/net/hle_posix_socket.hpp"
 #include "hle/net/sce_net_errors.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "hle/dispatch/nid.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -333,6 +336,35 @@ HLE(n_socket_inet_ntop) {
     return a2;
 }
 
+// libkernel's own pair: the same conversions with the reason (already a FreeBSD number) in errno, and
+// three differences that the console shows (tests/data/console_oracle/posix.golden.tsv): an unknown
+// family is a 32-bit -1, an octet with a leading zero is no address, and an IPv6 text is followed by
+// zeros up to the size given.
+HLE(n_posix_inet_pton) {
+    if (static_cast<int32_t>(a0) == net::kAfInet && a1) {
+        const auto* text = reinterpret_cast<const char*>(a1);
+        for (bool starts = true; *text; starts = *text == '.', ++text)
+            if (starts && text[0] == '0' && text[1] >= '0' && text[1] <= '9') return 0;
+    }
+    const uint64_t answer = n_socket_inet_pton(a0, a1, a2, a3, a4, a5);
+    if (static_cast<int32_t>(answer) >= 0) return answer;
+    errno = g_net_errno;
+    return 0xffffffffu;
+}
+HLE(n_posix_inet_ntop) {
+    const uint64_t answer = n_socket_inet_ntop(a0, a1, a2, a3, a4, a5);
+    if (!answer) {
+        errno = g_net_errno;
+        return 0;
+    }
+    if (static_cast<int32_t>(a0) == net::kAfInet6) {
+        auto* text = reinterpret_cast<char*>(a2);
+        const size_t used = std::strlen(text);
+        memset(text + used, 0, static_cast<uint32_t>(a3) - used);
+    }
+    return answer;
+}
+
 // --- socket id lifecycle -----------------------------------------------------------------------
 
 // (name, family, type, protocol) -> socket id (>0), never 0. `name` is a debug label only.
@@ -609,6 +641,9 @@ HLE(n_resolver_destroy) {   // (rid) -> SCE_OK, freeing the slot; an unknown id 
 }   // namespace
 
 void register_net_hle() {
+    register_posix_socket_hle();
+    Hle::register_fn(nid_hash("inet_pton"), (HleFn)n_posix_inet_pton, "inet_pton");
+    Hle::register_fn(nid_hash("inet_ntop"), (HleFn)n_posix_inet_ntop, "inet_ntop");
     // Offline-computable: real answers, no network anywhere in the computation.
     Hle::register_fn("9T2pDF2Ryqg", (HleFn)n_socket_htonl, "sceNetHtonl");
     Hle::register_fn("iWQWrwiSt8A", (HleFn)n_socket_htons, "sceNetHtons");

@@ -51,6 +51,8 @@ memory with that answer, so a change there can move guest mappings. Neither may 
 
 **`host_entropy.hpp`** is the host CSPRNG (getentropy / BCryptGenRandom) behind every HLE that
 hands the guest random bytes. Use it rather than another per-file BCryptGenRandom copy.
+**`file_lock.hpp`** is flock(2) on an open descriptor, whole-file, on every host.
+
 **`null_device.hpp`** opens the host null device read-only above stdio, for an HLE object that
 needs a real descriptor but answers its own reads (the guest's served `/dev/urandom`).
 

@@ -1,4 +1,4 @@
-// test_select_sleep - select/pselect honour the pure-sleep shape and refuse everything else (#1660).
+// test_select_sleep - how select and pselect wait (#1660).
 //
 // `select(0, NULL, NULL, NULL, &tv)` is the portable sleep idiom: nfds <= 0 with all three
 // descriptor sets NULL, so no descriptor is ever examined. Before this was implemented the call fell
@@ -11,25 +11,22 @@
 //   1. The pure-sleep shape must WAIT. `0` is the correct return ("timed out, nothing ready") - the
 //      defect was returning it immediately. So the assertion is on ELAPSED TIME, not the value: a
 //      test that only checked the return value passes against the very stub this replaces.
-//   2. A descriptor-set query must stay FAIL-VISIBLE. prosper has no socket backing, so answering
-//      "0 = nothing ready" would be the same success-shaped lie in a new place. It must return -1.
+//   2. With descriptor sets the descriptors are asked, so an unready set waits out the timeout too.
 //
-// Both halves fail without the fix: (1) elapses ~0 ms against the unimplemented stub, and (2)
-// returns 0 rather than -1.
+// Both halves fail without the fix: each elapses ~0 ms against the unimplemented stub.
 //
 // Section 1b (#3038) adds a third: an out-of-range timeout must be REFUSED, and refusing must mean
 // returning promptly rather than sleeping. Its own comment says what it can and cannot discriminate
 // on a 64-bit-`long` host, which is not the same question as what it is worth pinning.
 //
-// Split into four cases: the NID identity, the sleep shape, the refused timeouts, and the
-// fail-visible descriptor queries. The last two share one property -- what the call reports when it
-// will not do the thing -- and are separated so a red case says which half moved.
+// Split into four cases: the NID identity, the sleep shape, the refused timeouts, and the sets.
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -183,69 +180,28 @@ TEST(SelectSleep, AnOutOfRangeTimeoutIsRefusedPromptlyAndStillReportsNothingRead
     }
 }
 
-TEST(SelectSleep, ADescriptorSetQueryStaysFailVisible) {
-    // This is the half that keeps the fix honest: the sleep path must NOT be widened to cover a
-    // real readiness query, because prosper has no socket backing to answer one with.
+// With sets the descriptors are asked (test_posix_socket has the readable ones). Nothing in them is
+// ready, so this waits as long as it was told and empties the sets.
+TEST(SelectSleep, SetsThatNameNoDescriptorWaitOutTheTimeout) {
+#ifdef _WIN32
+    GTEST_SKIP() << "no descriptors to poll on this host: ENOSYS";
+#else
     const SelectFamily family = select_family();
     ASSERT_NE(family.select, nullptr);
     ASSERT_NE(family.pselect, nullptr);
-    {
-        uint64_t fdset[16] = {0};   // contents irrelevant; non-NULL is
-        int64_t tv[2] = {0, 0};   // what makes this a real query
-        errno = 0;
-        const uint64_t rc = family.select(4, U(fdset), 0, 0, U(tv), 0);
-        std::printf("  select(4, &readfds, ...) -> %lld (errno=%d)\n", (long long)(int64_t)rc,
-                    errno);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1)
-            << "select with a readfds set fails visibly (-1), never a false 0";
-        // FreeBSD ENOSYS (78), NOT the host constant: the guest reads this slot through
-        // __error() and compares against its own numbering (host ENOSYS is 38 on Linux, 40 on
-        // MinGW). Writing `ENOSYS` here would assert the host value and pass on exactly the
-        // code #2296 is about. On a host whose ENOSYS is already 78 (Darwin) this arm cannot
-        // distinguish -- the printf above shows which case a given run is.
-        EXPECT_EQ(errno, static_cast<int>(prosper::hle::FreeBsdErrno::ENoSys))
-            << "select publishes FreeBSD ENOSYS (78) for the unimplemented descriptor query";
-    }
-    {
-        uint64_t fdset[16] = {0};
-        const uint64_t rc = family.select(4, 0, U(fdset), 0, 0, 0);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1) << "select with a writefds set fails visibly (-1)";
-    }
-    {
-        uint64_t fdset[16] = {0};
-        const uint64_t rc = family.select(4, 0, 0, U(fdset), 0, 0);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1)
-            << "select with an exceptfds set fails visibly (-1)";
-    }
-    {
-        uint64_t fdset[16] = {0};
-        const uint64_t rc = family.pselect(4, U(fdset), 0, 0, 0, 0);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1) << "pselect with a readfds set fails visibly (-1)";
-    }
-    {
-        // The other half of the conjunction the implemented shape is built from. `nfds <= 0` with a
-        // non-NULL set examines no descriptor either, so it is a sleep by the same argument as
-        // `nfds > 0` with all sets NULL above -- but the evidence only ever supported the narrower
-        // shape, and this arm is what keeps `select_is_pure_sleep`'s set terms load-bearing rather
-        // than decorative. Without it, dropping those three terms from the predicate still passes
-        // every arm above, because they all pass nfds > 0 and are refused by the nfds test alone
-        // (measured: `nfds <= 0` alone leaves this file fully green).
-        uint64_t fdset[16] = {0};
-        int64_t tv[2] = {0, 0};
-        const uint64_t rc = family.select(0, U(fdset), 0, 0, U(tv), 0);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1) << "nfds<=0 with a non-NULL set is outside the "
-                                                   "observed shape too: refused, not assumed";
-    }
-    {
-        // Deliberate scope boundary. `nfds > 0` with every set NULL examines no descriptor either, so
-        // by POSIX semantics it is *also* a sleep -- but no title has been observed making that call,
-        // so the implemented shape stays exactly the one the evidence supports (`nfds <= 0` AND all
-        // sets NULL) and this form is refused loudly rather than assumed. Pinning it here means
-        // widening the contract later has to be a deliberate edit with its own evidence, not an
-        // accident.
-        int64_t tv[2] = {0, 0};
-        const uint64_t rc = family.select(8, 0, 0, 0, U(tv), 0);
-        EXPECT_EQ(static_cast<int64_t>(rc), -1)
-            << "nfds>0 with all sets NULL is outside the observed shape: refused, not assumed";
-    }
+    std::array<uint64_t, 16> set{};
+    const std::array<int64_t, 2> timeval{0, 30'000}, timespec{0, 30'000'000}, refused{0, -1};
+    uint64_t rc = 1;
+    EXPECT_GE(elapsed_ms([&] { rc = family.select(4, U(set.data()), 0, 0, U(timeval.data()), 0); }),
+              29);
+    EXPECT_EQ(rc, 0u);
+    rc = 1;
+    EXPECT_GE(
+        elapsed_ms([&] { rc = family.pselect(4, 0, U(set.data()), 0, U(timespec.data()), 0); }),
+        29);
+    EXPECT_EQ(rc, 0u);
+    EXPECT_EQ(static_cast<int64_t>(family.select(4, U(set.data()), 0, 0, U(refused.data()), 0)),
+              -1);
+    EXPECT_EQ(errno, 22);   // EINVAL
+#endif
 }
