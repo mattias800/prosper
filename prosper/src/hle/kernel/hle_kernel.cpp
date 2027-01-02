@@ -18,6 +18,7 @@
 #include "host/platform/off_stack_faults.hpp"
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
+#include "hle/sync/empty_wait_spin.hpp"
 #include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
 #include "hle/sync/host_tcb_scope.hpp"   // #3623: %fs correction for ownership-sensitive calls
 #include "hle/kernel/kernel_sema.hpp"
@@ -3499,7 +3500,8 @@ HLE(k_ef_wait)    { // (ef, pattern, waitMode, resultPat*, SceKernelUseconds* ti
     if (a4) {
         uint32_t usec = *(uint32_t*)(uintptr_t)a4;
         timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-        timespec dl = abs_deadline_us(usec);
+        static thread_local EmptyWaitSpin spin;
+        timespec dl = abs_deadline_us(spin.lasts(usec, EmptyWaitSpin::Clock::now()));
         int rc = 0;
         while (!evf_match(e->bits, a1, (uint32_t)a2) && rc != ETIMEDOUT && !e->deleted &&
                e->cancel_gen == entry_cancel_gen)
@@ -3511,6 +3513,10 @@ HLE(k_ef_wait)    { // (ef, pattern, waitMode, resultPat*, SceKernelUseconds* ti
         uint64_t spent = spent_i < 0 ? 0u : (uint64_t)spent_i;
         *(uint32_t*)(uintptr_t)a4 = spent >= usec ? 0u : (uint32_t)(usec - spent);
         if (!e->deleted && !evf_match(e->bits, a1, (uint32_t)a2)) ret = 0x8002003Cull;  // ETIMEDOUT
+        if (spin.ended(ret != 0, EmptyWaitSpin::Clock::now()))
+            fprintf(stderr, "[empty-wait-spin] T%" PRIu64 " keeps waiting for event flag 0x%llx with "
+                            "a timeout of 0; each such wait now lasts up to %u us\n",
+                    sctid(), (unsigned long long)a0, EmptyWaitSpin::kPauseUs);
     } else {
         while (!evf_match(e->bits, a1, (uint32_t)a2) && !e->deleted &&
                e->cancel_gen == entry_cancel_gen)

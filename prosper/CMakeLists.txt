@@ -1756,6 +1756,11 @@ if(TARGET prosper_core)
     SOURCES tests/hle/kernel/test_sync_delete.cpp
     LIBRARIES prosper_core)
 
+  # A thread that waits with a timeout of 0 over and over, as Wwise's audio thread does, is paused.
+  prosper_add_gtest(test_empty_wait_spin
+    SOURCES tests/hle/sync/test_empty_wait_spin.cpp
+    LIBRARIES prosper_core)
+
   # sceKernelGetOperationMode, the coredump-handler pair and the PRT aperture pair are registered and
   # honour their contracts (out-parameters written, slot range checked) rather than being logged-0
   # stubs.
