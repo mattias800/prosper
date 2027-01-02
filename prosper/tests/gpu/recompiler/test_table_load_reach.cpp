@@ -110,6 +110,26 @@ std::map<uint32_t, uint32_t> keys(const Program& p, uint32_t key = 0x40,
     return loaded_buffer_keys(program, table, false);
 }
 
+TEST(DescriptorSources, OneAnalysisAnswersForEveryRead) {
+    Program p;
+    const uint32_t load = p.add(kLoad);
+    const uint32_t read = p.add(kRead);
+    p.add(kPatch);
+    const uint32_t patched = p.add(kRead);
+    const uint32_t again = p.add(kLoad);
+    const uint32_t second = p.add(kRead);
+    p.add(kEnd);
+    const uint32_t behind = p.add(kRead);
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(p.words.data(), p.words.size(), program);
+    const DescriptorSources sources(program, false);
+    EXPECT_EQ(sources.load_of(read), load);
+    EXPECT_EQ(sources.load_of(patched), std::nullopt);
+    EXPECT_EQ(sources.load_of(second), again);
+    EXPECT_EQ(sources.load_of(load), std::nullopt) << "no read";
+    EXPECT_FALSE(sources.reached(behind));
+}
+
 TEST(LoadedBufferKeys, AReadInAnotherBlockKeepsTheKeyOfItsLoad) {
     Program p;
     p.add(kKeyed);

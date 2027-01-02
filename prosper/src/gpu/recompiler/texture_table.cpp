@@ -31,14 +31,24 @@ std::map<uint32_t, TextureTableUse> texture_table_uses(const std::vector<Rdna2In
             uses[resource.fetch_pc & 0xfffffu].elements.push_back(resource.fetch_pc >> 20 & 0x7ffu);
         else if (resource.heap_records)
             uses[resource.fetch_pc];
+    if (uses.empty()) return uses;
+    const DescriptorSources sources(ins, wave32);
+    std::map<uint32_t, TextureTableShape> loads;
+    for (size_t at = 0; at < ins.size(); ++at)
+        if (const auto shape = texture_table_shape(ins, at, wave32)) loads.emplace(ins[at].pc, *shape);
     for (auto use = uses.begin(); use != uses.end();) {
-        for (size_t at = 0; at < ins.size(); ++at) {
-            const auto shape = texture_table_shape(ins, at, wave32);
-            if (!shape || !table_load_reaches_read(ins, ins[at].pc, use->first, wave32)) continue;
-            use->second.load_pc = ins[at].pc;
-            use->second.shape = *shape;
+        auto load = loads.end();
+        if (const auto pc = sources.load_of(use->first))
+            load = loads.find(*pc);
+        else if (!sources.reached(use->first) && !loads.empty())
+            load = std::prev(loads.end());   // it never runs: any of them will do
+        if (load == loads.end()) {
+            use = uses.erase(use);
+            continue;
         }
-        use = use->second.load_pc == UINT32_MAX ? uses.erase(use) : std::next(use);
+        use->second.load_pc = load->first;
+        use->second.shape = load->second;
+        ++use;
     }
     return uses;
 }
