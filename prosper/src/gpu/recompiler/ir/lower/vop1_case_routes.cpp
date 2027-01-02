@@ -1,4 +1,5 @@
 // Remaining VOP1 direct-emission routes.
+#include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/ir/lower/vop1_case_routes.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -60,7 +61,8 @@ std::optional<bool> Vop1CaseRoutes::early_routes(uint32_t& a) {
     if (in.opcode == 0x02) {   // v_readfirstlane_b32: SGPR dst = value of the lowest active lane
         uint32_t broadcast = native_compute_readfirst(b, rs, in, a);
         if (!broadcast) broadcast = native_fragment_readfirst(b, rs, in, a);
-        if (!broadcast && refuse_arbitrary_scalar_publication(b, rs, in)) {
+        if (!broadcast && (native_fragment_collectives_awaited() ||
+                           refuse_arbitrary_scalar_publication(b, rs, in))) {
             ok = false;
             return true;
         }

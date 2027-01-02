@@ -905,6 +905,7 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         RecompileDiagnosticAttempt observed;
         structure_cannot_hold_a_mask = false;
         auto module = compile(InterpolationWordUse::Observed, BranchRoute::Usual);
+        if (native_fragment_collectives_awaited()) return std::vector<uint32_t>{};
         const auto retry = [&](const char* name, InterpolationWordUse::Lanes lanes,
                                BranchRoute branches) {
             RecompileDiagnosticAttempt attempt;
@@ -915,23 +916,13 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
             }
             observed.note_failed_retry(name, attempt);
             attempt.discard();
-            return false;
+            return native_fragment_collectives_awaited();   // the others would be for nothing
         };
         // A refused program is compiled again with the I/J words it merely keeps: the emitter
         // selects between a new and an old value per lane, and the old one then has a value.
         if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs) &&
             retry("kept-barycentrics", InterpolationWordUse::Kept, BranchRoute::Usual))
             return module;
-        if (module.empty() && !wave32 && has_nested_execz_ifs(code, dwords) &&
-            retry("nested-ifs", InterpolationWordUse::Observed, BranchRoute::NestedIfs))
-            return module;
-        // The dispatcher joins what those arms leave. It is slower on the GPU, so it comes last, and
-        // no other refusal of the structured body is its to overrule.
-        if (module.empty() && structure_cannot_hold_a_mask &&
-            retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
-            return module;
-        // It is for the words of a mask and for the branches on them. A value that the program never
-        // wrote is not its business, and in the dispatcher the reader would no longer be found.
         const auto misses_a_value = [&] {
             std::string why = pending_reject_reason(diagnostic.program_address);
             // Of the last attempt only: the reasons of the failed ones stand behind each other.
@@ -942,6 +933,18 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    why.find("hard-placeholder") != std::string::npos ||
                    why.find("launch-system-word") != std::string::npos;
         };
+        // No other layout of the same program supplies a value that it never wrote.
+        if (module.empty() && misses_a_value() && defer_other_routes()) return module;
+        if (module.empty() && !wave32 && has_nested_execz_ifs(code, dwords) &&
+            retry("nested-ifs", InterpolationWordUse::Observed, BranchRoute::NestedIfs))
+            return module;
+        // The dispatcher joins what those arms leave. It is slower on the GPU, so it comes last, and
+        // no other refusal of the structured body is its to overrule.
+        if (module.empty() && structure_cannot_hold_a_mask &&
+            retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
+            return module;
+        // It is for the words of a mask and for the branches on them. A value that the program never
+        // wrote is not its business, and in the dispatcher the reader would no longer be found.
         const auto by_ballot = [&](const char* name) {
             return !wave32 && !mask_words_off && !misses_a_value() &&
                    retry(name, InterpolationWordUse::Observed, BranchRoute::MaskWords);

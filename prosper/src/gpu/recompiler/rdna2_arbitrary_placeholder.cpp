@@ -72,6 +72,12 @@ bool defer_dispatcher_retry() {
     return true;
 }
 
+bool defer_other_routes() {
+    if (!current || !current->structured_first || current->allow || !current->eligible)
+        return false;
+    return current->deferred = true;
+}
+
 uint64_t memory_contract_epoch() {
     return contract_epoch;
 }

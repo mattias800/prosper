@@ -25,6 +25,9 @@ void request_native_fragment_collective_retry() {
 void require_native_fragment_collectives() {
     if (current) current->required = true;
 }
+bool native_fragment_collectives_awaited() {
+    return current && current->required && !current->repair;
+}
 bool skip_to_native_fragment_collectives() {
     if (!current || current->repair) return false;
     return current->required = true;

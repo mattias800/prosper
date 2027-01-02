@@ -28,6 +28,9 @@ void doubt_unwritten_word();
 // only where that detour is next; true ends this pass without a module. The program comes back with
 // the answer false when the structured form is refused either way.
 bool defer_dispatcher_retry();
+// The same for a pixel program refused for a word that no path wrote: another layout of it cannot
+// supply the word either, and the retry may. True ends this pass without a module.
+bool defer_other_routes();
 // A load round a back edge is asked about before it is emitted, so its contract is not known yet. The
 // attempt may assume it holds: a module is returned only if every such load was then emitted under
 // that contract, each time. False outside an attempt.

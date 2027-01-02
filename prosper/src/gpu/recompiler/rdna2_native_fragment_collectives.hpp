@@ -13,6 +13,8 @@ void request_native_fragment_collective_retry();
 void require_native_fragment_collectives();
 // The same before anything is emitted. True: that attempt follows, and this one can stop here.
 bool skip_to_native_fragment_collectives();
+// Whether that attempt follows for certain, so that whatever this one still emits is thrown away.
+bool native_fragment_collectives_awaited();
 std::vector<uint32_t>
 recompile_native_fragment_collectives(const std::function<std::vector<uint32_t>()>& compile,
                                       bool& needed);
