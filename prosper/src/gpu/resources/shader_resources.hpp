@@ -253,7 +253,6 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
     // Bits 25..28 are the 3D mirrors of bits 20..23.
     if (format == DataFormat::Uint2_10_10_10 && components == 4) return 1u << 29;
     // One bit for one, two and four channels: the device query sets it only when all three work.
-    // No bit is left for 3D, so a 16-bit UNORM volume keeps the raw path.
     if (format == DataFormat::Unorm16 && (components == 1 || components == 2 || components == 4))
         return 1u << 30;
     // Likewise one bit for every other integer format of one, two or four channels.
@@ -264,11 +263,13 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
 // 3D optimal images have a dimension-specific Vulkan support query. Keep their capabilities in
 // distinct bits of the same replay-stable mask so a device that supports typed 2D storage but not
 // the corresponding 3D image never compiles a shader the live backend cannot bind.
+// No bits are left for the rest: theirs say that 2D and 3D images both work.
+constexpr uint32_t kStorageFormatBitsForBothShapes = 1u << 24 | 1u << 29 | 1u << 30 | 1u << 31;
 constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
                                                         uint32_t components) {
     const uint32_t format_bit = native_storage_format_support_bit(format, components);
     if (format_bit & ((1u << 10) - 1u)) return format_bit << 10;
-    // Preserve bits 0..24 in existing captures, including packed UNORM's 2D bit 24.
+    if (format_bit & kStorageFormatBitsForBothShapes) return format_bit;
     // CONFIDENCE: HIGH -- these four formats already have exact unsigned storage conversion;
     // their 3D admission still requires the device's format/type/usage support query.
     return (format_bit & (0xfu << 20)) ? format_bit << 5 : 0u;

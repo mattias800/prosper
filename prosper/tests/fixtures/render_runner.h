@@ -1721,23 +1721,23 @@ inline const RenderVkCtx& render_vk_ctx() {
             add_native_storage_format(prosper::gpu::DataFormat::Uint8, 1, VK_FORMAT_R8_UINT);
             add_native_storage_format(prosper::gpu::DataFormat::Uint8, 4, VK_FORMAT_R8G8B8A8_UINT);
             add_native_storage_format(prosper::gpu::DataFormat::Uint16, 1, VK_FORMAT_R16_UINT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Unorm2_10_10_10, 4,
-                VK_FORMAT_A2B10G10R10_UNORM_PACK32);
-            add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
-                                      VK_FORMAT_A2B10G10R10_UINT_PACK32);
-            // One capability bit for several formats: all of them must work.
+            // One capability bit for several formats, 2D and 3D: all of them must work.
             const auto add_together = [&](uint32_t bit, std::initializer_list<VkFormat> formats) {
-                for (const VkFormat format : formats) {
-                    VkImageFormatProperties properties{};
-                    if (vkGetPhysicalDeviceImageFormatProperties(r.phys, format, VK_IMAGE_TYPE_2D,
-                                                                 VK_IMAGE_TILING_OPTIMAL, usage, 0,
-                                                                 &properties) != VK_SUCCESS)
-                        return;
-                }
+                for (const VkFormat format : formats)
+                    for (const VkImageType type : {VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D}) {
+                        VkImageFormatProperties properties{};
+                        if (vkGetPhysicalDeviceImageFormatProperties(
+                                r.phys, format, type, VK_IMAGE_TILING_OPTIMAL, usage, 0,
+                                &properties) != VK_SUCCESS)
+                            return;
+                    }
                 shared.native_storage_format_support |= bit;
             };
             using prosper::gpu::DataFormat, prosper::gpu::native_storage_format_support_bit;
+            add_together(native_storage_format_support_bit(DataFormat::Unorm2_10_10_10, 4),
+                         {VK_FORMAT_A2B10G10R10_UNORM_PACK32});
+            add_together(native_storage_format_support_bit(DataFormat::Uint2_10_10_10, 4),
+                         {VK_FORMAT_A2B10G10R10_UINT_PACK32});
             add_together(
                 native_storage_format_support_bit(DataFormat::Unorm16, 4),
                 {VK_FORMAT_R16_UNORM, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16B16A16_UNORM});
