@@ -35,6 +35,9 @@ public:
     // Before the discard of a failed retry: its last refusal goes on this attempt's last one, as
     // ` retry=<name>[<reason>]`. The retry can be the route that a good program takes.
     void note_failed_retry(const char* name, const RecompileDiagnosticAttempt& retry);
+    // What this attempt has said so far, for a later one that is known to say the same.
+    const std::vector<DeferredRecompileDiagnostic>& records() const { return records_; }
+    void say_again(const std::vector<DeferredRecompileDiagnostic>& records);
 
 private:
     std::vector<DeferredRecompileDiagnostic> records_;

@@ -1,5 +1,6 @@
 // ADR 0038: retain old successful modules; retry refusals with explicitly unloaded roots.
 #pragma once
+#include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include <cstdint>
 #include <functional>
@@ -27,7 +28,14 @@ void doubt_unwritten_word();
 // slower. Should it wait, because reading an unloaded word may let the structured form through? Asked
 // only where that detour is next; true ends this pass without a module. The program comes back with
 // the answer false when the structured form is refused either way.
-bool defer_dispatcher_retry();
+// What is passed here is what the second time around needs of the structured refusal, and
+// known_structured_refusal() then returns it: the same words through the same emitter refuse again.
+struct StructuredRefusal {
+    bool dispatcher_untried = false;
+    std::vector<DeferredRecompileDiagnostic> diagnostics;
+};
+bool defer_dispatcher_retry(const StructuredRefusal& refusal = {});
+const StructuredRefusal* known_structured_refusal();
 // The same for a pixel program refused for a word that no path wrote: another layout of it cannot
 // supply the word either, and the retry may. True ends this pass without a module.
 bool defer_other_routes();

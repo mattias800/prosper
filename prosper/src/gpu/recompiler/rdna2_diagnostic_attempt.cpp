@@ -66,6 +66,12 @@ void RecompileDiagnosticAttempt::replace_with(RecompileDiagnosticAttempt& select
     commit();
 }
 
+void RecompileDiagnosticAttempt::say_again(
+    const std::vector<DeferredRecompileDiagnostic>& records) {
+    assert(active_ && pending == &records_);
+    records_.insert(records_.end(), records.begin(), records.end());
+}
+
 void RecompileDiagnosticAttempt::note_failed_retry(const char* name,
                                                    const RecompileDiagnosticAttempt& retry) {
     const auto why = std::find_if(retry.records_.rbegin(), retry.records_.rend(), is_reason);

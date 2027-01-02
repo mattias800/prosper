@@ -18,8 +18,19 @@
 
 namespace prosper::gpu {
 namespace {
+// One pass over a program, without (strict) or with a value for the words that no path wrote.
+struct Pass {
+    bool refused = false;   // to its end, with nothing deferred: another time refuses as well
+    bool eligible = false, doubted = false, native_collectives = false;
+    std::vector<DeferredRecompileDiagnostic> diagnostics;
+    std::optional<StructuredRefusal> structured;
+};
+struct FirstRound {
+    Pass strict, allowing;
+};
 struct Attempt {
     bool allow = false, eligible = false;
+    FirstRound* first = nullptr;
     // The marks refused a read whose word was not simply never written: they may only have forgotten
     // what the validity analysis, which the retry can ask, still proves.
     bool doubted = false;
@@ -64,12 +75,19 @@ void doubt_unwritten_word() {
     if (current) current->doubted = true;
 }
 
-bool defer_dispatcher_retry() {
+bool defer_dispatcher_retry(const StructuredRefusal& refusal) {
     if (!current || !current->structured_first ||
         !(current->allow || current->eligible || current->doubted))
         return false;
+    (current->allow ? current->first->allowing : current->first->strict).structured = refusal;
     current->deferred = true;
     return true;
+}
+
+const StructuredRefusal* known_structured_refusal() {
+    if (!current || current->structured_first) return nullptr;
+    const Pass& pass = current->allow ? current->first->allowing : current->first->strict;
+    return pass.structured ? &*pass.structured : nullptr;
 }
 
 bool defer_other_routes() {
@@ -122,17 +140,44 @@ bool MemoryContractScope::holds(const RecompileDiagnosticContext& diagnostic) {
 }
 
 namespace {
+// Compiles one pass, or repeats the refusal that the first round ended it with.
+std::vector<uint32_t> run_pass(const std::function<std::vector<uint32_t>()>& compile,
+                               Attempt& state, Pass& pass, RecompileDiagnosticAttempt& said,
+                               bool& native_collectives) {
+    if (!state.structured_first) {
+        state.eligible = state.eligible || pass.eligible;
+        state.doubted = state.doubted || pass.doubted;
+        if (pass.refused) {
+            native_collectives = pass.native_collectives;
+            said.say_again(pass.diagnostics);
+            return {};
+        }
+    }
+    const bool deferred = std::exchange(state.deferred, false);
+    auto module = recompile_native_fragment_collectives(compile, native_collectives);
+    if (state.structured_first && module.empty())
+        pass = {.refused = !state.deferred,
+                .eligible = state.eligible,
+                .doubted = state.doubted,
+                .native_collectives = native_collectives,
+                .diagnostics = said.records(),
+                .structured = std::move(pass.structured)};
+    state.deferred = state.deferred || deferred;
+    return module;
+}
+
 // Without a module and with `deferred` set, nothing was said about the program: ask again without
 // `structured_first`.
 std::vector<uint32_t> attempt(const RecompileDiagnosticContext& diagnostic,
                               const std::function<std::vector<uint32_t>()>& compile,
-                              bool structured_first, bool& deferred) {
+                              bool structured_first, FirstRound& first, bool& deferred) {
     Scope scope;
     scope.state.structured_first = structured_first;
+    scope.state.first = &first;
     const MissingRegisterReadSelection missing_reads;
     RecompileDiagnosticAttempt original;
     bool native_collectives = false;
-    auto module = recompile_native_fragment_collectives(compile, native_collectives);
+    auto module = run_pass(compile, scope.state, first.strict, original, native_collectives);
     if (!module.empty() || !(scope.state.eligible || scope.state.doubted)) {
         original.commit();
         missing_reads.selected(diagnostic, module);
@@ -142,7 +187,7 @@ std::vector<uint32_t> attempt(const RecompileDiagnosticContext& diagnostic,
     forget_memory_contracts();
     RecompileDiagnosticAttempt retry;
     const ir::analysis::EmissionFacts facts;
-    module = recompile_native_fragment_collectives(compile, native_collectives);
+    module = run_pass(compile, scope.state, first.allowing, retry, native_collectives);
     if (!module.empty() && !MemoryContractScope::holds(diagnostic)) module.clear();
     if (module.empty() && scope.state.deferred) {
         retry.discard();
@@ -176,9 +221,10 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     if (current) return compile();
     observe_arbitrary_placeholder_check();
     const SlowTranslationNote slow(diagnostic.program_address);
+    FirstRound first;
     bool deferred = false;
-    auto module = attempt(diagnostic, compile, true, deferred);
-    return deferred ? attempt(diagnostic, compile, false, deferred) : module;
+    auto module = attempt(diagnostic, compile, true, first, deferred);
+    return deferred ? attempt(diagnostic, compile, false, first, deferred) : module;
 }
 
 bool admit_arbitrary_placeholder_read(SpirvCompute& b, uint32_t pc, ArbitraryPlaceholderRead kind,

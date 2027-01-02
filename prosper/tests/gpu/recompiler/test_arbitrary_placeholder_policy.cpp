@@ -93,6 +93,80 @@ TEST(ArbitraryPlaceholderPolicy, TheStructuredRetryComesBeforeTheDispatcher) {
     EXPECT_FALSE(defer_dispatcher_retry());
 }
 
+// The same words through the same emitter refuse again: the second time around starts where the
+// first one turned back, with the refusal it had.
+TEST(ArbitraryPlaceholderPolicy, TheSecondRoundDoesNotRepeatTheStructuredRefusal) {
+    constexpr uint64_t kProgram = 0x5e0u;
+    const RecompileDiagnosticContext program{RecompileDiagnosticStage::Compute, kProgram};
+    std::string order;
+    const auto result = recompile_with_arbitrary_placeholders(program, [&] {
+        SpirvCompute b;
+        const bool allowed = arbitrary_placeholder_retry_active();
+        RecompileDiagnosticAttempt refusal;
+        StructuredRefusal structured;
+        if (const StructuredRefusal* const known = known_structured_refusal()) {
+            order += allowed ? 'K' : 'k';
+            structured = *known;
+            refusal.say_again(known->diagnostics);
+        } else {
+            order += allowed ? 'S' : 's';
+            admit_arbitrary_placeholder_read(b, 7, ArbitraryPlaceholderRead::FreshMask,
+                                             roots(PlaceholderOrigin::Unloaded));
+            log_recompile_diagnostic(program, "structured", "terminal", "allowed=%d", allowed);
+            structured = {.dispatcher_untried = allowed, .diagnostics = refusal.records()};
+        }
+        if (defer_dispatcher_retry(structured)) return std::vector<uint32_t>{};
+        EXPECT_EQ(structured.dispatcher_untried, allowed);
+        order += allowed ? 'D' : 'd';
+        refusal.commit();
+        return std::vector<uint32_t>{};
+    });
+    EXPECT_TRUE(result.empty());
+    EXPECT_EQ(order, "sSkdKD");
+    EXPECT_EQ(last_terminal_reject_reason(kProgram), "structured allowed=1");
+}
+
+// A pass that ran to its end without putting anything off is not run again at all.
+TEST(ArbitraryPlaceholderPolicy, TheSecondRoundSkipsAPassThatWasRefusedForGood) {
+    std::string order;
+    const std::vector<uint32_t> dispatcher{2};
+    const auto result = recompile_with_arbitrary_placeholders({}, [&] {
+        const bool allowed = arbitrary_placeholder_retry_active();
+        order += allowed ? 'S' : 's';
+        if (!allowed) {   // nothing to wait for yet, and then the dispatcher reads such a word
+            EXPECT_FALSE(defer_dispatcher_retry());
+            order += 'd';
+            doubt_unwritten_word();
+            return std::vector<uint32_t>{};
+        }
+        if (defer_dispatcher_retry()) return std::vector<uint32_t>{};
+        order += 'D';
+        return dispatcher;
+    });
+    EXPECT_EQ(result, dispatcher);
+    EXPECT_EQ(order, "sdSSD");
+}
+
+// Another layout of a pixel program does not supply a word that no path wrote.
+TEST(ArbitraryPlaceholderPolicy, OtherLayoutsWaitForTheRetry) {
+    const std::vector<uint32_t> retried{1}, layout{2};
+    for (const bool retry_works : {true, false}) {
+        std::string order;
+        const auto result = recompile_with_arbitrary_placeholders({}, [&] {
+            SpirvCompute b;
+            const bool allowed = admit_arbitrary_placeholder_read(
+                b, 7, ArbitraryPlaceholderRead::FreshMask, roots(PlaceholderOrigin::Unloaded));
+            order += allowed ? 'U' : 'u';
+            if (allowed && retry_works) return retried;
+            if (defer_other_routes()) return std::vector<uint32_t>{};
+            order += allowed ? 'L' : 'l';
+            return allowed ? std::vector<uint32_t>{} : layout;
+        });
+        EXPECT_EQ(result, retry_works ? retried : layout);
+        EXPECT_EQ(order, retry_works ? "uU" : "uULul");
+    }
+}
+
 TEST(ArbitraryPlaceholderPolicy, OneChangedLaunchOrSpillRootKeepsTheReadRefused) {
     for (auto kind : {PlaceholderOrigin::LaunchInput, PlaceholderOrigin::Spill}) {
         unsigned attempts = 0;

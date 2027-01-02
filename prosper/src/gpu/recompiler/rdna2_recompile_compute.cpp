@@ -671,6 +671,9 @@ struct ComputeConstantFoldAttempt {
     bool changed = false;
     bool missing_mask_words = false;
     bool missing_scalar_publication = false;
+    // spilled_mask_bool_halves would have changed something before the refusal. Where nothing asked
+    // for it, that attempt is this one again. True also where the emitter did not get to say.
+    bool bool_halves_differ = true;
     // The structured emitter refused a program with branches that nothing offered to the dispatcher.
     bool dispatcher_untried = false;
 };
@@ -719,10 +722,16 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                       kMaskWordsByBallot);
     ComputeConstantFoldAttempt fold_attempt;
     RecompileDiagnosticAttempt refusal;
-    std::vector<uint32_t> module = recompile_compute_original_routes(
-        code, dwords, rt, config, diagnostic, entry, fold_attempt);
+    std::vector<uint32_t> module;
+    if (const StructuredRefusal* const known = known_structured_refusal()) {
+        fold_attempt.dispatcher_untried = known->dispatcher_untried;
+        refusal.say_again(known->diagnostics);
+    } else {
+        module = recompile_compute_original_routes(code, dwords, rt, config, diagnostic, entry,
+                                                   fold_attempt);
+    }
     if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher &&
-        defer_dispatcher_retry())
+        defer_dispatcher_retry({fold_attempt.dispatcher_untried, refusal.records()}))
         return module;
     // The dispatcher proves every input, mask and vote on its own and holds state the structured
     // emitter cannot join. Only a refused program gets here, so no accepted module changes.
@@ -872,7 +881,8 @@ std::vector<uint32_t> recompile_compute_original_routes(
     // refused program is retried, so every module accepted today is unchanged.
     std::vector<uint32_t> bool_half_module;
     if (module.empty() && !fold_retry && !config.force_exchange_dispatcher &&
-        config.wave_size == 64 && config.native_subgroup_size == 64) {
+        fold_attempt.bool_halves_differ && config.wave_size == 64 &&
+        config.native_subgroup_size == 64) {
         RecompileDiagnosticAttempt bool_half_diagnostics;
         bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
                                                   {.spilled_mask_bool_halves = true});
@@ -1341,6 +1351,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         if (store_loop_data_retry && b.compute_store_loop_data_retry)
             *store_loop_data_retry = b.saved_mask_original_words;
         if (fold_attempt) {
+            fold_attempt->bool_halves_differ = b.bool_halves_differ;
             fold_attempt->dispatcher_untried =
                 !b.dispatcher_entered && !config.force_exchange_dispatcher &&
                 (b.stage_reject_reason == kWqmNeedsTheOtherLanes ||

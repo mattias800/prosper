@@ -720,8 +720,11 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     // The #5175 retry spills a half of a saved-mask instance as the pair's Bool: the high
     // half is typed MaskHi, and a reload of either half from such a slot is a proven half
     // published on emit_alu's EXEC-half alias route (below).
-    const int half =
-        track_spilled_halves && b.spilled_mask_bool_halves ? spilled_slot_half(halves, in) : -1;
+    int half = track_spilled_halves ? spilled_slot_half(halves, in) : -1;
+    if (half >= 0 && !b.spilled_mask_bool_halves) {
+        b.bool_halves_differ = true;
+        half = -1;
+    }
     const int slot_vgpr = in.opcode == 0x361 ? in.dst.value : in.src[0].value;
     const auto slot = slot_domains.find({slot_vgpr, in.src[1].value});
     const bool proven_reload =

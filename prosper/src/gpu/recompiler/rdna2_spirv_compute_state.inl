@@ -472,6 +472,7 @@
     // recompile_compute's #5175 retry: spill each half of a saved-mask instance as the pair's
     // Bool and reload it as a proven half, so a producer without physical words need not have them.
     bool spilled_mask_bool_halves = false;
+    mutable bool bool_halves_differ = false;   // it is off, and was asked for where it counts
     // This attempt takes the dwords of a wave mask by ballot wherever they are wanted
     // (mask_gives_words).
     bool mask_words_by_ballot = false;
