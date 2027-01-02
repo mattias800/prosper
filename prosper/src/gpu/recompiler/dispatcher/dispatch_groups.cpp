@@ -1,4 +1,5 @@
 // dispatch_groups.cpp -- which blocks share one switch case, and what each case reads and writes.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -121,8 +122,7 @@ DispatchGroups plan_groups(const SpirvCompute& b, const std::vector<Rdna2Inst>& 
         const uint32_t lo = blocks.starts[block];
         const uint32_t hi =
             block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
+        for (const auto& in : instructions_in(ins, lo, hi)) {
             synchronized_block[block] =
                 synchronized_block[block] ||
                 is_synchronized(in, services, recognize, quad_or, packet_raw_masks);

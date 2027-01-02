@@ -6,6 +6,7 @@
 
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
 #include <atomic>
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -419,8 +420,7 @@ inline bool specialize_pcrel_dispatch(std::vector<Rdna2Inst>& ins, const PcrelDi
     }
 
     uint32_t selected_end = info.merge_pc;
-    for (const auto& in : ins) {
-        if (in.pc < selected_target || in.pc >= info.merge_pc) continue;
+    for (const auto& in : instructions_in(ins, selected_target, info.merge_pc)) {
         if (in.fmt != Rdna2Format::SOPP || in.opcode != 0x02) continue;
         // Internal forward branches and loop back-edges remain in the selected routine and are
         // validated/structured by emit_body. Only the compiler's route terminator jumps to the

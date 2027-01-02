@@ -1,4 +1,5 @@
 // Remaining lanes share a counter ordinal; DATA CMPX may leave early. Scalar results die at exit.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_uniform_counter_data.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -77,8 +78,7 @@ bool uniform_counter_loop_data_boundary(const SpirvCompute& b, const std::vector
     const int counter = compare->src[0].value;
     if (!counter_entry(b, ins, loop, entry, counter)) return false;
     unsigned steps = 0;
-    for (const auto& in : ins) {
-        if (in.pc < loop.header_pc || in.pc > loop.backedge_pc) continue;
+    for (const auto& in : instructions_in(ins, loop.header_pc, loop.backedge_pc + 1)) {
         const auto& effects = rdna2_instruction_effects(in);
         if (effects.m0_relative != Rdna2M0Relative::None || in.has_dpp ||
             (effects.describes_sources() && effects.lane_flow != Rdna2LaneFlow::LaneWise &&

@@ -1,4 +1,5 @@
 // case_body.cpp -- emits one guest block, up to its terminator or the service that ends it.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
@@ -361,8 +362,7 @@ bool walk_block(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& st
     const uint32_t lo = e.plan.blocks.starts[block];
     const uint32_t hi =
         block + 1 < e.plan.blocks.starts.size() ? e.plan.blocks.starts[block + 1] : UINT32_MAX;
-    for (const auto& in : ins) {
-        if (in.pc < lo || in.pc >= hi) continue;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
         b.dispatcher_pc = in.pc;
         if (const char* gap = prepare_portable_mask_common_sources(
                 b, state, in, b.portable_mask_common_partial_entry))

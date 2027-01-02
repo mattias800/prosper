@@ -1,4 +1,5 @@
 // entry_m0_tokens.cpp -- where a saved, never-written M0 may still sit in an SGPR.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
@@ -155,8 +156,7 @@ EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegS
             const uint32_t lo = blocks.starts[block];
             const uint32_t hi =
                 block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins) {
-                if (in.pc < lo || in.pc >= hi) continue;
+            for (const auto& in : instructions_in(ins, lo, hi)) {
                 // `is_end` is skipped rather than treated as a terminator, where the whole-stream
                 // scan that builds the MAY set stops at the first one. So this walk can GEN from a
                 // save past an early `s_endpgm` that the MAY set never saw, which makes the set

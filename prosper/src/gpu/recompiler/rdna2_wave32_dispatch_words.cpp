@@ -1,3 +1,4 @@
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 #include "gpu/recompiler/rdna2_wave32_spill_words.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
@@ -129,8 +130,8 @@ bool analyze_wave32_dispatch_words(
             const uint32_t lo = starts[block];
             const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
             const Rdna2Inst* last = nullptr;
-            for (const auto& in : ins) {
-                if (in.pc < lo || in.pc >= hi || in.is_end) continue;
+            for (const auto& in : instructions_in(ins, lo, hi)) {
+                if (in.is_end) continue;
                 last = &in;
 
                 // Snapshot actual consumed word domains before an overlapping destination write.

@@ -1,4 +1,5 @@
 // dispatch_blocks.cpp -- the dispatcher's basic blocks: starts, edges and register effects.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
@@ -48,8 +49,7 @@ DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request
                           b.is_fragment_packet());
         blocks.vector_reads[block] = blocks.vector_writes[block];
         bool reads_dynamic_vector_range = false;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
+        for (const auto& in : instructions_in(ins, lo, hi)) {
             add_allocated_relative_write(in, b.allocated_vgprs, blocks.vector_writes[block],
                                          blocks.vector_reads[block]);
             for (uint32_t source = 0; source < in.n_src; ++source) {

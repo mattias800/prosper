@@ -1,4 +1,5 @@
 // Whole-CFG use queries mechanically split from rdna2_emit_cfg.cpp.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -21,14 +22,14 @@ bool has_unpersisted_b32_mask_lifetime(const std::vector<Rdna2Inst>& ins, uint32
     std::set<int> possible_mask_sources{106, 126};   // VCC_LO and EXEC_LO
     for (const auto& kv : entry.sreg_bool) possible_mask_sources.insert(kv.first);
     for (int reg : entry.sreg_bool_b32) possible_mask_sources.insert(reg);
-    for (const auto& in : ins) {
-        if (in.is_end || in.pc < lo || in.pc >= hi) continue;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
+        if (in.is_end) continue;
         for_each_scalar_write(in, [&](int base, uint32_t) {
             if (scalar_write_is_b64_mask(in, base)) possible_mask_sources.insert(base);
         });
     }
-    for (const auto& in : ins) {
-        if (in.is_end || in.pc < lo || in.pc >= hi || in.fmt != Rdna2Format::SOP1) continue;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
+        if (in.is_end || in.fmt != Rdna2Format::SOP1) continue;
         if (in.opcode == 0x09 &&
             !(wqm_has_numeric_destination(in) && wqm_has_intrinsic_numeric_source(in)))
             return true;   // only mask-domain s_wqm_b32 requires the unpersisted width state
@@ -48,8 +49,7 @@ bool has_unpersisted_b32_mask_lifetime(const std::vector<Rdna2Inst>& ins, uint32
 // and a loop-carried token has no value to seed one with. Returns the destination register (>= 0)
 // of the first such save, or -1.
 int entry_m0_save_in_range(const std::vector<Rdna2Inst>& ins, uint32_t lo, uint32_t hi) {
-    for (const auto& in : ins) {
-        if (in.pc < lo || in.pc >= hi) continue;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
         if (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
             in.src[0].kind == OperandKind::Special && in.src[0].value == 124 && in.dst.value <= 105)
             return in.dst.value;
@@ -117,8 +117,8 @@ std::optional<uint32_t> constant_m0_in(const std::vector<Rdna2Inst>& ins, uint32
                                        std::optional<uint32_t> entry) {
     bool written = false;
     std::optional<uint32_t> value = entry;
-    for (const auto& in : ins) {
-        if (in.pc < lo || in.pc >= hi || !writes_m0(in)) continue;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
+        if (!writes_m0(in)) continue;
         const auto constant = moved_constant(in);
         if (!constant || (written && constant != value)) return std::nullopt;
         value = constant;

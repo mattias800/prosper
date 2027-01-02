@@ -1,3 +1,4 @@
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_legacy_vcc_writes.hpp"
 // An EXEC phi may inherit a preheader subset only from a closed, monotonically narrowing loop.
 // Keep this code-only proof separate from the carried-value obligations checked by the emitter.
@@ -94,8 +95,7 @@ bool new_loop_admission_is_lane_local(const std::vector<Rdna2Inst>& ins, const D
     }
     // A fresh compare/SDST inside the body changes the source's domain after the snapshot.
     // Inventory every possible pair before checking reads, including overlap and backedge uses.
-    for (const auto& in : ins) {
-        if (in.pc < loop.header_pc || in.pc > loop.backedge_pc) continue;
+    for (const auto& in : instructions_in(ins, loop.header_pc, loop.backedge_pc + 1)) {
         const auto record_mask = [&](int base, uint32_t width) {
             for (uint32_t word = 0; word < width; ++word)
                 mask_words.insert(base + static_cast<int>(word));
@@ -192,8 +192,7 @@ bool scc_dead_at_exit(const std::vector<Rdna2Inst>& ins, uint32_t exit) {
 int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, bool wave64) {
     std::set<int> written;
     bool writes_scc = false;
-    for (const auto& in : ins) {
-        if (in.pc < loop.header_pc || in.pc > loop.backedge_pc) continue;
+    for (const auto& in : instructions_in(ins, loop.header_pc, loop.backedge_pc + 1)) {
         const auto record = [&](int base, uint32_t width) {
             for (uint32_t word = 0; word < width; ++word)
                 written.insert(base + static_cast<int>(word));

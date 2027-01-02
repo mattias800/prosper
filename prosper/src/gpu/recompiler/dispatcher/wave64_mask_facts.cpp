@@ -11,6 +11,7 @@
 #include "gpu/recompiler/dispatcher/wave64_mask_facts.hpp"
 
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/ir/ops/vector_carry.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -775,10 +776,9 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
 bool Wave64MaskFlow::advance_block(Wave64BlockFacts& state, uint32_t block, bool record_compare) {
     const uint32_t lo = blocks.starts[block];
     const uint32_t hi = block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-    for (auto in = std::ranges::lower_bound(ins, lo, {}, &Rdna2Inst::pc);
-         in != ins.end() && in->pc < hi; ++in) {
-        if (in->is_end) continue;
-        if (!advance(state, *in, record_compare)) return false;
+    for (const auto& in : instructions_in(ins, lo, hi)) {
+        if (in.is_end) continue;
+        if (!advance(state, in, record_compare)) return false;
     }
     return true;
 }

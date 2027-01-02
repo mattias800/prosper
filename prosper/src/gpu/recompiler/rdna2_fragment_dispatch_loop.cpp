@@ -1,5 +1,6 @@
 // Only the private dispatch continuation consumes this finite-loop proof.
 // It supplies neither an existing classifier verdict nor scalar DATA authority.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_fragment_dispatch_loop.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
@@ -39,8 +40,7 @@ bool fragment_dispatch_interior_loops_are_finite(const std::vector<Rdna2Inst>& s
         loop.header_pc <= early_out_pc || loop.backedge_pc >= gate_pc || loop.exit_pc > gate_pc)
         return false;
     const Rdna2Inst* compare = nullptr;
-    for (const auto& in : selected) {
-        if (in.pc < loop.header_pc || in.pc >= loop.exit_branch_pc) continue;
+    for (const auto& in : instructions_in(selected, loop.header_pc, loop.exit_branch_pc)) {
         if (sopp_is_noop(in)) continue;
         if (compare || in.fmt != Rdna2Format::SOPC || (in.opcode != 0x04 && in.opcode != 0x0a) ||
             in.n_src != 2)

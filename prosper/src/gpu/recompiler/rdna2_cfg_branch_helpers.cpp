@@ -1,4 +1,5 @@
 // Shared CFG branch helpers moved from rdna2_cfg_support.hpp.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <algorithm>
@@ -93,8 +94,8 @@ bool loop_contains_quad_widening(const std::vector<Rdna2Inst>& ins) {
             (branch.opcode != 0x02 && (branch.opcode < 0x04 || branch.opcode > 0x09)))
             continue;
         const uint32_t target = branch_target(branch);
-        for (const auto& in : ins)
-            if (in.pc >= target && in.pc < branch.pc && widens(in)) return true;
+        for (const auto& in : instructions_in(ins, target, branch.pc))
+            if (widens(in)) return true;
     }
     return false;
 }

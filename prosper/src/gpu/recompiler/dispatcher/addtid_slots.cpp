@@ -1,4 +1,5 @@
 // addtid_slots.cpp -- which ADDTID spill slots of a pixel shader outlive the case that spills them.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -25,8 +26,8 @@ std::map<uint32_t, std::vector<SlotAccess>> find_accesses(const std::vector<Rdna
         std::set<uint32_t> spilled;
         for (const uint32_t block : plan.groups.blocks[dispatch]) {
             const uint32_t end = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins) {
-                if (in.pc < starts[block] || in.pc >= end || addtid_spill_word(in) < 0) continue;
+            for (const auto& in : instructions_in(ins, starts[block], end)) {
+                if (addtid_spill_word(in) < 0) continue;
                 const bool spill = in.opcode == kDsOpcodeWriteAddtidB32;
                 accesses[in.literal].push_back(
                     {dispatch, in.pc, spill, spilled.contains(in.literal)});

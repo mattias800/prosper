@@ -1,4 +1,5 @@
 // See rdna2_loop_arbitrary_carry.hpp.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
 
@@ -200,8 +201,7 @@ std::set<int> retry_gate(SpirvCompute& b, const std::vector<Rdna2Inst>& ins, con
     if (!b.is_compute || proof.admitted() || loop.bottom_tested) return reads;
     // CONFIDENCE: HIGH (conservative) -- keeps the existing refusal that selects the retry.
     b.strict_loop_condition = {loop.header_pc, loop.exit_branch_pc};
-    for (const auto& in : ins) {
-        if (in.pc < loop.header_pc || in.pc >= loop.exit_branch_pc) continue;
+    for (const auto& in : instructions_in(ins, loop.header_pc, loop.exit_branch_pc)) {
         for (uint32_t source = 0; source < in.n_src; ++source)
             for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word)
                 reads.insert(in.src[source].value + static_cast<int>(word));

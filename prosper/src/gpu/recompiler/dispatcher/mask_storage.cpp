@@ -1,5 +1,6 @@
 // mask_storage.cpp -- which saved masks and spill lanes get a variable of their own, and where an
 // ordinary VGPR write ends a spill lane's lifetime.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
@@ -182,8 +183,8 @@ bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2
         const uint32_t lo = blocks.starts[block];
         const uint32_t hi =
             block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi || in.is_end) continue;
+        for (const auto& in : instructions_in(ins, lo, hi)) {
+            if (in.is_end) continue;
             if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
                 if (in.src[1].kind != OperandKind::InlineInt) {
                     add_slots_of(filled, slots, in.dst.value);

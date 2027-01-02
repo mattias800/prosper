@@ -1,4 +1,5 @@
 // overwritten_numbers.cpp -- see overwritten_numbers.hpp.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/structured/overwritten_numbers.hpp"
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -19,8 +20,7 @@ bool is_saved_mask(const RegState& rs, int reg) {
 template <typename Visit>
 void OverwrittenNumbers::visit_words(uint32_t lo, uint32_t hi, Visit&& visit) const {
     const bool pair = walk_.b.wave_size != 32;
-    for (const Rdna2Inst& in : walk_.q.ins) {
-        if (in.pc < lo || in.pc >= hi) continue;
+    for (const Rdna2Inst& in : instructions_in(walk_.q.ins, lo, hi)) {
         for_each_scalar_write(in, [&](int base, uint32_t width) {
             for (uint32_t i = 0; i < width; ++i) {
                 const int reg = base + static_cast<int>(i);
@@ -49,8 +49,7 @@ void OverwrittenNumbers::add_range(uint32_t lo, uint32_t hi, std::set<int>& carr
 void OverwrittenNumbers::prefer_masks(uint32_t lo, uint32_t hi, RegState& entry,
                                       std::set<int>& carried) {
     const auto written_as_number = [&](int reg) {
-        for (const Rdna2Inst& in : walk_.q.ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
+        for (const Rdna2Inst& in : instructions_in(walk_.q.ins, lo, hi)) {
             bool number = false;
             for_each_scalar_write(in, [&](int base, uint32_t width) {
                 if (reg < base || reg >= base + static_cast<int>(width)) return;

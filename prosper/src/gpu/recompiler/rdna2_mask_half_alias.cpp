@@ -1,4 +1,5 @@
 // See rdna2_mask_half_alias.hpp. Moved out of emit_cfg_state_machine.
+#include "gpu/recompiler/instructions_in.hpp"
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
@@ -152,8 +153,8 @@ void analyze_wave64_mask_half_aliases(
             MaskHalfState state = half_in[block];
             const uint32_t lo = starts[block];
             const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins)
-                if (in.pc >= lo && in.pc < hi && !in.is_end) transfer(state, in, /*record*/ false);
+            for (const auto& in : instructions_in(ins, lo, hi))
+                if (!in.is_end) transfer(state, in, /*record*/ false);
             for (uint32_t successor : successors[block]) {
                 if (!half_reachable[successor]) {
                     half_reachable[successor] = true;
@@ -180,8 +181,8 @@ void analyze_wave64_mask_half_aliases(
             MaskHalfState state = half_in[block];
             const uint32_t lo = starts[block];
             const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins)
-                if (in.pc >= lo && in.pc < hi && !in.is_end) transfer(state, in, /*record*/ true);
+            for (const auto& in : instructions_in(ins, lo, hi))
+                if (!in.is_end) transfer(state, in, /*record*/ true);
         }
     }
 }
