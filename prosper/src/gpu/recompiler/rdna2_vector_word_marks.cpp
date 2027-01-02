@@ -322,7 +322,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
 }   // namespace
 
 const LoopRoots& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
-                                               uint32_t exec) {
+                                      uint32_t exec) {
     if (const auto* current = current_word_roots(rs, marks, exec)) return *current;
     if (marks.scoped_complete_word && marks.outside_exec &&
         exec_within(rs, exec, marks.outside_exec))
@@ -515,9 +515,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         bool hard_address = false, arbitrary_address = false;
         LoopRoots roots;
         const auto missing_address = [&] { hard_address = true; };
-        const auto add_roots = [&](const LoopRoots& more) {
-            roots.insert(more);
-        };
+        const auto add_roots = [&](const LoopRoots& more) { roots.insert(more); };
         const auto address_word = [&](int reg) {
             const auto value = rs.vreg.find(reg);
             const auto source = vector_word(rs, reg);
@@ -618,8 +616,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
             auto read = vector_word(rs, in.src[source].value + static_cast<int>(word));
             if (source == 1 && taken_known) {   // the lanes that take it owe what they found there
-                const LoopRoots owed =
-                    source_roots_in_exec(rs, read, select_condition(rs, in));
+                const LoopRoots owed = source_roots_in_exec(rs, read, select_condition(rs, in));
                 read = {};
                 read.placeholder = !owed.empty();
                 read.blanket_roots = owed;
@@ -992,8 +989,7 @@ namespace {
 // every lane a register of the range holds the source or its old word. With a defined index and a
 // source defined in EXEC it misses exactly the lanes it missed before. The loop obligations of both
 // come back here to be owed by the register; nullopt when either is not defined.
-std::optional<LoopRoots> indexed_write_roots(const RegState& rs,
-                                                      const ScalarSourceMarks& source) {
+std::optional<LoopRoots> indexed_write_roots(const RegState& rs, const ScalarSourceMarks& source) {
     if (!rs.sreg.contains(124) || !vector_word_defined_in_exec(rs, source, rs.exec))
         return std::nullopt;
     auto roots = source_roots_in_exec(rs, source, rs.exec);
@@ -1011,8 +1007,7 @@ ScalarSourceMarks with_loop_roots(ScalarSourceMarks marks, const LoopRoots& root
     if (roots.empty()) return marks;
     marks.placeholder = true;   // soft when the register was defined
     // Hard without a known owner and not arbitrary: no lane is claimed, so none owes anything.
-    if (!marks.hard || marks.outside_exec || marks.arbitrary)
-        marks.blanket_roots.insert(roots);
+    if (!marks.hard || marks.outside_exec || marks.arbitrary) marks.blanket_roots.insert(roots);
     if (marks.scoped_complete_word) marks.scoped_blanket_roots.insert(roots);
     return marks;
 }
@@ -1150,8 +1145,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 result.blanket_roots = roots_read();
                 if (current_roots.atomic_result)
                     result.blanket_roots.insert(current_roots.view.roots);
-                if (image_proof)
-                    result.blanket_roots.insert(rs.mimg_sources.roots);
+                if (image_proof) result.blanket_roots.insert(rs.mimg_sources.roots);
                 // CONFIDENCE: HIGH -- the second arm of a partition: EXEC = whole & ~part with
                 // part a proved subset of whole. An old word confined within part (its missing
                 // lanes lie outside a superset of part) misses no lane of part, and this write

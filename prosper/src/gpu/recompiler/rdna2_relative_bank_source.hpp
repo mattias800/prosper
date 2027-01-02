@@ -24,8 +24,8 @@ struct RelativeBankSourceProof {
     ScalarSourceMarks source;
     RelativeBankPublication publication;
 };
-using RelativeBankRootReader = const LoopRoots& (*)(const RegState&,
-                                                             const ScalarSourceMarks&, uint32_t);
+using RelativeBankRootReader = const LoopRoots& (*)(const RegState&, const ScalarSourceMarks&,
+                                                    uint32_t);
 
 std::optional<RelativeBankSourceProof> prove_relative_bank_source(const SpirvCompute& b,
                                                                   const RegState& rs,

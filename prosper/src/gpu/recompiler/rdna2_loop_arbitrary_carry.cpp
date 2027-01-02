@@ -59,7 +59,7 @@ bool settle_inner_roots(LoopRootVerdicts& verdict, const SpirvCompute& b, uint32
 // back defined there, needs nothing that is only about lanes outside an owner: the root for those
 // lanes answers for them.
 LoopRoots promise_roots(const RegState& rs, const ScalarSourceMarks& back,
-                                 const std::map<int, uint32_t>& confined, int word) {
+                        const std::map<int, uint32_t>& confined, int word) {
     LoopRoots roots = back.blanket_roots;
     const auto owner = confined.find(word);
     if (back.hard && owner != confined.end() &&

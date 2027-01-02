@@ -12,8 +12,8 @@ using namespace prosper::gpu;
 constexpr uint32_t kGetpcVcc = 0xbeea1f00u, kAddLow = 0x806aff6au, kAddHigh0 = 0x826b806bu,
                    kAddHighMinus1 = 0x826bc16bu, kSwappcNull = 0xbefd216au, kSwappcS4 = 0xbe84216au,
                    kSetpc = 0xbe80206au, kMovVccExec = 0xbeea047eu, kMovVccLoS0 = 0xbeea0300u,
-                   kReadVccLo = 0xbe80036au, kReadVccHi = 0xbe80036bu, kNop = 0xbf800000u, kAddS0 = 0x8000ff00u,
-                   kEnd = 0xbf810000u;
+                   kReadVccLo = 0xbe80036au, kReadVccHi = 0xbe80036bu, kNop = 0xbf800000u,
+                   kAddS0 = 0x8000ff00u, kEnd = 0xbf810000u;
 
 std::vector<Rdna2Inst> decoded(const std::vector<uint32_t>& words) {
     std::vector<Rdna2Inst> out;
@@ -51,21 +51,23 @@ TEST(FarJump, IsABranchOverAnyDistance) {
 }
 
 TEST(FarJump, GoesBackToo) {
-    EXPECT_EQ(branch_from({kNop, kNop, kGetpcVcc, kAddLow, static_cast<uint32_t>(-8), kAddHighMinus1,
-                           kSwappcNull, kEnd},
+    EXPECT_EQ(branch_from({kNop, kNop, kGetpcVcc, kAddLow, static_cast<uint32_t>(-8),
+                           kAddHighMinus1, kSwappcNull, kEnd},
                           6),
               1);
 }
 
 TEST(FarJump, StaysWhenTheAddressIsReadAfterwards) {
     EXPECT_EQ(branch_from(forward(2, {kReadVccLo, kEnd}), 4), -1);
-    EXPECT_EQ(branch_from(forward(2, {kMovVccLoS0, kReadVccHi, kEnd}), 4), -1) << "half of it is left";
+    EXPECT_EQ(branch_from(forward(2, {kMovVccLoS0, kReadVccHi, kEnd}), 4), -1)
+        << "half of it is left";
     EXPECT_EQ(branch_from(forward(2, {0xbf860000u, kEnd}), 4), -1) << "s_cbranch_vccz";
     EXPECT_EQ(branch_from(forward(2, {0x02000000u, kEnd}), 4), -1) << "v_cndmask_b32_e32";
     EXPECT_EQ(branch_from(forward(2, {kMovVccExec, kReadVccLo, kEnd}), 4), 7);
     EXPECT_EQ(branch_from(forward(2, {kMovVccLoS0, kReadVccLo, kMovVccExec, kEnd}), 4), 7)
         << "the half that was overwritten is read";
-    EXPECT_EQ(branch_from(forward(2, {0xb7ea0001u, kMovVccExec, kEnd}), 4), -1) << "s_addk_i32 vcc_lo, 1";
+    EXPECT_EQ(branch_from(forward(2, {0xb7ea0001u, kMovVccExec, kEnd}), 4), -1)
+        << "s_addk_i32 vcc_lo, 1";
     EXPECT_EQ(branch_from(forward(2, {0x7daa0280u, kMovVccExec, kReadVccLo, kEnd}), 4), 7)
         << "v_cmpx_ne_u32_e32 0, v1 has EXEC alone";
     EXPECT_EQ(branch_from(forward(2, {0x7daa0280u, kReadVccLo, kEnd}), 4), -1);
@@ -82,16 +84,19 @@ TEST(FarJump, StaysWhenTheAddressIsReadAfterwards) {
 
 TEST(FarJump, StaysWhenItIsNoPlainJump) {
     EXPECT_EQ(branch_from(forward(2, {kEnd}, kSwappcS4), 4), -1) << "a call";
-    EXPECT_EQ(branch_from({kGetpcVcc, kAddLow, 20u, kAddHigh0, kSwappcNull, kNop, kAddS0, 0u, kEnd}, 4),
-              6)
+    EXPECT_EQ(
+        branch_from({kGetpcVcc, kAddLow, 20u, kAddHigh0, kSwappcNull, kNop, kAddS0, 0u, kEnd}, 4),
+        6)
         << "an instruction begins there";
-    EXPECT_EQ(branch_from({kGetpcVcc, kAddLow, 24u, kAddHigh0, kSwappcNull, kNop, kAddS0, 0u, kEnd}, 4),
-              -1)
+    EXPECT_EQ(
+        branch_from({kGetpcVcc, kAddLow, 24u, kAddHigh0, kSwappcNull, kNop, kAddS0, 0u, kEnd}, 4),
+        -1)
         << "a literal";
     EXPECT_EQ(branch_from({kGetpcVcc, kAddLow, 4000u, kAddHigh0, kSwappcNull, kEnd}, 4), -1)
         << "beyond the program";
-    EXPECT_EQ(branch_from({0xbf840001u, kGetpcVcc, kAddLow, 20u, kAddHigh0, kSwappcNull, kNop, kEnd}, 5),
-              -1)
+    EXPECT_EQ(
+        branch_from({0xbf840001u, kGetpcVcc, kAddLow, 20u, kAddHigh0, kSwappcNull, kNop, kEnd}, 5),
+        -1)
         << "a branch enters behind the s_getpc";
 }
 }   // namespace

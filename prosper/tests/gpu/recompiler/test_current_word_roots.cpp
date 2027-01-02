@@ -17,8 +17,7 @@ using namespace prosper::gpu;
 constexpr uint64_t old_root = 0x100;
 constexpr uint64_t data_root = 0x101;
 constexpr uint64_t address_root = 0x102;
-const LoopRoots& read_roots(const RegState& rs, const ScalarSourceMarks& marks,
-                                     uint32_t exec) {
+const LoopRoots& read_roots(const RegState& rs, const ScalarSourceMarks& marks, uint32_t exec) {
     if (const auto* current = current_word_roots(rs, marks, exec)) return *current;
     if (marks.scoped_complete_word && marks.outside_exec &&
         exec_within(rs, exec, marks.outside_exec))

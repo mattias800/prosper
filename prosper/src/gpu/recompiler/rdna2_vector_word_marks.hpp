@@ -160,7 +160,7 @@ void retire_vector_word_roots(ScalarSourceMarks& marks, const LoopRoots& violate
 bool vector_word_defined_in_exec(const RegState& rs, const ScalarSourceMarks& marks, uint32_t exec);
 // The loop assumptions a word defined in `exec` owes for the lanes in it.
 const LoopRoots& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
-                                               uint32_t exec);
+                                      uint32_t exec);
 void begin_mimg_source_proof(RegState& rs, uint32_t pc);
 void record_mimg_source_word(RegState& rs, int reg);
 void record_mimg_address_operand(RegState& rs, const Rdna2Inst& in, uint32_t index);

@@ -19,8 +19,7 @@ std::string one_decimal(double seconds) {
 }   // namespace
 
 SlowTranslationNote::SlowTranslationNote(uint64_t program)
-    : program_(program), previous_(std::exchange(current, this)) {
-}
+    : program_(program), previous_(std::exchange(current, this)) {}
 
 SlowTranslationNote::~SlowTranslationNote() {
     current = previous_;
@@ -40,9 +39,8 @@ std::string SlowTranslationNote::text(std::chrono::duration<double> took) const 
     if (took.count() < 0.5) return {};
     std::ostringstream line;
     line << "[slow-translation] program 0x" << std::hex << program_ << std::dec << " ("
-         << instructions_ << " instructions): " << one_decimal(took.count()) << " s in "
-         << passes_ << " passes, started at" << starts_ << (passes_ > kListedPasses ? " ..." : "")
-         << " s";
+         << instructions_ << " instructions): " << one_decimal(took.count()) << " s in " << passes_
+         << " passes, started at" << starts_ << (passes_ > kListedPasses ? " ..." : "") << " s";
     return line.str();
 }
 }   // namespace prosper::gpu

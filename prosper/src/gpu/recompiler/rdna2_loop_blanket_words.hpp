@@ -61,8 +61,7 @@ void join_lane_slot_marks(RegState& rs, const std::set<LaneSlotKey>& other,
 ScalarSourceMarks scc_marks(const RegState& rs);
 
 // Adds the slots and the SCC that are defined, or assumed defined, before a loop.
-void assume_carried_slots_and_scc(const RegState& preheader,
-                                  std::map<int, LoopRoots>& carried);
+void assume_carried_slots_and_scc(const RegState& preheader, std::map<int, LoopRoots>& carried);
 // The header's marks of SCC and of every slot the loop [lo, hi) writes.
 void mark_carried_slots_and_scc(RegState& rs, const std::vector<Rdna2Inst>& ins, uint32_t lo,
                                 uint32_t hi, const std::map<int, LoopRoots>& carried);

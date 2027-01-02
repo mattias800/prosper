@@ -29,11 +29,11 @@ uint32_t SpirvCompute::buf_for_binding(uint32_t binding) {
         auto it = cbuf_var.find(binding); return it != cbuf_var.end() ? it->second : v_cbuf;
     }
 
-uint32_t SpirvCompute::cbuf_dwords(uint32_t binding) {
-    const uint32_t dwords = id();
-    put(code, Op_ArrayLength, {t_u32, dwords, buf_for_binding(binding), 0});
-    return dwords;
-}
+    uint32_t SpirvCompute::cbuf_dwords(uint32_t binding) {
+        const uint32_t dwords = id();
+        put(code, Op_ArrayLength, {t_u32, dwords, buf_for_binding(binding), 0});
+        return dwords;
+    }
 
 void SpirvCompute::mark_cbuf_coherent(uint32_t binding) {
         const uint32_t buf = buf_for_binding(binding);

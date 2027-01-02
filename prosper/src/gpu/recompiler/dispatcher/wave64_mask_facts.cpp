@@ -64,9 +64,9 @@ ScalarSourceRead scalar_source_read(const Rdna2Inst& in, uint32_t source) {
             // consume the complete four-word S#.
             if (source == 1)
                 return rdna2_mimg_is_bvh(in) ? ScalarSourceRead::Quad : ScalarSourceRead::Oct;
-            const bool storage_only_op =
-                in.opcode == 0x08 || in.opcode == 0x09 || in.opcode == 0x0f ||
-                rdna2_mimg_opcode_is_atomic(in.opcode);
+            const bool storage_only_op = in.opcode == 0x08 || in.opcode == 0x09 ||
+                                         in.opcode == 0x0f ||
+                                         rdna2_mimg_opcode_is_atomic(in.opcode);
             if (source == 2)
                 return in.opcode == 0x00 || in.opcode == 0x01 || in.opcode == 0x0e ||
                                rdna2_mimg_is_bvh(in) || storage_only_op

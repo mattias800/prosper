@@ -35,7 +35,8 @@ std::map<uint32_t, TextureTableUse> texture_table_uses(const std::vector<Rdna2In
     const DescriptorSources sources(ins, wave32);
     std::map<uint32_t, TextureTableShape> loads;
     for (size_t at = 0; at < ins.size(); ++at)
-        if (const auto shape = texture_table_shape(ins, at, wave32)) loads.emplace(ins[at].pc, *shape);
+        if (const auto shape = texture_table_shape(ins, at, wave32))
+            loads.emplace(ins[at].pc, *shape);
     for (auto use = uses.begin(); use != uses.end();) {
         auto load = loads.end();
         if (const auto pc = sources.load_of(use->first))

@@ -17,8 +17,7 @@ struct CurrentWordRootPublication {
     CurrentWordRoots view;
     bool atomic_result = false;
 };
-using WordRootReader = const LoopRoots& (*)(const RegState&, const ScalarSourceMarks&,
-                                                     uint32_t);
+using WordRootReader = const LoopRoots& (*)(const RegState&, const ScalarSourceMarks&, uint32_t);
 
 // Called after the value emitter succeeds, before the ordinary mark transfer replaces its inputs.
 // This refines roots only; it authenticates neither a missing word nor a loop route.
@@ -29,5 +28,5 @@ void retain_current_word_roots(ScalarSourceMarks& result, const RegState& rs,
                                const CurrentWordRootPublication& publication,
                                WordRootReader read_roots);
 const LoopRoots* current_word_roots(const RegState& rs, const ScalarSourceMarks& marks,
-                                             uint32_t reader);
+                                    uint32_t reader);
 }  // namespace prosper::gpu

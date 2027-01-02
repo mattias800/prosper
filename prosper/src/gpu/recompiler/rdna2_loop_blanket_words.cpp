@@ -77,8 +77,7 @@ ScalarSourceMarks scc_marks(const RegState& rs) {
     return marks;
 }
 
-void assume_carried_slots_and_scc(const RegState& preheader,
-                                  std::map<int, LoopRoots>& carried) {
+void assume_carried_slots_and_scc(const RegState& preheader, std::map<int, LoopRoots>& carried) {
     const auto assume = [&](int word, const ScalarSourceMarks& marks) {
         if (!marks.placeholder || !marks.hard) carried[word] = marks.blanket_roots;
     };

@@ -35,7 +35,7 @@ bool globally_genuine_scalar(const RegState& rs, const Rdna2Inst& in, uint32_t s
 }
 }  // namespace
 std::optional<LoopRoots> predicate_operand_roots(const RegState& rs, const Rdna2Inst& in,
-                                                          PredicateRootReader read_roots) {
+                                                 PredicateRootReader read_roots) {
     // Explicit lane-local inputs; scalar siblings must have a global proof with no roots.
     // Definedness and the EXEC gate remain with the caller. Other forms keep the legacy proof.
     if (in.fmt != Rdna2Format::VOPC || in.has_dpp || in.has_modifier || in.has_sdwa ||
@@ -60,8 +60,7 @@ std::optional<LoopRoots> predicate_operand_roots(const RegState& rs, const Rdna2
     return roots;
 }
 
-std::optional<LoopRoots> roots_of_words_defined_in_exec(const RegState& rs,
-                                                                 const Rdna2Inst& in) {
+std::optional<LoopRoots> roots_of_words_defined_in_exec(const RegState& rs, const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::VOPC || in.has_dpp || in.has_modifier || in.n_src != 2)
         return std::nullopt;
     LoopRoots roots;

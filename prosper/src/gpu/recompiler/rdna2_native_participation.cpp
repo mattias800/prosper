@@ -482,7 +482,8 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
                            (r > 0 && r < 128 && before.mask[r - 1].genuine);
             }
             if (selector.constant && *selector.constant < 64 && selector.numeric_uniform)
-                f.numeric_slots.write()[{dst, *selector.constant}] = uniform && before.numeric_common;
+                f.numeric_slots.write()[{dst, *selector.constant}] =
+                    uniform && before.numeric_common;
             else
                 for (auto& [slot, proof] : f.numeric_slots.write())
                     if (slot.first == dst) proof = false;
@@ -549,8 +550,8 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
         if (source.kind == OperandKind::VGPR && source.value >= 0 && source.value < 256 &&
             before.vector[source.value] == full && before.vector_constant[source.value] &&
             before.exec.genuine && before.exec.constant == full &&
-            !holds_slots(before, source.value) && !in.has_sdwa && !in.has_dpp &&
-            !in.has_modifier && !in.src_abs[0] && !in.src_neg[0] && !in.omod && !in.clamp)
+            !holds_slots(before, source.value) && !in.has_sdwa && !in.has_dpp && !in.has_modifier &&
+            !in.src_abs[0] && !in.src_neg[0] && !in.omod && !in.clamp)
             f.scalar[dst] = {true, true, before.vector_constant[source.value]};
     }
     return f;

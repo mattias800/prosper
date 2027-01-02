@@ -20,7 +20,9 @@ constexpr int kVcc = 106, kNull = 125;
 bool scalar(const Operand& operand) {
     return operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
 }
-bool names(const Operand& operand, int reg) { return scalar(operand) && operand.value == reg; }
+bool names(const Operand& operand, int reg) {
+    return scalar(operand) && operand.value == reg;
+}
 
 std::optional<uint32_t> constant(const Rdna2Inst& in, const Operand& operand) {
     if (operand.kind == OperandKind::Literal) return in.literal;
@@ -30,7 +32,8 @@ std::optional<uint32_t> constant(const Rdna2Inst& in, const Operand& operand) {
 
 // `reg` += constant, at whichever side the constant is.
 std::optional<uint32_t> adds_to(const Rdna2Inst& in, uint32_t opcode, int reg) {
-    if (in.fmt != Rdna2Format::SOP2 || in.opcode != opcode || !names(in.dst, reg)) return std::nullopt;
+    if (in.fmt != Rdna2Format::SOP2 || in.opcode != opcode || !names(in.dst, reg))
+        return std::nullopt;
     if (names(in.src[0], reg)) return constant(in, in.src[1]);
     if (names(in.src[1], reg)) return constant(in, in.src[0]);
     return std::nullopt;
@@ -43,9 +46,8 @@ struct FarJump {
 };
 
 std::optional<size_t> instruction_at(std::span<const Rdna2Inst> ins, int64_t pc) {
-    const auto found = std::ranges::lower_bound(ins, pc, {}, [](const Rdna2Inst& in) {
-        return static_cast<int64_t>(in.pc);
-    });
+    const auto found = std::ranges::lower_bound(
+        ins, pc, {}, [](const Rdna2Inst& in) { return static_cast<int64_t>(in.pc); });
     if (found == ins.end() || static_cast<int64_t>(found->pc) != pc) return std::nullopt;
     return static_cast<size_t>(found - ins.begin());
 }
@@ -146,8 +148,8 @@ Touch touch(const Rdna2Inst& in, int pair) {
 }
 
 // Whether any path from `from` reads the address or the carry before it is overwritten.
-bool left_behind_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> jumps, size_t from,
-                       int pair) {
+bool left_behind_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> jumps,
+                           size_t from, int pair) {
     std::vector<uint8_t> seen(ins.size());   // bit n: was here with the words of mask n
     std::vector<std::pair<size_t, uint32_t>> open{{from, kLeft}};
     const auto go = [&](size_t to, uint32_t left) {
@@ -160,8 +162,10 @@ bool left_behind_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJu
         seen[at] |= static_cast<uint8_t>(1u << held);
         const auto jump = std::ranges::find(jumps, at, &FarJump::at);
         if (jump != jumps.end()) {
-            if (jump->pair + 1 < pair || jump->pair > pair + 1) go(jump->target, held & ~kCarry);
-            else if (jump->pair != pair) return true;
+            if (jump->pair + 1 < pair || jump->pair > pair + 1)
+                go(jump->target, held & ~kCarry);
+            else if (jump->pair != pair)
+                return true;
             continue;   // one that makes its own address in the pair ends this one
         }
         const Rdna2Inst& in = ins[at];
@@ -201,7 +205,9 @@ void resolve_far_jumps(std::vector<Rdna2Inst>& all, size_t first) {
         if (const auto jump = far_jump_at(ins, at)) jumps.push_back(*jump);
     if (jumps.empty()) return;
     const auto entered = [&](const FarJump& jump) {
-        const auto inside = [&](size_t target) { return target > jump.at && target <= jump.at + 3; };
+        const auto inside = [&](size_t target) {
+            return target > jump.at && target <= jump.at + 3;
+        };
         return std::ranges::any_of(jumps, inside, &FarJump::target) ||
                std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
                    if (!sopp_is_branch(in)) return false;

@@ -827,7 +827,8 @@ inline void join_merge_scc_and_slots(RegState& rs, const MergeEdgeMarks& other) 
         join_vector_word_marks(rs.vreg_source_marks, other.vectors, &rs);
     }
     rs.vector_full_exec = rs.vector_full_exec && other.vector_full_exec;
-    rs.unavailable_saved_mask_words.insert(other.unavailable_saved_mask_words.begin(), other.unavailable_saved_mask_words.end());
+    rs.unavailable_saved_mask_words.insert(other.unavailable_saved_mask_words.begin(),
+                                           other.unavailable_saved_mask_words.end());
     const bool scc_hard = ((rs.scc_merge_placeholder || !rs.scc) && rs.scc_loop_blanket.empty()) ||
                           (other.scc && other.scc_blanket.empty());
     if (scc_hard)

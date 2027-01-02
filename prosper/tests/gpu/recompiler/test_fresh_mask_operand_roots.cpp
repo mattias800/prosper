@@ -201,8 +201,7 @@ struct DistinctOwners {
         compare = rdna2_decode_one(&word, 1);
     }
 };
-const LoopRoots& test_roots(const RegState&, const ScalarSourceMarks& marks,
-                                     uint32_t exec) {
+const LoopRoots& test_roots(const RegState&, const ScalarSourceMarks& marks, uint32_t exec) {
     return marks.scoped_complete_word && marks.outside_exec == exec ? marks.scoped_blanket_roots
                                                                     : marks.blanket_roots;
 }

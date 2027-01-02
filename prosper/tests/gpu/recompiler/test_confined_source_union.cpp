@@ -509,7 +509,7 @@ TEST(ConditionalWordPublication, ACompleteWriteRetiresOnlyItsUnreadOldRoot) {
     EXPECT_FALSE(marks.hard) << "the original global conditional proof must survive";
     EXPECT_EQ(marks.outside_exec, e.rs.exec);
     EXPECT_EQ(marks.blanket_roots, (LoopRoots{blanket_root(0, kVectorBlanketBase + 6),
-                                                       blanket_root(0, kVectorBlanketBase + 7)}));
+                                              blanket_root(0, kVectorBlanketBase + 7)}));
     ASSERT_TRUE(e.defined(compare6));
     EXPECT_FALSE(e.b.loop_blanket_roots_read.contains(blanket_root(0, kVectorBlanketBase + 6)));
     EXPECT_TRUE(e.b.loop_blanket_roots_read.contains(blanket_root(0, kVectorBlanketBase + 7)));

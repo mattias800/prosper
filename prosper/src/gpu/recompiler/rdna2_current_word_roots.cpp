@@ -29,8 +29,7 @@ bool original_instruction(const Rdna2Inst& in) {
     return decoded == in;
 }
 
-bool data_word_roots(const RegState& rs, int reg, LoopRoots& roots,
-                     WordRootReader read_roots) {
+bool data_word_roots(const RegState& rs, int reg, LoopRoots& roots, WordRootReader read_roots) {
     const auto value = rs.vreg.find(reg);
     if (reg < 0 || reg > 255 || value == rs.vreg.end() || !value->second) return false;
     const auto mark = rs.vreg_source_marks.find(reg);
@@ -124,7 +123,7 @@ void retain_current_word_roots(ScalarSourceMarks& result, const RegState& rs,
 }
 
 const LoopRoots* current_word_roots(const RegState& rs, const ScalarSourceMarks& marks,
-                                             uint32_t reader) {
+                                    uint32_t reader) {
     if (!marks.scoped_complete_word || !marks.current_roots || !marks.current_roots->exec ||
         !reader || !vector_word_defined_in_exec(rs, marks, reader) ||
         !exec_within(rs, reader, marks.current_roots->exec))
