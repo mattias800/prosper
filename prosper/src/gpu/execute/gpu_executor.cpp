@@ -1625,7 +1625,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             resource.table_index_count == 0u;
         compiled.atomic_x2_record_count =
             atomic_x2_exact_admission ? resource.atomic_x2_record_count : 0u;
-        compiled.scalar_buffer_dword_count = resource.scalar_buffer_dword_count;
+        compiled.scalar_buffer_bounded = resource.scalar_buffer_dword_count != 0;
         compiled.scalar_buffer_contract_valid =
             !resource.scalar_buffer_dword_count ||
             shader_resource_buffer_binding_bytes(resource) != 0u;

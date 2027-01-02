@@ -16,15 +16,15 @@
 namespace prosper::gpu {
 namespace {
 
-bool any_in(const std::set<uint64_t>& roots, const std::set<uint64_t>& set) {
+bool any_in(const LoopRoots& roots, const LoopRoots& set) {
     return std::any_of(roots.begin(), roots.end(),
                        [&](uint64_t root) { return set.contains(root); });
 }
 
-using OwedRoots = std::map<uint64_t, std::set<uint64_t>>;
+using OwedRoots = std::map<uint64_t, LoopRoots>;
 
 // Reading a word reads what its assumption owes.
-void add_owed_roots(std::set<uint64_t>& roots, const OwedRoots& owed) {
+void add_owed_roots(LoopRoots& roots, const OwedRoots& owed) {
     std::vector<uint64_t> open(roots.begin(), roots.end());
     while (!open.empty()) {
         const auto owes = owed.find(open.back());
@@ -58,20 +58,20 @@ bool settle_inner_roots(LoopRootVerdicts& verdict, const SpirvCompute& b, uint32
 // What the header's promise about `word` rests on. A word it called defined inside an owner, brought
 // back defined there, needs nothing that is only about lanes outside an owner: the root for those
 // lanes answers for them.
-std::set<uint64_t> promise_roots(const RegState& rs, const ScalarSourceMarks& back,
+LoopRoots promise_roots(const RegState& rs, const ScalarSourceMarks& back,
                                  const std::map<int, uint32_t>& confined, int word) {
-    std::set<uint64_t> roots = back.blanket_roots;
+    LoopRoots roots = back.blanket_roots;
     const auto owner = confined.find(word);
     if (back.hard && owner != confined.end() &&
         vector_word_defined_in_exec(rs, back, owner->second))
-        std::erase_if(roots, arbitrary_outside_root);
+        erase_if(roots, arbitrary_outside_root);
     return roots;
 }
 
 }   // namespace
 
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
-                                    const std::map<int, std::set<uint64_t>>& carried,
+                                    const std::map<int, LoopRoots>& carried,
                                     const std::map<int, uint32_t>& confined,
                                     const std::set<int>& arbitrary, bool weak_allowed,
                                     const std::map<int, ScalarSourceMarks>& backedge) {
@@ -87,8 +87,8 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
         auto& owed = b.loop_blanket_roots_owed[root];
         const auto roots = arbitrary_outside_root(root) ? back.blanket_roots
                                                         : promise_roots(rs, back, confined, word);
-        owed.insert(roots.begin(), roots.end());
-        owed.insert(back.scoped_blanket_roots.begin(), back.scoped_blanket_roots.end());
+        owed.insert(roots);
+        owed.insert(back.scoped_blanket_roots);
         owed.erase(root);
         if (owed.empty()) b.loop_blanket_roots_owed.erase(root);
     }
@@ -148,22 +148,22 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
     return verdict;
 }
 
-void strip_arbitrary_outside_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated) {
+void strip_arbitrary_outside_roots(ScalarSourceMarks& marks, const LoopRoots& violated) {
     bool broken = false;
     const auto drop = [&](uint64_t root) {
         const bool hit = arbitrary_outside_root(root) && violated.contains(root);
         broken = broken || hit;
         return hit;
     };
-    std::erase_if(marks.blanket_roots, drop);
-    std::erase_if(marks.scoped_blanket_roots, drop);
+    erase_if(marks.blanket_roots, drop);
+    erase_if(marks.scoped_blanket_roots, drop);
     if (!broken) return;
     // The lanes outside an owner may be hard after all; the owner's own proof is untouched.
     marks.arbitrary = false;
     if (marks.hard && !marks.outside_exec) marks.blanket_roots.clear();
 }
 
-void weaken_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& weak) {
+void weaken_vector_word_roots(ScalarSourceMarks& marks, const LoopRoots& weak) {
     if (!marks.placeholder || !any_in(marks.blanket_roots, weak)) return;
     if (marks.hard && !marks.outside_exec) return;   // already hard, or arbitrary with obligations
     // CONFIDENCE: MED -- a soft mark's lanes were defined under the roots, now defined or
@@ -177,8 +177,7 @@ void weaken_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>
     marks.arbitrary = arbitrary;
     marks.outside_exec = 0;
     marks.scoped_complete_word = false;
-    marks.blanket_roots.insert(marks.scoped_blanket_roots.begin(),
-                               marks.scoped_blanket_roots.end());
+    marks.blanket_roots.insert(marks.scoped_blanket_roots);
     marks.scoped_blanket_roots.clear();
     if (!arbitrary) marks.blanket_roots.clear();
 }

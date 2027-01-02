@@ -2,6 +2,7 @@
 // Internal compiler facts only; these marks grant no entry/register or memory authority.
 #pragma once
 
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <cstdint>
@@ -23,7 +24,7 @@ struct ScalarSourceMarks {
     bool hard = false;
     // Loop-header assumptions, including the per-iteration validity of an EXEC-confined word.
     // A hard word remains unavailable outside its owner even when these assumptions hold.
-    std::set<uint64_t> blanket_roots;
+    LoopRoots blanket_roots;
     // A complete writer proved its active lanes under this immutable EXEC value. Hard marks have
     // missing lanes only outside it; soft marks also retain their global conditional proof above.
     uint32_t outside_exec = 0;
@@ -33,7 +34,7 @@ struct ScalarSourceMarks {
     // The owner's active domain depends only on these source roots, while its
     // global blanket_roots may additionally depend on the inactive old generation. Hard marks
     // without this independent proof carry their active-domain obligations in blanket_roots.
-    std::set<uint64_t> scoped_blanket_roots;
+    LoopRoots scoped_blanket_roots;
     // #5174 / #5185: no lane of this HARD mark holds a value whose hardware counterpart is real
     // but unknown to prosper. Every lane that is not defined holds an ARBITRARY value: the launch
     // value of a VGPR the stage's explicit launch inventory (rdna2_launch_vgprs) says hardware does
@@ -67,7 +68,7 @@ struct MimgSourceProof {
     // `defined`, which this address may fail while its result is still arbitrary.
     bool no_hard = false;
     std::set<int> words;
-    std::set<uint64_t> roots;
+    LoopRoots roots;
 };
 
 // One successful native Input publication, consumed by its own instruction's mark transfer.
@@ -155,10 +156,10 @@ void join_vector_word_marks(VectorWordMarks& into, const VectorWordMarks& other,
 // that is provable from the empty EXEC (#5174 case c), before join_vector_word_marks meets them.
 void confine_execz_skip_marks(const RegState& rs, VectorWordMarks& skipped,
                               const VectorWordMarks& taken, uint32_t empty_exec);
-void retire_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated);
+void retire_vector_word_roots(ScalarSourceMarks& marks, const LoopRoots& violated);
 bool vector_word_defined_in_exec(const RegState& rs, const ScalarSourceMarks& marks, uint32_t exec);
 // The loop assumptions a word defined in `exec` owes for the lanes in it.
-const std::set<uint64_t>& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
+const LoopRoots& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
                                                uint32_t exec);
 void begin_mimg_source_proof(RegState& rs, uint32_t pc);
 void record_mimg_source_word(RegState& rs, int reg);
@@ -169,7 +170,7 @@ int mimg_address_vgpr(RegState& rs, const Rdna2Inst& in, uint32_t index);
 // unconfined arbitrary preheader word, whose back edge must bring in no hard lane. No word in
 // `no_arbitrary` keeps it.
 void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, uint32_t lo,
-                              uint32_t hi, std::map<int, std::set<uint64_t>>& carried,
+                              uint32_t hi, std::map<int, LoopRoots>& carried,
                               std::map<int, uint32_t>& confined, std::set<int>* arbitrary = nullptr,
                               const std::set<int>& no_arbitrary = {});
 // What a carried word (rdna2_loop_blanket_words.hpp) holds in `rs`.

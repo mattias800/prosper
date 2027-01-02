@@ -1,3 +1,4 @@
+#include "gpu/recompiler/loop_roots.hpp"
 #include <string>
 #include <memory>
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -569,7 +570,7 @@ uint32_t scalar_alu_source_words(const Rdna2Inst& in,
 inline bool scalar_words_projectable(const SpirvCompute& b, const RegState& rs, int reg,
                                      int words) {
     if (!(b.is_compute || b.is_fragment) || (b.wave_size != 64 && b.wave_size != 32)) return true;
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     for (int r = reg; r < reg + words; ++r) {
         // A direct-descriptor word in sreg_input, or a copy of one, is real driver data: the
         // exemption lives where absence is decided (sreg_word_may_be_fabricated).
@@ -577,11 +578,11 @@ inline bool scalar_words_projectable(const SpirvCompute& b, const RegState& rs, 
             const auto blanket = rs.sreg_loop_blanket.find(r);
             if (blanket == rs.sreg_loop_blanket.end()) return false;
             // admitted on loop-header assumptions, which each loop's back edge checks
-            roots.insert(blanket->second.begin(), blanket->second.end());
+            roots.insert(blanket->second);
         }
         if (b.is_fragment && rs.sreg_memory_pattern.contains(r)) return false;
     }
-    b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
+    b.loop_blanket_roots_read.insert(roots);
     return true;
 }
 
@@ -661,7 +662,7 @@ struct VccMaskViewDrop {
     RegState& rs;
     int untouched_b32_word = -1;
     bool on = false;
-    std::set<uint64_t> projection_roots;
+    LoopRoots projection_roots;
     VccMaskViewDrop(SpirvCompute& builder, RegState& state) : b(builder), rs(state) {}
     VccMaskViewDrop(const VccMaskViewDrop&) = delete;
     VccMaskViewDrop& operator=(const VccMaskViewDrop&) = delete;
@@ -676,7 +677,7 @@ struct VccMaskViewDrop {
         // when lowering actually publishes a mask; actual source-mask reads charge their
         // own roots during lowering and are never rolled back here.
         if (rs.vcc || rs.sreg_bool.contains(106) || rs.sreg_bool.contains(107))
-            b.loop_blanket_roots_read.insert(projection_roots.begin(), projection_roots.end());
+            b.loop_blanket_roots_read.insert(projection_roots);
     }
 };
 
@@ -709,21 +710,17 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
     }
     if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2) return false;
     const auto roots_before =
-        scalar_mask_write_is_vcc_only(in) ? b.loop_blanket_roots_read : std::set<uint64_t>{};
+        scalar_mask_write_is_vcc_only(in) ? b.loop_blanket_roots_read : LoopRoots{};
     const bool projectable = scalar_data_sources_projectable_into_mask(b, rs, in);
     if (scalar_mask_write_is_vcc_only(in)) {
         // This preflight does not know whether the selected route will publish a mask
         // or keep VCC as numeric scratch. Keep only its newly introduced obligations
         // provisional. Existing obligations, and later real mask reads, stay committed.
-        for (auto root = b.loop_blanket_roots_read.begin();
-             root != b.loop_blanket_roots_read.end();) {
-            if (!roots_before.contains(*root)) {
-                drop.projection_roots.insert(*root);
-                root = b.loop_blanket_roots_read.erase(root);
-            } else {
-                ++root;
-            }
-        }
+        erase_if(b.loop_blanket_roots_read, [&](uint64_t root) {
+            if (roots_before.contains(root)) return false;
+            drop.projection_roots.insert(root);
+            return true;
+        });
     }
     if (projectable) return false;
     if (b.wave_size == 64 && scalar_write_width(in) == 2 && admit_arbitrary_scalar_mask(b, rs, in))
@@ -746,7 +743,7 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
 // (`s_and_b32 vcc_lo, counter, 1`) are data in every lap, not a lane mask.
 inline bool scalar_words_defined_in_loop(const SpirvCompute& b, const RegState& rs,
                                          std::initializer_list<Operand> operands) {
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     for (const Operand& operand : operands) {
         if (b32_source_word_defined(rs, operand)) continue;
         const bool is_word =
@@ -754,9 +751,9 @@ inline bool scalar_words_defined_in_loop(const SpirvCompute& b, const RegState& 
             (operand.kind == OperandKind::Special && operand.value >= 106 && operand.value <= 124);
         if (!is_word || !sreg_word_blanket_only(rs, operand.value)) return false;
         const auto& assumed = rs.sreg_loop_blanket.at(operand.value);
-        roots.insert(assumed.begin(), assumed.end());
+        roots.insert(assumed);
     }
-    b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
+    b.loop_blanket_roots_read.insert(roots);
     return true;
 }
 

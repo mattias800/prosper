@@ -34,14 +34,14 @@ bool globally_genuine_scalar(const RegState& rs, const Rdna2Inst& in, uint32_t s
     return true;
 }
 }  // namespace
-std::optional<std::set<uint64_t>> predicate_operand_roots(const RegState& rs, const Rdna2Inst& in,
+std::optional<LoopRoots> predicate_operand_roots(const RegState& rs, const Rdna2Inst& in,
                                                           PredicateRootReader read_roots) {
     // Explicit lane-local inputs; scalar siblings must have a global proof with no roots.
     // Definedness and the EXEC gate remain with the caller. Other forms keep the legacy proof.
     if (in.fmt != Rdna2Format::VOPC || in.has_dpp || in.has_modifier || in.has_sdwa ||
         in.n_src != 2 || !read_roots)
         return std::nullopt;
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     for (uint32_t k = 0; k < 2; ++k) {
         if (in.src[k].kind != OperandKind::VGPR) {
             if (!globally_genuine_scalar(rs, in, k)) return std::nullopt;
@@ -54,21 +54,21 @@ std::optional<std::set<uint64_t>> predicate_operand_roots(const RegState& rs, co
             const auto source = rs.vreg_source_marks.find(in.src[k].value + static_cast<int>(word));
             if (source == rs.vreg_source_marks.end()) continue;
             const auto& current = read_roots(rs, source->second, rs.exec);
-            roots.insert(current.begin(), current.end());
+            roots.insert(current);
         }
     }
     return roots;
 }
 
-std::optional<std::set<uint64_t>> roots_of_words_defined_in_exec(const RegState& rs,
+std::optional<LoopRoots> roots_of_words_defined_in_exec(const RegState& rs,
                                                                  const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::VOPC || in.has_dpp || in.has_modifier || in.n_src != 2)
         return std::nullopt;
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     const auto defined = [&](const ScalarSourceMarks& marks) {
         if (!vector_word_defined_in_exec(rs, marks, rs.exec)) return false;
         const auto& owed = source_roots_in_exec(rs, marks, rs.exec);
-        roots.insert(owed.begin(), owed.end());
+        roots.insert(owed);
         return true;
     };
     for (uint32_t k = 0; k < 2; ++k) {

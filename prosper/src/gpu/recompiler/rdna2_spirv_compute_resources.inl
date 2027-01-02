@@ -371,6 +371,9 @@
     uint32_t cbuf_load_impl(uint32_t idx, uint32_t binding, bool coherent_access);
     // A guest load. In the relocation carrier's binding it ends where the guest's records end.
     uint32_t cbuf_load(uint32_t idx, uint32_t binding = 2, bool coherent_access = false);
+    // The dwords that are bound to `binding`, asked at run time. For a guest buffer that is its size: both
+    // renderers bind what the descriptor says, or the part of it that the guest has mapped.
+    uint32_t cbuf_dwords(uint32_t binding);
     // A load of the carrier's own directories and copied bytes, at any index in its binding.
     uint32_t relocation_carrier_load(uint32_t idx);
     struct U64PairAdd {

@@ -108,7 +108,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
         const auto word = rs.vreg_source_marks.find(in.src[0].value);
         defined.blanket_roots = source_roots_in_exec(
             rs, word != rs.vreg_source_marks.end() ? word->second : marks, rs.exec);
-        std::erase_if(defined.blanket_roots, arbitrary_outside_root);
+        erase_if(defined.blanket_roots, arbitrary_outside_root);
         defined.placeholder = !defined.blanket_roots.empty();
         defined.memory = marks.memory;
         marks = std::move(defined);
@@ -227,7 +227,7 @@ SavedB64MaskSnapshot snapshot_saved_b64_masks(SpirvCompute& b, const RegState& r
         auto& roots = snapshot.source_marks.blanket_roots;
         b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
         // Scalar roots cannot hold weakly; retire their address-only dependencies as before.
-        std::erase_if(roots, [](uint64_t root) {
+        erase_if(roots, [](uint64_t root) {
             return !vector_blanket_word(static_cast<int>(root & 0xffffu));
         });
         if (!roots.empty()) snapshot.source_marks.placeholder = true;

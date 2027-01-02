@@ -372,8 +372,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     }
     auto bounded_cbuf_load = [&](uint32_t dword_index) {
         if (!scalar_bound_known) return b.cbuf_load(dword_index, binding);
-        if (scalar_bound_dwords == 0u) return b.uconst(0u);
-        const uint32_t in_bounds = b.ucmp(Op_ULessThan, dword_index, b.uconst(scalar_bound_dwords));
+        // The bound is asked of the binding, not compiled in: a buffer that grows from frame to frame would
+        // need a translation of the whole program for every size (007 First Light, seconds each).
+        const uint32_t in_bounds = b.ucmp(Op_ULessThan, dword_index, b.cbuf_dwords(binding));
         const uint32_t safe_index = b.sel(in_bounds, dword_index, b.uconst(0u));
         const uint32_t loaded = b.cbuf_load(safe_index, binding);
         return b.sel(in_bounds, loaded, b.uconst(0u));

@@ -1,3 +1,4 @@
+#include "gpu/recompiler/loop_roots.hpp"
 #include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_legacy_vcc_writes.hpp"
@@ -275,6 +276,7 @@ enum : uint32_t {
     Op_Load = 61,
     Op_Store = 62,
     Op_AccessChain = 65,
+    Op_ArrayLength = 68,
     Op_Decorate = 71,
     Op_MemberDecorate = 72,
     Op_ConvertFToU = 109,
@@ -737,7 +739,7 @@ inline bool scalar_reads_scc(const Rdna2Inst& in) {
 // same header assumptions).
 inline void join_merge_placeholder(RegState& rs, int r, bool either_edge_fabricated,
                                    bool other_edge_memory,
-                                   const std::set<uint64_t>* blanket_roots = nullptr) {
+                                   const LoopRoots* blanket_roots = nullptr) {
     const std::string before = scalar_word_state(rs, r);
     rs.sreg_exec_scopes.erase(r);
     if (either_edge_fabricated)
@@ -756,12 +758,12 @@ inline void join_merge_placeholder(RegState& rs, int r, bool either_edge_fabrica
 struct MergeEdgeMarks {
     std::set<int> fabricated;   // registers this edge may hold as a fabricated zero
     // ...of which only by a loop header's blanket mark, with its assumptions (sreg_loop_blanket)
-    std::map<int, std::set<uint64_t>> blanket;
+    std::map<int, LoopRoots> blanket;
     std::map<int, ScalarScopeJoin> scopes;   // where a fabricated one is known all the same
     std::set<int> memory;   // this edge's memory-pattern marks
     std::set<int> unavailable_saved_mask_words;
     bool scc = false;   // this edge's SCC is marked or poisoned (merges as bfalse)
-    std::set<uint64_t> scc_blanket;
+    LoopRoots scc_blanket;
     // This edge's v_writelane spill-slot marks. A merge keeps only one edge's slot map, so a slot
     // the OTHER edge left marked would otherwise come out clean (#4725 review).
     std::set<std::pair<int, int>> slot_fabricated, slot_memory;
@@ -807,7 +809,7 @@ inline void join_merge_edge(RegState& rs, int r, const MergeEdgeMarks& other,
     }
     const bool blanket_only =
         (!here || sreg_word_blanket_only(rs, r)) && (!there || other.blanket.contains(r));
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     if (here && blanket_only) roots = rs.sreg_loop_blanket.at(r);
     if (there && blanket_only) roots.insert(other.blanket.at(r).begin(), other.blanket.at(r).end());
     join_merge_placeholder(rs, r, here || there, other.memory.contains(r),
@@ -825,14 +827,13 @@ inline void join_merge_scc_and_slots(RegState& rs, const MergeEdgeMarks& other) 
         join_vector_word_marks(rs.vreg_source_marks, other.vectors, &rs);
     }
     rs.vector_full_exec = rs.vector_full_exec && other.vector_full_exec;
-    rs.unavailable_saved_mask_words.insert(other.unavailable_saved_mask_words.begin(),
-                                           other.unavailable_saved_mask_words.end());
+    rs.unavailable_saved_mask_words.insert(other.unavailable_saved_mask_words.begin(), other.unavailable_saved_mask_words.end());
     const bool scc_hard = ((rs.scc_merge_placeholder || !rs.scc) && rs.scc_loop_blanket.empty()) ||
                           (other.scc && other.scc_blanket.empty());
     if (scc_hard)
         rs.scc_loop_blanket.clear();
     else
-        rs.scc_loop_blanket.insert(other.scc_blanket.begin(), other.scc_blanket.end());
+        rs.scc_loop_blanket.insert(other.scc_blanket);
     rs.scc_merge_placeholder = rs.scc_merge_placeholder || !rs.scc || other.scc;
     join_lane_slot_marks(rs, other.slot_fabricated, other.slot_blanket);
     rs.lane_slot_memory_pattern.insert(other.slot_memory.begin(), other.slot_memory.end());
@@ -855,7 +856,7 @@ inline void join_merge_scc_and_slots(RegState& rs, const MergeEdgeMarks& other) 
 struct LoopBlanketCheck {
     // The carried words defined on the preheader edge, each with the enclosing assumptions its
     // preheader value already depends on (empty when it is plainly defined).
-    std::map<int, std::set<uint64_t>> carried;
+    std::map<int, LoopRoots> carried;
     // Hard vector words whose missing lanes lie outside this preheader EXEC domain. Their header
     // reads remain conditional on each back edge defining the same domain, not just the same ID.
     std::map<int, uint32_t> confined;
@@ -910,7 +911,7 @@ struct LoopBlanketCheck {
             if (exec_phi && owner.second == exec_phi) owner.second = rs.exec;
         const LoopRootVerdicts verdict = loop_root_verdicts(b, rs, header_pc, carried, owners,
                                                             arbitrary, weak_allowed, backedge);
-        const std::set<uint64_t>& violated = verdict.violated;
+        const LoopRoots& violated = verdict.violated;
         for (const uint64_t root : violated)
             if (root >> 16u == header_pc) trace_broken_loop_root(rs, root);
         std::vector<int> diagnostic_words;
@@ -1004,11 +1005,11 @@ struct LoopCheckMarks {
     std::set<int> fabricated, memory;
     std::set<std::pair<int, int>> slot_fabricated, slot_memory;
     LaneSlotBlankets slot_blanket;
-    std::map<int, std::set<uint64_t>> blanket;   // the check block's sreg_loop_blanket
+    std::map<int, LoopRoots> blanket;   // the check block's sreg_loop_blanket
     VectorWordMarks vectors;
     bool vector_full_exec = false;
     bool scc = false;
-    std::set<uint64_t> scc_blanket;
+    LoopRoots scc_blanket;
 };
 inline LoopCheckMarks loop_check_marks(const RegState& rs) {
     return {
@@ -1038,7 +1039,7 @@ inline void mark_loop_exit(RegState& rs, int r, bool written_in_condition,
     // Both snapshots have been checked against the backedge. A hard input on either edge must
     // stay hard; roots on a valid soft input are requirements, never alternative proofs.
     const auto kept = check.blanket.find(r);
-    std::set<uint64_t> roots;
+    LoopRoots roots;
     if (kept != check.blanket.end() &&
         (!body || !body->fabricated.contains(r) || body->blanket.contains(r))) {
         roots = kept->second;

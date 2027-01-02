@@ -5,12 +5,13 @@
 #include "gpu/recompiler/ir/ops/vector_compare.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include <array>
 #include <bitset>
-#include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <utility>
@@ -29,6 +30,29 @@ struct Mask {
     std::optional<uint64_t> constant;
     bool operator==(const Mask&) const = default;
 };
+// The V_WRITELANE slots and whether each holds the same number in every lane. Copied with the facts at
+// every instruction and seldom changed, so copies share them.
+class NumericSlots {
+public:
+    using Map = std::map<std::pair<int, uint32_t>, bool>;
+    const Map& read() const {
+        static const Map none;
+        return slots_ ? *slots_ : none;
+    }
+    Map& write() {
+        if (!slots_)
+            slots_ = std::make_shared<Map>();
+        else if (slots_.use_count() != 1)
+            slots_ = std::make_shared<Map>(*slots_);
+        return *slots_;
+    }
+    bool operator==(const NumericSlots& other) const {
+        return slots_ == other.slots_ || read() == other.read();
+    }
+
+private:
+    std::shared_ptr<Map> slots_;
+};
 struct Facts {
     bool common = true;
     bool numeric_common = true;
@@ -41,10 +65,13 @@ struct Facts {
     Mask exec{true, full};
     // Numeric spill services return their stored SSA, rather than shuffling ordinary VGPR DATA.
     // Uniformity belongs to that current slot producer, including false/missing edge facts.
-    std::map<std::pair<int, uint32_t>, bool> numeric_slots;
-    std::set<int> numeric_slot_vgprs;
+    NumericSlots numeric_slots;
+    std::bitset<256> numeric_slot_vgprs;
     bool operator==(const Facts&) const = default;
 };
+bool holds_slots(const Facts& facts, int vgpr) {
+    return vgpr >= 0 && vgpr < 256 && facts.numeric_slot_vgprs.test(static_cast<size_t>(vgpr));
+}
 Word meet(Word a, Word b) {
     Word result{a.uniform && b.uniform, a.genuine && b.genuine,
                 a.constant == b.constant ? a.constant : std::nullopt};
@@ -68,16 +95,17 @@ Facts meet(Facts a, const Facts& b) {
         if (a.vector_constant[i] != b.vector_constant[i]) a.vector_constant[i].reset();
     }
     a.local_x &= b.local_x;
-    for (const auto& [slot, uniform] : b.numeric_slots) {
-        const auto found = a.numeric_slots.find(slot);
-        if (found == a.numeric_slots.end())
-            a.numeric_slots.emplace(slot, false);
-        else
-            found->second &= uniform;
+    if (!(a.numeric_slots == b.numeric_slots)) {
+        auto& slots = a.numeric_slots.write();
+        const auto& others = b.numeric_slots.read();
+        for (const auto& [slot, uniform] : others) {
+            const auto [found, added] = slots.try_emplace(slot, false);
+            if (!added) found->second = found->second && uniform;
+        }
+        for (auto& [slot, uniform] : slots)
+            if (!others.contains(slot)) uniform = false;
     }
-    for (auto& [slot, uniform] : a.numeric_slots)
-        if (!b.numeric_slots.contains(slot)) uniform = false;
-    a.numeric_slot_vgprs.insert(b.numeric_slot_vgprs.begin(), b.numeric_slot_vgprs.end());
+    a.numeric_slot_vgprs |= b.numeric_slot_vgprs;
     return a;
 }
 bool ordinary(const SpirvCompute& b) {
@@ -406,12 +434,12 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
                 in.src[0].value < 256) {
                 if (fixed) {
                     const auto slot =
-                        before.numeric_slots.find({in.src[0].value, *selector.constant});
-                    if (slot != before.numeric_slots.end())
+                        before.numeric_slots.read().find({in.src[0].value, *selector.constant});
+                    if (slot != before.numeric_slots.read().end())
                         uniform = slot->second;
-                    else if (!before.numeric_slot_vgprs.contains(in.src[0].value))
+                    else if (!holds_slots(before, in.src[0].value))
                         uniform = genuine;
-                } else if (ordinary(b) && !before.numeric_slot_vgprs.contains(in.src[0].value)) {
+                } else if (ordinary(b) && !holds_slots(before, in.src[0].value)) {
                     // A genuine uniform selector may choose any peer in this complete native
                     // wave. Every possible source lane must be current; slot storage is separate.
                     uniform = before.vector[in.src[0].value] == full;
@@ -454,11 +482,11 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
                            (r > 0 && r < 128 && before.mask[r - 1].genuine);
             }
             if (selector.constant && *selector.constant < 64 && selector.numeric_uniform)
-                f.numeric_slots[{dst, *selector.constant}] = uniform && before.numeric_common;
+                f.numeric_slots.write()[{dst, *selector.constant}] = uniform && before.numeric_common;
             else
-                for (auto& [slot, proof] : f.numeric_slots)
+                for (auto& [slot, proof] : f.numeric_slots.write())
                     if (slot.first == dst) proof = false;
-            f.numeric_slot_vgprs.insert(dst);
+            f.numeric_slot_vgprs.set(dst);
         }
         genuine = 0;
     } else {
@@ -491,8 +519,10 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
     if (before.exec.constant == full && genuine == full &&
         !(in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361))
         for_each_possible_vector_write(in, 255, [&](int r) {
-            std::erase_if(f.numeric_slots, [r](const auto& slot) { return slot.first.first == r; });
-            f.numeric_slot_vgprs.erase(r);
+            if (f.numeric_slot_vgprs.test(r))
+                std::erase_if(f.numeric_slots.write(),
+                              [r](const auto& slot) { return slot.first.first == r; });
+            f.numeric_slot_vgprs.reset(r);
         });
     if (in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1OpcodeMovreldB32) {
         for (int r = std::max(dst, 0); r < 256; ++r) {
@@ -519,7 +549,7 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
         if (source.kind == OperandKind::VGPR && source.value >= 0 && source.value < 256 &&
             before.vector[source.value] == full && before.vector_constant[source.value] &&
             before.exec.genuine && before.exec.constant == full &&
-            !before.numeric_slot_vgprs.contains(source.value) && !in.has_sdwa && !in.has_dpp &&
+            !holds_slots(before, source.value) && !in.has_sdwa && !in.has_dpp &&
             !in.has_modifier && !in.src_abs[0] && !in.src_neg[0] && !in.omod && !in.clamp)
             f.scalar[dst] = {true, true, before.vector_constant[source.value]};
     }
@@ -553,6 +583,12 @@ std::vector<uint64_t> native_participation_entry(const SpirvCompute& b, const Re
     return result;
 }
 
+namespace {
+bool conditional_or_plain_branch(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOPP && (in.opcode == 2 || (in.opcode >= 4 && in.opcode <= 9));
+}
+}   // namespace
+
 std::set<uint32_t> native_mask_participation(const SpirvCompute& b, const RegState* initial,
                                              const std::vector<Rdna2Inst>& instructions,
                                              std::set<uint32_t>* numeric_mask_moves) {
@@ -580,77 +616,90 @@ std::set<uint32_t> native_mask_participation(const SpirvCompute& b, const RegSta
         if (vector_word_available(*initial, r)) entry.vector[r] = full;
     const auto x = initial->vreg.find(0);
     if (x != initial->vreg.end() && x->second == b.localid_comp[0]) entry.local_x.set(0);
-    std::vector<std::optional<Facts>> incoming(instructions.size());
-    std::vector<bool> queued(instructions.size());
-    std::deque<size_t> work;
-    const auto enqueue = [&](size_t i) {
-        if (!queued[i]) {
-            queued[i] = true;
-            work.push_back(i);
+    // The instructions that control can come to other than from the one in front of them. The rest
+    // follow from these.
+    std::vector<bool> leads(instructions.size());
+    leads[0] = true;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+        const auto& in = instructions[i];
+        if (!conditional_or_plain_branch(in)) continue;
+        if (i + 1 < instructions.size()) leads[i + 1] = true;
+        if (const auto to = at.find(branch_target(in)); to != at.end()) leads[to->second] = true;
+    }
+    std::map<size_t, Facts> incoming;   // of the leading instructions that are reached
+    std::set<size_t> work{0};   // in program order: a join waits for the paths in front of it
+    incoming.emplace(0, std::move(entry));
+    const auto send = [&](size_t to, const Facts& facts) {
+        const auto [place, first] = incoming.try_emplace(to, facts);
+        if (!first) {
+            Facts next = meet(place->second, facts);
+            if (next == place->second) return;
+            place->second = std::move(next);
         }
+        work.insert(to);
     };
-    incoming[0] = entry;
-    enqueue(0);
     size_t steps = 0;
     while (!work.empty()) {
-        if (++steps > instructions.size() * 2048u)
-            return {};   // proof budget, never guest execution
-        const size_t i = work.front();
-        work.pop_front();
-        queued[i] = false;
-        const auto& in = instructions[i];
-        const auto before = *incoming[i];
-        auto after = transfer(before, b, in);
-        const bool branch =
-            in.fmt == Rdna2Format::SOPP && (in.opcode == 2 || (in.opcode >= 4 && in.opcode <= 9));
-        std::optional<bool> taken;
-        if (branch && in.opcode != 2) {
-            const bool scc = in.opcode == 4 || in.opcode == 5;
-            const auto tested = in.opcode == 6 || in.opcode == 7 ? before.mask[106] : before.exec;
-            const bool genuine = scc ? before.scc.uniform && before.scc.genuine : tested.genuine;
-            after.common &= genuine;
-            after.numeric_common &= genuine;
-            if (!scc && tested.constant) {
-                const bool zero = *tested.constant == 0;
-                taken = (in.opcode == 6 || in.opcode == 8) ? zero : !zero;
+        size_t i = *work.begin();
+        work.erase(work.begin());
+        Facts facts = incoming.at(i);
+        for (;; ++i) {
+            if (++steps > instructions.size() * 2048u)
+                return {};   // proof budget, never guest execution
+            const auto& in = instructions[i];
+            const bool branch = conditional_or_plain_branch(in);
+            std::optional<bool> taken;
+            bool genuine = true;
+            if (branch && in.opcode != 2) {
+                const bool scc = in.opcode == 4 || in.opcode == 5;
+                const auto tested = in.opcode == 6 || in.opcode == 7 ? facts.mask[106] : facts.exec;
+                genuine = scc ? facts.scc.uniform && facts.scc.genuine : tested.genuine;
+                if (!scc && tested.constant) {
+                    const bool zero = *tested.constant == 0;
+                    taken = (in.opcode == 6 || in.opcode == 8) ? zero : !zero;
+                }
+            }
+            facts = transfer(facts, b, in);
+            facts.common &= genuine;
+            facts.numeric_common &= genuine;
+            if (branch && (!taken || *taken || in.opcode == 2)) {
+                const auto to = at.find(branch_target(in));
+                if (to == at.end()) return {};
+                send(to->second, facts);
+            }
+            if (in.is_end || i + 1 == instructions.size() ||
+                (branch && (in.opcode == 2 || (taken && *taken))))
+                break;
+            if (leads[i + 1]) {
+                send(i + 1, facts);
+                break;
             }
         }
-        const auto send = [&](size_t to) {
-            auto next = incoming[to] ? meet(*incoming[to], after) : after;
-            if (!incoming[to] || next != *incoming[to]) {
-                incoming[to] = next;
-                enqueue(to);
-            }
-        };
-        if (branch && (!taken || *taken || in.opcode == 2)) {
-            const int64_t target = int64_t(in.pc) + in.len_dwords + in.simm16;
-            if (target < 0 || target > UINT32_MAX || !at.contains(uint32_t(target))) return {};
-            send(at.at(uint32_t(target)));
-        }
-        if (!in.is_end && i + 1 < instructions.size() &&
-            (!branch || (in.opcode != 2 && (!taken || !*taken))))
-            send(i + 1);
     }
     // CONFIDENCE: HIGH -- induction over original predecessors, including every reentry, keeps
     // all64 host workers at the same PC/ACTIVE dynamic instance. Native votes/shuffles reconverge
     // inside each operation. A fixed-peer shuffle may prove routing equality without genuine
     // selected DATA; only genuine branch dependencies and current predicate operands grant a site.
     std::set<uint32_t> result;
-    for (size_t i = 0; i < instructions.size(); ++i) {
-        const auto& in = instructions[i];
-        if (numeric_mask_moves && incoming[i] && incoming[i]->numeric_common &&
-            in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
-            (in.dst.value == 106 || in.dst.value == 126) &&
-            (in.src[0].kind == OperandKind::SGPR || in.src[0].kind == OperandKind::Special) &&
-            in.src[0].value >= 0 && in.src[0].value < 127 &&
-            word(*incoming[i], in, in.src[0]).numeric_uniform &&
-            word(*incoming[i], in, in.src[0], 1).numeric_uniform)
-            numeric_mask_moves->insert(in.pc);
-        if (!ordinary(b) || !incoming[i] || !incoming[i]->common || in.fmt != Rdna2Format::VOPC ||
-            vopc_is_cmpx(in.opcode) || in.dst.kind != OperandKind::SGPR || in.dst.value < 0 ||
-            in.dst.value > 104 || !scalar_write_is_b64_mask(in, in.dst.value))
-            continue;
-        if (compare(*incoming[i], b, in).genuine) result.insert(in.pc);
+    for (const auto& [first, reached] : incoming) {
+        Facts facts = reached;
+        for (size_t i = first; i < instructions.size() && (i == first || !leads[i]); ++i) {
+            const auto& in = instructions[i];
+            if (numeric_mask_moves && facts.numeric_common && in.fmt == Rdna2Format::SOP1 &&
+                in.opcode == kSop1OpcodeMovB64 && (in.dst.value == 106 || in.dst.value == 126) &&
+                (in.src[0].kind == OperandKind::SGPR || in.src[0].kind == OperandKind::Special) &&
+                in.src[0].value >= 0 && in.src[0].value < 127 &&
+                word(facts, in, in.src[0]).numeric_uniform &&
+                word(facts, in, in.src[0], 1).numeric_uniform)
+                numeric_mask_moves->insert(in.pc);
+            if (ordinary(b) && facts.common && in.fmt == Rdna2Format::VOPC &&
+                !vopc_is_cmpx(in.opcode) && in.dst.kind == OperandKind::SGPR && in.dst.value >= 0 &&
+                in.dst.value <= 104 && scalar_write_is_b64_mask(in, in.dst.value) &&
+                compare(facts, b, in).genuine)
+                result.insert(in.pc);
+            if (in.is_end) break;
+            facts = transfer(facts, b, in);
+        }
     }
     return result;
 }

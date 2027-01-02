@@ -29,7 +29,7 @@ bool original_instruction(const Rdna2Inst& in) {
     return decoded == in;
 }
 
-bool data_word_roots(const RegState& rs, int reg, std::set<uint64_t>& roots,
+bool data_word_roots(const RegState& rs, int reg, LoopRoots& roots,
                      WordRootReader read_roots) {
     const auto value = rs.vreg.find(reg);
     if (reg < 0 || reg > 255 || value == rs.vreg.end() || !value->second) return false;
@@ -37,11 +37,11 @@ bool data_word_roots(const RegState& rs, int reg, std::set<uint64_t>& roots,
     if (mark == rs.vreg_source_marks.end()) return true;
     if (!vector_word_defined_in_exec(rs, mark->second, rs.exec)) return false;
     const auto& current = read_roots(rs, mark->second, rs.exec);
-    roots.insert(current.begin(), current.end());
+    roots.insert(current);
     return true;
 }
 
-bool plain_numeric_roots(const RegState& rs, const Rdna2Inst& in, std::set<uint64_t>& roots,
+bool plain_numeric_roots(const RegState& rs, const Rdna2Inst& in, LoopRoots& roots,
                          WordRootReader read_roots) {
     const auto& effects = rdna2_instruction_effects(in);
     // Use the existing VALU inventory, excluding hidden mask/index/old-destination inputs.
@@ -67,7 +67,7 @@ bool plain_numeric_roots(const RegState& rs, const Rdna2Inst& in, std::set<uint6
 }
 
 bool atomic_result_roots(const RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source,
-                         std::set<uint64_t>& roots, WordRootReader read_roots) {
+                         LoopRoots& roots, WordRootReader read_roots) {
     // These x1 services return old memory in EXEC and preserve old VDATA outside it. This is not a
     // memory-effect classifier: address/resource admission stays with the existing lowering.
     if (in.fmt != Rdna2Format::MUBUF || (in.opcode != 0x30u && in.opcode != 0x32u) ||
@@ -81,7 +81,7 @@ bool atomic_result_roots(const RegState& rs, const Rdna2Inst& in, const ScalarSo
         if (!data_word_roots(rs, in.src[0].value + static_cast<int>(word), roots, read_roots))
             return false;
     const auto& address = read_roots(rs, source, rs.exec);
-    roots.insert(address.begin(), address.end());
+    roots.insert(address);
     return true;
 }
 }   // namespace
@@ -123,7 +123,7 @@ void retain_current_word_roots(ScalarSourceMarks& result, const RegState& rs,
     result.current_roots = std::make_shared<const CurrentWordRoots>(publication.view);
 }
 
-const std::set<uint64_t>* current_word_roots(const RegState& rs, const ScalarSourceMarks& marks,
+const LoopRoots* current_word_roots(const RegState& rs, const ScalarSourceMarks& marks,
                                              uint32_t reader) {
     if (!marks.scoped_complete_word || !marks.current_roots || !marks.current_roots->exec ||
         !reader || !vector_word_defined_in_exec(rs, marks, reader) ||

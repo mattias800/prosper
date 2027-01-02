@@ -235,14 +235,14 @@
     // The loop-header assumptions (blanket_root keys) some lane-bit read was admitted on, through a
     // word whose only mark was a header's blanket mark (sreg_loop_blanket). Each loop checks its own
     // at its back edge (LoopBlanketCheck). Mutable: the admitting predicate takes the builder const.
-    mutable std::set<uint64_t> loop_blanket_roots_read;
+    mutable LoopRoots loop_blanket_roots_read;
     // Per assumption, the assumptions its own back edge relied on: an inner loop that hands on what
     // the outer header assumed keeps its promise only as long as the outer one does.
-    mutable std::map<uint64_t, std::set<uint64_t>> loop_blanket_roots_owed;
+    mutable std::map<uint64_t, LoopRoots> loop_blanket_roots_owed;
     // The subset of those roots some read needed DEFINED, not merely free of hard lanes: an
     // unbounded or writing memory address (rdna2_loaded_arbitrary.cpp). Such a root cannot be held
     // weakly by an arbitrary back edge (rdna2_loop_arbitrary_carry.cpp, #5193).
-    mutable std::set<uint64_t> loop_blanket_roots_strong;
+    mutable LoopRoots loop_blanket_roots_strong;
     // Set per instruction by note_memory_address: this LDS access bounds its index (#5193).
     bool lds_bounded = false;
     // The exit condition [first, second) of the top-tested compute EXEC loop being emitted, when

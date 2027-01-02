@@ -3509,6 +3509,11 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
 
   # One load must supply a chosen buffer's descriptor words on every path to the read.
+  prosper_add_gtest(test_loop_roots SOURCES tests/gpu/recompiler/test_loop_roots.cpp INCLUDES src)
+  prosper_add_gtest(test_slow_translation_note
+    SOURCES tests/gpu/recompiler/test_slow_translation_note.cpp
+            src/gpu/recompiler/slow_translation_note.cpp
+    INCLUDES src)
   prosper_add_gtest(test_table_load_reach
     SOURCES tests/gpu/recompiler/test_table_load_reach.cpp
     INCLUDES src

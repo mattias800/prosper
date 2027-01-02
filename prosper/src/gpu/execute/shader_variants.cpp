@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -54,7 +55,7 @@
     X(sample_count)                                                                                \
     X(declared_mip_levels) X(atomic_guest_tile_mode) X(materialized_mip_levels) X(in_mip_tail) X(compression_enabled) X(     \
         proven_zero_mip) X(cube_image) X(cube_array) X(binding) X(stride) X(one_record_tail_semantic)                          \
-        X(atomic_x2_record_count) X(scalar_buffer_dword_count) X(scalar_buffer_contract_valid) X(  \
+        X(atomic_x2_record_count) X(scalar_buffer_bounded) X(scalar_buffer_contract_valid) X(  \
             srt_offset) X(user_data_bytes) X(sgpr_base) X(fetch_pc) X(nested_raw_snapshot_bytes)   \
             X(raw_register_snapshot_bytes) X(                                                      \
                 raw_offset_scalar_snapshot_bytes) X(raw_owned_wide_snapshot_bytes)                 \
@@ -268,6 +269,14 @@ std::string shader_compile_report() {
                       rows[i].second.count, rows[i].second.ms, rows[i].first.c_str());
         report += text;
     }
+    // The programs that cost most, each with what differed between its compiles.
+    std::vector<std::pair<double, std::string>> costly;
+    for (const auto& [id, row] : state.programs)
+        if (row.compile_ms >= 1000.0)
+            costly.emplace_back(row.compile_ms, describe(id.first, id.second, row));
+    std::ranges::sort(costly, std::greater{});
+    for (size_t i = 0; i < costly.size() && i < 10; ++i)
+        report += "\n[shader-compiles]   " + costly[i].second;
     return report;
 }
 

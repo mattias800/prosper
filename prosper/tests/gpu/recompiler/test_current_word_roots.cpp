@@ -17,7 +17,7 @@ using namespace prosper::gpu;
 constexpr uint64_t old_root = 0x100;
 constexpr uint64_t data_root = 0x101;
 constexpr uint64_t address_root = 0x102;
-const std::set<uint64_t>& read_roots(const RegState& rs, const ScalarSourceMarks& marks,
+const LoopRoots& read_roots(const RegState& rs, const ScalarSourceMarks& marks,
                                      uint32_t exec) {
     if (const auto* current = current_word_roots(rs, marks, exec)) return *current;
     if (marks.scoped_complete_word && marks.outside_exec &&
@@ -78,7 +78,7 @@ TEST(CurrentWordRoots, ACurrentDefinitionKeepsTheBroaderLegacyCoverage) {
     ASSERT_TRUE(result.current_roots);
     EXPECT_TRUE(read_roots(f.rs, result, 20).empty());
     EXPECT_TRUE(read_roots(f.rs, result, 30).empty());
-    EXPECT_EQ(read_roots(f.rs, result, 10), std::set<uint64_t>{old_root});
+    EXPECT_EQ(read_roots(f.rs, result, 10), LoopRoots{old_root});
     legacy_equal(result, before);
 }
 
@@ -94,7 +94,7 @@ TEST(CurrentWordRoots, AnActualInputRetainsItsOwnCurrentDependencies) {
     const auto in = rdna2_decode_one(&word, 1);
     const auto publication = snapshot_current_word_roots(f.rs, in, input, read_roots);
     ASSERT_EQ(publication.view.exec, 20u);
-    EXPECT_EQ(publication.view.roots, std::set<uint64_t>{data_root});
+    EXPECT_EQ(publication.view.roots, LoopRoots{data_root});
 }
 
 TEST(CurrentWordRoots, AMissingInputCannotBorrowTheDestinationProof) {
@@ -173,7 +173,7 @@ TEST(CurrentWordRoots, AtomicReturnsRetainAddressAndOldDataObligations) {
             snapshot_current_word_roots(f.rs, atomic(exchange), address, read_roots);
         EXPECT_TRUE(publication.atomic_result);
         EXPECT_EQ(publication.view.exec, 20u);
-        EXPECT_EQ(publication.view.roots, (std::set<uint64_t>{data_root, address_root}));
+        EXPECT_EQ(publication.view.roots, (LoopRoots{data_root, address_root}));
     }
 }
 
@@ -202,7 +202,7 @@ TEST(CurrentWordRoots, AGenuineScalarSiblingDoesNotResurrectInactiveVectorRoots)
     const uint32_t word = 0x7da80024u;
     const auto in = rdna2_decode_one(&word, 1);
     const auto roots = predicate_operand_roots(f.rs, in, read_roots);
-    EXPECT_EQ(roots, (std::optional<std::set<uint64_t>>{std::set<uint64_t>{}}));
+    EXPECT_EQ(roots, (std::optional<LoopRoots>{LoopRoots{}}));
     f.rs.unavailable_saved_mask_words.insert(36);
     EXPECT_FALSE(predicate_operand_roots(f.rs, in, read_roots).has_value());
     f.rs.unavailable_saved_mask_words.clear();

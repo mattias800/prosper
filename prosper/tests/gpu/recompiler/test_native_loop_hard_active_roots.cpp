@@ -128,7 +128,7 @@ struct HardActiveWord {
     RegState rs;
     const uint64_t old_root = blanket_root(5, kVectorBlanketBase);
     const uint64_t source_root = blanket_root(5, kVectorBlanketBase + 7);
-    explicit HardActiveWord(bool nested = false, std::set<uint64_t> old_scoped_roots = {},
+    explicit HardActiveWord(bool nested = false, LoopRoots old_scoped_roots = {},
                             bool old_owned = true) {
         b.is_compute = true;
         b.wave_size = b.native_subgroup_size = 64;
@@ -165,11 +165,11 @@ TEST(NativeLoopHardActiveRoots, ActiveReadChargesOnlyTheNewSources) {
     HardActiveWord f;
     // Outside the owner the old word is defined once its root holds, so no lane is missing.
     EXPECT_FALSE(f.marks().hard);
-    EXPECT_EQ(f.marks().blanket_roots, (std::set<uint64_t>{f.old_root, f.source_root}));
+    EXPECT_EQ(f.marks().blanket_roots, (LoopRoots{f.old_root, f.source_root}));
     EXPECT_TRUE(f.marks().scoped_complete_word);
-    EXPECT_EQ(f.marks().scoped_blanket_roots, (std::set<uint64_t>{f.source_root}));
+    EXPECT_EQ(f.marks().scoped_blanket_roots, (LoopRoots{f.source_root}));
     EXPECT_TRUE(f.compare());
-    EXPECT_EQ(f.b.loop_blanket_roots_read, (std::set<uint64_t>{f.source_root}));
+    EXPECT_EQ(f.b.loop_blanket_roots_read, (LoopRoots{f.source_root}));
 }
 
 TEST(NativeLoopHardActiveRoots, AReaderOutsideTheOwnerStillChargesTheOldGeneration) {
@@ -203,7 +203,7 @@ TEST(NativeLoopHardActiveRoots, ANestedWriterKeepsTheWiderOwnersOwnProof) {
     f.b.loop_blanket_roots_read.clear();
     f.rs.exec = 7;
     EXPECT_TRUE(f.compare());
-    EXPECT_EQ(f.b.loop_blanket_roots_read, (std::set<uint64_t>{f.source_root, owed}));
+    EXPECT_EQ(f.b.loop_blanket_roots_read, (LoopRoots{f.source_root, owed}));
     f.b.loop_blanket_roots_read.clear();
     f.rs.exec = 9;   // no subset proof to 7
     EXPECT_TRUE(f.compare());
@@ -242,7 +242,7 @@ TEST(NativeLoopHardActiveRoots, AWiderReadOfTwoOperandsKeepsTheSoftWordsLoopRoot
         f.b.loop_blanket_roots_read.clear();
         f.rs.exec = 7;   // inside it, only the soft word's own sources are read
         EXPECT_TRUE(fresh_mask_sources_defined(f.b, f.rs, in));
-        EXPECT_EQ(f.b.loop_blanket_roots_read, (std::set<uint64_t>{f.source_root}));
+        EXPECT_EQ(f.b.loop_blanket_roots_read, (LoopRoots{f.source_root}));
     }
 }
 

@@ -240,7 +240,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     auto scoped = into.scoped_complete_word ? into.scoped_blanket_roots : into.blanket_roots;
     const auto& other_scoped =
         other.scoped_complete_word ? other.scoped_blanket_roots : other.blanket_roots;
-    scoped.insert(other_scoped.begin(), other_scoped.end());
+    scoped.insert(other_scoped);
     if (into.placeholder && other.placeholder) {
         // CONFIDENCE: HIGH -- outside A union outside B is outside B when B is a proved
         // subset of A. Each subset fact is about two immutable EXEC SSA values, so it holds on
@@ -277,12 +277,12 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
             if (!other.hard && !other.blanket_roots.empty() && serves_reader(into_side)) {
                 owner = into_side;
                 scoped = into.scoped_complete_word ? into.scoped_blanket_roots : into.blanket_roots;
-                scoped.insert(other.blanket_roots.begin(), other.blanket_roots.end());
+                scoped.insert(other.blanket_roots);
             } else if (!into.hard && !into.blanket_roots.empty() && serves_reader(other_side)) {
                 owner = other_side;
                 scoped =
                     other.scoped_complete_word ? other.scoped_blanket_roots : other.blanket_roots;
-                scoped.insert(into.blanket_roots.begin(), into.blanket_roots.end());
+                scoped.insert(into.blanket_roots);
             }
         }
         into.outside_exec = owner;
@@ -302,7 +302,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     if (into.hard && !into.outside_exec && !arbitrary)
         into.blanket_roots.clear();
     else
-        into.blanket_roots.insert(other.blanket_roots.begin(), other.blanket_roots.end());
+        into.blanket_roots.insert(other.blanket_roots);
     // A complete writer can owe different roots inside and outside its owner. Retain both:
     // a later active read needs only the former, while an outside arbitrary read still owes
     // the old generation's global roots. Ordinary hard marks retain their existing domain.
@@ -321,7 +321,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
 
 }   // namespace
 
-const std::set<uint64_t>& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
+const LoopRoots& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
                                                uint32_t exec) {
     if (const auto* current = current_word_roots(rs, marks, exec)) return *current;
     if (marks.scoped_complete_word && marks.outside_exec &&
@@ -513,10 +513,10 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         // input makes the whole result hard; an arbitrary VGPR address word may leave it
         // arbitrary (#5193); loop assumptions add their roots.
         bool hard_address = false, arbitrary_address = false;
-        std::set<uint64_t> roots;
+        LoopRoots roots;
         const auto missing_address = [&] { hard_address = true; };
-        const auto add_roots = [&](const std::set<uint64_t>& more) {
-            roots.insert(more.begin(), more.end());
+        const auto add_roots = [&](const LoopRoots& more) {
+            roots.insert(more);
         };
         const auto address_word = [&](int reg) {
             const auto value = rs.vreg.find(reg);
@@ -618,7 +618,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
             auto read = vector_word(rs, in.src[source].value + static_cast<int>(word));
             if (source == 1 && taken_known) {   // the lanes that take it owe what they found there
-                const std::set<uint64_t> owed =
+                const LoopRoots owed =
                     source_roots_in_exec(rs, read, select_condition(rs, in));
                 read = {};
                 read.placeholder = !owed.empty();
@@ -981,7 +981,7 @@ ScalarSourceMarks with_image_address(const RegState& rs, const Rdna2Inst& in,
         source.outside_exec = 0;
     } else if (!proof.roots.empty()) {
         source.placeholder = true;
-        source.blanket_roots.insert(proof.roots.begin(), proof.roots.end());
+        source.blanket_roots.insert(proof.roots);
     }
     return source;
 }
@@ -992,28 +992,28 @@ namespace {
 // every lane a register of the range holds the source or its old word. With a defined index and a
 // source defined in EXEC it misses exactly the lanes it missed before. The loop obligations of both
 // come back here to be owed by the register; nullopt when either is not defined.
-std::optional<std::set<uint64_t>> indexed_write_roots(const RegState& rs,
+std::optional<LoopRoots> indexed_write_roots(const RegState& rs,
                                                       const ScalarSourceMarks& source) {
     if (!rs.sreg.contains(124) || !vector_word_defined_in_exec(rs, source, rs.exec))
         return std::nullopt;
     auto roots = source_roots_in_exec(rs, source, rs.exec);
-    std::erase_if(roots, arbitrary_outside_root);
+    erase_if(roots, arbitrary_outside_root);
     if (sreg_word_may_be_fabricated(rs, 124)) {
         if (!sreg_word_blanket_only(rs, 124)) return std::nullopt;
         const auto& index = rs.sreg_loop_blanket.at(124);
-        roots.insert(index.begin(), index.end());
+        roots.insert(index);
     }
     return roots;
 }
 
-ScalarSourceMarks with_loop_roots(ScalarSourceMarks marks, const std::set<uint64_t>& roots) {
+ScalarSourceMarks with_loop_roots(ScalarSourceMarks marks, const LoopRoots& roots) {
     marks.current_roots.reset();
     if (roots.empty()) return marks;
     marks.placeholder = true;   // soft when the register was defined
     // Hard without a known owner and not arbitrary: no lane is claimed, so none owes anything.
     if (!marks.hard || marks.outside_exec || marks.arbitrary)
-        marks.blanket_roots.insert(roots.begin(), roots.end());
-    if (marks.scoped_complete_word) marks.scoped_blanket_roots.insert(roots.begin(), roots.end());
+        marks.blanket_roots.insert(roots);
+    if (marks.scoped_complete_word) marks.scoped_blanket_roots.insert(roots);
     return marks;
 }
 }   // namespace
@@ -1101,7 +1101,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
         bool arbitrary = result.arbitrary && !m0_unknown && !lane_kept_apart &&
                          (!memory_result(in) || loaded_arbitrary);
         if (arbitrary && in.fmt == Rdna2Format::MIMG)
-            result.blanket_roots.insert(rs.mimg_sources.roots.begin(), rs.mimg_sources.roots.end());
+            result.blanket_roots.insert(rs.mimg_sources.roots);
         // Only a complete write can grant new confinement. An incomplete lane-mapped write keeps
         // the existing meet of source and old-word confinement; selected-lane, relative and
         // cross-lane writes cannot retain that proof.
@@ -1128,18 +1128,16 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
             // does not read.
             const auto roots_read = [&] {
                 auto roots = source_roots_in_exec(rs, read, rs.exec);
-                std::erase_if(roots, arbitrary_outside_root);
+                erase_if(roots, arbitrary_outside_root);
                 return roots;
             };
             if (result.scoped_complete_word) {
                 result.scoped_blanket_roots = roots_read();
                 if (in.fmt == Rdna2Format::MIMG)
-                    result.scoped_blanket_roots.insert(rs.mimg_sources.roots.begin(),
-                                                       rs.mimg_sources.roots.end());
+                    result.scoped_blanket_roots.insert(rs.mimg_sources.roots);
                 // A GLC return's predicated fallback still reads its old VDATA.
                 if (current_roots.atomic_result)
-                    result.scoped_blanket_roots.insert(current_roots.view.roots.begin(),
-                                                       current_roots.view.roots.end());
+                    result.scoped_blanket_roots.insert(current_roots.view.roots);
             }
             if (defined_inside && result.hard) {
                 // A narrower write leaves genuine old lanes in the rest of the prior owner. Keep
@@ -1151,11 +1149,9 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                                         exec_within(rs, rs.exec, old.outside_exec);
                 result.blanket_roots = roots_read();
                 if (current_roots.atomic_result)
-                    result.blanket_roots.insert(current_roots.view.roots.begin(),
-                                                current_roots.view.roots.end());
+                    result.blanket_roots.insert(current_roots.view.roots);
                 if (image_proof)
-                    result.blanket_roots.insert(rs.mimg_sources.roots.begin(),
-                                                rs.mimg_sources.roots.end());
+                    result.blanket_roots.insert(rs.mimg_sources.roots);
                 // CONFIDENCE: HIGH -- the second arm of a partition: EXEC = whole & ~part with
                 // part a proved subset of whole. An old word confined within part (its missing
                 // lanes lie outside a superset of part) misses no lane of part, and this write
@@ -1166,7 +1162,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                     exec_within(rs, partition->second, old.outside_exec);
                 if (keep_wider || completes_partition) {
                     result.outside_exec = keep_wider ? old.outside_exec : partition->first;
-                    result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
+                    result.blanket_roots.insert(old.blanket_roots);
                     if (result.scoped_complete_word) {
                         for (const uint64_t root : old.scoped_complete_word
                                                        ? old.scoped_blanket_roots
@@ -1178,7 +1174,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 // A hard word can also have an independent active proof. Its retained
                 // inactive lanes still owe their global roots after this overwrite.
                 if (old.hard && old.scoped_complete_word)
-                    result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
+                    result.blanket_roots.insert(old.blanket_roots);
                 // CONFIDENCE: HIGH -- every lane inside EXEC is written here from defined
                 // sources, so each undefined lane of the result is an undefined lane of the old
                 // word outside EXEC, as arbitrary as the old word's were (#5174). A source's own
@@ -1189,7 +1185,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 const bool old_soft = old.placeholder && !old.hard && !old.blanket_roots.empty();
                 if (old_soft) {
                     arbitrary = true;
-                    result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
+                    result.blanket_roots.insert(old.blanket_roots);
                 }
                 // CONFIDENCE: HIGH -- a defined or soft old word leaves no missing lane outside
                 // EXEC, and inside it the sources are defined: the result misses no lane at all.
@@ -1203,7 +1199,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 if ((old_soft || !old.placeholder) &&
                     std::none_of(old.blanket_roots.begin(), old.blanket_roots.end(),
                                  arbitrary_outside_root)) {
-                    std::erase_if(result.blanket_roots, arbitrary_outside_root);
+                    erase_if(result.blanket_roots, arbitrary_outside_root);
                     arbitrary = result.hard = false;
                     result.placeholder = !result.blanket_roots.empty();
                     // A soft result keeps this EXEC's own proof beside the loop's: a reader inside
@@ -1223,8 +1219,8 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
             // ps 0x5006bd0000 pc365 (a v_mac under the cmpx owner over a word written clean before
             // it) lost this, and GTA V's v_fmac over a word its parallax loop leaves soft.
             result.blanket_roots = source_roots_in_exec(rs, read, rs.exec);
-            std::erase_if(result.blanket_roots, arbitrary_outside_root);
-            result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
+            erase_if(result.blanket_roots, arbitrary_outside_root);
+            result.blanket_roots.insert(old.blanket_roots);
             arbitrary = result.hard = false;
             result.placeholder = !result.blanket_roots.empty();
             // As above: the meet's own proof inside a shared EXEC stands beside the loop's.
@@ -1298,7 +1294,7 @@ void confine_execz_skip_marks(const RegState& rs, VectorWordMarks& skipped,
     }
 }
 
-void retire_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated) {
+void retire_vector_word_roots(ScalarSourceMarks& marks, const LoopRoots& violated) {
     const auto invalid = [&](const auto& roots) {
         return std::any_of(roots.begin(), roots.end(),
                            [&](uint64_t root) { return violated.contains(root); });
@@ -1307,7 +1303,7 @@ void retire_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>
         marks.arbitrary = false;   // a defined lane relied on the assumption
         const bool scoped = marks.scoped_complete_word && marks.outside_exec &&
                             !invalid(marks.scoped_blanket_roots);
-        marks.blanket_roots = scoped ? marks.scoped_blanket_roots : std::set<uint64_t>{};
+        marks.blanket_roots = scoped ? marks.scoped_blanket_roots : LoopRoots{};
         marks.hard = true;
         marks.scoped_complete_word = false;
         if (!scoped) marks.outside_exec = 0;
@@ -1373,7 +1369,7 @@ int mimg_address_vgpr(RegState& rs, const Rdna2Inst& in, uint32_t index) {
 }
 
 void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, uint32_t lo,
-                              uint32_t hi, std::map<int, std::set<uint64_t>>& carried,
+                              uint32_t hi, std::map<int, LoopRoots>& carried,
                               std::map<int, uint32_t>& confined, std::set<int>* arbitrary,
                               const std::set<int>& no_arbitrary) {
     std::set<int> vectors, scalars;

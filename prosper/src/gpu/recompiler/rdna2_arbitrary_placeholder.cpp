@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/slow_translation_note.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder_observation.hpp"
 #include <algorithm>
 #include <map>
@@ -168,6 +169,7 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
                                       const std::function<std::vector<uint32_t>()>& compile) {
     if (current) return compile();
     observe_arbitrary_placeholder_check();
+    const SlowTranslationNote slow(diagnostic.program_address);
     bool deferred = false;
     auto module = attempt(diagnostic, compile, true, deferred);
     return deferred ? attempt(diagnostic, compile, false, deferred) : module;

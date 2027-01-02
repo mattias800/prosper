@@ -66,7 +66,7 @@ void refresh_proved_words(const SpirvCompute& b, RegState& rs, const Rdna2Inst& 
                 if (!mark.scoped_complete_word) {
                     mark.scoped_complete_word = true;
                     mark.scoped_blanket_roots = mark.blanket_roots;
-                    std::erase_if(mark.scoped_blanket_roots, arbitrary_outside_root);
+                    erase_if(mark.scoped_blanket_roots, arbitrary_outside_root);
                 }
                 auto view = std::make_shared<CurrentWordRoots>();
                 view->exec = rs.exec;

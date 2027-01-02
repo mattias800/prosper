@@ -65,7 +65,7 @@ void join_lane_slot_marks(RegState& rs, const std::set<LaneSlotKey>& other,
         rs.lane_slot_merge_placeholder.insert(slot);
         const auto assumed = other_blanket.find(slot);
         if (here_hard || assumed == other_blanket.end()) continue;
-        rs.lane_slot_loop_blanket[slot].insert(assumed->second.begin(), assumed->second.end());
+        rs.lane_slot_loop_blanket[slot].insert(assumed->second);
     }
 }
 
@@ -78,7 +78,7 @@ ScalarSourceMarks scc_marks(const RegState& rs) {
 }
 
 void assume_carried_slots_and_scc(const RegState& preheader,
-                                  std::map<int, std::set<uint64_t>>& carried) {
+                                  std::map<int, LoopRoots>& carried) {
     const auto assume = [&](int word, const ScalarSourceMarks& marks) {
         if (!marks.placeholder || !marks.hard) carried[word] = marks.blanket_roots;
     };
@@ -95,7 +95,7 @@ void assume_carried_slots_and_scc(const RegState& preheader,
 }
 
 void mark_carried_slots_and_scc(RegState& rs, const std::vector<Rdna2Inst>& ins, uint32_t lo,
-                                uint32_t hi, const std::map<int, std::set<uint64_t>>& carried) {
+                                uint32_t hi, const std::map<int, LoopRoots>& carried) {
     const auto header_marks = [&](int word) {
         ScalarSourceMarks marks;
         marks.placeholder = true;

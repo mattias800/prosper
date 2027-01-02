@@ -17,7 +17,7 @@ namespace {
 std::atomic<std::FILE*> trace_out{nullptr};
 
 // "loop(v0@3877)": the loop assumptions a word rests on, each a word and its loop header's pc.
-std::string describe_roots(const std::set<uint64_t>& roots) {
+std::string describe_roots(const LoopRoots& roots) {
     std::string text = "loop(";
     for (const uint64_t root : roots) {
         if (text.back() != '(') text += ',';
@@ -96,7 +96,7 @@ ScalarWordTrace::~ScalarWordTrace() {
     if (!written.empty()) std::fprintf(out, "%s ->%s\n", line.c_str(), written.c_str());
 }
 
-LoopRootTrace::LoopRootTrace(const std::set<uint64_t>& read, const Rdna2Inst& instruction)
+LoopRootTrace::LoopRootTrace(const LoopRoots& read, const Rdna2Inst& instruction)
     : roots(read), in(instruction) {
     if (trace_out.load()) before = roots;
 }
