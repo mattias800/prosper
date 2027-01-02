@@ -177,6 +177,7 @@ getenv|prosper/src/host/image/exec_image_linux.cpp 70
 getenv|prosper/src/host/image/exec_image_win.cpp 10
 getenv|prosper/src/host/image/runtime_module_load.cpp 1
 getenv|prosper/src/host/memory/guest_write_watch.cpp 8
+getenv|prosper/src/host/platform/cache_directory.cpp 1  # moved out of pipeline_cache_file.hpp, whose row drops by 3
 getenv|prosper/src/host/symbols/il2cpp_symbols.cpp 1
 getenv|prosper/src/host/tls/guest_tls.cpp 6
 getenv|prosper/src/loader/linker.cpp 1
