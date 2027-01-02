@@ -156,13 +156,24 @@ TEST(ImageAtomic64, NeedsTheDeviceFeatureAndBothWords) {
 // Lane i stores i + 5 into texel (i & 31, i >> 5), adds 100 to it and loads it, through three
 // descriptors, and returns what the last two got.
 std::vector<uint32_t> count_and_load_program(bool d16) {
-    return {0x3604009fu, 0x2c060085u, 0x4a080085u,
-            0xf0200108u, d16 ? 0x80020402u : 0x00020402u,   // image_store v4, v[2:3], s[8:15]
-            0x7e0a02ffu, 0x00000064u,
-            0xf0442108u, 0x00020502u,   // image_atomic_add v5, v[2:3], s[8:15] glc
+    return {0x3604009fu,
+            0x2c060085u,
+            0x4a080085u,
+            0xf0200108u,
+            d16 ? 0x80020402u : 0x00020402u,   // image_store v4, v[2:3], s[8:15]
+            0x7e0a02ffu,
+            0x00000064u,
+            0xf0442108u,
+            0x00020502u,   // image_atomic_add v5, v[2:3], s[8:15] glc
             0xbf8c3f70u,
-            0xf0000108u, 0x00020602u,   // image_load v6, v[2:3], s[8:15]
-            0xbf8c3f70u, 0x4a0e00c0u, 0xe0702000u, 0x80000500u, 0xe0702000u, 0x80000607u,
+            0xf0000108u,
+            0x00020602u,   // image_load v6, v[2:3], s[8:15]
+            0xbf8c3f70u,
+            0x4a0e00c0u,
+            0xe0702000u,
+            0x80000500u,
+            0xe0702000u,
+            0x80000607u,
             0xbf810000u};
 }
 

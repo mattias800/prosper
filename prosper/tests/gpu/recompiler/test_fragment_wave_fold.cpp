@@ -187,6 +187,23 @@ TEST(FragmentWaveFold, TheSwappedRowsMayTakeTheSourcesRegister) {
     }
 }
 
+TEST(FragmentWaveFold, AStoreOrExportOfTheSourceKeepsTheSwap) {
+    Words code = fixture::bits_or(61);
+    code[fixture::kSwap] = 0xd7781001u;
+    code[fixture::kSwap + 2] = 0x38040302u;
+    ASSERT_TRUE(rewritten(code));
+    for (const Words& sends : {Words{0xe0702000u, 0x80000100u},   // buffer_store_dword v1, v0 idxen
+                               Words{0xe0702000u, 0x80000002u},   // the folded word is its index
+                               Words{0xf8000001u, 0x00000001u}}) {   // exp mrt0 v1, off, off, off
+        Words sent = code;
+        sent.insert(sent.begin() + fixture::kMin + 1, sends.begin(), sends.end());
+        EXPECT_FALSE(rewritten(sent)) << std::hex << sends[0] << ' ' << sends[1];
+    }
+    Words between = code;   // v_mov_b32 v7, v2 before the lanes are read
+    between.insert(between.begin() + fixture::kReadlane, 0x7e0e0302u);
+    EXPECT_FALSE(rewritten(between));
+}
+
 TEST(FragmentWaveFold, AWaveOf32WithOtherWorkInBetween) {
     const Words code = fixture::wave32();
     EXPECT_TRUE(rewritten(code, 32));

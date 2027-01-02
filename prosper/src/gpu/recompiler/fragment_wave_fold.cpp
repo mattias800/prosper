@@ -1,6 +1,7 @@
 // fragment_wave_fold.cpp -- see fragment_wave_fold.hpp.
 #include "gpu/recompiler/fragment_wave_fold.hpp"
 
+#include "gpu/recompiler/ir/analysis/memory_writes.hpp"
 #include "gpu/recompiler/ir/analysis/steps.hpp"
 #include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -42,7 +43,7 @@ struct Fold {
     size_t first = 0, restore = 0;   // s_orn2_saveexec and s_mov exec, D
     size_t read = 0, join = 0;   // the first v_readlane_b32, and the SOP2
     // The v_permlanex16_b32 and the VOP2 after it, where the rows it swaps take the source's register.
-    std::optional<size_t> swap, swap_join;
+    size_t swap = 0, swap_join = 0;
     const Operation* operation = nullptr;
     uint32_t saved = 0, mask = 0, source = 0, folded = 0;
     uint32_t low = 0, high = 0, result = 0;
@@ -145,6 +146,14 @@ public:
                           (write.last != kNoWord && write.word <= word && word <= write.last);
                });
     }
+    // Every bit of it, for the lanes in EXEC.
+    bool overwrites(size_t at, WordId word) const {
+        return std::ranges::any_of(
+            program_.writes_of(program_.steps[at]), [&](const WordWrite& write) {
+                return write.word == word && write.last == kNoWord &&
+                       (write.rule == WriteRule::LaneComplete || write.rule == WriteRule::Forget);
+            });
+    }
     bool writes_mask(size_t at, uint32_t mask, uint32_t words) const {
         for (uint32_t i = 0; i < words; ++i)
             if (writes(at, static_cast<WordId>(mask + i))) return true;
@@ -226,8 +235,24 @@ bool joins_halves(std::span<const Rdna2Inst> ins, const Writes& writes, const Wi
     return false;
 }
 
-// Whether what VGPR `reg` holds after `at` is overwritten before anyone reads it.
-bool is_dead_after(std::span<const Rdna2Inst> ins, const Writes& writes, size_t at, uint32_t reg) {
+// Whether instruction `at` may use `word`: for a result, or to store or export it.
+bool may_read(std::span<const Rdna2Inst> ins, const StepProgram& program, size_t at, WordId word) {
+    const Step& step = program.steps[at];
+    return step.unknown ||
+           std::ranges::any_of(program.reads_of(step),
+                               [&](const WordRead& read) {
+                                   return read.word == word || read.word == kUnknownWord ||
+                                          read.whole == word || read.pair_hi == word;
+                               }) ||
+           std::ranges::any_of(sent_words(ins[at]),
+                               [&](WordId sent) { return sent == word || sent == kUnknownWord; });
+}
+
+// Whether what VGPR `reg` holds after `at` is overwritten before anyone but the lane reads at
+// `lane_reads` and after it uses it. An overwrite counts for the lanes that are on: what the fold leaves
+// in the others is a part of its sum, which no program asks for.
+bool is_dead_after(std::span<const Rdna2Inst> ins, const Writes& writes, size_t at, uint32_t reg,
+                   size_t lane_reads) {
     const WordId word = vgpr_word(static_cast<int>(reg));
     const StepProgram& program = writes.program();
     std::vector<bool> seen(ins.size());
@@ -238,12 +263,9 @@ bool is_dead_after(std::span<const Rdna2Inst> ins, const Writes& writes, size_t 
         if (at >= ins.size()) return false;   // where this goes on is not known
         if (seen[at]) continue;
         seen[at] = true;
-        const Step& step = program.steps[at];
-        if (step.unknown || std::ranges::any_of(program.reads_of(step), [&](const WordRead& read) {
-                return read.word == word || read.whole == word || read.pair_hi == word;
-            }))
-            return false;
-        if (writes.writes(at, word)) continue;
+        const bool lane_read = at == lane_reads || at == lane_reads + 1;
+        if (!lane_read && may_read(ins, program, at, word)) return false;
+        if (writes.overwrites(at, word)) continue;
         const Rdna2ControlFlow control = rdna2_instruction_effects(ins[at]).control;
         if (control == Rdna2ControlFlow::End) continue;
         if (is_branch(ins[at])) {
@@ -305,8 +327,8 @@ WaveFolds rewrite_wave_folds(const uint32_t* code, size_t dwords, uint32_t wave_
                                                : mask_write(ins, writes, width, fold);
         if (!from || entered_midway(ins, *from, fold.join)) continue;
         // The rows are then not swapped, so that the source is still there.
-        if (fold.swap && (!is_dead_after(ins, writes, *fold.swap_join, fold.source) ||
-                          !is_dead_after(ins, writes, fold.read + 1, fold.folded)))
+        if (fold.swap && (!is_dead_after(ins, writes, fold.swap_join, fold.source, fold.read) ||
+                          !is_dead_after(ins, writes, fold.swap_join, fold.folded, fold.read)))
             continue;
         const ScalarWords& read = uses.live_after(static_cast<uint32_t>(fold.join));
         if ((fold.operation->op == WaveFoldOp::Min && read.test(kSccWord)) ||
@@ -323,8 +345,8 @@ WaveFolds rewrite_wave_folds(const uint32_t* code, size_t dwords, uint32_t wave_
             fold.operation->scalar | fold.result << 16 | fold.low << 8 | fold.low;
         out.pcs.emplace(pc + 1, fold.operation->op);
         if (fold.swap) {
-            const uint32_t swap = ins[*fold.swap].pc;
-            out.code[swap] = out.code[swap + 1] = out.code[ins[*fold.swap_join].pc] = kNop;
+            const uint32_t swap = ins[fold.swap].pc;
+            out.code[swap] = out.code[swap + 1] = out.code[ins[fold.swap_join].pc] = kNop;
         }
     }
     return out;

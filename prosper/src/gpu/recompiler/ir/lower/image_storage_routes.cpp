@@ -100,8 +100,7 @@ bool ImageStorageRoutes::lower() {
                                 (in.mimg_dim == SQ_DIM_3D && res->img_dim == 2u);
     // A load or store of an image that the program also counts in is an atomic one of the same buffer,
     // which orders them among each other.
-    const bool beside_atomics = !is_atomic && !ms &&
-                                (in.mimg_dim == SQ_DIM_2D || atomic_layered) &&
+    const bool beside_atomics = !is_atomic && !ms && (in.mimg_dim == SQ_DIM_2D || atomic_layered) &&
                                 arrayed == (res->img_dim == SQ_DIM_2D_ARRAY) &&
                                 b.images_beside_atomics.contains(res->binding);
     // #2265: the RESOURCE half is now shader_resource_supports_atomic_image_buffer,
@@ -205,9 +204,12 @@ bool ImageStorageRoutes::lower() {
     const uint32_t sample =
         ms ? address(ncoord) : 0;   // MSAA sample index = coord after the spatial ones
     const auto buffer_texel = [&] {
-        return emit_linear_texel(
-            b, coords, {res->width, res->height, ncoord != 3 ? 0u : res->depth ? res->depth : 1u},
-            atomic_image_guest_layout(*res));
+        return emit_linear_texel(b, coords,
+                                 {res->width, res->height,
+                                  ncoord != 3  ? 0u
+                                  : res->depth ? res->depth
+                                               : 1u},
+                                 atomic_image_guest_layout(*res));
     };
     if (is_ld) {
         uint32_t out[4] = {0, b.uconst(0), b.uconst(0), b.uconst(1)};

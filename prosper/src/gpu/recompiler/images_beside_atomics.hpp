@@ -4,6 +4,8 @@
 // storage image. Two uses of one image then see two copies of it: the loads miss what the atomics
 // wrote, and both copies go home. So loads and stores of such an image use the buffer too. AMD's
 // single-pass downsampler counts its finished groups this way and resets the counter (007 First Light).
+// An IMAGE_LOAD that the front half publishes as a sampled texture is not one of them: it still has its
+// own copy.
 #pragma once
 
 #include "gpu/recompiler/rdna2_decode.hpp"

@@ -7,8 +7,8 @@
 #include <vector>
 namespace prosper::test::fragment_wave_fold {
 using Words = std::vector<uint32_t>;
-inline constexpr size_t kMaskWrite = 3, kFold = 4, kFirstMin = 7, kSwap = 15, kRestore = 18, kReadlane = 19,
-                        kMin = 23;
+inline constexpr size_t kMaskWrite = 3, kFold = 4, kFirstMin = 7, kSwap = 15, kRestore = 18,
+                        kReadlane = 19, kMin = 23;
 // `value`: v_cvt_u32_f32 v1, v0 (the pixel's x), or another write of v1.
 inline Words program(uint32_t from = 0, uint32_t value = 0x7e020f00u) {
     return {
