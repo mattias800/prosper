@@ -491,11 +491,11 @@ uint32_t SpirvCompute::stg_coord(uint32_t n, const uint32_t* c) {
         uint32_t v = id(); put(code, Op_CompositeConstruct, {t_v3u_c, v, c[0], c[1], c[2]}); return v;
     }
 
-uint32_t SpirvCompute::image_atomic_u32(uint16_t opcode, uint32_t binding, uint32_t ncoord,
-                              const uint32_t* coords, uint32_t value, bool predicated,
-                              uint32_t pred, uint32_t fallback) {
-        // 2D and 2D_ARRAY R32_UINT atomics. `arrayed` is implied by ncoord==3 -- the gate below
-        // only reaches here for SQ_DIM_2D (ncoord 2) and SQ_DIM_2D_ARRAY (ncoord 3, x/y/layer).
+    uint32_t SpirvCompute::image_atomic_u32(uint16_t opcode, uint32_t binding, uint32_t ncoord,
+                                            const uint32_t* coords, uint32_t value, bool predicated,
+                                            uint32_t pred, uint32_t fallback, uint32_t compare) {
+        // R32_UINT atomics. ncoord is 2 for SQ_DIM_2D and 3 for SQ_DIM_2D_ARRAY (x/y/layer) and
+        // SQ_DIM_3D, whose size query has the slices where the other has the layers.
         const bool arrayed = ncoord == 3;
         if (ncoord != 2 && ncoord != 3) return fallback;
         if (!t_ptr_img_u32) {
@@ -535,9 +535,14 @@ uint32_t SpirvCompute::image_atomic_u32(uint16_t opcode, uint32_t binding, uint3
             put(code, Op_ImageTexelPointer,
                 {t_ptr_img_u32, pointer, stg_img_var[binding], coord, uconst(0)});
             const uint32_t result = id();
-            put(code, opcode,
-                {t_u32, result, pointer, uconst(Scope_Device),
-                 uconst(MemSem_ImageAcqRel), value});
+            if (opcode == Op_AtomicCompareExchange)
+                put(code, opcode,
+                    {t_u32, result, pointer, uconst(Scope_Device), uconst(MemSem_ImageAcqRel),
+                     uconst(MemSem_ImageAcquire), value, compare});
+            else
+                put(code, opcode,
+                    {t_u32, result, pointer, uconst(Scope_Device), uconst(MemSem_ImageAcqRel),
+                     value});
             return result;
         };
         const uint32_t entry = cur_block;

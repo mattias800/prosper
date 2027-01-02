@@ -503,6 +503,7 @@ enum : uint32_t {
     MemSem_WGAcqRel = 0x108,   // storage-buffer/LDS AcquireRelease semantics
     MemSem_AllAcqRel = 0x948,   // AcquireRelease | buffers, LDS and images
     MemSem_ImageAcqRel = 0x808,   // AcquireRelease | ImageMemory
+    MemSem_ImageAcquire = 0x802,   // Acquire | ImageMemory
     MemAccess_Volatile = 0x1,
     Dec_Block = 2,
     Dec_ArrayStride = 6,

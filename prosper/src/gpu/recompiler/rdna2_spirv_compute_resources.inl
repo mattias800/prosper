@@ -317,7 +317,8 @@
     // branch. A skipped lane leaves VDATA unchanged, matching the no-operation EXEC fallback.
     uint32_t image_atomic_u32(uint16_t opcode, uint32_t binding, uint32_t ncoord,
                               const uint32_t* coords, uint32_t value, bool predicated,
-                              uint32_t pred, uint32_t fallback);
+                              uint32_t pred, uint32_t fallback,
+                              uint32_t compare = 0);   // for OpAtomicCompareExchange
 
     // buffer element pointer: base[ gid.x*stride + k ]
     uint32_t elem_ptr(uint32_t bufvar, uint32_t k);

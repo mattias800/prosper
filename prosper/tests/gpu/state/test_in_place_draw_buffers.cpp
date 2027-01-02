@@ -243,6 +243,58 @@ TEST_F(InPlaceDrawBuffers, TheGuestGetsWhatAPassStores) {
     EXPECT_EQ(announced, reinterpret_cast<uint64_t>(at(kStored)));
 }
 
+// 007 First Light averages its voxel colours so: every pixel tries to replace a texel of a volume.
+TEST_F(InPlaceDrawBuffers, APixelProgramComparesAndSwapsInAVolume) {
+    constexpr uint32_t kSlices = 3;
+    // v_cvt_u32_f32 v0, v0; v1, v1; v_mov_b32 v2, 1 (the slice); v3, v0 (new); v4, 1000 (expected);
+    // image_atomic_cmpswap v[3:4], v[0:2], s[8:15] dmask:0x3 3D
+    const uint32_t code[]{0x7e000f00u, 0x7e020f01u, 0x7e040281u, 0x7e060300u, 0x7e0802ffu,
+                          1000u,       0xf0400310u, 0x00020300u, 0xbf810000u};
+    ShaderResource image{};
+    image.cls = ResourceClass::StorageImage;
+    image.binding = 4;
+    image.sgpr_base = 8;
+    image.img_dim = 2;
+    image.format = DataFormat::Uint32;
+    image.num_components = 1;
+    image.width = image.height = kSide;
+    image.depth = kSlices;
+    image.declared_mip_levels = 1;
+    for (uint32_t c = 0; c < 4; ++c) image.swizzle[c] = 4u + c;
+    ShaderResourceTable table;
+    table.resources = {image};
+    const PixelSystemInputMapping position{0x300u, 0x300u};
+    BackendDraw draw;
+    draw.vs = vs_;
+    draw.fs = recompile_fragment(code, std::size(code), &table, &position);
+    ASSERT_FALSE(draw.fs.empty());
+    std::vector<uint32_t> texels(size_t{kSide} * kSide * kSlices), home;
+    for (size_t i = 0; i < texels.size(); ++i) texels[i] = i % 3 ? 1000u : 5u;
+    std::vector<uint32_t> expected = texels;
+    for (size_t i = size_t{kSide} * kSide; i < size_t{2} * kSide * kSide; ++i)
+        if (i % 3) expected[i] = i % kSide;
+    FrameResource volume;
+    volume.set = 1;
+    volume.binding = 4;
+    volume.tex_rgba = reinterpret_cast<const uint8_t*>(texels.data());
+    volume.tw = volume.th = kSide;
+    volume.td = kSlices;
+    volume.img_dim = 2;
+    volume.texture_format = VK_FORMAT_R32_UINT;
+    volume.is_storage_image = true;
+    volume.storage_image_numeric_class = SpirvImageNumericClass::Uint;
+    volume.storage_image_writeback = [&](const uint8_t* bytes, size_t size) {
+        home.resize(size / 4);
+        std::memcpy(home.data(), bytes, size);
+    };
+    draw.ps = &state_;
+    draw.vcount = 4;
+    draw.indices = {0, 1, 2, 2, 3, 0};
+    draw.R = {whole(0, 3, at(kVertices)), volume};
+    ASSERT_FALSE(render_draws_rgba({draw}, kSide, kSide).empty());
+    EXPECT_EQ(home, expected);
+}
+
 // Unreal's Nanite draws its large triangles so: no export, one atomic maximum per pixel on a tiled
 // image of 64-bit texels, which no image format of the renderer has. The low word is 7, the high x.
 TEST_F(InPlaceDrawBuffers, APixelProgramsImageAtomicsWorkInTheGuestsTiles) {

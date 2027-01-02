@@ -160,13 +160,27 @@ const std::vector<uint32_t> kVolumeProgram = {
     0x00010300u, 0xf0642110u, 0x00020502u,   // image_atomic_or v5, v[2:4], s[8:15] dmask:0x1 3D glc
     0xbf8c3f70u, 0xe0702000u, 0x80000500u, 0xbf810000u};
 
-TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
+// Lane i swaps 1 << (i & 31) into the same texel if that holds i & ~1.
+std::vector<uint32_t> compare_swap_program() {
+    std::vector<uint32_t> program = kVolumeProgram;
+    program[6] = 0xf0402310u;   // image_atomic_cmpswap v[5:6], v[2:4], s[8:15] dmask:0x3 3D glc
+    program.insert(program.begin(), 0x360c00c2u);   // v6 = v0 & -2
+    return program;
+}
+
+void run_volume(bool compare_swap) {
     constexpr uint32_t width = 5, height = 3, depth = 6;   // lanes 48..63 name slices 6 and 7
+    const std::vector<uint32_t> program = compare_swap ? compare_swap_program() : kVolumeProgram;
+    const auto texel_of = [&](uint32_t lane) {
+        return (size_t{lane >> 3u} * height + ((lane >> 2u) & 1u)) * width + (lane & 3u);
+    };
     for (const uint32_t tile_mode : {0u, 27u}) {
         SCOPED_TRACE(tile_mode);
         std::vector<uint32_t> texels(size_t{width} * height * depth);
         for (size_t i = 0; i < texels.size(); ++i)
             texels[i] = static_cast<uint32_t>(i * 0x01010101u);
+        for (uint32_t lane = 0; compare_swap && lane < 8 * depth; ++lane)
+            texels[texel_of(lane)] = lane;
         const size_t linear_bytes = texels.size() * sizeof(uint32_t);
         static std::vector<std::unique_ptr<std::vector<uint8_t>>> alive;   // no address reuse
         std::vector<uint8_t>& guest = *alive.emplace_back(std::make_unique<std::vector<uint8_t>>(
@@ -189,12 +203,11 @@ TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
         target.size = static_cast<uint32_t>(linear_bytes);
         const ComputeShaderConfig launch = config(false);
         ComputeItem item;
-        item.spirv =
-            recompile_compute(kVolumeProgram.data(), kVolumeProgram.size(), &resources, launch);
+        item.spirv = recompile_compute(program.data(), program.size(), &resources, launch);
         ASSERT_FALSE(item.spirv.empty());
         item.user_sgprs = launch.user_sgprs;
         item.resources = std::make_shared<ShaderResourceTable>(resources);
-        item.code_addr = 0x30650000u + tile_mode * 0x100u;
+        item.code_addr = 0x30650000u + tile_mode * 0x100u + (compare_swap ? 0x10000u : 0u);
         item.launch.threads_x = item.launch.local_x = kLanes;
         item.launch.threads_y = item.launch.threads_z = 1;
         item.launch.local_y = item.launch.local_z = 1;
@@ -202,10 +215,13 @@ TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
         ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
 
         for (uint32_t lane = 0; lane < 8 * depth; ++lane) {
-            uint32_t& texel =
-                texels[(size_t{lane >> 3u} * height + ((lane >> 2u) & 1u)) * width + (lane & 3u)];
+            uint32_t& texel = texels[texel_of(lane)];
             EXPECT_EQ(returned[lane], texel) << lane;
-            texel |= 1u << (lane & 31u);
+            const uint32_t value = 1u << (lane & 31u);
+            if (!compare_swap)
+                texel |= value;
+            else if ((lane & 1u) == 0u)
+                texel = value;
         }
         std::vector<uint32_t> result(texels.size());
         if (tile_mode)
@@ -216,10 +232,16 @@ TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
         EXPECT_EQ(result, texels);
 
         target.declared_mip_levels = 2;   // the levels of a volume chain share their slabs
-        EXPECT_TRUE(
-            recompile_compute(kVolumeProgram.data(), kVolumeProgram.size(), &resources, launch)
-                .empty());
+        EXPECT_TRUE(recompile_compute(program.data(), program.size(), &resources, launch).empty());
     }
+}
+
+TEST(ImageAtomicVolume, EverySliceIsReachedAndNothingBeyondTheLast) {
+    run_volume(false);
+}
+
+TEST(ImageAtomicVolume, ACompareAndSwapWritesOnlyOverWhatItExpects) {
+    run_volume(true);
 }
 
 }   // namespace
