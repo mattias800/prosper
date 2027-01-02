@@ -544,9 +544,12 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
 
     std::set<int> kept_words;   // the other half of a mask that loses one (take_mask_words)
     const auto erase_overlapping = [&](int base, uint32_t width) {
-        const std::set<int> before = mask_words ? masks : std::set<int>{};
+        std::vector<int> touched;   // only a pair that shares a word with the write can go
+        if (mask_words)
+            touched.assign(masks.lower_bound(base - 1),
+                           masks.lower_bound(base + static_cast<int>(width)));
         retire_saved_mask_facts(b, masks, ambiguous, base, width);
-        for (const int pair : before)
+        for (const int pair : touched)
             if (!masks.contains(pair)) {
                 for (const int word : {pair, pair + 1})
                     if (scalar_words.contains(word) || definite_mask_word(word))
@@ -726,8 +729,12 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         slot->second == (half ? SpillSlotDomain::MaskHi : SpillSlotDomain::MaskLo);
     if (record_compare && proven_reload) instance_half_readlane_pcs[in.pc] = half;
     if (mask_words) {
-        std::set<int> no_masks, no_pairs, words = scalar_words;
-        for (const int pair : masks) words.insert({pair, pair + 1});
+        std::set<int> no_masks, no_pairs;
+        std::set<int> words;
+        if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x360 || in.opcode == 0x361)) {
+            words = scalar_words;   // the others do not ask
+            for (const int pair : masks) words.insert({pair, pair + 1});
+        }
         advance_spill_slot_domains(slot_domains, in, {no_masks, no_pairs, words, readlane_words},
                                    slot_context, vector_writes, nullptr);
         if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360) {
@@ -765,9 +772,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
 bool Wave64MaskFlow::advance_block(Wave64BlockFacts& state, uint32_t block, bool record_compare) {
     const uint32_t lo = blocks.starts[block];
     const uint32_t hi = block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-    for (const auto& in : ins) {
-        if (in.pc < lo || in.pc >= hi || in.is_end) continue;
-        if (!advance(state, in, record_compare)) return false;
+    for (auto in = std::ranges::lower_bound(ins, lo, {}, &Rdna2Inst::pc);
+         in != ins.end() && in->pc < hi; ++in) {
+        if (in->is_end) continue;
+        if (!advance(state, *in, record_compare)) return false;
     }
     return true;
 }
@@ -811,10 +819,12 @@ bool Wave64MaskFlow::join(Wave64BlockFacts& into, const Wave64BlockFacts& state)
 
 bool Wave64MaskFlow::run() {
     seed();
-    std::vector<uint32_t> pending{0};
+    // The earliest block first: it is visited once its other predecessors have been, and the
+    // blocks behind it are not walked with facts that it is about to change.
+    std::set<uint32_t> pending{0};
     while (!pending.empty()) {
-        const uint32_t block = pending.back();
-        pending.pop_back();
+        const uint32_t block = *pending.begin();
+        pending.erase(pending.begin());
         Wave64BlockFacts state = facts.in[block];
         if (!advance_block(state, block, /*record_compare*/ false)) return false;
         for (uint32_t successor : blocks.successors[block]) {
@@ -822,9 +832,9 @@ bool Wave64MaskFlow::run() {
                 facts.reachable[successor] = true;
                 facts.in[successor] = state;
                 if (mask_words) join_words(facts.in[successor].tags, state.tags, state.tags);
-                pending.push_back(successor);
+                pending.insert(successor);
             } else if (join(facts.in[successor], state)) {
-                pending.push_back(successor);
+                pending.insert(successor);
             }
         }
     }
