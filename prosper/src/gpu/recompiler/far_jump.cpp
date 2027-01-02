@@ -5,7 +5,9 @@
 #include "gpu/recompiler/sopp_cfg.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <span>
 
@@ -68,9 +70,10 @@ std::optional<FarJump> far_jump_at(std::span<const Rdna2Inst> ins, size_t at) {
     return FarJump{at, pair, *target};
 }
 
-// What an instruction does with the two words: `reads` any of them, as far as can be told, and `kills`.
+// What an instruction does with the two words, as bits: what it reads, as far as can be told, and what
+// it overwrites afterwards.
 struct Touch {
-    bool reads = false;
+    uint32_t reads = 0;
     uint32_t kills = 0;
 };
 Touch touch(const Rdna2Inst& in, int pair) {
@@ -78,27 +81,59 @@ Touch touch(const Rdna2Inst& in, int pair) {
         // No scalar operand is longer than sixteen registers.
         return scalar(operand) && operand.value > pair - 16 && operand.value <= pair + 1;
     };
+    const auto words_of = [&](int base, uint32_t dwords) {
+        uint32_t words = 0;
+        for (int word = 0; word < 2; ++word)
+            if (pair + word >= base && pair + word < base + static_cast<int>(dwords))
+                words |= 1u << static_cast<uint32_t>(word);
+        return words;
+    };
     const Rdna2InstructionEffects& effects = rdna2_instruction_effects(in);
     Touch out;
-    out.reads = effects.status == Rdna2EffectsStatus::Unknown ||
-                effects.m0_relative != Rdna2M0Relative::None ||
-                effects.control == Rdna2ControlFlow::Indirect ||
-                effects.control == Rdna2ControlFlow::IndirectCall ||
-                effects.control == Rdna2ControlFlow::Call ||
-                (pair == kVcc && (effects.implicit_reads & kRdna2ImplicitVcc)) ||
-                std::ranges::any_of(in.src, reaches);
-    if (out.reads) return out;
-    // A whole lane mask. In Wave32 that is the low word alone, and no such program means the other.
-    if (pair == kVcc && in.fmt == Rdna2Format::VOPC && !in.has_sdwa) out.kills = 3;
-    if (reaches(in.sdst)) out.reads = true;
-    if (!reaches(in.dst)) return out;
-    if (!effects.sdst_dwords) {
-        out.reads = true;   // a source in the place of a destination, or something not described
+    if (effects.status == Rdna2EffectsStatus::Unknown ||
+        effects.m0_relative != Rdna2M0Relative::None ||
+        effects.control == Rdna2ControlFlow::Indirect ||
+        effects.control == Rdna2ControlFlow::IndirectCall ||
+        effects.control == Rdna2ControlFlow::Call ||
+        (effects.status != Rdna2EffectsStatus::Valu && reaches(in.sdst)) ||
+        (pair == kVcc && (effects.implicit_reads & kRdna2ImplicitVcc))) {
+        out.reads = 3;
         return out;
     }
-    for (int word = 0; word < 2; ++word)
-        if (pair + word >= in.dst.value && pair + word < in.dst.value + effects.sdst_dwords)
-            out.kills |= 1u << static_cast<uint32_t>(word);
+    for (size_t i = 0; i < std::size(in.src); ++i) {
+        if (!reaches(in.src[i])) continue;
+        const uint32_t dwords = i < std::size(effects.ssrc_dwords) ? effects.ssrc_dwords[i] : 0u;
+        out.reads |= words_of(in.src[i].value, dwords ? dwords : 16u);   // 0: not described
+    }
+    if (effects.status == Rdna2EffectsStatus::Valu) {
+        // A lane mask is taken as both words. In Wave32 it is the low one alone, and no such program
+        // means the address by the other.
+        switch (effects.scalar_result.destination) {
+            case Rdna2ScalarDestination::Dst:
+                out.kills = words_of(in.dst.value, effects.scalar_result.dwords);
+                break;
+            case Rdna2ScalarDestination::Sdst:
+                out.kills = words_of(in.sdst.value, effects.scalar_result.dwords);
+                break;
+            case Rdna2ScalarDestination::Vcc:
+                out.kills = words_of(kVcc, effects.scalar_result.dwords);
+                break;
+            case Rdna2ScalarDestination::Exec:
+            case Rdna2ScalarDestination::None: break;
+        }
+        return out;
+    }
+    if (!reaches(in.dst)) return out;
+    // S_ADDK, S_CMOV, S_BITSET and the like also take what was there.
+    const bool modifies =
+        (in.fmt == Rdna2Format::SOPK && in.opcode != kSopkOpcodeMovkI32) ||
+        (in.fmt == Rdna2Format::SOP1 &&
+         (in.opcode == kSop1OpcodeCmovB32 || in.opcode == kSop1OpcodeCmovB64 ||
+          (in.opcode >= kSop1OpcodeBitset0B32 && in.opcode <= kSop1OpcodeBitset1B64)));
+    if (effects.sdst_dwords && !modifies)
+        out.kills |= words_of(in.dst.value, effects.sdst_dwords);
+    else
+        out.reads = 3;   // a source in the place of a destination, or something not described
     return out;
 }
 
@@ -124,7 +159,7 @@ bool address_read_from(std::span<const Rdna2Inst> ins, std::span<const FarJump> 
         const Rdna2Inst& in = ins[at];
         if (in.is_end) continue;
         const Touch touched = touch(in, pair);
-        if (touched.reads) return true;
+        if (touched.reads & held) return true;
         const uint32_t left = held & ~touched.kills;
         if (!left) continue;
         if (sopp_is_branch(in)) {

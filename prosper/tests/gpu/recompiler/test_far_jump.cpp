@@ -63,6 +63,14 @@ TEST(FarJump, StaysWhenTheAddressIsReadAfterwards) {
     EXPECT_EQ(branch_from(forward(2, {0xbf860000u, kEnd}), 4), -1) << "s_cbranch_vccz";
     EXPECT_EQ(branch_from(forward(2, {0x02000000u, kEnd}), 4), -1) << "v_cndmask_b32_e32";
     EXPECT_EQ(branch_from(forward(2, {kMovVccExec, kReadVccLo, kEnd}), 4), 7);
+    EXPECT_EQ(branch_from(forward(2, {kMovVccLoS0, kReadVccLo, kMovVccExec, kEnd}), 4), 7)
+        << "the half that was overwritten is read";
+    EXPECT_EQ(branch_from(forward(2, {0xb7ea0001u, kMovVccExec, kEnd}), 4), -1) << "s_addk_i32 vcc_lo, 1";
+    EXPECT_EQ(branch_from(forward(2, {0x7daa0280u, kMovVccExec, kReadVccLo, kEnd}), 4), 7)
+        << "v_cmpx_ne_u32_e32 0, v1 has EXEC alone";
+    EXPECT_EQ(branch_from(forward(2, {0x7daa0280u, kReadVccLo, kEnd}), 4), -1);
+    EXPECT_EQ(branch_from(forward(2, {0x7d8a0280u, kReadVccLo, kEnd}), 4), 7)
+        << "v_cmp_ne_u32_e32 vcc, 0, v1 overwrites it";
     // s_cbranch_scc0 over the write: one path still has the address at its read.
     EXPECT_EQ(branch_from(forward(2, {0xbf840001u, kMovVccExec, kReadVccLo, kEnd}), 4), -1);
 }
