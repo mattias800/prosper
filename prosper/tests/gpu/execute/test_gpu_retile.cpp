@@ -329,7 +329,7 @@ int run_case(int argc, char** argv) {
           "3D workgroup limit applies to padded depth");
     const std::vector<uint32_t> modes =
         ((subword && !volume) || array16)
-            ? (subword ? std::vector<uint32_t>{9, 24, 27, 5} : std::vector<uint32_t>{24, 27})
+            ? (subword ? std::vector<uint32_t>{9, 24, 27, 5} : std::vector<uint32_t>{24, 27, 5})
         : mixed  ? std::vector<uint32_t>{9}
         : volume ? std::vector<uint32_t>{5, 9, 27}
                  : std::vector<uint32_t>{9, 24, 27, 5};
@@ -354,8 +354,8 @@ int run_case(int argc, char** argv) {
         if (view == 3 && format.format != DataFormat::Float16 &&
             format.format != DataFormat::Uint32) continue;
         if (mixed && !array16 && format.format != DataFormat::Float16) continue;
-        // Of an array, 4 KiB blocks and small texels in SW_64KB_S are left to the CPU.
-        if (!volume && view && (mode == 5 || (subword && mode == 9))) continue;
+        // Of an array, small texels in SW_64KB_S are left to the CPU.
+        if (!volume && view && subword && mode == 9) continue;
         // Word-width unsigned volumes use device-gated typed storage. Volumes with one- and
         // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(

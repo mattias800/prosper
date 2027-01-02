@@ -1,8 +1,10 @@
-// Does one compute dispatch store every texel of one 3D image, whatever that image held before?
+// Does one compute dispatch store every texel of one 2D or 3D image, whatever that image held before?
 //
 // The renderer refuses a compute program that binds a volume whose guest bytes are out of date. A
 // program that overwrites the whole volume never looks at those bytes, so the refusal only loses the
-// new content. This proof separates the two cases. It is one-sided: a reason means "not proved".
+// new content. The same goes for an image in memory where the renderer still holds another target
+// (shared/live/target_memory_reuse.hpp). This proof separates the two cases. It is one-sided: a reason
+// means "not proved".
 //
 // The accepted shape is a clear or a fill: every thread runs the same straight code up to an
 // unconditional image_store, and each coordinate is `group id * group size + local id` for its own

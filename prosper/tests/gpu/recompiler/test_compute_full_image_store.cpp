@@ -82,6 +82,25 @@ TEST_F(FullImageStore, AClearOfTheWholeVolumeIsProved) {
     EXPECT_EQ(gap(kClear), "") << "threads outside the image store nothing";
 }
 
+TEST_F(FullImageStore, AFlatImageNeedsTwoCoordinates) {
+    const Words program =
+        lshl_add(4, 10, 2, 0) + lshl_add(5, 11, 2, 1) + store(0, 0xf, 1) + Words{kEnd};
+    EXPECT_EQ(gap(program), "the image is not one complete level") << "one slice of a volume";
+    EXPECT_EQ(gap(kClear), "");
+    for (const uint32_t dim : {1u, 5u}) {
+        table_.resources[0].img_dim = dim;
+        table_.resources[0].depth = 1;
+        launch(16, 16, 1);
+        EXPECT_EQ(gap(program), "") << dim;
+        EXPECT_EQ(gap(kClear), "the image is not one complete level") << dim;
+        launch(16, 15, 1);
+        EXPECT_EQ(gap(program), "too few groups for the image's size") << dim;
+        table_.resources[0].depth = 2;
+        launch(16, 16, 1);
+        EXPECT_EQ(gap(program), "the image is not one complete level") << "one layer of two";
+    }
+}
+
 TEST_F(FullImageStore, OneGroupShortInAnyDirectionIsNot) {
     for (int axis = 0; axis < 3; ++axis) {
         launch(axis == 0 ? 15 : 16, axis == 1 ? 15 : 16, axis == 2 ? 15 : 16);
@@ -128,11 +147,11 @@ TEST_F(FullImageStore, AnyOtherCoordinateIsNot) {
 
 TEST_F(FullImageStore, PartOfATexelOrOfTheImageIsNot) {
     EXPECT_EQ(gap(kCoordinates + store(0, 0x7) + Words{kEnd}),
-              "the store is not a plain four-component 3D store");
+              "the store is not a plain four-component 2D or 3D store");
     EXPECT_EQ(gap(kCoordinates + store(0, 0xf, 5) + Words{kEnd}),
-              "the store is not a plain four-component 3D store");
+              "the store is not a plain four-component 2D or 3D store");
     table_.resources[0].declared_mip_levels = 2;
-    EXPECT_EQ(gap(kClear), "the image is not one complete 3D level");
+    EXPECT_EQ(gap(kClear), "the image is not one complete level");
 }
 
 TEST_F(FullImageStore, TheStoreMustReachThisImage) {
