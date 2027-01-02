@@ -32,7 +32,7 @@ void note_placeholder_scalar_load(const SpirvCompute& b, const RegState& rs, con
     const auto* p = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                   : b.placeholder_origin_program.get();
     if (!p || !p->observations) return;
-    p->observations->note_change(in.pc);
+    p->observations->changed(in.pc);
     auto [at, inserted] =
         p->observations->arbitrary_memory_results.emplace(in.pc, writes && supplied);
     if (!inserted) at->second = at->second && writes && supplied;
@@ -115,7 +115,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
         contract = !rdna2_instruction_may_write_memory(in) &&
                    (address_in_lanes ||
                     dispatcher_arbitrary_read(in, {}, {}, false, b.indirect_pointer_proof));
-    p->observations->note_change(in.pc);
+    p->observations->changed(in.pc);
     auto [at, inserted] = p->observations->arbitrary_memory_results.emplace(in.pc, contract);
     if (!inserted) at->second = at->second && contract;
     settle_memory_contract(in.pc, contract);

@@ -46,7 +46,7 @@ using PlaceholderRoots = std::set<PlaceholderRoot>;
 struct PlaceholderOriginObservations {
     // Whoever changes anything below names the instruction it is about: kept traces rest on these facts.
     static constexpr uint32_t kAnyInstruction = UINT32_MAX;
-    void note_change(uint32_t pc) { changes.push_back(pc); }
+    void changed(uint32_t pc) { changes.push_back(pc); }
     std::vector<uint32_t> changes;
     bool native_entry_checked = false;
     std::set<int> supplied_special_words;
