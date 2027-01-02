@@ -1726,9 +1726,9 @@ inline const RenderVkCtx& render_vk_ctx() {
                 for (const VkFormat format : formats)
                     for (const VkImageType type : {VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D}) {
                         VkImageFormatProperties properties{};
-                        if (vkGetPhysicalDeviceImageFormatProperties(
-                                r.phys, format, type, VK_IMAGE_TILING_OPTIMAL, usage, 0,
-                                &properties) != VK_SUCCESS)
+                        if (vkGetPhysicalDeviceImageFormatProperties(r.phys, format, type,
+                                                                     VK_IMAGE_TILING_OPTIMAL, usage,
+                                                                     0, &properties) != VK_SUCCESS)
                             return;
                     }
                 shared.native_storage_format_support |= bit;

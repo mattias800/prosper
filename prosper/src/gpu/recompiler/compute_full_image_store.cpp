@@ -191,8 +191,8 @@ const char* store_shape_gap(const Rdna2Inst& in) {
 
 // Whether a store with two or three coordinates can reach all of the image.
 const char* image_shape_gap(const Rdna2Inst& in, const ShaderResource& image) {
-    const bool flat = (image.img_dim == kMimgDim2d || image.img_dim == kMimgDim2dArray) &&
-                      image.depth <= 1;
+    const bool flat =
+        (image.img_dim == kMimgDim2d || image.img_dim == kMimgDim2dArray) && image.depth <= 1;
     if ((in.mimg_dim == kMimgDim3d ? image.img_dim != kMimgDim3d : !flat) ||
         image.declared_mip_levels != 1 || image.in_mip_tail || image.sample_count > 1)
         return "the image is not one complete level";

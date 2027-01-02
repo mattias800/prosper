@@ -33,6 +33,14 @@ inline const char* full_overwrite_gap(const prosper::gpu::ComputeItem& item, boo
     return prosper::gpu::compute_item_full_image_store_gap(item, binding);
 }
 
+// The image sees a target's memory as other texels and uses guest memory (target_memory_reuse.hpp).
+inline bool takes_target_memory(const prosper::gpu::ComputeItem& item,
+                                const prosper::gpu::ShaderResource& image, bool storage,
+                                const prosper::gpu::SpirvDescriptorBinding& declared) {
+    const bool reads = full_overwrite_gap(item, storage, declared, image.binding) != nullptr;
+    return prosper::gpu::view_takes_memory_of_renderer_target(image, reads);
+}
+
 // The whole of one tiled volume with one level, and a program that declares a volume.
 inline bool claimed_volume_shape(const BoundImage& image, const prosper::gpu::ShaderResource& r,
                                  const prosper::gpu::SpirvDescriptorBinding& declared) {

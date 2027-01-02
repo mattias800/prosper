@@ -167,8 +167,7 @@ INSTANTIATE_TEST_SUITE_P(SharedBit, NativeUint3dExecution,
                          [](const testing::TestParamInfo<fixture::Format>& info) {
                              return std::string(info.param.name);
                          });
-INSTANTIATE_TEST_SUITE_P(Formats, CopiedVolumeExecution,
-                         testing::ValuesIn(fixture::copied_formats),
+INSTANTIATE_TEST_SUITE_P(Formats, CopiedVolumeExecution, testing::ValuesIn(fixture::copied_formats),
                          [](const testing::TestParamInfo<fixture::Format>& info) {
                              return std::string(info.param.name);
                          });

@@ -105,8 +105,7 @@ inline const char* write_back_in_order(RttCache& cache, std::vector<TargetInTheW
             return why_not;
         written.push_back(target.range);
     }
-    if (!written.empty())
-        guest_gpu_write_drain_epoch().fetch_add(1, std::memory_order_relaxed);
+    if (!written.empty()) guest_gpu_write_drain_epoch().fetch_add(1, std::memory_order_relaxed);
     return nullptr;
 }
 
