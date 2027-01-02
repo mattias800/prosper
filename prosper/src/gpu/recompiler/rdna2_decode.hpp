@@ -365,6 +365,12 @@ bool rdna2_instruction_may_write_memory(const Rdna2Inst& in);
 // register number must not be taken for a read. FAIL-CLOSED for opcodes it does not know: they are
 // reported as sampled. Non-MIMG instructions return false.
 bool rdna2_mimg_reads_sampler(const Rdna2Inst& in);
+inline constexpr uint32_t kMimgOpcodeAtomicCmpSwap = 0x10;
+// IMAGE_ATOMIC_*: the integer forms that prosper translates. One list for whoever must tell such an
+// image from a sampled one.
+constexpr bool rdna2_mimg_opcode_is_atomic(uint32_t opcode) {
+    return opcode >= 0x0fu && opcode <= 0x1au && opcode != 0x13u;
+}
 // `full` is a `rdna2_walk` prefix ending at its first s_endpgm. Compilers place a divergent early-out
 // (discard, kill) AFTER that end and branch to it from the body, so a branch target can name code the
 // walk never decoded. Decode every block reachable through such a target and append it to `full`.

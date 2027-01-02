@@ -1,4 +1,5 @@
 // rdna2_decode.cpp — see rdna2_decode.hpp.
+#include "gpu/recompiler/far_jump.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
@@ -116,8 +117,8 @@ static bool mimg_opcode_only_reads(uint32_t opcode) {
 
 bool rdna2_mimg_reads_sampler(const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::MIMG) return false;
-    const bool storage_only = in.opcode == 0x08 || in.opcode == 0x09 || in.opcode == 0x0f ||
-                              (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
+    const bool storage_only =
+        in.opcode == 0x08 || in.opcode == 0x09 || rdna2_mimg_opcode_is_atomic(in.opcode);
     return !(in.opcode == 0x00 || in.opcode == 0x01 || in.opcode == 0x0e || rdna2_mimg_is_bvh(in) ||
              storage_only);
 }
@@ -1332,6 +1333,7 @@ Rdna2Inst rdna2_decode_one(const uint32_t* code, size_t max_dwords) {
 
 size_t rdna2_walk(const uint32_t* code, size_t dwords, std::vector<Rdna2Inst>& out) {
     size_t pc = 0;
+    const size_t first = out.size();
     while (pc < dwords) {
         Rdna2Inst i = rdna2_decode_one(code + pc, dwords - pc);
         i.pc = (uint32_t)pc;
@@ -1340,6 +1342,7 @@ size_t rdna2_walk(const uint32_t* code, size_t dwords, std::vector<Rdna2Inst>& o
         pc += i.len_dwords;
         if (i.is_end || i.fmt == Rdna2Format::Unknown) break;
     }
+    resolve_far_jumps(out, first);
     return pc;
 }
 

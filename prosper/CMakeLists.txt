@@ -3844,6 +3844,7 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_workgroup_uniformity
     SOURCES tests/gpu/test_workgroup_uniformity.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
             src/gpu/recompiler/rdna2_scalar_source_words.cpp
             src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
             src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
@@ -4410,24 +4411,33 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_rdna2_closed_tail
     SOURCES tests/gpu/recompiler/test_rdna2_closed_tail.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # SOP2 destination widths are decoder-only facts checked against LLVM's SOP2 classes.
+  prosper_add_gtest(test_far_jump
+    SOURCES tests/gpu/recompiler/test_far_jump.cpp src/gpu/recompiler/rdna2_decode.cpp
+            src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
+    INCLUDES src)
   prosper_add_gtest(test_sop2_dest_width
     SOURCES tests/gpu/recompiler/test_sop2_dest_width.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Mandatory-literal capture is a decoder-only fact: K/data must be captured, not just counted.
   prosper_add_gtest(test_rdna2_literal_capture
     SOURCES tests/gpu/recompiler/test_rdna2_literal_capture.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Memory-writer classification is a decoder-only predicate checked against the ISA tables.
   prosper_add_gtest(test_may_write_memory
     SOURCES tests/gpu/recompiler/test_may_write_memory.cpp src/gpu/recompiler/rdna2_decode.cpp
             src/gpu/recompiler/rdna2_instruction_effects.cpp
+            src/gpu/recompiler/far_jump.cpp src/gpu/recompiler/sopp_cfg.cpp
     INCLUDES src)
 
   # Structural RDNA2->SPIR-V validation that does not require Vulkan runtime support.
